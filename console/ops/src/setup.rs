@@ -9,6 +9,9 @@
 //! calls anything. Then checks the endpoint and the GitHub App, and writes
 //! instance.env, models.json, ~/.config/tehas/env,
 //! the app's key and its login. The app's token is made by src/github.rs.
+//! With an upstream given or kept it writes the upstream's lines to
+//! instance.env too, and says the run of bootstrap.sh that takes them
+//! onto the adapter host's unit.
 //! Nothing is written before every check passed, except what --new-app
 //! writes as soon as GitHub made the app (setup/manifest.rs): its key,
 //! TEHAS_GITHUB_APP_ID and the client id and secret of the plugins' sign-in.
@@ -20,13 +23,17 @@
 //! `<euid>` and `<bash>` are its shell's, as for `console settings load`.
 //!
 //! Exit: 0 done; 1 a check or a step failed (a step's own status when it has
-//! one); 64 usage; 78 a setting is missing, malformed or differs from the one
-//! there without --force, or git's config could not be read.
+//! one); 64 usage: an unknown option, an upstream option given twice or
+//! with an empty value, or upstream options that do not go together; 78 a
+//! setting is missing,
+//! malformed or differs from the one there without --force, or git's
+//! config could not be read.
 
 use crate::forge::runnable;
 use crate::github;
 use crate::poll_timer;
 use crate::settings;
+use crate::update::host::{login_name, ROOT_COPY};
 use crate::update::steps;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -38,7 +45,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use tehas_core::sandbox::HELPER_KEY;
-use tehas_core::settings::rules::{is_login, is_repo};
+use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::settings::{
     load::{self, Vars},
     INSTANCE_SETTINGS,
@@ -46,7 +53,7 @@ use tehas_core::settings::{
 use tehas_core::verb::Verb;
 use tehas_core::{call, exit};
 
-const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--no-build] [--force]";
+const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--upstream url --upstream-spki \"pin[ pin]\" --upstream-cert f --upstream-cert-key f | --upstream direct] [--no-build] [--force]";
 
 /// The host git authenticates to; HELPER_KEY is its helper's config key.
 const GIT_HOST: &str = "github.com";
@@ -120,8 +127,22 @@ struct Given {
     model: String,
     key_file: String,
     provider: String,
+    upstream: String,
+    upstream_spki: String,
+    upstream_cert: String,
+    upstream_cert_key: String,
     build: bool,
     force: bool,
+}
+
+/// The word of `--upstream` that names no upstream, as the setting's rule
+/// holds it.
+const UPSTREAM_DIRECT: &str = "direct";
+
+/// The words of an upstream option given with an empty value, as
+/// bootstrap.sh refuses one: they name the option.
+fn empty_upstream_words(flag: &str) -> String {
+    format!("{flag} takes a value, not an empty one")
 }
 
 /// Why an option setup once took is now an unknown one.
@@ -143,6 +164,9 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
     };
     let mut args = args.iter();
     let mut control_said = false;
+    // The upstream options are each given at most once, as bootstrap.sh
+    // takes them.
+    let mut upstream_given = [false; 4];
     while let Some(flag) = args.next() {
         let slot = match flag.as_str() {
             "--no-build" => {
@@ -155,6 +179,33 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
             }
             "--new-app" => {
                 g.new_app = true;
+                continue;
+            }
+            "--upstream" | "--upstream-spki" | "--upstream-cert" | "--upstream-cert-key" => {
+                let n = match flag.as_str() {
+                    "--upstream" => 0,
+                    "--upstream-spki" => 1,
+                    "--upstream-cert" => 2,
+                    _ => 3,
+                };
+                if upstream_given[n] {
+                    say(&format!("{flag} is given once only"));
+                    return Err(Fail::Usage);
+                }
+                upstream_given[n] = true;
+                // An empty value is not "not given": bootstrap.sh refuses
+                // it as usage, naming the option, and so does setup.
+                let value = args.next().ok_or(Fail::Usage)?;
+                if value.is_empty() {
+                    say(&empty_upstream_words(flag));
+                    return Err(Fail::Usage);
+                }
+                match n {
+                    0 => g.upstream = value.clone(),
+                    1 => g.upstream_spki = value.clone(),
+                    2 => g.upstream_cert = value.clone(),
+                    _ => g.upstream_cert_key = value.clone(),
+                }
                 continue;
             }
             "--app-owner" => &mut g.app_owner,
@@ -361,6 +412,124 @@ impl Conflicts {
             "nothing was changed; run again with --force to replace it".into(),
         ))
     }
+}
+
+/// The upstream the instance keeps, for a run that names none on the
+/// command line: the four values filled as `fill` fills TEHAS_REPO, and
+/// none after `direct`, which takes the other three out. A kept address
+/// without one of its three is a half set: the run stops with 78 naming
+/// each missing setting, before it calls GitHub or writes anything.
+fn kept_upstream(g: &mut Given, inst: &Path) -> Result<(), Fail> {
+    if g.upstream.is_empty() {
+        g.upstream = used_in(inst, "TEHAS_ADAPTER_UPSTREAM")?;
+    }
+    if g.upstream.is_empty() || g.upstream == UPSTREAM_DIRECT {
+        return Ok(());
+    }
+    for (value, key) in [
+        (&mut g.upstream_spki, "TEHAS_ADAPTER_UPSTREAM_SPKI"),
+        (&mut g.upstream_cert, "TEHAS_ADAPTER_UPSTREAM_CERT"),
+        (&mut g.upstream_cert_key, "TEHAS_ADAPTER_UPSTREAM_CERT_KEY"),
+    ] {
+        if value.is_empty() {
+            *value = used_in(inst, key)?;
+        }
+    }
+    // The kept set is held to the set rule the given options are held to:
+    // an address without one of its three stops the run before it calls
+    // GitHub or writes anything, naming each missing setting.
+    let mut missing: Vec<&str> = Vec::new();
+    for (value, key) in [
+        (g.upstream_spki.as_str(), "TEHAS_ADAPTER_UPSTREAM_SPKI"),
+        (g.upstream_cert.as_str(), "TEHAS_ADAPTER_UPSTREAM_CERT"),
+        (
+            g.upstream_cert_key.as_str(),
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ),
+    ] {
+        if value.is_empty() {
+            missing.push(key);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Bad(format!(
+            "the upstream kept from {} lacks {}; run tehas setup again with --upstream, --upstream-spki, --upstream-cert and --upstream-cert-key",
+            inst.display(),
+            missing.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// The upstream's lines as instance.env carries them and `put` writes
+/// them: none when no upstream is given or kept, `direct` alone when it
+/// names none, and the address with its pins and the two paths otherwise.
+/// The order is install.sh's `upstream_opts`; the pins are quoted, as the
+/// settings line and the unit hold them.
+fn upstream_writes(g: &Given) -> Vec<(&'static str, String, bool)> {
+    let mut out = Vec::new();
+    if g.upstream.is_empty() {
+        return out;
+    }
+    out.push(("TEHAS_ADAPTER_UPSTREAM", g.upstream.clone(), false));
+    if g.upstream == UPSTREAM_DIRECT {
+        return out;
+    }
+    for (name, value, quoted) in [
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", &g.upstream_spki, true),
+        ("TEHAS_ADAPTER_UPSTREAM_CERT", &g.upstream_cert, false),
+        (
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+            &g.upstream_cert_key,
+            false,
+        ),
+    ] {
+        if !value.is_empty() {
+            out.push((name, value.clone(), quoted));
+        }
+    }
+    out
+}
+
+/// The option an upstream setting's line came from, for the words that
+/// name it.
+fn upstream_option(name: &str) -> &'static str {
+    match name {
+        "TEHAS_ADAPTER_UPSTREAM" => "--upstream",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI" => "--upstream-spki",
+        "TEHAS_ADAPTER_UPSTREAM_CERT" => "--upstream-cert",
+        _ => "--upstream-cert-key",
+    }
+}
+
+/// The run of bootstrap.sh that takes the upstream onto the adapter host's
+/// unit, in the form install.sh prints for its later line: root's copy,
+/// the account, the repository, and the upstream's options in
+/// `upstream_opts` order, the pins in their quotes. None when no upstream
+/// is given or kept, or when the kept set is not whole: setup never
+/// prints half an upstream.
+fn bootstrap_plugins(user: &str, repo: &str, g: &Given) -> Option<String> {
+    let up = upstream_writes(g);
+    if up.is_empty() {
+        return None;
+    }
+    if up[0].1 != UPSTREAM_DIRECT && up.len() != 4 {
+        return None;
+    }
+    let opts: String = up
+        .iter()
+        .map(|(name, value, quoted)| {
+            let value = if *quoted {
+                format!("\"{value}\"")
+            } else {
+                value.clone()
+            };
+            format!(" {} {value}", upstream_option(name))
+        })
+        .collect();
+    Some(format!(
+        "sudo {ROOT_COPY}/bootstrap.sh plugins {user} --repo {repo}{opts}"
+    ))
 }
 
 /// What the files leave for the steps: the app's login and its user's ID,
@@ -698,7 +867,19 @@ fn check_app(
     Ok((login, id, token, repo_id))
 }
 
+/// The files half as `tehas setup` runs it: the home the app's files live
+/// under is the process's, and the asks are allowed when standard input is
+/// a terminal.
 fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    files_in(dir, args, &home, io::stdin().is_terminal())
+}
+
+/// The settings, the checks and the files, with the home and the terminal
+/// given: production takes them through `files` from the process, a law
+/// gives a home of its own and false, so no law changes the process's
+/// environment and none waits on a question.
+fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Written, Fail> {
     let mut g = parse(args)?;
     let given_app = !(g.app_id.is_empty() && g.app_key_file.is_empty());
     if given_app && (g.app_id.is_empty() || g.app_key_file.is_empty()) {
@@ -722,8 +903,34 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
         say("--app-client-id and --app-secret-file name the client of an app made before; --new-app keeps the new app's. Not both");
         return Err(Fail::Usage);
     }
+    // The upstream options make a whole set, as bootstrap.sh holds it: an
+    // address needs the other three, none of the three goes without the
+    // address, and direct takes none of them.
+    let up_three = !(g.upstream_spki.is_empty()
+        && g.upstream_cert.is_empty()
+        && g.upstream_cert_key.is_empty());
+    if up_three && g.upstream.is_empty() {
+        say("--upstream-spki, --upstream-cert and --upstream-cert-key go with --upstream <https address>");
+        return Err(Fail::Usage);
+    }
+    if !g.upstream.is_empty() {
+        if g.upstream == UPSTREAM_DIRECT {
+            if up_three {
+                say("--upstream direct takes out the upstream and takes no other upstream option");
+                return Err(Fail::Usage);
+            }
+        } else if g.upstream_spki.is_empty()
+            || g.upstream_cert.is_empty()
+            || g.upstream_cert_key.is_empty()
+        {
+            say(&format!(
+                "--upstream {} needs --upstream-spki, --upstream-cert and --upstream-cert-key",
+                g.upstream
+            ));
+            return Err(Fail::Usage);
+        }
+    }
 
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let config = home.join(".config/tehas");
     let env_file = config.join("env");
     let app_key = config.join("github-app.pem");
@@ -747,6 +954,7 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
         g.provider = "main".into();
     }
     fill(&mut g.model, "PI_ENSEMBLE_SUBAGENT_MODEL")?;
+    kept_upstream(&mut g, &inst)?;
     if g.endpoint.is_empty() {
         if let Some(m) = read_json(&models) {
             g.endpoint = base_url(&m, &g.provider);
@@ -782,7 +990,7 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
             "--new-app reads GitHub's code on standard input: give --model-key-file a file".into(),
         ));
     }
-    let tty = g.key_file != "-" && io::stdin().is_terminal();
+    let tty = g.key_file != "-" && is_tty;
     if tty {
         if g.repo.is_empty() {
             g.repo = ask("Product repository (owner/name)", false);
@@ -845,6 +1053,17 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     }
     if !g.model.is_empty() && !is_model(&g.model) {
         return Err(Bad(format!("not a model id: {}", g.model)));
+    }
+    // Each upstream value by the rule its setting holds. The certificate
+    // and its key are root's files and setup runs as the person: the two
+    // paths are checked as paths, and neither file is opened.
+    for (name, value, _) in upstream_writes(&g) {
+        if let Err(why) = rule_check(name, &value) {
+            return Err(Bad(format!(
+                "{} takes {value}: {why}",
+                upstream_option(name)
+            )));
+        }
     }
 
     // Which app. A second app is never made over one the instance has.
@@ -933,6 +1152,9 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     conflicts.differs(&inst, "PI_ENSEMBLE_SUBAGENT_PROVIDER", &g.provider);
     if !g.model.is_empty() {
         conflicts.differs(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL", &g.model);
+    }
+    for (name, value, _) in upstream_writes(&g) {
+        conflicts.differs(&inst, name, &value);
     }
     if let Way::Given { id, key } = &way {
         conflicts.differs(&inst, "TEHAS_GITHUB_APP_ID", id);
@@ -1071,7 +1293,23 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     set(&inst, "TEHAS_ALLOWED_LABELERS", &g.labelers, true)?;
     set(&inst, "PI_ENSEMBLE_SUBAGENT_PROVIDER", &g.provider, false)?;
     set(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL", &g.model, false)?;
+    for (name, value, quoted) in upstream_writes(&g) {
+        set(&inst, name, &value, quoted)?;
+    }
     let _ = fs::set_permissions(&inst, fs::Permissions::from_mode(0o600));
+    // The unit's four lines are root's to write, so the run says the
+    // command that takes them, as install.sh prints its later line.
+    if !g.upstream.is_empty() {
+        let user = crate::account::name();
+        let user = if login_name(&user) {
+            user.as_str()
+        } else {
+            "<tehas user>"
+        };
+        if let Some(run) = bootstrap_plugins(user, &g.repo, &g) {
+            say(&run);
+        }
+    }
     let lookups = Home::new(&tehas_home).token_dir(TokenDir::App);
     let mut stale: &[&str] = if kept_id == app.id {
         &[]
@@ -1846,7 +2084,7 @@ mod tests {
             ],
         ] {
             assert!(
-                matches!(files(none, &a(alone)), Err(Fail::Usage)),
+                matches!(files_law(none, &a(alone), &no_home()), Err(Fail::Usage)),
                 "{alone:?}"
             );
         }
@@ -2260,6 +2498,592 @@ mod tests {
         assert_eq!(
             with_provider(m.clone(), "main", "http://e/v1", "unused", "m1"),
             m
+        );
+    }
+
+    const PIN_A: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const PIN_B: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+    const UP_URL: &str = "https://adapter.example.org:8443";
+    const UP_CERT: &str = "/etc/tehas/upstream/tehas/adapter.crt";
+    const UP_KEY: &str = "/etc/tehas/upstream/tehas/adapter.key";
+
+    /// The upstream's four options with given values.
+    fn upstream_args<'a>(url: &'a str, spki: &'a str, cert: &'a str, key: &'a str) -> Vec<&'a str> {
+        vec![
+            "--upstream",
+            url,
+            "--upstream-spki",
+            spki,
+            "--upstream-cert",
+            cert,
+            "--upstream-cert-key",
+            key,
+        ]
+    }
+
+    /// The printed run, in install.sh's form, with its options.
+    fn expected_run(opts: &str) -> String {
+        format!("sudo <root-owned copy>/bootstrap.sh plugins boss --repo acme/widget {opts}")
+    }
+
+    /// The home a law that never reaches the app's files gives `files_in`:
+    /// a path that is not there, so meeting it is impossible.
+    fn no_home() -> PathBuf {
+        PathBuf::from("/nonexistent/home")
+    }
+
+    /// The run of `files_in` every law drives: the law's own home, and
+    /// `is_tty` false, so no law reaches `ask` and none reads the process's
+    /// environment.
+    fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
+        files_in(dir, args, home, false)
+    }
+
+    #[test]
+    fn the_run_takes_the_home_it_is_given_for_the_app_s_files() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("given-home");
+        // A key of another app planted where the run is told to look. An
+        // instance that names no app must stop naming that key: a run that
+        // read the process's HOME instead would find no key there and go
+        // on to ask GitHub for the model list.
+        let config = d.join(".config/tehas");
+        fs::create_dir_all(&config).unwrap();
+        let planted = config.join("github-app.pem");
+        fs::write(&planted, "someone else's key").unwrap();
+        let args = a(&[
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            "http://e/v1",
+        ]);
+        match files_law(d.path(), &args, d.path()) {
+            Err(Bad(m))
+                if m.contains(&planted.display().to_string()) && m.contains("names no app") => {}
+            Err(Bad(m)) => panic!("the run must stop at the planted key, not elsewhere: {m}"),
+            _ => panic!("the planted key must stop the run with 78"),
+        }
+    }
+
+    #[test]
+    fn the_upstream_options_take_their_values_into_the_run() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let g = parse(&a(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY)))
+            .ok()
+            .unwrap();
+        assert_eq!(g.upstream, UP_URL);
+        assert_eq!(
+            g.upstream_spki, pins,
+            "the two pins stay one argument with one space"
+        );
+        assert_eq!(g.upstream_cert, UP_CERT);
+        assert_eq!(g.upstream_cert_key, UP_KEY);
+        for alone in [
+            "--upstream",
+            "--upstream-spki",
+            "--upstream-cert",
+            "--upstream-cert-key",
+        ] {
+            assert!(
+                matches!(parse(&a(&["--repo", "a/b", alone])), Err(Fail::Usage)),
+                "{alone} with no value is usage"
+            );
+        }
+    }
+
+    #[test]
+    fn an_upstream_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream", ""])), Err(Fail::Usage)),
+            "--upstream given an empty value is usage, not no upstream"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream"),
+            "--upstream takes a value, not an empty one"
+        );
+    }
+
+    #[test]
+    fn an_upstream_spki_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream-spki", ""])), Err(Fail::Usage)),
+            "--upstream-spki given an empty value is usage, not no pins"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream-spki"),
+            "--upstream-spki takes a value, not an empty one"
+        );
+    }
+
+    #[test]
+    fn an_upstream_cert_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream-cert", ""])), Err(Fail::Usage)),
+            "--upstream-cert given an empty value is usage, not no certificate"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream-cert"),
+            "--upstream-cert takes a value, not an empty one"
+        );
+    }
+
+    #[test]
+    fn an_upstream_cert_key_given_with_an_empty_value_is_64_naming_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            matches!(parse(&a(&["--upstream-cert-key", ""])), Err(Fail::Usage)),
+            "--upstream-cert-key given an empty value is usage, not no key"
+        );
+        assert_eq!(
+            empty_upstream_words("--upstream-cert-key"),
+            "--upstream-cert-key takes a value, not an empty one"
+        );
+    }
+
+    #[test]
+    fn the_upstream_options_go_together_as_bootstrap_holds_them() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none = Path::new("/nonexistent/instance");
+        let pins = format!("{PIN_A} {PIN_B}");
+        let full = upstream_args(UP_URL, &pins, UP_CERT, UP_KEY);
+        // An address without any one of the other three is usage.
+        for cut in [2, 4, 6] {
+            let mut args = full.clone();
+            args.drain(cut..cut + 2);
+            assert!(
+                matches!(files_law(none, &a(&args), &no_home()), Err(Fail::Usage)),
+                "{args:?}"
+            );
+        }
+        // None of the three goes without --upstream.
+        let three: Vec<Vec<&str>> = vec![
+            vec!["--upstream-spki", &pins],
+            vec!["--upstream-cert", UP_CERT],
+            vec!["--upstream-cert-key", UP_KEY],
+        ];
+        for opt in &three {
+            assert!(
+                matches!(files_law(none, &a(opt), &no_home()), Err(Fail::Usage)),
+                "{opt:?}"
+            );
+            let mut args = vec!["--upstream", "direct"];
+            args.extend_from_slice(opt);
+            assert!(
+                matches!(files_law(none, &a(&args), &no_home()), Err(Fail::Usage)),
+                "{args:?}: direct takes none of the three"
+            );
+        }
+        // Each option is given at most once.
+        for twice in [
+            &["--upstream", UP_URL, "--upstream", UP_URL][..],
+            &["--upstream-spki", PIN_A, "--upstream-spki", PIN_A],
+            &["--upstream-cert", UP_CERT, "--upstream-cert", UP_CERT],
+            &["--upstream-cert-key", UP_KEY, "--upstream-cert-key", UP_KEY],
+        ] {
+            assert!(matches!(parse(&a(twice)), Err(Fail::Usage)), "{twice:?}");
+        }
+        // The whole set, and direct alone, pass the set rule.
+        assert!(
+            matches!(files_law(none, &a(&full), &no_home()), Err(Bad(m)) if m.contains("no repository")),
+            "the whole set must pass the set rule"
+        );
+        assert!(
+            matches!(
+                files_law(none, &a(&["--upstream", "direct"]), &no_home()),
+                Err(Bad(m)) if m.contains("no repository")
+            ),
+            "direct alone must pass the set rule"
+        );
+    }
+
+    #[test]
+    fn an_upstream_value_out_of_its_form_is_78_with_the_rule_s_own_reason() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let dir = Path::new("/nonexistent/instance-dir");
+        let pins = format!("{PIN_A} {PIN_B}");
+        let bad_hex = "z".repeat(64);
+        let same_twice = format!("{PIN_A} {PIN_A}");
+        let base = [
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            "http://e/v1",
+        ];
+        let cases: Vec<(Vec<&str>, &str)> = vec![
+            (
+                upstream_args("http://adapter.example.org", &pins, UP_CERT, UP_KEY),
+                "expected direct, or an https address",
+            ),
+            (
+                upstream_args("https://192.0.2.4", &pins, UP_CERT, UP_KEY),
+                "no IP address",
+            ),
+            (
+                upstream_args("https://adapter.example.org/", &pins, UP_CERT, UP_KEY),
+                "nothing after them",
+            ),
+            (
+                upstream_args(UP_URL, &same_twice, UP_CERT, UP_KEY),
+                "expected one or two different sha256 pins",
+            ),
+            (
+                upstream_args(UP_URL, &bad_hex, UP_CERT, UP_KEY),
+                "64 lower case hex",
+            ),
+            (
+                upstream_args(UP_URL, PIN_A, "adapter.crt", UP_KEY),
+                "expected an absolute path",
+            ),
+            (
+                upstream_args(UP_URL, PIN_A, "/etc/../tehas/adapter.crt", UP_KEY),
+                "expected an absolute path",
+            ),
+            (
+                upstream_args(UP_URL, PIN_A, "/etc tehas/adapter.crt", UP_KEY),
+                "expected an absolute path",
+            ),
+            (
+                upstream_args(UP_URL, PIN_A, "/etc/tehas/adapter\n.crt", UP_KEY),
+                "expected an absolute path",
+            ),
+        ];
+        for (up, why) in cases {
+            let mut args: Vec<&str> = base.to_vec();
+            args.extend_from_slice(&up);
+            match files_law(dir, &a(&args), &no_home()) {
+                Err(Bad(m)) if m.contains(why) => {}
+                Err(Bad(m)) => panic!("the words must hold the rule's reason {why:?}: {m}"),
+                _ => panic!("a value out of form must stop with 78, {up:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_upstream_lines_are_written_as_the_settings_hold_them() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let g = parse(&a(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY)))
+            .ok()
+            .unwrap();
+        let d = scratch("up-lines");
+        let f = d.join("instance.env");
+        for (k, v, q) in upstream_writes(&g) {
+            assert!(put(&f, k, &v, q).unwrap(), "{k} is new to the file");
+        }
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            format!("TEHAS_ADAPTER_UPSTREAM={UP_URL}\nTEHAS_ADAPTER_UPSTREAM_SPKI=\"{pins}\"\nTEHAS_ADAPTER_UPSTREAM_CERT={UP_CERT}\nTEHAS_ADAPTER_UPSTREAM_CERT_KEY={UP_KEY}\n")
+        );
+        for (k, v, q) in upstream_writes(&g) {
+            assert!(
+                !put(&f, k, &v, q).unwrap(),
+                "a run again with the same values changes nothing: {k}"
+            );
+        }
+        // direct writes the one line only.
+        let g = parse(&a(&["--upstream", "direct"])).ok().unwrap();
+        let d = scratch("up-direct");
+        let f = d.join("instance.env");
+        for (k, v, q) in upstream_writes(&g) {
+            assert!(put(&f, k, &v, q).unwrap(), "{k}");
+        }
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "TEHAS_ADAPTER_UPSTREAM=direct\n"
+        );
+    }
+
+    #[test]
+    fn the_written_upstream_lines_are_what_the_settings_take() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let g = parse(&a(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY)))
+            .ok()
+            .unwrap();
+        let d = scratch("up-load");
+        let f = d.join("instance.env");
+        for (k, v, q) in upstream_writes(&g) {
+            put(&f, k, &v, q).unwrap();
+        }
+        for (k, _, _) in upstream_writes(&g) {
+            let kept = value_in(&f, k);
+            tehas_core::settings::rules::check(k, &kept)
+                .unwrap_or_else(|why| panic!("{k} as written is no value of the setting: {why}"));
+        }
+        assert_eq!(
+            value_in(&f, "TEHAS_ADAPTER_UPSTREAM_SPKI"),
+            pins,
+            "the quotes come off as the load reads them"
+        );
+    }
+
+    #[test]
+    fn the_printed_run_takes_the_upstream_in_the_order_install_sh_builds() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let g = parse(&a(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY)))
+            .ok()
+            .unwrap();
+        assert_eq!(
+            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
+            Some(expected_run(
+                &format!("--upstream {UP_URL} --upstream-spki \"{pins}\" --upstream-cert {UP_CERT} --upstream-cert-key {UP_KEY}")
+            ).as_str()),
+            "the pins are one quoted argument, in upstream_opts order"
+        );
+        let g = parse(&a(&["--upstream", "direct"])).ok().unwrap();
+        assert_eq!(
+            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
+            Some(expected_run("--upstream direct").as_str())
+        );
+        let g = parse(&a(&[])).ok().unwrap();
+        assert_eq!(
+            bootstrap_plugins("boss", "acme/widget", &g),
+            None,
+            "no upstream: nothing new is printed"
+        );
+    }
+
+    #[test]
+    fn a_differing_upstream_line_stops_without_force_and_is_replaced_with_it() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let d = scratch("up-conflict");
+        let inst = d.join("instance.env");
+        let app_key = d.join("github-app.pem");
+        fs::write(&app_key, "k").unwrap();
+        fs::write(&inst, "TEHAS_ADAPTER_UPSTREAM=https://old.example.org\n").unwrap();
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            "http://e/v1",
+            "--app-id",
+            "9",
+            "--app-key-file",
+        ];
+        args.push(app_key.to_str().unwrap());
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        match files_law(d.path(), &a(&args), d.path()) {
+            Err(Bad(m)) if m.contains("--force") => {}
+            Err(Bad(m)) => panic!("the conflict must name --force: {m}"),
+            _ => panic!("a differing upstream line must stop with 78 before it calls anything"),
+        }
+        assert_eq!(
+            value_in(&inst, "TEHAS_ADAPTER_UPSTREAM"),
+            "https://old.example.org",
+            "nothing was written"
+        );
+        // With --force the conflict is taken, and the write replaces the line.
+        args.push("--force");
+        match files_law(d.path(), &a(&args), d.path()) {
+            Err(Die(m)) if m.contains("models") => {}
+            Err(Bad(m)) => panic!("--force must take the conflict, not refuse again: {m}"),
+            _ => panic!("the run must go on past the conflict, not stop at it"),
+        }
+        assert!(
+            put(&inst, "TEHAS_ADAPTER_UPSTREAM", UP_URL, false).unwrap(),
+            "the write replaces the differing line"
+        );
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM"), UP_URL);
+    }
+
+    #[test]
+    fn an_upstream_with_no_app_is_still_78_naming_both_ways() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let d = scratch("up-no-app");
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            "http://e/v1",
+        ];
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        match files_law(d.path(), &a(&args), d.path()) {
+            Err(Bad(m))
+                if m.contains("no GitHub App")
+                    && m.contains("--new-app")
+                    && m.contains("--app-id")
+                    && m.contains("--app-key-file") => {}
+            Err(Bad(m)) => panic!("the App step stays required with its words: {m}"),
+            _ => panic!("an upstream with no App must still stop with 78 naming both ways"),
+        }
+    }
+
+    #[test]
+    fn the_certificate_and_its_key_are_taken_as_paths_never_opened() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("up-paths");
+        let app_key = d.join("github-app.pem");
+        fs::write(&app_key, "k").unwrap();
+        // Root's files on the host; here a directory that is not even there.
+        let cert = d.join("root-only/adapter.crt");
+        let cert_key = d.join("root-only/adapter.key");
+        assert!(!cert.exists());
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            "http://e/v1",
+            "--app-id",
+            "9",
+            "--app-key-file",
+        ];
+        args.push(app_key.to_str().unwrap());
+        args.extend_from_slice(&upstream_args(
+            UP_URL,
+            PIN_A,
+            cert.to_str().unwrap(),
+            cert_key.to_str().unwrap(),
+        ));
+        match files_law(d.path(), &a(&args), d.path()) {
+            Err(Die(m)) if m.contains("models") => {}
+            Err(Bad(m)) => panic!("a path to a file that is not there is taken: {m}"),
+            _ => panic!("the run must go on, taking the two paths as paths"),
+        }
+        assert!(
+            !cert.exists() && !d.join("root-only").exists(),
+            "setup neither opens nor makes them"
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_upstream_option_prints_the_kept_values() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let d = scratch("up-kept");
+        let inst = d.join("instance.env");
+        fs::write(
+            &inst,
+            format!("TEHAS_ADAPTER_UPSTREAM={UP_URL}\nTEHAS_ADAPTER_UPSTREAM_SPKI=\"{pins}\"\nTEHAS_ADAPTER_UPSTREAM_CERT={UP_CERT}\nTEHAS_ADAPTER_UPSTREAM_CERT_KEY={UP_KEY}\n"),
+        )
+        .unwrap();
+        let mut g = parse(&a(&[])).ok().unwrap();
+        assert!(
+            kept_upstream(&mut g, &inst).is_ok(),
+            "the kept upstream reads"
+        );
+        assert_eq!(g.upstream, UP_URL);
+        assert_eq!(
+            g.upstream_spki, pins,
+            "the fill takes the quotes off, as it does for TEHAS_REPO"
+        );
+        assert_eq!(g.upstream_cert, UP_CERT);
+        assert_eq!(g.upstream_cert_key, UP_KEY);
+        assert_eq!(
+            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
+            Some(
+                expected_run(
+                    &format!("--upstream {UP_URL} --upstream-spki \"{pins}\" --upstream-cert {UP_CERT} --upstream-cert-key {UP_KEY}")
+                )
+                .as_str()
+            ),
+            "a run again prints the line from the kept values"
+        );
+        // A kept direct prints the run with --upstream direct alone.
+        fs::write(&inst, "TEHAS_ADAPTER_UPSTREAM=direct\n").unwrap();
+        let mut g = parse(&a(&[])).ok().unwrap();
+        assert!(
+            kept_upstream(&mut g, &inst).is_ok(),
+            "the kept upstream reads"
+        );
+        assert_eq!(
+            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
+            Some(expected_run("--upstream direct").as_str())
+        );
+        // No upstream anywhere: the run prints nothing new.
+        fs::write(&inst, "TEHAS_REPO=a/b\n").unwrap();
+        let mut g = parse(&a(&[])).ok().unwrap();
+        assert!(
+            kept_upstream(&mut g, &inst).is_ok(),
+            "the kept upstream reads"
+        );
+        assert_eq!(bootstrap_plugins("boss", "acme/widget", &g), None);
+    }
+
+    #[test]
+    fn a_half_kept_upstream_set_stops_with_78_naming_what_is_missing() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let lines = [
+            format!("TEHAS_ADAPTER_UPSTREAM={UP_URL}"),
+            format!("TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pins}\""),
+            format!("TEHAS_ADAPTER_UPSTREAM_CERT={UP_CERT}"),
+            format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={UP_KEY}"),
+        ];
+        for cut in 1..=3 {
+            let d = scratch(&format!("up-half-{cut}"));
+            let inst = d.join("instance.env");
+            let mut kept: Vec<&str> = vec!["TEHAS_REPO=a/b", "TEHAS_ALLOWED_LABELERS=\"alice\""];
+            kept.extend(
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i == 0 || *i != cut)
+                    .map(|(_, l)| l.as_str()),
+            );
+            fs::write(&inst, format!("{}\n", kept.join("\n"))).unwrap();
+            let before = fs::read_to_string(&inst).unwrap();
+            match files_law(d.path(), &a(&[]), d.path()) {
+                Err(Bad(m)) => {
+                    let name = lines[cut].split('=').next().unwrap();
+                    assert!(m.contains(name), "the words name {name}: {m}");
+                    for opt in [
+                        "--upstream",
+                        "--upstream-spki",
+                        "--upstream-cert",
+                        "--upstream-cert-key",
+                    ] {
+                        assert!(m.contains(opt), "the words say to give {opt}: {m}");
+                    }
+                    assert!(
+                        !m.contains("endpoint") && !m.contains("GitHub App"),
+                        "the set rule stops the run before the endpoint and GitHub: {m}"
+                    );
+                }
+                Err(_) => panic!("a half kept set must stop with 78, cut {cut}"),
+                Ok(_) => panic!("a half kept set must stop, not run: cut {cut}"),
+            }
+            assert_eq!(
+                fs::read_to_string(&inst).unwrap(),
+                before,
+                "nothing was written, cut {cut}"
+            );
+            assert!(
+                !d.join(".config").exists(),
+                "the run wrote no app files, cut {cut}"
+            );
+        }
+        // The whole kept set passes the kept set rule: the run goes on to
+        // the endpoint it was never given.
+        let d = scratch("up-whole-kept");
+        let inst = d.join("instance.env");
+        fs::write(
+            &inst,
+            format!(
+                "TEHAS_REPO=a/b\nTEHAS_ALLOWED_LABELERS=\"alice\"\n{}\n",
+                lines.join("\n")
+            ),
+        )
+        .unwrap();
+        assert!(
+            matches!(files_law(d.path(), &a(&[]), d.path()), Err(Bad(m)) if m.contains("endpoint")),
+            "the whole kept set must pass the kept set rule"
         );
     }
 

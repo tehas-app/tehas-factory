@@ -34,6 +34,10 @@ exit 78, since the shell that sources the file would read it otherwise.
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
+| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them; one of the three without `--upstream`, or an option given twice, exits 64. The GitHub App is still required |
+| `--upstream-spki "<pin>[ <pin>]"` | One or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space. Written to `TEHAS_ADAPTER_UPSTREAM_SPKI` double quoted, held to the setting's rule |
+| `--upstream-cert <path>` | The absolute path of the client certificate the adapter host presents to the upstream. Written to `TEHAS_ADAPTER_UPSTREAM_CERT`. The path is checked by the setting's rule and the file is never opened: root owns it and setup runs as the person |
+| `--upstream-cert-key <path>` | The absolute path of that certificate's key. Written to `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, checked as a path and never opened like the certificate |
 | `--control-issue <n>` | Ignored: setup makes no control issue. `<n>` is still read as a number: one that is not exits 78, a missing value exits 64. The flag goes in 3.0 |
 | `--no-build` | Leave out the sandbox image and the product's gates |
 | `--force` | Replace a setting that is there and differs |
@@ -46,6 +50,15 @@ names an app and has its key, setup checks that app; `--new-app` then makes
 none. A key in `~/.config/tehas/github-app.pem` with no
 `TEHAS_GITHUB_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
 names `--app-id` and `--app-key-file`.
+
+With an upstream given, or kept in an `instance.env` of an earlier run,
+setup prints before its steps the command that takes the four onto the
+adapter host's unit, as `install.sh` prints its later line:
+`sudo <root-owned copy>/bootstrap.sh plugins <user> --repo <owner/name>
+--upstream <url> --upstream-spki "<pins>" --upstream-cert <path>
+--upstream-cert-key <path>`, and `--upstream direct` alone for none
+([bootstrap.sh](/tools-releases#bootstrapsh)). A differing upstream line in
+`instance.env` is replaced only with `--force`, as for every other setting.
 
 With `--new-app`, after the endpoint check:
 
