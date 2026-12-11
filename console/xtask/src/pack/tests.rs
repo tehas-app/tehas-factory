@@ -1594,6 +1594,28 @@ fn the_sign_step_signs_the_tarball_alone_and_stops_at_any_other_file() {
     assert_eq!(c.calls(), "");
 }
 
+#[test]
+fn the_signature_says_the_tag_and_the_asset_it_signs() {
+    let step = release_step(&release_yml(), SIGN_STEP);
+    let call = step
+        .lines()
+        .find(|l| l.contains("minisign -S "))
+        .unwrap_or_else(|| panic!("the sign step has no minisign -S:\n{step}"));
+    assert!(
+        call.contains(r#"-t "tehas $TAG $tarball""#),
+        "a reader of the release, in another repository, checks the trusted \
+         comment of the signature before it trusts what the release carries, \
+         so the minisign -S call must carry -t \"tehas $TAG $tarball\":\n{call}"
+    );
+    assert!(
+        step.contains("tarball=tehas-$TAG-linux-x86_64.tar.gz"),
+        "a reader of the release, in another repository, checks the trusted \
+         comment of the signature before it trusts what the release carries, \
+         so $tarball must be assigned the name of the asset the release \
+         publishes, tehas-$TAG-linux-x86_64.tar.gz:\n{step}"
+    );
+}
+
 // The engine pin, as the pack reads it.
 
 /// What `wasm-tools component wit` printed for the engine the build made:
