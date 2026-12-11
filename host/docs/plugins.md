@@ -608,9 +608,9 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted
 through a signed list rather than a person's approval. A host fetches the
 list, `plugins.json`, with its Sigstore signature and trusts it only
-through that signature. Its shape is `api/vetted-list.schema.json`, frozen
-at 2.1 and only added to after it. Every object is closed: a field the
-host does not know refuses the list.
+through that signature. Its shape is `api/vetted-list.schema.json`, which
+ships from 2.1.0-beta.2 and is frozen at 2.1 and only added to after it.
+Every object is closed: a field the host does not know refuses the list.
 
 The list has `api`, `serial`, `expires` and `plugins`. Each plugin row has
 its `name`, `asks`, `model`, `needs`, `state` (`building`, `vetted`,
@@ -644,13 +644,18 @@ and commit, and never forgets one:
   commit; when they differ, both are named.
 
 Who may sign the list is the release's gate file `api/plugins-signers`,
-its shape `api/plugins-signers.schema.json`. It has `api` and `signers`;
-each signer names the `issuer`, the `repository` by `name` and by its
-immutable `id`, the `workflow` (the repository's own `vet.yml` at a
+its shape `api/plugins-signers.schema.json`, which ships from
+2.1.0-beta.2 on the same terms. It has `api` and `signers`; each signer
+names the `issuer`, the `repository` by `name` and by `id`, the numeric
+repository id (1 to 20 digits with no leading zero, as `1468331042`), the
+`workflow` (the repository's own `vet.yml` at a
 branch), the `source_ref` and the `triggers` that may sign, `push` or
 `workflow_dispatch`, never a pull request trigger. A file with no signers,
 or no file, accepts no list. The release's own file arrives in a later
-prerelease.
+prerelease. The release's blessed list, `api/plugins-blessed`, names
+each repository by the numeric repository id too, one per line; a line
+that is no numeric repository id, a node id such as `R_kgDOV4T0Ig`
+among them, refuses the file and blesses nobody.
 
 ## Reference
 
