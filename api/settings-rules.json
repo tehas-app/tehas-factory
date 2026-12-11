@@ -379,18 +379,18 @@
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM",
-      "rule": "one-word",
+      "rule": "upstream",
       "when": "given",
       "default": null,
-      "reason": "expected one word",
+      "reason": "expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address",
       "building": true
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM_SPKI",
-      "rule": "token",
+      "rule": "spki-pins",
       "when": "given",
       "default": null,
-      "reason": "expected one word of printable characters, with no quote, backslash, $ or backtick",
+      "reason": "expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space",
       "building": true
     },
     {

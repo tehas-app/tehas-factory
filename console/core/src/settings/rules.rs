@@ -165,6 +165,15 @@ pub enum Rule {
     /// default the release names, and this release takes no value. Values
     /// are only added within 2.x, and one taken never changes meaning.
     Selector,
+    /// The adapter's upstream: `https://`, a host name in lower case and an
+    /// optional port, nothing after them and no IP address. The word it
+    /// holds names no upstream, as unset and empty do; the feature
+    /// registry and the load read it from the row.
+    Upstream(&'static str),
+    /// The pins of the upstream's server key: one or two sha256 of it, 64
+    /// lower case hex characters each, one space apart, never the same
+    /// twice.
+    Pins,
 }
 
 impl Rule {
@@ -215,6 +224,8 @@ impl Rule {
             Rule::Slots => "slots",
             Rule::GateAddress => "gate-address",
             Rule::Selector => "selector",
+            Rule::Upstream(_) => "upstream",
+            Rule::Pins => "spki-pins",
         }
     }
 
@@ -266,6 +277,8 @@ impl Rule {
             Rule::Slots => "-1",
             Rule::GateAddress => "0.0.0.0:8095",
             Rule::Selector => "default",
+            Rule::Upstream(_) => "http://adapter.example.org",
+            Rule::Pins => "two words",
         }
     }
 }
@@ -385,11 +398,14 @@ pub const TABLE: &[Setting] = &[
     // default, for the adapter the release names as its default.
     given("TEHAS_ADAPTER", Rule::Selector),
     // The adapter's upstream, being built (core/src/features.rs). While it
-    // is building the load refuses a line that sets one of these; the rows
-    // hold the shape 2.1 will read. TEHAS_PLUGIN_ORIGINS_<NAME> is a
-    // family, one per plugin, like TEHAS_PLUGIN_GRANTS_<NAME>.
-    given("TEHAS_ADAPTER_UPSTREAM", Rule::OneWord),
-    given("TEHAS_ADAPTER_UPSTREAM_SPKI", Rule::Token),
+    // is building the load refuses a line that sets one of these, and an
+    // upstream of `direct`, which names none; the rows hold the shape 2.1
+    // will read: the upstream an https address, unset, empty or `direct`
+    // for none, and its pins one or two sha256 of the upstream's server
+    // key, which an upstream needs (load.rs). TEHAS_PLUGIN_ORIGINS_<NAME>
+    // is a family, one per plugin, like TEHAS_PLUGIN_GRANTS_<NAME>.
+    given("TEHAS_ADAPTER_UPSTREAM", Rule::Upstream(DIRECT)),
+    given("TEHAS_ADAPTER_UPSTREAM_SPKI", Rule::Pins),
     given("TEHAS_ADAPTER_UPSTREAM_CERT", Rule::Path),
     given("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", Rule::Path),
     given("TEHAS_ADAPTER_EGRESS_DENY", Rule::EgressHosts),
@@ -669,6 +685,58 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
         Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
         Rule::GateAddress => refuse(gate_address(v), GATE_WHY),
         Rule::Selector => selector(v),
+        Rule::Upstream(none) => refuse(v.is_empty() || v == none || is_upstream(v), UPSTREAM_WHY),
+        Rule::Pins => refuse(is_pins(v), PINS_WHY),
+    }
+}
+
+/// The word of TEHAS_ADAPTER_UPSTREAM that names no upstream.
+const DIRECT: &str = "direct";
+const UPSTREAM_WHY: &str = "expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address";
+const PINS_WHY: &str = "expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space";
+
+/// `https://<host>` or `https://<host>:<port>`, the port 1 to 65535 with
+/// no leading zero.
+fn is_upstream(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    is_host_name(host) && port.is_none_or(|p| leading(p, 5) && p.parse::<u16>().is_ok())
+}
+
+/// A DNS name in lower case: 1 to 253 bytes, labels of 1 to 63 of a-z, 0-9
+/// and inner dashes. A last label of digits alone, or of `0x` and hex
+/// digits alone (none included), is a number to the URL standard's host
+/// parser and makes the host an IPv4 address, so neither is.
+fn is_host_name(s: &str) -> bool {
+    let number = |l: &str| {
+        all_digits(l)
+            || l.strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    (1..=253).contains(&s.len())
+        && s.split('.').all(label)
+        && s.rsplit('.').next().is_some_and(|last| !number(last))
+}
+
+fn is_pins(v: &str) -> bool {
+    let sha256 =
+        |p: &str| p.len() == 64 && p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    match v.split(' ').collect::<Vec<_>>().as_slice() {
+        [a] => sha256(a),
+        [a, b] => sha256(a) && sha256(b) && a != b,
+        _ => false,
     }
 }
 
@@ -943,6 +1011,7 @@ fn follow(v: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::upstream_tests::{EXAMPLES, PIN_A, UPSTREAM, UPSTREAM_SPKI};
 
     #[test]
     fn a_repository_is_owner_and_name_of_safe_characters() {
@@ -1314,14 +1383,8 @@ mod tests {
             TABLE.iter().any(|s| s.name == row),
             "the origins family row holds the prefix plus the family end"
         );
-        takes("TEHAS_ADAPTER_UPSTREAM", "adapter.example.org:8443");
-        refuses("TEHAS_ADAPTER_UPSTREAM", "two words", "expected one word");
-        takes("TEHAS_ADAPTER_UPSTREAM_SPKI", "d6iRzK+9Y8kUY2zPp0a2rw==");
-        refuses(
-            "TEHAS_ADAPTER_UPSTREAM_SPKI",
-            "two words",
-            "expected one word of printable characters, with no quote, backslash, $ or backtick",
-        );
+        takes("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org:8443");
+        takes("TEHAS_ADAPTER_UPSTREAM_SPKI", PIN_A);
         takes("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/u/tehas/adapter.crt");
         takes(
             "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
@@ -1347,6 +1410,29 @@ mod tests {
             "two words",
             "expected one word",
         );
+    }
+
+    /// Every example through its setting's rule: taken or refused as the
+    /// list says, and a refusal gives the rule's reason, which names the
+    /// shape and never the value.
+    #[test]
+    fn the_upstream_settings_hold_the_shapes_of_the_shared_table() {
+        let url = "expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address";
+        let pins = "expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space";
+        assert_eq!(rule_of(UPSTREAM).map(Rule::name), Some("upstream"));
+        assert_eq!(rule_of(UPSTREAM_SPKI).map(Rule::name), Some("spki-pins"));
+        for (name, value, taken) in EXAMPLES {
+            let got = check(name, value);
+            if *taken {
+                assert_eq!(got, Ok(()), "{name}={value:?}");
+                continue;
+            }
+            let why = if *name == UPSTREAM { url } else { pins };
+            assert_eq!(got, Err(why.to_string()), "{name}={value:?}");
+            if value.len() > 3 {
+                assert!(!why.contains(value), "{name}={value:?}");
+            }
+        }
     }
 
     #[test]
