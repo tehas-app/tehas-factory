@@ -562,6 +562,12 @@ impl Calls {
     }
 }
 
+/// The line of a failed gh read, by its first two words.
+fn failed_word(args: &[String]) -> String {
+    let two: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
+    format!("ERROR: gh {} failed", two.join(" "))
+}
+
 /// The words of a gh read refused because the poll has no gh side.
 fn no_gh(word: &str) -> GhFail {
     GhFail::words(format!("{word}: no gh where the site is the operator's"))
@@ -659,7 +665,7 @@ impl Calls {
         let Some(gh) = self.gh.clone() else {
             return calls
                 .iter()
-                .map(|args| Err(no_gh(&format!("ERROR: gh {} {} failed", args[0], args[1]))))
+                .map(|args| Err(no_gh(&failed_word(args))))
                 .collect();
         };
         // The token, owned, so each spawned call holds its own view of it and
@@ -674,7 +680,7 @@ impl Calls {
                         let gh = gh.clone();
                         let token = token.clone();
                         s.spawn(move || {
-                            let word = format!("ERROR: gh {} {} failed", args[0], args[1]);
+                            let word = failed_word(args);
                             if !gh_reads(args) {
                                 // No process ran, so the rule has no answer to
                                 // class and the read owes no retry.
@@ -727,7 +733,7 @@ impl Calls {
                 Ok(_) => false,
                 Err(f) => f.owed(),
             };
-            let word = format!("ERROR: gh {} {} failed", args[0], args[1]);
+            let word = failed_word(args);
             if !owed || !gh_reads(args) {
                 continue;
             }
@@ -749,7 +755,7 @@ impl Calls {
     /// gh's answer as JSON, Err with the line the poll logs.
     pub fn gh(&mut self, args: &[&str]) -> Result<Value, GhFail> {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let word = format!("ERROR: gh {} {} failed", args[0], args[1]);
+        let word = failed_word(&args);
         if !gh_reads(&args) {
             return Err(GhFail::words(format!("{word}: refused, it is no read")));
         }
@@ -1555,5 +1561,15 @@ printf '[{{"number":1}}]\n'
         assert!(all.iter().all(Result::is_err));
         assert_eq!(calls.gh_count, 0);
         assert!(calls.retry.taken().is_empty());
+    }
+
+    /// A read of fewer than two words with no gh side fails; it never
+    /// indexes past the words it was given.
+    #[test]
+    fn a_short_read_with_no_gh_fails_and_does_not_panic() {
+        let mut calls = Calls::idle(STUB_BOUND, "store".into());
+        (calls.gh, calls.run_gh) = (None, unreached);
+        let all = calls.gh_all(&[a(&["api"]), Vec::new()]);
+        assert_eq!(all.iter().filter(|r| r.is_err()).count(), 2);
     }
 }
