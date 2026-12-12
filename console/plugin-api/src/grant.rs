@@ -138,9 +138,10 @@ impl Grants {
     /// The grants a run with this ctx actually holds: with `ctx.viewer`
     /// it has no `keep` and no `model`, whatever else it is granted
     /// (floating 6.2), so nothing that could hold the login is kept or
-    /// sent to a model. The other two withholdings, `record` and the
-    /// `issue:*` words, give nothing this type holds and are core's
-    /// word-level rule (`tehas_core::plugin::grant::withheld_from_viewer`).
+    /// sent to a model. The other withholdings, `record`, the `issue:*`
+    /// words, `http` and the `net:` words, give nothing this type holds
+    /// and are core's word-level rule
+    /// (`tehas_core::plugin::grant::withheld_from_viewer`).
     /// Everything else is left as it is.
     pub fn for_ctx(self, ctx: &Ctx) -> Grants {
         let mut g = self;

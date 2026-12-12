@@ -5,5 +5,7 @@
   checked session's login and no more, a run that has one is left with
   no `keep` and no `model` in its grants and with no `keep`, `record`,
   `issue:*`, `model:`, `http` or `net:` words in a grants line, and its
-  result is never the shared output other people see. Nothing is wired
-  into a run yet: the press runner takes these up when it is built.
+  result is never the shared output other people see. Reading a ctx
+  now refuses a `viewer` on any trigger but a press. Nothing else is
+  wired into a run yet: the press runner takes these up when it is
+  built.
