@@ -4,6 +4,10 @@
 //! decides; `tehas_ops::plugin::narrow` reads the clone and writes the view.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Stdio;
+
+use super::exec::{command, local_git, Blobs};
 
 /// Left out of every view, matched against each part of a path, so a
 /// directory of the name goes with all under it. A repository may add to
@@ -37,6 +41,169 @@ const VERSION: u32 = 1;
 
 /// The longest path an added rule may name.
 const RULE_MAX: usize = 256;
+
+/// The file a repository adds its left out paths in, at its root.
+const TABLE_FILE: &str = "tehas.toml";
+
+/// The most bytes of that file one read takes.
+const TABLE_MAX: u64 = 64 * 1024;
+
+/// The rules of the run's commit: the defaults and the paths the
+/// repository adds in the `[plugin]` table of its root `tehas.toml`, read
+/// at `commit` from the object store as the view itself is read. Ok with
+/// the defaults alone when the file or its table is absent. Err, and
+/// never the defaults, when `commit` is no commit id or the clone holds
+/// it not, when the file is a link, a submodule or longer than
+/// [`TABLE_MAX`], when it is no UTF-8 text, or when its table is refused.
+pub fn repository_rules(clone: &Path, commit: &str) -> Result<Rules, String> {
+    if !crate::grammar::commit_id(commit) {
+        return Err(format!("not a commit id: {}", super::shown(commit, false)));
+    }
+    let at = format!("{commit}^{{commit}}");
+    let listed = command(&local_git(clone, &["ls-tree", "-z", "--full-tree", &at]))
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot list the root of {}: {e}", clone.display()))?;
+    if !listed.status.success() {
+        return Err(format!("no commit {commit} in {}", clone.display()));
+    }
+    let object = match tracked(&listed.stdout)?.into_iter().find(|t| t.path == TABLE_FILE) {
+        None => return Rules::new(&[]),
+        Some(t) if matches!(t.mode, Mode::File | Mode::Exec) => t.object,
+        Some(_) => return Err(format!("{TABLE_FILE} is not a plain file of the tree")),
+    };
+    let mut bytes = Vec::new();
+    if !Blobs::open(clone)?.read(&object, TABLE_MAX, &mut bytes)? {
+        return Err(format!("{TABLE_FILE} is over {TABLE_MAX} bytes"));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| format!("{TABLE_FILE} is no UTF-8 text"))?;
+    Rules::new(&plugin_table(&text)?)
+}
+
+/// The added paths of the `[plugin]` table of a root `tehas.toml`: the
+/// entries of its one `left-out` array, whose value may span lines and
+/// end in a trailing comma. The reader reads that one table and that one
+/// key; the file's other tables are ignored unread. What it cannot read
+/// for sure it refuses: any other key, a dotted key, an inline table, a
+/// value that is no array of plain double quoted strings (no escape, no
+/// single quote), an entry that starts with `!`, a second `left-out`, a
+/// subtable of `[plugin]`, an unclosed array. The plainness of a path
+/// belongs to [`Rules::new`], which reads what this returns.
+fn plugin_table(text: &str) -> Result<Vec<String>, String> {
+    const REFUSED_MAX: usize = 80;
+    let refused = |what: &str, line: &str| -> String {
+        let shown: String = line.chars().take(REFUSED_MAX).map(super::printed).collect();
+        let cut = if line.chars().count() > REFUSED_MAX { "…" } else { "" };
+        format!("{TABLE_FILE} {what}: \"{shown}{cut}\"")
+    };
+    let mut added: Vec<String> = Vec::new();
+    let mut entries: Vec<String> = Vec::new();
+    let mut opened = false; // the [plugin] table has been seen
+    let mut inside = false; // this is a line of that table
+    let mut seen_key = false; // its left-out has been read
+    let mut in_array = false; // its array is open and later lines go on with it
+    let mut open_line: &str = "";
+    for raw in text.lines() {
+        let line = raw.trim();
+        let mut at = 0usize;
+        if !in_array {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('[') {
+                let Some(name) = rest.strip_suffix(']') else {
+                    return Err(refused("holds a table header of no shape", raw));
+                };
+                let flat = name.trim().replace([' ', '\t'], "");
+                let quoted = flat.trim_matches('"');
+                if flat == "plugin" {
+                    if opened {
+                        return Err(refused("holds the [plugin] table twice", raw));
+                    }
+                    opened = true;
+                    inside = true;
+                } else if quoted == "plugin" {
+                    return Err(refused("holds a [plugin] table written another way", raw));
+                } else if flat.starts_with("plugin.") || quoted.starts_with("plugin.") {
+                    return Err(refused("holds a subtable of [plugin]", raw));
+                } else {
+                    inside = false;
+                }
+                continue;
+            }
+            if !inside {
+                continue; // a key of another table, or of none
+            }
+            if seen_key {
+                return Err(refused("holds left-out twice", raw));
+            }
+            let Some(rest) = line.strip_prefix("left-out") else {
+                return Err(refused("holds a key other than left-out", raw));
+            };
+            let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                return Err(refused("holds a key other than left-out", raw));
+            };
+            if !rest.trim_start().starts_with('[') {
+                return Err(refused("holds a left-out value that is no array", raw));
+            }
+            seen_key = true;
+            in_array = true;
+            open_line = raw;
+            let lead = raw.len() - raw.trim_start().len();
+            at = lead + line.find('[').expect("the array opened just above") + 1;
+        }
+        // The left-out array, from `at` on this line to its close.
+        let bytes = raw.as_bytes();
+        loop {
+            while at < bytes.len() && matches!(bytes[at], b' ' | b'\t' | b'\r') {
+                at += 1;
+            }
+            if at == bytes.len() {
+                break; // the array goes on below
+            }
+            match bytes[at] {
+                b'#' => break, // a comment ends the line, the array stays open
+                b',' => at += 1,
+                b']' => {
+                    at += 1;
+                    while at < bytes.len() && matches!(bytes[at], b' ' | b'\t' | b'\r') {
+                        at += 1;
+                    }
+                    if at < bytes.len() && bytes[at] != b'#' {
+                        return Err(refused("holds text after the left-out array", raw));
+                    }
+                    in_array = false;
+                    added.append(&mut entries);
+                    break;
+                }
+                b'"' => {
+                    let start = at + 1;
+                    let Some(off) = bytes[start..].iter().position(|b| *b == b'"') else {
+                        return Err(refused("leaves an entry open", raw));
+                    };
+                    let end = start + off;
+                    if bytes[start..end].contains(&b'\\') {
+                        return Err(refused("holds an escape in the left-out array", raw));
+                    }
+                    let entry = &raw[start..end];
+                    if entry.starts_with('!') {
+                        return Err(refused("holds an entry that starts with !", raw));
+                    }
+                    entries.push(entry.to_string());
+                    at = end + 1;
+                }
+                b'\'' => return Err(refused("holds an entry in single quotes", raw)),
+                _ => {
+                    return Err(refused("holds a left-out entry that is no quoted string", raw));
+                }
+            }
+        }
+    }
+    if in_array {
+        return Err(refused("leaves the left-out array open", open_line));
+    }
+    Ok(added)
+}
 
 /// What a tracked entry is, by its mode in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -721,8 +888,12 @@ mod tests {
         .join("\n");
         let (clone, head) = clone_with_table(&t, "adds", Some(&text));
         let r = repository_rules(&clone, &head).expect("the table");
-        let want = Rules::new(&["secrets".to_string(), "notes/private".to_string()])
-            .expect("the same rules");
+        let want = Rules::new(&[
+            "secrets".to_string(),
+            "notes/private".to_string(),
+            ".env".to_string(),
+        ])
+        .expect("the same rules");
         assert_eq!(r.key(), want.key());
         assert!(r.left_out("secrets"));
         assert!(r.left_out("deep/secrets/key.txt"));
