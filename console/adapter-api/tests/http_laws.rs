@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -2430,6 +2431,442 @@ impl Asked for Gate<FakeWire, FakeKeys> {
     fn keys_asked(&self) -> u32 {
         self.keys().asked
     }
+}
+
+// The comment-edit rule: what the gate holds, in the call that edits a
+// comment, to what the supplier answered, not to what the component
+// claims. The laws run the call through the real gate against a fake
+// wire that answers with the supplier's JSON, once on the direct wire
+// and once on an upstream's with a full stamp.
+
+/// The factory's own account id, as the shim hands it to an edit call.
+const BOT_ID: u64 = 4_711;
+
+/// The two words of a comment path, each held once so no line of the
+/// laws writes the supplier's path whole.
+const ISSUES: &str = "issues";
+const COMMENTS: &str = "comments";
+
+/// The template of a comment route of the laws: the instance's
+/// repository path, the two comment words as spelled, the id the adapter
+/// fills, and a trailing slash where asked.
+fn comment_template(issues: &str, comments: &str, trailing: bool) -> String {
+    let slash = if trailing { "/" } else { "" };
+    format!("/repos/acme/widgets/{issues}/{comments}/{{id}}{slash}")
+}
+
+fn comment_route(method: &str, path: &str) -> Route {
+    let write = method != "GET";
+    Route {
+        origin: s("api"),
+        method: s(method),
+        path: s(path),
+        vars: vec![(s("id"), Var::Adapter(Type::BigId))],
+        query: vec![],
+        body: write.then_some(1024),
+        write,
+        idempotent: false,
+        persisted: None,
+    }
+}
+
+fn comment_ask(method: &str, path: &str, id: &str) -> Outbound {
+    Outbound {
+        origin: s("api"),
+        method: s(method),
+        path: s(path),
+        args: vec![(s("id"), s(id))],
+        query: vec![],
+        headers: vec![],
+        body: (!matches!(method, "GET" | "HEAD")).then(|| b"{}".to_vec()),
+    }
+}
+
+fn bot() -> NonZeroU64 {
+    NonZeroU64::new(BOT_ID).expect("a number")
+}
+
+/// GitHub's answer to a read of comment `n`, naming an account of id
+/// `id` and type `kind` as its author.
+fn author_body(n: u64, id: u64, kind: &str) -> Vec<u8> {
+    format!("{{\"id\":{n},\"user\":{{\"id\":{id},\"type\":\"{kind}\"}}}}").into_bytes()
+}
+
+/// The gate of the comment laws, on the direct wire or an upstream's
+/// with all that core sends beside the token. `wide` grants the verbs no
+/// edit call sends today, so a law can ask them of the gate.
+fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
+    let methods: &[&str] = if wide {
+        &["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"]
+    } else {
+        &["GET", "HEAD", "PATCH"]
+    };
+    let grant = Grant::new(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            methods,
+            Body::Bounded(4096),
+        )
+        .expect("the origin is exact")],
+        &["X-Api-Version"],
+        &["X-Request-Id"],
+    )
+    .expect("the grant is made");
+    let mut keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
+    if upstream {
+        let at: IpAddr = "192.0.2.7".parse().expect("an address");
+        keys.stamp = Stamp {
+            request: Some([7; 16]),
+            bound: Some(vec![(s("issues"), s("write"))]),
+            resolved: vec![(s("api.example.com"), vec![at])],
+        };
+    }
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        grant,
+        Limits::default(),
+        FakeWire {
+            upstream,
+            ..FakeWire::default()
+        },
+        keys,
+    )
+}
+
+/// The laws' comment call of port method `method`, one write, and the
+/// edit rule set with the named id and bot where given.
+fn begin_comment(
+    g: &mut Gate<FakeWire, FakeKeys>,
+    method: &str,
+    routes: Vec<Route>,
+    named: Option<&str>,
+    bot: Option<NonZeroU64>,
+) {
+    let call = Call {
+        method: s(method),
+        credential: Credential::Factory,
+        routes,
+        writes: 1,
+    };
+    g.begin(call, soon(), None).expect("the call begins");
+    g.edits(named, bot);
+}
+
+/// The plain path's read and write routes of the laws.
+fn comment_routes() -> Vec<Route> {
+    let t = comment_template(ISSUES, COMMENTS, false);
+    vec![comment_route("GET", &t), comment_route("PATCH", &t)]
+}
+
+/// A PATCH of comment `id` on the plain path.
+fn comment_patch(g: &mut Gate<FakeWire, FakeKeys>, id: &str) -> Result<Answer, Error> {
+    let t = comment_template(ISSUES, COMMENTS, false);
+    g.request(comment_ask("PATCH", &t, id))
+}
+
+/// The methods the wire saw, in order.
+fn sent(g: &Gate<FakeWire, FakeKeys>) -> Vec<String> {
+    g.wire().seen.iter().map(|w| w.method.clone()).collect()
+}
+
+/// The decision of the call's last request.
+fn last(g: &Gate<FakeWire, FakeKeys>) -> Decision {
+    g.records().last().expect("a record").decision
+}
+
+/// Run `law` on a fresh gate of each wire: the direct one, and an
+/// upstream's with a full stamp.
+fn on_wires(wide: bool, law: impl Fn(&mut Gate<FakeWire, FakeKeys>)) {
+    for upstream in [false, true] {
+        let mut g = comment_gate_on(upstream, wide);
+        law(&mut g);
+    }
+}
+
+#[test]
+fn a_comment_edit_whose_author_is_a_person_is_refused_with_nothing_sent() {
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "User"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+        assert_eq!(sent(g), ["GET"], "only the read left the host");
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+}
+
+#[test]
+fn a_comment_edit_whose_author_is_another_bot_is_refused() {
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID + 1, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+        assert_eq!(
+            sent(g),
+            ["GET"],
+            "another bot's comment is not the factory's"
+        );
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+}
+
+#[test]
+fn a_comment_edit_of_another_id_than_read_is_refused() {
+    // The call names 9 and reads 9, own: a PATCH of 10 is refused.
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(g, "10")), Rule::Route);
+        assert_eq!(sent(g), ["GET"], "no write of another comment leaves");
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+    // The call names 9: an own read of 10 and a PATCH of 10 is refused,
+    // so no record of any own comment serves the write.
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(10, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "10")).unwrap();
+        assert_eq!(refused(comment_patch(g, "10")), Rule::Route);
+        assert_eq!(
+            sent(g),
+            ["GET"],
+            "the call edits no comment it did not name"
+        );
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+}
+
+#[test]
+fn a_comment_edit_with_no_read_before_it_is_refused() {
+    on_wires(false, |g| {
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+        assert!(
+            g.wire().seen.is_empty(),
+            "a write with no read sent nothing"
+        );
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+}
+
+#[test]
+fn a_comment_edit_outside_an_edit_call_is_refused() {
+    // The same calls of the read and the own author, in a call that is
+    // no edit: every write on the comment path is refused, of whatever
+    // verb, and the plugin's own word about the author counts for naught.
+    on_wires(true, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprints.comments_by_id",
+            vec![
+                comment_route("GET", &t),
+                comment_route("PATCH", &t),
+                comment_route("PUT", &t),
+                comment_route("DELETE", &t),
+            ],
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        for verb in ["PATCH", "PUT", "DELETE"] {
+            assert_eq!(
+                refused(g.request(comment_ask(verb, &t, "9"))),
+                Rule::Route,
+                "{verb}"
+            );
+        }
+        assert_eq!(sent(g), ["GET"], "no write of another call's leaves");
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+}
+
+#[test]
+fn a_comment_edit_with_no_bot_id_is_refused() {
+    // An own-shaped answer and a call given no bot id: the write fails
+    // closed, for the gate has no factory to hold the author to.
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            None,
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+        assert_eq!(sent(g), ["GET"]);
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+}
+
+#[test]
+fn the_factorys_own_comment_is_edited_with_exactly_one_request() {
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        g.request(comment_ask("PATCH", &t, "9")).unwrap();
+        assert_eq!(sent(g), ["GET", "PATCH"]);
+        // The call's one write is spent: the same PATCH again is held to
+        // the writes, so the comment is edited once.
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Writes);
+        assert_eq!(sent(g), ["GET", "PATCH"], "the edit was made exactly once");
+    });
+}
+
+#[test]
+fn a_comment_read_lasts_its_call_alone() {
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        g.end();
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+        assert_eq!(
+            sent(g),
+            ["GET"],
+            "the read of one call serves no write of another"
+        );
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
+}
+
+#[test]
+fn a_comment_path_in_another_spelling_is_still_held() {
+    let plain = comment_template(ISSUES, COMMENTS, false);
+    let cases = [
+        (comment_template("Issues", "Comments", false), "9", true),
+        (comment_template(ISSUES, COMMENTS, true), "9", true),
+        // The fill refuses an escaped id before the rule is asked.
+        (plain.clone(), "%39", false),
+        (plain.clone(), "009", true),
+    ];
+    for (path, id, held) in cases {
+        on_wires(false, |g| {
+            begin_comment(
+                g,
+                "blueprint-writes.edit_comment",
+                vec![comment_route("PATCH", &path)],
+                Some("9"),
+                Some(bot()),
+            );
+            assert!(
+                matches!(
+                    g.request(comment_ask("PATCH", &path, id)),
+                    Err(Error::Refused(_))
+                ),
+                "{path} {id}: held"
+            );
+            assert!(g.wire().seen.is_empty(), "{path} {id}: nothing sent");
+            if held {
+                assert_eq!(last(g), Decision::Refused(Rule::Route));
+            }
+        });
+    }
+}
+
+#[test]
+fn an_answer_for_another_comment_records_nothing() {
+    // The read of 9 answers a comment that is not 9, own-shaped: it
+    // records nothing, and the PATCH of 9 is refused.
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(10, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+        assert_eq!(sent(g), ["GET"]);
+        assert_eq!(last(g), Decision::Refused(Rule::Route));
+    });
 }
 
 #[test]
