@@ -12,6 +12,13 @@ publish = false
 name = "tehas_plugin"
 path = "src/lib.rs"
 
+[features]
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It needs no dependency of its own: the
+# request path is the crate's own. A production build gains no new surface.
+fuzzing = []
+
 [dependencies]
 serde_json = "1"
 # The hashes of a page's inline blocks, and of the hand-off's nonce.

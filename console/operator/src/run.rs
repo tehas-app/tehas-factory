@@ -65,12 +65,17 @@ impl fmt::Display for Ended {
 }
 
 /// A run's store data: its memory count, its end, its slot, which its host
-/// calls hold too, and the data of its host functions.
+/// calls hold too, its host-call count, and the data of its host
+/// functions.
 pub(crate) struct Run<T> {
     memory: Memory,
     end: Instant,
     slot: Arc<Slot>,
     data: T,
+    /// Host calls made (part 1.4, H3).
+    calls: u32,
+    /// The cap [`call`](Self::call) refuses the past with `budget`.
+    host_calls: u32,
 }
 
 impl<T> Run<T> {
@@ -79,12 +84,21 @@ impl<T> Run<T> {
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
-    /// past it the call answers `timeout` and is abandoned.
+    /// past it the call answers `timeout` and is abandoned. The call past
+    /// the run's cap answers `budget` before the port is asked anything
+    /// (part 1.4, H3): a spent budget fails the call, not the run.
     pub(crate) fn call<R: Send + 'static>(
-        &self,
+        &mut self,
         own: Duration,
         call: impl FnOnce() -> Result<R, Error> + Send + 'static,
     ) -> Result<R, Error> {
+        if self.calls >= self.host_calls {
+            return Err(Error::Budget(format!(
+                "the run has made its {} host calls",
+                self.host_calls
+            )));
+        }
+        self.calls += 1;
         let limit = deadline::within_run(own, self.end, Instant::now());
         deadline::call(limit, &self.slot, call)
     }
@@ -262,6 +276,8 @@ impl Operator {
             end: Instant::now() + time,
             slot,
             data,
+            calls: 0,
+            host_calls: limits.host_calls,
         };
         let mut store = Store::new(&self.engine, run);
         store.limiter(|run| &mut run.memory);
