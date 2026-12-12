@@ -9,8 +9,8 @@
 //! names one repository and the permissions of the one who asks (`Caller`),
 //! and no mint asks for all the installation has. With no flag it is the
 //! host's own token, the gh shim's: TEHAS_REPO with the permissions of the
-//! app's manifest, and with an upstream named the cycle's token minted
-//! through the port instead (decision 1540). --cycle is the cycle's token
+//! app's manifest, and with an upstream named the cycle's token
+//! minted through the port instead. --cycle is the cycle's token
 //! (#1814): made from the same app, narrowed to TEHAS_REPO alone with
 //! Contents and Pull requests write and Issues read, kept in state/github-cycle.
 //! --access is the plugin gate's, for its access questions alone (spec 10.5):
@@ -38,9 +38,9 @@
 //! and the session's token are minted through the mint port the adapter
 //! host serves on the cycle's socket instead: core asks, the host asks
 //! the upstream, and the token comes back as the two items a minted
-//! handle carries. The no flag ask is answered with the cycle's mint
-//! through the same port (decision 1540): the host gh and git's
-//! credential helper get the cycle's token, never more than its table.
+//! handle carries. The no flag ask answers with the cycle's mint
+//! through the same port: the host gh and git's credential helper
+//! get the cycle's token, never more than its table.
 //! This path reads no App key and asks no App endpoint; the asks the
 //! App mints alone (--access, --release, --login and --check) have no
 //! route through an upstream and refuse with 78. Kept tokens of the two
@@ -860,8 +860,8 @@ fn env_lookup(name: &str) -> Option<String> {
 /// the client of the mint port the host serves on the two sockets a cycle
 /// works on. Core asks, the host asks the upstream, and the token crosses
 /// back as the two items a minted handle carries. The no flag ask of the
-/// host answers with this mint too (decision 1540): it never yields more
-/// than the cycle's table. This path reads no App key, signs no JWT and
+/// host answers with this mint too: it never yields more than the
+/// cycle's table. This path reads no App key, signs no JWT and
 /// asks no App endpoint; a refusal is one line naming the path and the
 /// cause the host gave in its own fixed words, never the token. The
 /// frame's bound is the cycle's own pairs from `Caller::permissions`, the
@@ -1416,7 +1416,7 @@ fn home_dir(dir: &str) -> PathBuf {
 /// left, for the command to put in its environment as GH_TOKEN. The error is
 /// the exit status, the reason already said on standard error. With an
 /// upstream named the ask is answered with the cycle's mint through the
-/// port (decision 1540): the writable cycle table, or the read only table
+/// port: the writable cycle table, or the read only table
 /// when the instance is read only, from the one `Caller::permissions`
 /// source, kept in the cycle's own directory so the shim's ask and
 /// `--cycle` share one token. It never yields more than the cycle's
@@ -1687,7 +1687,7 @@ pub fn main(given: &[String]) -> u8 {
     // The path is chosen once, by the one reader of the upstream
     // setting: with an upstream named, --cycle, --session and the no
     // flag ask mint through the port, and every ask the App mints
-    // alone refuses (decision 1540 amends 1433 B4).
+    // alone refuses: never the App path with an upstream named.
     let mint = UpstreamMint::of(&env_lookup, law_resolve());
     if mint.is_some() {
         let what = if ask.check {
@@ -1728,7 +1728,7 @@ pub fn main(given: &[String]) -> u8 {
         // asks the App mints alone refused above. Their token is the
         // cycle's, kept in its own directory as the App path keeps it:
         // the no flag ask is answered as --cycle is, so the shim's ask
-        // and the cycle's share one mint (decision 1540).
+        // and the cycle's share one mint.
         let (what, dir) = if ask.session {
             ("session token", TokenDir::Session)
         } else {

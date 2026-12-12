@@ -489,8 +489,8 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
 
 /// (c) The asks the App mints alone have no route through an upstream:
 /// each refuses with 78, mints nothing and asks the fake GitHub nothing.
-/// The no flag ask is not among them (decision 1540): it answers with
-/// the cycle's mint, law'd below.
+/// The no flag ask is not among them: it answers with the cycle's
+/// mint, law'd below.
 #[test]
 fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [
@@ -664,9 +664,9 @@ fn the_no_route_line_names_the_ask_not_the_command() {
     });
 }
 
-/// The library entries answer as the ruling says on the upstream path:
-/// `token_env` is the cycle's mint kept in the cycle's directory, with
-/// the App asked nothing and the frame carrying only the cycle's table.
+/// The library entries answer with the cycle's mint on the upstream
+/// path: `token_env` keeps it in the cycle's directory, with the App
+/// asked nothing and the frame carrying only the cycle's table.
 #[test]
 fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
     let d = law_dir("lib-token-env");
@@ -793,7 +793,8 @@ fn release_token_gives_nothing_and_asks_github_nothing_with_an_upstream() {
 
 /// A refused mint of the host's own token is the end of the ask: the App
 /// beside it could answer, yet `token_env` says the refusal, mints
-/// nothing and asks the App nothing (decision 1433 B5).
+/// nothing and asks the App nothing: never the App path with an
+/// upstream named.
 #[test]
 fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
     let d = law_dir("lib-nofall-token-env");
@@ -1183,7 +1184,8 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
 /// The direct mint takes the other path's mark down with the old token
 /// before it writes its own: no reader on either path ever sees a token
 /// beside the other path's mark, and a mark that will not go is a
-/// failure that hands no token out (ruling 4).
+/// failure that hands no token out: a token of the other path is
+/// never handed out.
 #[test]
 fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
     // A kept upstream token with its mark: the direct mint replaces the
