@@ -310,15 +310,15 @@ fn build_run_tree(run: &Path, outside: &Path, program: &[u8]) {
                     .expect("a link out");
             }
             2..=4 => {
-                if dirs + 24 > BUILD_DIRS_MAX {
+                if dirs + 8 > BUILD_DIRS_MAX {
                     break;
                 }
-                // Chains stand at most 24 levels: the cleaning holds a
-                // descriptor per level as it walks, and this lib's own
+                // Chains stand at most 8 levels: the cleaning holds two
+                // descriptors per level as it walks, and this lib's own
                 // tests count the descriptors of the whole process, so a
-                // corpus that walked at the cleaning's bound of 64 would
+                // corpus that walked near the cleaning's bound of 64 would
                 // fail an unrelated law at the odds of thread timing.
-                let deep = 1 + (n % 24);
+                let deep = 1 + (n % 8);
                 let mut name = String::new();
                 for depth in 0..deep {
                     if depth > 0 {
