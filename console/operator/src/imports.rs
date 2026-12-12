@@ -86,20 +86,47 @@ impl<T: 'static> Imports<T> {
 
     /// Links the function `name` of the world, which answers `result<R,
     /// error>`. `prepare` takes the call's arguments and the run's data and
-    /// answers the call to make, or the error that stops it; the call
-    /// answers within the function's deadline or is `timeout`. `prepare`
-    /// runs on the run's thread, outside any deadline, so it must not
-    /// block: no I/O, no waiting on a lock and no sleep. Those belong in
-    /// the call it answers.
-    pub fn func<P, R, J>(
+    /// answers the call to make and a hook besides, or the error that
+    /// stops it; the call answers within the function's deadline or is
+    /// `timeout`. The run's thread runs the hook once it has received the
+    /// answer inside the deadline, before the answer goes back to the
+    /// plugin; a call the run abandoned at its deadline never runs it.
+    /// Rows with nothing to hand on answer pass `|| ()`. `prepare` runs on
+    /// the run's thread, outside any deadline, so it must not block: no
+    /// I/O, no waiting on a lock and no sleep. Those belong in the call it
+    /// answers.
+    pub fn func<P, R, J, H>(
         &mut self,
         name: &str,
-        prepare: impl Fn(&mut T, P) -> Result<J, Error> + Send + Sync + 'static,
+        prepare: impl Fn(&mut T, P) -> Result<(J, H), Error> + Send + Sync + 'static,
     ) -> wasmtime::Result<()>
     where
         P: ComponentNamedList + Lift + 'static,
         R: ComponentType + Lower + Send + 'static,
         J: FnOnce() -> Result<R, Error> + Send + 'static,
+        H: FnOnce(),
+    {
+        self.func_never_started(name, move |data, params| {
+            prepare(data, params).map(|(call, handed)| (call, handed, || ()))
+        })
+    }
+
+    /// Links the function `name` of the world as [`func`](Self::func)
+    /// links one, for a row with something to hand back when its call
+    /// never starts: `prepare` answers the call, the hook for an answer
+    /// the run received, and a hook for each path where the call never
+    /// starts. The two hooks never both run for one call.
+    pub(crate) fn func_never_started<P, R, J, H, N>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&mut T, P) -> Result<(J, H, N), Error> + Send + Sync + 'static,
+    ) -> wasmtime::Result<()>
+    where
+        P: ComponentNamedList + Lift + 'static,
+        R: ComponentType + Lower + Send + 'static,
+        J: FnOnce() -> Result<R, Error> + Send + 'static,
+        H: FnOnce(),
+        N: FnOnce(),
     {
         let (deadline, interface, function) = Self::of_world(name)?;
         self.linker.instance(&interface)?.func_wrap(
@@ -107,9 +134,17 @@ impl<T: 'static> Imports<T> {
             move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
                 let run = store.data_mut();
                 // A refusal of the rules spends no host call: the counter
-                // is only reached when a call is actually made.
-                let prepared = prepare(run.data_mut(), params);
-                let answer = prepared.and_then(|call| run.call(deadline, call));
+                // is only reached when a call is actually made. A call
+                // past the cap is refused before prepare runs, so its
+                // rules reserve nothing.
+                let answer = match run.call_left() {
+                    Ok(()) => {
+                        prepare(run.data_mut(), params).and_then(|(call, handed, never_started)| {
+                            run.call(deadline, call, handed, never_started)
+                        })
+                    }
+                    Err(err) => Err(err),
+                };
                 Ok((answer,))
             },
         )
@@ -133,9 +168,13 @@ impl<T: 'static> Imports<T> {
             move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
                 let run = store.data_mut();
                 // Nothing to answer: the world gives the plugin no error
-                // here. The call still counts against the run's cap.
-                let prepared = prepare(run.data_mut(), params);
-                let _ = prepared.and_then(|call| run.call(deadline, call));
+                // here. The call still counts against the run's cap. A
+                // call past the cap is refused before prepare runs, so it
+                // prepares and reserves nothing.
+                if run.call_left().is_ok() {
+                    let prepared = prepare(run.data_mut(), params);
+                    let _ = prepared.and_then(|call| run.call(deadline, call, || (), || ()));
+                }
                 Ok(())
             },
         )

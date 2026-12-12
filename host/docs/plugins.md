@@ -297,7 +297,9 @@ pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
 kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/_v/<kit version>/vendor/solid.js`, so a view written in Solid JSX and
 compiled by its builder runs on the kit. The gate serves the kit to a plugin
-with a 2.x view granted, and to a v1 plugin that asks for it.
+with a 2.x view granted, and to a v1 plugin that asks for it. A 2.x view's
+entry is an HTML page in the plugin's `dist/view/`, and the page loads the
+view's scripts.
 
 A view's files are served at two paths: their plain path, and the same
 path under `/_v/<version>/`, where the version is a digest of the view's
@@ -607,6 +609,12 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 | `item.stableId` | The issue's own id on the site, which survives a move; 1 to 256 characters. |
 | `item.url` | Where the site itself holds the issue's page: `https`, with no user part and no space. |
 | `item.parentStableId` | The stable id of the issue this one is a part of. |
+
+A run with `viewer` has no `keep`, `record`, `issue:*` or `model` grant
+and no network words, `http` or `net:`, whatever else the plugin is
+granted, and its result goes only to the view that pressed. The rules are
+in the plugin API. Nothing wires them into a run yet: the press runner
+takes them up when it is built.
 
 ## Our own plugins: the vetted list
 

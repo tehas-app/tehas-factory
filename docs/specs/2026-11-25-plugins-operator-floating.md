@@ -671,6 +671,8 @@ nothing and blocks nothing.
 - **The view's frame is a sandbox (H8).** `<tehas-plugin-view>` frames the
   view in an `<iframe sandbox="allow-scripts">`, without
   `allow-same-origin`:
+  - the frame loads the view's entry, an HTML page in `dist/view/`, as it
+    is, and the page loads the view's scripts;
   - the view gets an opaque origin: no cookies, no storage, no session to
     borrow;
   - no `allow-popups`, `allow-forms`, `allow-top-navigation`,
