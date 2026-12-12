@@ -1609,6 +1609,44 @@ fn lender_with(
     Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
 }
 
+/// A tickets handle for a read a person waits on, on the branch the host's
+/// units settled (`tehas_core::features::adapter_host_in`): with the adapter
+/// host installed and its socket directory given, the operator's site over
+/// the console's own caller socket, asked as the factory by `caller`, and
+/// None when that host answers no tickets port or does not answer at all.
+/// The caller refuses on a None and asks GitHub no other way. On every other
+/// host `direct` is the handle, and on the adapter branch it never runs, so
+/// no runner of gh is made there. `pin` is the project's id on record as the
+/// caller read it, which the site holds its writes to.
+pub fn operator_tickets(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    caller: &'static str,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
+) -> Option<Box<dyn tehas_ports::Tickets>> {
+    if !tehas_core::features::adapter_host_in(lookup, home) {
+        return Some(direct());
+    }
+    // The adapter branch asks the operator's host and no gh: a host that
+    // is down, silent or serving no tickets port answers no handle, as the
+    // poll's preflight stops on it. The id on record names the factory to
+    // the host, as the poll's site names it.
+    let bot = home.map(|home| tehas_core::accounts::bot(home).1);
+    let site = tehas_adapter_api::operator::connect_with(
+        lookup,
+        tehas_adapter_api::sockets::Socket::Console,
+        pin,
+        bot.flatten(),
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+    )
+    .ok()?;
+    use tehas_ports::{Actor, Caller, Scope, Site};
+    site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
+        .ok()
+        .map(|h| h as Box<dyn tehas_ports::Tickets>)
+}
+
 /// The token of the update's read of tehas's own releases, when the instance
 /// names a release repository of its own (TEHAS_RELEASE_REPO, other than the
 /// one built in): Contents read on that repository alone, kept in
@@ -1813,6 +1851,8 @@ mod tests {
     /// of [`crate::holds`] do: nothing crosses this module for it.
     static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[cfg(test)]
+    mod operator_read_tests;
     #[cfg(test)]
     mod upstream_tests;
 
