@@ -688,9 +688,12 @@ fn plan_reference(
 
 /// One node of a reference position, walked as [`reference_node`]
 /// walks it. An own node is walked under itself: its own closers, if it
-/// lists any, may cut. A foreign or null one at the closers position
-/// marks its cut, and only one whose identity is none at all, or a
-/// scalar, marks nothing: the check refuses it whole, as today.
+/// lists any, may cut. At the closers position a node marks its cut
+/// only where [`reference_node`] counts it as one the check refuses: a
+/// node the check passes, a clean stub of coordinates, keeps every byte
+/// it came with, whitespace and all, and one whose identity is none at
+/// all, or a scalar, marks nothing: the check refuses it whole, as
+/// today.
 fn plan_reference_node(
     closer: bool,
     w: &Word,
@@ -712,6 +715,9 @@ fn plan_reference_node(
         return plan_own(w, s, here, owner, name, marks);
     }
     if !closer || !matches!(iv, Word::Null | Word::Object(_)) {
+        return Some(());
+    }
+    if reference_node(w, true, here, owner, name) != 1 {
         return Some(());
     }
     if let Some(kept) = kept_bytes(&z, s) {
@@ -746,8 +752,9 @@ fn plan_own<'s>(
 /// key that came twice, a stub key carrying an object or an array, or
 /// two identity keys are no closer's coordinates.
 fn kept_bytes<'s>(z: &[(&str, &Word, &SpanEntry<'s>)], s: &'s Spanned<'s>) -> Option<Vec<u8>> {
-    for (i, (k, _, _)) in z.iter().enumerate() {
-        if z[i + 1..].iter().any(|(k2, _, _)| k2 == k) {
+    let mut names = std::collections::HashSet::with_capacity(z.len());
+    for (k, _, _) in z {
+        if !names.insert(*k) {
             return None;
         }
     }
@@ -765,8 +772,9 @@ fn kept_bytes<'s>(z: &[(&str, &Word, &SpanEntry<'s>)], s: &'s Spanned<'s>) -> Op
                 Word::Null => kept.push(s.body[e.from..e.value.to].to_vec()),
                 Word::Object(inner) => {
                     let iz = zip_obj(inner, &e.value)?;
-                    for (i, (k, _, _)) in iz.iter().enumerate() {
-                        if iz[i + 1..].iter().any(|(k2, _, _)| k2 == k) {
+                    let mut names = std::collections::HashSet::with_capacity(iz.len());
+                    for (k, _, _) in &iz {
+                        if !names.insert(*k) {
                             return None;
                         }
                     }

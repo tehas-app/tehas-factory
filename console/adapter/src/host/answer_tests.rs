@@ -709,6 +709,25 @@ fn holds(hay: &[u8], needle: &str) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
+/// What a check returned, in words and without its bytes: the shape
+/// carries an answer's body, and no failure text may print it.
+fn checked_kind(checked: &Checked) -> &'static str {
+    match checked {
+        Checked::Pass => "a pass",
+        Checked::Cut { .. } => "a cut",
+        Checked::Refused { .. } => "a refusal",
+    }
+}
+
+/// The count a held reason names, where it names one.
+fn held_count(why: &str) -> Option<usize> {
+    why.strip_prefix("the answer of a persisted read is held: ")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// The content a closer arrives with and the cut must leave none of.
 const CLOSER_CONTENT: [&str; 9] = [
     "\"title\"",
@@ -916,6 +935,103 @@ fn a_cut_answer_that_still_holds_an_unproven_node_is_refused() {
         Checked::Refused { why } => assert!(why.contains("2 nodes"), "{why}"),
         other => panic!("an answer that still held an unproven node was passed: {other:?}"),
     }
+}
+
+/// The cut takes only the closers the check refuses: a clean foreign
+/// stub beside a closer with content is no node the check holds, keeps
+/// every byte it came with, and the count the cut reports is the count
+/// the check named on its own.
+#[test]
+fn a_clean_foreign_stub_beside_a_cut_closer_passes_byte_equal() {
+    let stub = r#"{"__typename":"PullRequest","number":8,"state":"CLOSED","merged":true,"url":"https://github.com/other/things/pull/8","repository":{"databaseId":998,"nameWithOwner":"other/things"}}"#;
+    let under = format!(
+        r#"{{"totalCount":2,"nodes":[{},{}]}}"#,
+        foreign_closer(),
+        stub
+    );
+    let original = anchored("closedByPullRequestsReferences", &under).into_bytes();
+    let why = refused_persisted_answer(&original, Some(REPO))
+        .expect("the closer with content refuses the check");
+    match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, cut } => {
+            assert_eq!(cut, 1, "only the closer with content was cut");
+            assert_eq!(
+                held_count(&why),
+                Some(cut),
+                "the cut count is not the check's: {why}"
+            );
+            assert!(
+                holds(&body, stub),
+                "the clean stub did not keep its bytes: {}",
+                String::from_utf8_lossy(&body)
+            );
+            for dropped in CLOSER_CONTENT {
+                assert!(!holds(&body, dropped), "the cut body holds {dropped}");
+            }
+            serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
+        }
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// A clean stub of a repository that is not known is no node the check
+/// holds either: pretty printed, its whitespace stands as it came, and
+/// only the closer with content is cut.
+#[test]
+fn a_pretty_printed_clean_stub_of_a_null_repository_keeps_its_bytes() {
+    let stub = "{\n    \"__typename\" : \"PullRequest\",\n    \"number\" : 9,\n    \"state\" : \"OPEN\",\n    \"url\" : \"https://github.com/other/things/pull/9\",\n    \"baseRepository\" : null\n}";
+    let under = format!(
+        r#"{{"totalCount":2,"nodes":[{},{}]}}"#,
+        foreign_closer(),
+        stub
+    );
+    let original = anchored("closedByPullRequestsReferences", &under).into_bytes();
+    let why = refused_persisted_answer(&original, Some(REPO))
+        .expect("the closer with content refuses the check");
+    match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, cut } => {
+            assert_eq!(cut, 1, "only the closer with content was cut");
+            assert_eq!(
+                held_count(&why),
+                Some(cut),
+                "the cut count is not the check's: {why}"
+            );
+            assert!(
+                holds(&body, stub),
+                "the pretty printed stub did not keep its bytes: {}",
+                String::from_utf8_lossy(&body)
+            );
+            serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
+        }
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// The search for a key that came twice runs once over the node's
+/// keys: a foreign closer with fifty thousand distinct keys is
+/// settled, cut or refused, well inside two seconds even of a debug
+/// build on a busy host.
+#[test]
+fn a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds() {
+    let mut keys = String::new();
+    for i in 0..50_000 {
+        keys.push_str(&format!("\"k{i}\":{i},"));
+    }
+    let node = format!(r#"{{"number":5,{keys}"title":"a foreign title",{FOREIGN_ID}}}"#);
+    let body = closer_body(&node).into_bytes();
+    let at = std::time::Instant::now();
+    let checked = checked_persisted_answer(&body, Some(REPO));
+    let took = at.elapsed();
+    assert!(
+        matches!(checked, Checked::Cut { .. } | Checked::Refused { .. }),
+        "the foreign closer passed: {}",
+        checked_kind(&checked)
+    );
+    assert!(
+        took.as_secs() < 2,
+        "the cut took {} ms over fifty thousand keys",
+        took.as_millis()
+    );
 }
 
 /// The span reading the cut walks is the mint reader's mirror: on every
