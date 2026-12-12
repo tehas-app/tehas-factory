@@ -340,7 +340,10 @@ mod tests {
         assert_eq!(said, [line]);
         let (d, vars) = instance(&[("sandbox.Dockerfile", "FROM x")]);
         mode(&d, "sandbox.Dockerfile", 0o660);
-        assert_eq!(findings(vars, &me(), "bash", |_| Err("loaded".into())), ["loaded"]);
+        assert_eq!(
+            findings(vars, &me(), "bash", |_| Err("loaded".into())),
+            ["loaded"]
+        );
     }
 
     #[test]
@@ -362,7 +365,10 @@ mod tests {
         fs::write(&real, "").unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&real, d.0.join("instance/instance.env")).unwrap();
-        assert_eq!(findings(vars, &me(), "bash", |_| Err("loaded".into())), ["loaded"]);
+        assert_eq!(
+            findings(vars, &me(), "bash", |_| Err("loaded".into())),
+            ["loaded"]
+        );
         // One that points nowhere is no file of this account.
         let (d, vars) = instance(&[]);
         symlink(d.0.join("gone"), d.0.join("instance/instance.env")).unwrap();
@@ -379,7 +385,9 @@ mod tests {
     #[test]
     fn a_load_that_is_refused_is_the_one_finding() {
         let (_d, vars) = instance(&[("models.json", "not json")]);
-        let said = findings(vars, &me(), "bash", |_| Err("tehas: no instance.env in /x".into()));
+        let said = findings(vars, &me(), "bash", |_| {
+            Err("tehas: no instance.env in /x".into())
+        });
         assert_eq!(said, ["tehas: no instance.env in /x"]);
     }
 
