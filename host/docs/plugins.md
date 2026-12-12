@@ -107,6 +107,19 @@ pin. A grant taken away applies at the next `tehas update`. A plugin taken
 out of `TEHAS_PLUGINS` loses its view, its menu entry and its directory at
 the next update; its rows in the state store stay.
 
+In a plugin's engine, calling `Function`, the async, generator and async
+generator function constructors, or `eval` throws `code compiled from a
+string at run time, which the engine refuses`. A plugin that builds code
+from a string at run time, with `Function`, `eval` or the like, now fails
+where it does so: ship that code as written in the module instead. A
+vendored library that compiles templates or expressions from strings must
+be given a precompiled form, or an option that compiles nothing. Code that
+never compiles a string runs as before, with two changes: in strict code
+an assignment to a function's `constructor`, or to `Function` or `eval`,
+now throws a `TypeError`, because those slots are locked; and `toString`
+of the function constructors and of `eval` gives the text of the function
+that throws.
+
 ### What the model costs
 
 A first map is expensive. The reference driver's first map of an 846-file
