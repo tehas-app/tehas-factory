@@ -296,22 +296,22 @@ fn a_rest_read_that_carries_a_body_is_refused() {
 #[test]
 fn a_rest_delete_with_no_body_is_still_sent() {
     use super::loaded_tests::{data, Seen};
-    use super::table_tests::{port, writes_table, COMMENT};
+    use super::table_tests::{port, writes_table, LOCK};
     let seen = Seen::default();
     let mut d = data(Some(writes_table()), &seen);
     let none = |_: &str| None;
     d.enter(
-        Some((&port("comments.delete"), &none)),
+        Some((&port("lock.delete"), &none)),
         At::new(now_secs() + 30),
     );
-    let answer = wh::Host::request(&mut d, rest_ask("DELETE", COMMENT, &[], None));
+    let answer = wh::Host::request(&mut d, rest_ask("DELETE", LOCK, &[], None));
     assert!(answer.is_ok(), "{answer:?}");
     let sent = seen.all();
     assert_eq!(sent.len(), 1);
     assert_eq!(
         sent[0],
         (
-            "https://api.example.com/repos/acme/widgets/issues/comments/9".to_string(),
+            "https://api.example.com/repos/acme/widgets/issues/7/lock".to_string(),
             Vec::new()
         )
     );
@@ -322,16 +322,16 @@ fn a_rest_delete_with_no_body_is_still_sent() {
 #[test]
 fn a_rest_delete_with_a_body_sends_it() {
     use super::loaded_tests::{data, Seen};
-    use super::table_tests::{port, writes_table, COMMENT};
+    use super::table_tests::{port, writes_table, LOCK};
     let seen = Seen::default();
     let mut d = data(Some(writes_table()), &seen);
     let none = |_: &str| None;
     d.enter(
-        Some((&port("comments.delete"), &none)),
+        Some((&port("lock.delete"), &none)),
         At::new(now_secs() + 30),
     );
     let body = b"{\"reason\":\"spam\"}".to_vec();
-    let ask = rest_ask("DELETE", COMMENT, &[], Some(body.clone()));
+    let ask = rest_ask("DELETE", LOCK, &[], Some(body.clone()));
     let answer = wh::Host::request(&mut d, ask);
     assert!(answer.is_ok(), "{answer:?}");
     let sent = seen.all();
@@ -339,7 +339,7 @@ fn a_rest_delete_with_a_body_sends_it() {
     assert_eq!(
         sent[0],
         (
-            "https://api.example.com/repos/acme/widgets/issues/comments/9".to_string(),
+            "https://api.example.com/repos/acme/widgets/issues/7/lock".to_string(),
             body
         )
     );
