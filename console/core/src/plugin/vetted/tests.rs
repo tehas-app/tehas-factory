@@ -1418,11 +1418,12 @@ fn the_code_host_answer_is_read_whole_or_refused() {
             .expect_err("an answer that is not an object");
         assert!(err.contains("not an object"), "{err}");
     }
-    // An answer that is no JSON at all, or is cut short.
+    // An answer that is no JSON at all, or is cut short. A bare id is
+    // text, not the code host's object, and is refused as not parsing.
     let whole = code_host_json(REVIEW_REPO, BLESSED_ID);
     for json in [
         "",
-        BLESSED_ID,
+        "R_bare",
         &whole[..whole.len() - 1],
         &format!("{whole} {whole}"),
     ] {
