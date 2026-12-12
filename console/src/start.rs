@@ -9,26 +9,35 @@
 //! next poll starts the issue under the rules every start passes, and nothing
 //! starts here. `--clear` takes back an approval no cycle has used.
 //!
+//! The issue is read on the tickets port, the handle the wiring in main.rs
+//! makes: the command runs no gh of its own, and where no site serves the
+//! port it refuses instead of asking GitHub some other way.
+//!
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.
 //!
 //! Exit: 0 approved, withdrawn, or nothing to withdraw; 1 GitHub did not
-//! answer, or the store refused or could not be read; 3 GitHub has no open
-//! issue of that number; 64 a bad argument, or a test clock that is not a Unix time, which
-//! writes nothing.
+//! answer, no site served the read, or the store refused or could not be
+//! read; 3 GitHub has no open issue of that number; 64 a bad argument, or a
+//! test clock that is not a Unix time, which writes nothing.
 
 use crate::store;
 use serde_json::{json, Value};
 use std::env;
-use std::path::PathBuf;
-use std::process::Command;
-use tehas_core::approval::{body_sha256, title_sha256};
-use tehas_core::retry;
+use std::num::{NonZeroU32, NonZeroU64};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tehas_core::approval::{body_sum, title_sum};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, time};
-use tehas_ports::{Outcome, Sent};
+use tehas_ports::{Depth, Item, Outcome, TicketState, Tickets};
 
 const USAGE: &str = "usage: tehas start <issue> [--clear] [--json]";
+
+/// The bound of one call of the issue read: the `timeout 20 gh` run this
+/// read replaced gave the one call twenty seconds, and each port call is
+/// held to the same.
+const READ_BOUND: Duration = Duration::from_secs(20);
 
 /// The account and the how of the row: no GitHub login gave it.
 const HOST: &str = "host";
@@ -102,50 +111,88 @@ fn home() -> Option<PathBuf> {
     from("TEHAS_HOME").or_else(|| from("HOME"))
 }
 
-/// The issue as GitHub's REST answer has it, or the status and the line that
-/// say why it is not one this may approve: no for an issue GitHub says is not
-/// there or not open, failed for an answer that did not come or could not be
-/// read.
-fn issue_of(repo: &str, n: u64) -> Result<Value, (u8, String)> {
-    let failed = |line: String| (exit::FAILED, line);
-    let no = |line: String| (exit::NO, line);
-    let unread = || failed(format!("GitHub's answer for #{n} could not be read"));
-    let out = Command::new("timeout")
-        .args(["20", "gh", "api", &format!("repos/{repo}/issues/{n}")])
-        .output()
-        .map_err(|e| failed(format!("gh could not be run: {e}")))?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        let said = format!("{said}{}", String::from_utf8_lossy(&out.stdout));
-        return Err(not_read(repo, n, &said));
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| unread())?;
-    if !v.is_object() {
-        return Err(unread());
-    }
-    if v.get("pull_request").is_some_and(|p| !p.is_null()) {
-        return Err(no(format!(
-            "#{n} is a pull request, not an issue the factory works on"
-        )));
-    }
-    match v.get("state").and_then(Value::as_str) {
-        Some("open") => Ok(v),
-        Some("closed") => Err(no(format!(
-            "#{n} is closed, and a closed issue is never started"
-        ))),
-        _ => Err(unread()),
+/// The depth of a read whose own text is what the approval binds: the text
+/// whole, as a cut one would give the row the wrong base (the poll reads an
+/// issue the same way).
+fn whole_read() -> Depth {
+    Depth::Last {
+        notes: NonZeroU32::new(1).expect("1 is no zero"),
     }
 }
 
-/// Why the issue could not be read, from what gh said: its status and a line
-/// in our words, never gh's (Decided 69).
-fn not_read(repo: &str, n: u64, said: &str) -> (u8, String) {
-    match retry::outcome_of(said, Sent::No, time::now()) {
+/// The issue as the tickets port answers it: the sums of the text and title
+/// to bind, or the status and the line that say why it is not one this may
+/// approve: no for a number the site says is no ticket, not open, or a
+/// change, failed for a read that did not answer or could not be read.
+fn issue_of(
+    tickets: &mut dyn Tickets,
+    repo: &str,
+    n: u64,
+) -> Result<(String, Option<String>), (u8, String)> {
+    let Some(number) = NonZeroU64::new(n) else {
+        return Err(not_read(repo, n, &Outcome::NotFound));
+    };
+    let key = match tickets.what_is(number) {
+        Ok(Item::Ticket(key)) => key,
+        Ok(Item::Change(_)) => {
+            return Err((
+                exit::NO,
+                format!("#{n} is a pull request, not an issue the factory works on"),
+            ));
+        }
+        Err(why) => return Err(not_read(repo, n, &why)),
+    };
+    let issue = match tickets.ticket(&key, whole_read(), None) {
+        Ok(issue) => issue,
+        Err(why) => return Err(not_read(repo, n, &why)),
+    };
+    if issue.digest.state != TicketState::Open {
+        return Err((
+            exit::NO,
+            format!("#{n} is closed, and a closed issue is never started"),
+        ));
+    }
+    // The text as the site holds it, our markers in it: the sum a start is
+    // held to is of that text, and where the site gives none, the reader's
+    // text is the text.
+    let body = issue.raw.as_deref().unwrap_or(&issue.text);
+    Ok((
+        body_sum(body),
+        title_sum(Some(issue.digest.title.as_str())),
+    ))
+}
+
+/// Why the issue could not be read, from the port's outcome: its status and
+/// a line in our words, never the site's (Decided 69).
+fn not_read(repo: &str, n: u64, why: &Outcome) -> (u8, String) {
+    match why {
         Outcome::NotFound => (exit::NO, format!("{repo} has no issue #{n}")),
         why => (
             exit::FAILED,
             format!("GitHub did not answer for #{n}: {}", why.line()),
         ),
+    }
+}
+
+/// The handle of the issue read, and the repository it reads, or the status
+/// and the line that say why there is none. Nothing falls back to a gh run
+/// here: a start either asks the site or refuses.
+fn read_site(
+    repo: Option<String>,
+    open: impl FnOnce(&str, Duration) -> Option<Box<dyn Tickets>>,
+) -> Result<(String, Box<dyn Tickets>), (u8, String)> {
+    let Some(repo) = repo else {
+        return Err((
+            exit::FAILED,
+            "TEHAS_REPO names no repository to read an issue from".to_string(),
+        ));
+    };
+    match open(&repo, READ_BOUND) {
+        Some(tickets) => Ok((repo, tickets)),
+        None => Err((
+            exit::FAILED,
+            format!("{repo}: no site serves the tickets port"),
+        )),
     }
 }
 
@@ -161,7 +208,7 @@ fn shown(a: &Value) -> Value {
 }
 
 /// The host's approval of issue `n` at `at` as the store records it, with
-/// the sums of the REST answer, whose body is the text as the site holds it.
+/// the sums of the text and title as the site holds them.
 fn record_of(n: u64, at: &str, body_sha: String, title_sha: Option<String>) -> Verb {
     Verb::ApprovalRecord {
         issue: n,
@@ -174,7 +221,7 @@ fn record_of(n: u64, at: &str, body_sha: String, title_sha: Option<String>) -> V
     }
 }
 
-fn approve(here: &std::path::Path, repo: &str, a: &Asked) -> u8 {
+fn approve(here: &Path, tickets: &mut dyn Tickets, repo: &str, a: &Asked) -> u8 {
     let n = a.issue;
     let at = match now() {
         Ok(t) => t.to_string(),
@@ -183,14 +230,14 @@ fn approve(here: &std::path::Path, repo: &str, a: &Asked) -> u8 {
             return 64;
         }
     };
-    let issue = match issue_of(repo, n) {
-        Ok(v) => v,
+    let (body_sha, title_sha) = match issue_of(tickets, repo, n) {
+        Ok(sums) => sums,
         Err((rc, why)) => {
             eprintln!("tehas start: {why}; nothing was recorded");
             return rc;
         }
     };
-    let record = record_of(n, &at, body_sha256(&issue), title_sha256(&issue));
+    let record = record_of(n, &at, body_sha, title_sha);
     match store::call(here, &record) {
         Ok(v) => {
             let approval = shown(&v["approval"]);
@@ -214,7 +261,7 @@ fn approve(here: &std::path::Path, repo: &str, a: &Asked) -> u8 {
     }
 }
 
-fn clear(here: &std::path::Path, a: &Asked) -> u8 {
+fn clear(here: &Path, a: &Asked) -> u8 {
     let n = a.issue;
     let waiting = match store::call(here, &Verb::ApprovalCurrent { issue: n }) {
         Ok(v) => v["approval"].clone(),
@@ -255,7 +302,10 @@ fn clear(here: &std::path::Path, a: &Asked) -> u8 {
     0
 }
 
-pub fn main(given: &[String]) -> u8 {
+pub fn main(
+    given: &[String],
+    open: impl FnOnce(&str, Duration) -> Option<Box<dyn Tickets>>,
+) -> u8 {
     let asked = match words(given) {
         Ok(a) => a,
         Err(rc) => return rc,
@@ -274,8 +324,14 @@ pub fn main(given: &[String]) -> u8 {
     if asked.clear {
         return clear(&here, &asked);
     }
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    approve(&here, &repo, &asked)
+    let (repo, mut tickets) = match read_site(tehas_ops::forge::repo(), open) {
+        Ok(site) => site,
+        Err((rc, why)) => {
+            eprintln!("tehas start: {why}; nothing was recorded");
+            return rc;
+        }
+    };
+    approve(&here, tickets.as_mut(), &repo, &asked)
 }
 
 #[cfg(test)]
@@ -566,7 +622,9 @@ mod tests {
         let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
         let site = FakeSite::realm(&world, Realm::CodeHost);
         let open = |_repo: &str, _bound| tickets_of(&site);
-        let (rc, line) = read_site(Some(REPO.to_string()), open).unwrap_err();
+        let (rc, line) = read_site(Some(REPO.to_string()), open)
+            .err()
+            .expect("a site with no tickets port answers no handle");
         assert_eq!(rc, exit::FAILED);
         assert!(line.contains("no site serves the tickets port"), "{line}");
     }
@@ -579,7 +637,8 @@ mod tests {
             asked_site.set(true);
             None
         })
-        .unwrap_err();
+        .err()
+        .expect("no repository named answers no handle");
         assert_eq!(rc, exit::FAILED);
         assert!(line.contains("no repository"), "{line}");
         assert!(!asked_site.get(), "the site was asked without a repository");

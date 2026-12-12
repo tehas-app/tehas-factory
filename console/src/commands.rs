@@ -211,7 +211,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "order" => order::main(rest),
         "blockers" => blockers::main(rest),
         "preview" => preview::print(rest),
-        "start" => start::main(rest),
+        "start" => start::main(rest, start_tickets),
         "answer" => answer::main(rest),
         "question" => question::main(rest),
         "pause" => flag(pause_words(rest)),
@@ -512,6 +512,24 @@ pub fn usage(given: &[String]) -> u8 {
 /// their own gh.
 fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::TicketWrites> {
     crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
+}
+
+/// A tickets read handle on `repo` for the approval read of `tehas start`,
+/// asking with gh of `PATH` each call in `bound`: `host/env.sh` puts the
+/// GitHub App shim first there, so the read asks as the factory's App.
+/// None when no site serves the tickets port; the start refuses on that,
+/// it does not ask GitHub another way.
+fn start_tickets(
+    repo: &str,
+    bound: std::time::Duration,
+) -> Option<Box<dyn tehas_ports::Tickets>> {
+    Some(crate::wiring::tickets_over(
+        repo,
+        Box::new(tehas_core::forge::Bounded::new(
+            crate::wiring::host_gh(),
+            bound,
+        )),
+    ))
 }
 
 #[cfg(test)]
