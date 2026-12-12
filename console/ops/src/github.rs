@@ -816,14 +816,22 @@ fn kept_direct(dir: &Path, by: i64, read_only: Option<bool>) -> Option<String> {
     kept(dir, by, read_only)
 }
 
-/// What is said when the ask is one the App mints alone and an upstream
-/// is named: with an upstream named the App is never asked, so the ask
-/// mints nothing and reads no key. The line names the thing asked under
-/// the shared `tehas:` prefix of [`refused_line`], never the command:
-/// the asking command prints its own words beside it.
+/// What is said when the ask is one the App answers alone and an
+/// upstream is named: with an upstream named the App is never asked, so
+/// the ask mints nothing and reads no key. The line names the thing
+/// asked under the shared `tehas:` prefix of [`refused_line`], never
+/// the command: the asking command prints its own words beside it. Each
+/// ask is worded for what it does: a mint says the App mints it alone,
+/// and the check, which mints nothing and asks what a token reaches,
+/// says it asks the App alone.
 fn no_route(what: &str) -> u8 {
+    let why = if what == "--check" {
+        "it asks the GitHub App alone"
+    } else {
+        "the GitHub App mints it alone"
+    };
     eprintln!(
-        "tehas: {what} has no route through an upstream: the GitHub App mints it alone, and the App is asked on the direct path only"
+        "tehas: {what} has no route through an upstream: {why}, and the App is asked on the direct path only"
     );
     78
 }

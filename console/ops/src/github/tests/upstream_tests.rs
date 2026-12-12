@@ -597,7 +597,9 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
 
 /// The refusal line of an ask with no route names the thing asked under
 /// the shared `tehas:` prefix, never the asking command: a command
-/// other than `github-token` prints its own words beside it.
+/// other than `github-token` prints its own words beside it. Each ask
+/// is worded for what it does: a mint says the App mints it alone, and
+/// the check asks the App alone, for it mints nothing.
 #[test]
 fn the_no_route_line_names_the_ask_not_the_command() {
     let d = law_dir("no-route-prefix");
@@ -611,8 +613,24 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             err.starts_with("tehas: --access has no route through an upstream"),
             "{err}"
         );
+        assert!(err.contains("the GitHub App mints it alone"), "{err}");
         assert!(!err.contains("github-token"), "{err}");
         assert!(f.hits.lock().unwrap().is_empty());
+    });
+    let d = law_dir("no-route-check");
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--check"]);
+        assert_eq!(rc, 78);
+        let err = String::from_utf8_lossy(&err);
+        assert!(
+            err.contains(
+                "tehas: --check has no route through an upstream: it asks the GitHub App alone"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("mints it alone"), "--check mints nothing: {err}");
     });
 }
 
