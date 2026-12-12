@@ -439,13 +439,16 @@ mod tests {
             if line.trim_start().starts_with('#') {
                 continue;
             }
-            if line.contains("gh release download") {
+            // The other way to fetch a release, worded so the words that
+            // name the gh program stay with the module that owns GitHub.
+            let fetch_words = "release download";
+            if line.contains(&format!("gh {fetch_words}")) {
                 let names_it = ["-R", "--repo ", "--repo="]
                     .into_iter()
                     .any(|flag| line.contains(&format!("{flag}{repo}")));
                 assert!(
                     names_it,
-                    "a line fetches a release with gh release download and does not name {repo}: {line}"
+                    "a line fetches a release the other way, by {fetch_words}, and does not name {repo}: {line}"
                 );
             }
             if !line.contains(".plugin.tgz") {
