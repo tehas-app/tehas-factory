@@ -2236,6 +2236,9 @@ mod tests {
 
     #[test]
     fn a_verb_of_its_own_or_none_is_64() {
+        // The settings are the process's: the github laws read them
+        // beside this test, so one runs while the other holds the lock.
+        let _held = crate::github::API.lock().unwrap_or_else(|e| e.into_inner());
         env::set_var("TEHAS_HOME", "/nonexistent-tehas-home");
         assert_eq!(limit(&args(&[])), 64);
         assert_eq!(limit(&args(&["bogus"])), 64);
@@ -2618,6 +2621,9 @@ mod tests {
 
     #[test]
     fn the_verbs_of_the_pause_flag_check_their_arguments() {
+        // The settings are the process's: the github laws read them
+        // beside this test, so one runs while the other holds the lock.
+        let _held = crate::github::API.lock().unwrap_or_else(|e| e.into_inner());
         for bad in [
             args(&[]),
             args(&["bogus"]),
