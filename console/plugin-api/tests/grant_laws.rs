@@ -13,6 +13,7 @@ use tehas_plugin_api::bindings::tehas::plugin::run::{Exit, Host as _};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::bindings::tehas::plugin::wasm::{Host as _, HostModule as _};
 use tehas_plugin_api::budget::{Budget, MODULES};
+use tehas_plugin_api::ctx::{Ctx, Trigger};
 use tehas_plugin_api::grant::{
     Access, EntryPath, Grant, Grants, Live, Name, RepoPath, Rev, RunPath, Sha,
 };
@@ -954,4 +955,56 @@ fn log_and_run_need_no_grant() {
         Vec::new()
     ))));
     assert_eq!(h.ports().calls, ["log hello", "run.module bin/tool.js"]);
+}
+
+/// Law: a run with `ctx.viewer` has no `keep` and no `model`, whatever
+/// the plugin is granted (floating 6.2), so nothing that holds the login
+/// is kept or sent to a model. `fs.read` and `fs.write` of `/state` and
+/// `model.chat` fail not-granted before any work, and the Stub records no
+/// call for them. A press with no viewer keeps them, and every other
+/// grant is unchanged.
+#[test]
+fn a_viewer_run_has_no_keep_and_no_model() {
+    let withheld = ["fs.read /state", "fs.write /state", "model.chat"];
+    let viewer = Ctx::pressed("octocat", true).expect("a pressed ctx");
+    let mut h = Host::new(Grants::new(every_grant()).for_ctx(&viewer), Stub::default());
+    assert_eq!(h.grants().tokens(), None);
+    assert_eq!(h.tokens_left(), 0);
+    let mut reached = 0;
+    for (call, result) in every_granted_call(&mut h) {
+        if withheld.contains(&call) {
+            assert!(is_not_granted(&result), "{call}: {result:?}");
+        } else {
+            assert_eq!(result, Ok(()), "{call}");
+            reached += 1;
+        }
+    }
+    assert_eq!(reached, 17);
+    let calls = &h.ports().calls;
+    assert_eq!(calls.len(), 17, "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .all(|c| !c.contains("/state") && !c.starts_with("model.")),
+        "{calls:?}"
+    );
+    for result in every_fs_call(&mut h, "/state/notes.json") {
+        assert!(is_not_granted(&result), "{result:?}");
+    }
+    assert_eq!(h.ports().calls.len(), 17);
+
+    // The counter-assertions: a press with no viewer, and a run of any
+    // other trigger, keep every grant.
+    for ctx in [
+        Ctx::pressed("octocat", false).expect("a pressed ctx"),
+        Ctx::new(Trigger::Press),
+        Ctx::new(Trigger::Clock),
+    ] {
+        let mut h = Host::new(Grants::new(every_grant()).for_ctx(&ctx), Stub::default());
+        assert_eq!(h.grants().tokens(), Some(100), "{ctx:?}");
+        for (call, result) in every_granted_call(&mut h) {
+            assert_eq!(result, Ok(()), "{ctx:?} {call}");
+        }
+        assert_eq!(h.ports().calls.len(), 20, "{ctx:?}");
+    }
 }
