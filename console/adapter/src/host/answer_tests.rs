@@ -409,35 +409,36 @@ fn a_foreign_stub_carrying_a_title_is_refused() {
             foreign_identity()
         );
         let body = anchored(key, &reference_value(&node, connection));
-        assert!(
-            refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-            "{key}: the titled stub passed"
-        );
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+            .unwrap_or_else(|| panic!("{key}: the titled stub passed"));
+        assert!(why.contains("cannot be proved"), "{key}: {why}");
     }
     let node = format!(
         r#"{{"number":{{"title":"SECRET"}},{}}}"#,
         foreign_identity()
     );
     let body = anchored("parent", &node);
-    assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-        "a coordinate of an object passed"
-    );
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a coordinate of an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
     let node = format!(
         r#"{{"number":3,{},"baseRepository":{{"databaseId":999,"description":"SECRET"}}}}"#,
         foreign_identity()
     );
     let body = anchored("parent", &node);
-    assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-        "content under a second identity key passed"
-    );
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("content under a second identity key passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let node = format!(r#"{{"number":5,"url":["x"],{}}}"#, foreign_identity());
+    let body = anchored("parent", &node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a coordinate of an array passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
     let node = r#"{"__typename":"Issue","number":5,"state":{"nameWithOwner":"other/things"}}"#;
     let body = anchored("parent", node);
-    assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-        "a stub coordinate of no identity carrying an object passed"
-    );
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a stub coordinate of no identity carrying an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
 }
 
 /// An identity of the instance's own number with another name is still
@@ -560,25 +561,21 @@ fn the_viewer_passes_alone_and_is_refused_with_more() {
 #[test]
 fn an_account_of_more_than_its_login_is_refused() {
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"author":{"__typename":"User","login":"someone","databaseId":901,"id":"U_9"}}}}}"#;
-    assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-        "an account of an id passed"
-    );
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account of an id passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"editor":{"login":"someone","editors":{"nodes":[{"login":"other"}]}}}}}}"#;
-    assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-        "an account of a nested object passed"
-    );
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account of a nested object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
     let body = r#"{"data":{"repository":{"databaseId":7001,"pullRequest":{"author":{"login":{"nameWithOwner":"other/private","body":"x"}}}}}}"#;
-    assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-        "an account whose login is an object passed"
-    );
-    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"mergedBy":{"login":"someone","date":[{"id":"R_9","nameWithOwner":"other/secret"}]}}}}}}"#;
-    assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
-        "an account whose date is an array passed"
-    );
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account whose login is an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"mergedBy":{"login":"someone","date":[{"id":"R_9","nameWithOwner":"other/secret"}]}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account whose date is an array passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
 }
 
 /// The two probes of the review, which the old proofs let through: an
