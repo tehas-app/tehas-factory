@@ -17,6 +17,11 @@ use tehas_ports::{StableId, WebLink, WorkOrderId};
 /// through.
 const WORD_MAX: usize = 64;
 const CLOCK_WORD_MAX: usize = 128;
+/// The bound for building a login (`Viewer::new`): 1 to 39 ASCII
+/// letters, digits or `-`, with single inner hyphens only, as the code
+/// host's accounts are (operator spec 10.1). Reading a ctx still accepts
+/// a login of up to 64 characters, as the schema does.
+pub const LOGIN_MAX: usize = 39;
 /// The longest issue number, as stable ids are.
 const NUMBER_MAX: usize = 256;
 /// The most due times one clock run stands for.
@@ -104,11 +109,47 @@ pub struct Clock {
     pub missed: u32,
 }
 
-/// Who pressed.
+/// Who pressed. The login field is private: [`Viewer::new`] builds a
+/// viewer held to the code host's shape, and serde builds one from any
+/// text, as a ctx read does. Only [`Viewer::new`] holds that shape;
+/// [`Ctx::read`] holds a read login to 1 to 64 characters and to a
+/// press, and a serde call outside it holds no bound at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Viewer {
-    pub login: String,
+    login: String,
+}
+
+impl Viewer {
+    /// A viewer of `login`, held to the code host's own shape: 1 to
+    /// [`LOGIN_MAX`] ASCII letters, digits or `-`, with single inner
+    /// hyphens only, and no `[bot]` suffix (operator spec 10.1). A bot
+    /// has no signed-in session, so a pressed run never carries one. This
+    /// is the only place the shape holds: a viewer that serde builds, as
+    /// a ctx read does, is not held to it.
+    pub fn new(login: &str) -> Result<Viewer, String> {
+        let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        let shape = !login.is_empty()
+            && login.len() <= LOGIN_MAX
+            && !login.starts_with('-')
+            && !login.ends_with('-')
+            && !login.contains("--")
+            && login.bytes().all(ok);
+        if shape {
+            Ok(Viewer {
+                login: login.to_string(),
+            })
+        } else {
+            Err(format!(
+                "{login:?} is not a login: 1 to {LOGIN_MAX} ASCII letters, digits or `-` with single inner hyphens, and no `[bot]` suffix (operator spec 10.1)"
+            ))
+        }
+    }
+
+    /// The login, as `Viewer::new` held it or as a ctx read it.
+    pub fn login(&self) -> &str {
+        &self.login
+    }
 }
 
 /// A commit, 40 lower-case hex digits.
@@ -173,6 +214,29 @@ impl Ctx {
         }
     }
 
+    /// A context for a press. `session_login` must be the login of the
+    /// checked session of the press's request, never one a message
+    /// carries (floating 6.2). The viewer is set only with the grant
+    /// `viewer:login`, as `viewer_granted` says; without the grant the
+    /// login is not read at all, so a run that may not see it cannot fail
+    /// on its shape either. It sets only trigger and viewer: the caller
+    /// sets commit and head afterwards.
+    pub fn pressed(session_login: &str, viewer_granted: bool) -> Result<Ctx, String> {
+        let mut ctx = Ctx::new(Trigger::Press);
+        if viewer_granted {
+            ctx.viewer = Some(Viewer::new(session_login)?);
+        }
+        Ok(ctx)
+    }
+
+    /// Whether the run's result may become the shared last good output.
+    /// A press returns only to the pressing load and a run that holds a
+    /// viewer returns only to the view that pressed, so neither is ever
+    /// shared output (floating 6.2 and 6.3).
+    pub fn output_is_shared(&self) -> bool {
+        self.trigger != Trigger::Press && self.viewer.is_none()
+    }
+
     /// Reads a context as the schema holds it, or says why not.
     pub fn read(text: &str) -> Result<Ctx, String> {
         let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -222,7 +286,12 @@ impl Ctx {
             }
         }
         if let Some(v) = &self.viewer {
-            bounded("viewer.login", &v.login, WORD_MAX)?;
+            if self.trigger != Trigger::Press {
+                return Err("viewer is only on a press".to_string());
+            }
+            // The schema lets a login of 64 characters through, so a read
+            // holds that bound; a host builds one of 39 (`Viewer::new`).
+            bounded("viewer.login", v.login(), WORD_MAX)?;
         }
         if let Some(i) = &self.item {
             bounded("item.number", &i.number, NUMBER_MAX)?;

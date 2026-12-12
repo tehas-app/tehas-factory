@@ -1,10 +1,13 @@
 //! The laws of the run's context (`tehas_plugin_api::ctx`): each sample of
 //! api/plugin-ctx.schema.json reads and writes back as it is, a trigger
 //! word the host does not know reads as unknown and keeps its word, and
-//! what the schema refuses the reader refuses.
+//! what the schema refuses the reader refuses. And the laws of the viewer
+//! (floating 6.2): the login is the checked session's, only with the
+//! grant, of the code host's shape, only on a press, and a press's result
+//! is never shared output.
 
 use serde_json::{json, Value};
-use tehas_plugin_api::ctx::{Commit, Ctx, Item, Trigger};
+use tehas_plugin_api::ctx::{Commit, Ctx, Item, Trigger, Viewer, LOGIN_MAX};
 use tehas_ports::{StableId, WorkOrderId};
 
 const SAMPLES: [&str; 3] = ["clock", "press", "hook"];
@@ -164,4 +167,127 @@ fn a_clock_out_of_its_bounds_is_refused() {
     assert!(read("/clock/local", r#""2026-12-07T07:00:00""#).is_err());
     assert!(read("/clock/zone", r#""""#).is_err());
     assert!(read("/clock/zone", "").is_err());
+}
+
+/// Law: a pressed ctx carries the session's login, and only with the
+/// grant `viewer:login`. Without the grant no login is read at all, so
+/// even one out of shape gives a ctx with no viewer.
+#[test]
+fn a_pressed_ctx_carries_the_session_login_only_with_the_grant() {
+    let ctx = Ctx::pressed("octocat", true).expect("a pressed ctx");
+    assert_eq!(ctx.trigger, Trigger::Press);
+    assert_eq!(ctx.viewer, Some(Viewer::new("octocat").expect("a viewer")));
+    assert_eq!(
+        doc!(&ctx.text()),
+        json!({"trigger": "press", "viewer": {"login": "octocat"}})
+    );
+    assert_eq!(Ctx::read(&ctx.text()), Ok(ctx));
+
+    let ungranted = Ctx::pressed("octocat", false).expect("a pressed ctx");
+    assert_eq!(ungranted.viewer, None);
+    assert_eq!(ungranted.text(), r#"{"trigger":"press"}"#);
+    for unread in ["", "not a login", "-x"] {
+        let ctx = Ctx::pressed(unread, false).expect("the login is not read");
+        assert_eq!(ctx.viewer, None, "{unread:?}");
+    }
+
+    // With the grant, a login out of shape is an error, never a ctx.
+    for bad in ["", "a b", "-x", "\u{0}"] {
+        assert!(Ctx::pressed(bad, true).is_err(), "{bad:?}");
+    }
+}
+
+/// Law: a login is 1 to 39 ASCII letters, digits or `-` with single
+/// inner hyphens, and no `[bot]` suffix (the code host's own shape,
+/// operator spec 10.1).
+#[test]
+fn a_viewer_login_out_of_shape_is_refused() {
+    assert_eq!(LOGIN_MAX, 39);
+    let refused = [
+        String::new(),
+        "a".repeat(40),
+        "-octocat".into(),
+        "octo cat".into(),
+        "octo@cat".into(),
+        "octo/cat".into(),
+        "octocät".into(),
+        "octo\ncat".into(),
+        "octo\u{7f}cat".into(),
+        "a-".into(),
+        "a--b".into(),
+        "-a".into(),
+        "octocat[bot]".into(),
+    ];
+    for login in &refused {
+        assert!(Viewer::new(login).is_err(), "{login:?}");
+    }
+    for login in [
+        "a".to_string(),
+        "a".repeat(39),
+        "octo-cat".into(),
+        "Octo9".into(),
+        "a-b-c".into(),
+    ] {
+        let built = Viewer::new(&login);
+        assert!(built.is_ok(), "{login:?}");
+        assert_eq!(built.expect("the login is in shape").login(), login);
+    }
+}
+
+/// Law: a viewer rides only on a press. The clock and hook samples, given
+/// a viewer, are refused, and the press sample still reads. The schema
+/// does not refuse this, so it is not in `what_the_schema_refuses_the_reader_refuses`.
+#[test]
+fn a_viewer_on_a_trigger_other_than_press_is_refused() {
+    let viewer = r#"{"login":"octocat"}"#;
+    for name in ["clock", "hook"] {
+        match bent_of(name, "/viewer", viewer) {
+            Err(why) => assert_eq!(why, "viewer is only on a press", "{name}"),
+            Ok(ctx) => panic!("{name} with a viewer was read: {ctx:?}"),
+        }
+    }
+    for word in ["once", "gate", "call", "tide"] {
+        let text = json!({"trigger": word, "viewer": {"login": "octocat"}}).to_string();
+        assert!(Ctx::read(&text).is_err(), "{word}");
+    }
+    let press = Ctx::read(&sample("press")).expect("the press sample reads");
+    assert!(press.viewer.is_some());
+    assert!(bent_of("press", "/viewer", viewer).is_ok());
+}
+
+/// Law: a press's result goes only to the pressing load (floating 6.2 and
+/// 6.3), so it is never the shared last good output, with or without a
+/// viewer. A run of any other trigger is shared output.
+#[test]
+fn a_press_result_is_never_shared_output() {
+    for ctx in [
+        Ctx::pressed("octocat", true).unwrap(),
+        Ctx::pressed("octocat", false).unwrap(),
+        Ctx::read(&sample("press")).unwrap(),
+        Ctx::new(Trigger::Press),
+    ] {
+        assert!(!ctx.output_is_shared(), "{ctx:?}");
+    }
+    // A viewer on another trigger, which the reader refuses, is not
+    // shared either: the rule holds on the ctx, not only on what reads.
+    let mut odd = Ctx::new(Trigger::Clock);
+    odd.viewer = Some(Viewer::new("octocat").expect("a viewer"));
+    assert!(!odd.output_is_shared());
+
+    for name in ["clock", "hook"] {
+        assert!(
+            Ctx::read(&sample(name)).unwrap().output_is_shared(),
+            "{name}"
+        );
+    }
+    for t in [
+        Trigger::Clock,
+        Trigger::Once,
+        Trigger::Hook,
+        Trigger::Gate,
+        Trigger::Call,
+        Trigger::Unknown("tide".into()),
+    ] {
+        assert!(Ctx::new(t.clone()).output_is_shared(), "{t:?}");
+    }
 }
