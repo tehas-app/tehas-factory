@@ -621,7 +621,9 @@ fn the_frames_own_entries_cannot_widen_a_mint() {
 #[test]
 fn an_unreadable_stamp_refuses_before_the_upstream_is_asked() {
     let wide: Vec<(String, Item)> = {
-        let names: Vec<String> = (0..17).map(|n| format!("perm{n}")).collect();
+        let names: Vec<String> = (0..17u8)
+            .map(|n| format!("perm{}", (b'a' + n) as char))
+            .collect();
         let pairs: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "read")).collect();
         vec![("permissions".to_string(), levels(&pairs))]
     };
