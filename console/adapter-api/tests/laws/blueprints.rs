@@ -1117,6 +1117,58 @@ fn edit_comment_of_its_own_comment_is_sent_once() {
     }
 }
 
+/// The gate's rule of the comment edit runs on what the entry brings:
+/// the edit entry alone names the factory's own account id, and every
+/// other entry, the author read among it, enters with none.
+#[test]
+fn only_the_edit_entry_names_the_bot() {
+    for w in both() {
+        let (w, id) = commented(&w);
+        let entered: probe::Entered = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let site = Arc::new(Faulty::new(FakeSite::new(&w)));
+        let gives = probe::HostGives {
+            bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
+            entered: entered.clone(),
+            ..probe::HostGives::new(Arc::new(SameItem))
+        };
+        let adapter = probe::made_linked(
+            Arc::clone(&site),
+            Lie::None,
+            Arc::default(),
+            probe::MEMORY,
+            probe::Kind::Forward,
+            gives,
+        )
+        .expect("the probe answers the world");
+        let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+        let got = edit(h.as_mut(), &id("the factory's"));
+        assert!(got.is_ok(), "the own edit goes through: {got:?}");
+        let log = entered.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let bot = std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID);
+        let edits: Vec<_> = log
+            .iter()
+            .filter(|(m, _)| m.as_deref() == Some("blueprint-writes.edit_comment"))
+            .collect();
+        assert_eq!(edits.len(), 1, "the write entered once: {log:?}");
+        assert_eq!(
+            *edits[0],
+            (Some("blueprint-writes.edit_comment".to_string()), bot),
+            "the edit entry names the factory's id"
+        );
+        for (method, with) in log
+            .iter()
+            .filter(|(m, _)| m.as_deref() != Some("blueprint-writes.edit_comment"))
+        {
+            assert_eq!(*with, None, "{method:?} entered with no bot");
+        }
+        assert!(
+            log.iter()
+                .any(|(m, _)| m.as_deref() == Some("blueprints.comments_by_id")),
+            "the author read entered: {log:?}"
+        );
+    }
+}
+
 /// A component that names one author of a batch `ours` fails the whole
 /// answer: no key reads, not even one whose author is the factory's by
 /// the bot id.

@@ -290,6 +290,11 @@ pub struct Data {
     /// The port call an entry begins the gate with where the table routes
     /// nothing of its method.
     call: Call,
+    /// The factory's own account id the entry now entering brought, set
+    /// by the shim's `Given::owner` and taken by `enter` for the gate:
+    /// the comment-edit rule alone reads it, and no entry but the edit
+    /// brings one.
+    owner: Option<std::num::NonZeroU64>,
     /// The installed adapter's route table: each port method's call, the
     /// origins of the grant and the instance's repository. None where no
     /// table is installed.
@@ -381,6 +386,7 @@ impl Data {
             asked: false,
             hosts,
             call: no_routes(),
+            owner: None,
             table,
             late: false,
             told: None,
@@ -397,11 +403,21 @@ impl Data {
         self.until = Some(end);
         // What the last entry held, its token among it, goes.
         self.gate.end();
+        // The comment-edit rule rides the entry alone: the bot it brought
+        // and its named comment, taken here so no later call keeps them.
+        let owner = self.owner.take();
+        let named = method
+            .and_then(|(_, args)| args("id"))
+            .filter(|v| v.len() == 1)
+            .map(|mut v| v.remove(0));
         let call = method
             .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
             .unwrap_or_else(|| self.call.clone());
         let begun = self.gate.begin(call, instant_of(end), None);
         self.late = matches!(begun, Err(Begin::Late));
+        if method.is_some() {
+            self.gate.edits(named.as_deref(), owner);
+        }
         // The call entering now has made no request yet.
         self.asked = false;
         // A growth of an earlier call has happened by now.
@@ -494,6 +510,13 @@ impl Given for Data {
     /// table, to end by the same bound (`Data::enter`).
     fn bounded(&mut self, end: At, call: Option<(&str, Values<'_>)>) {
         self.enter(call, end);
+    }
+
+    /// The comment-edit entry alone brings the factory's own account id:
+    /// the gate takes it as the call begins, for the rule that holds a
+    /// comment write to the author GitHub's answer named.
+    fn owner(&mut self, bot: Option<std::num::NonZeroU64>) {
+        self.owner = bot;
     }
 
     fn made_request(&self) -> bool {
@@ -909,6 +932,9 @@ mod table_tests;
 
 #[cfg(test)]
 mod loaded_tests;
+
+#[cfg(test)]
+mod author_tests;
 
 #[cfg(test)]
 mod replay_tests;
