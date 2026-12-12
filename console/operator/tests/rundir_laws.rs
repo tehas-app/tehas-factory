@@ -748,11 +748,71 @@ fn the_run_dirs_are_gone_when_the_door_invocation_returns() {
     );
 }
 
-/// A run refused `Full` makes no run directories: a second ask of the
-/// same plugin is refused while the first run stands, and only the
-/// first run's directory is ever there.
+/// A run refused `Full` makes no run directories: asks for different
+/// plugins fill the door's cap, and the ask past it is refused by the
+/// cap while only the runs that took their places stand.
 #[test]
 fn a_full_refusal_from_the_door_makes_no_run_directories() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let release = Release::new();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let mut held = Vec::new();
+    // One run per plugin: the plugin's own guard passes every one of
+    // them, so the refusal below can only come from the cap.
+    for at in 1..=4u64 {
+        let path = path.clone();
+        let release = release.clone();
+        let seen = seen.clone();
+        held.push(thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &door_ask(&format!("law{at}"), at, PROBE_ALLOW, 30_000),
+                vec![Script::Hold],
+                &release,
+                seen,
+                Duration::from_secs(30),
+            )
+        }));
+    }
+    wait_until("the four held runs of four plugins", || {
+        run_names(&op).len() == 4
+    });
+    let standing = run_names(&op);
+    let refused = ask_the_door(
+        &path,
+        &door_ask("late", 9, PROBE_ALLOW, 30_000),
+        vec![Script::Say],
+        &release,
+        Arc::new(Mutex::new(Vec::new())),
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(refused, Err(Stopped::Ended(Ended::Full))),
+        "the ask past the cap was not refused Full: {refused:?}"
+    );
+    assert_eq!(
+        run_names(&op),
+        standing,
+        "the refused run made a directory of its own"
+    );
+    release.go();
+    for one in held {
+        let answer = one.join().expect("the asker ends");
+        assert!(allowed(&answer), "a held run did not answer");
+    }
+    assert!(
+        run_names(&op).is_empty(),
+        "the runs outlived their ends: {:?}",
+        run_names(&op)
+    );
+}
+
+/// A second ask of a running plugin is refused while the first run
+/// stands, and the refused ask makes no run directory: the plugin's
+/// one place at the door is the guard here, beside the cap.
+#[test]
+fn a_second_ask_of_a_running_plugin_makes_no_run_directories() {
     let (_keep, op) = var();
     let (path, _door) = open_door(&op);
     let release = Release::new();

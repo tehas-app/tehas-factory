@@ -5,7 +5,9 @@
 //! and no host program asks it. It
 //! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
-//! links the run's five ports and the standing-in rows of `wasm` and `run`,
+//! links the run's four ports `fs`, `log`, `git` and `model`, and the
+//! standing-in rows of the other two of the six the world imports,
+//! `wasm` and `run`,
 //! runs the plugin through the operator's own path, and answers keyed: the
 //! reply carries the `key` and the call id of its ask, so a reply left over
 //! from an earlier ask can never be read as this ask's answer (#4219).
@@ -289,9 +291,12 @@ pub struct Ask {
 }
 
 impl Ask {
-    /// One ask whole: the plugin's name, the run's grants, time and ctx,
-    /// the run's directories, and the component bytes to run. The asker
-    /// sets `key` and `id` on the ask itself: they tie its answer.
+    /// One ask whole: the plugin's name, the run's grants, time and
+    /// ctx, the asker's roots, and the component bytes to run. The
+    /// run's `out`, `work` and `state` are the door's own and are not
+    /// sent: the fields of the asker's roots that the wire drops are
+    /// ignored. The asker sets `key` and `id` on the ask itself: they
+    /// tie its answer.
     pub fn new(
         plugin: String,
         grants: Vec<Grant>,
@@ -873,26 +878,19 @@ fn made_dirs(made: &AtomicU64, op: &Path, plugin: &str) -> Result<RunDirs, Ended
 /// the `git` and `model` of the run's one channel to its asker. The
 /// `wasm` and `run` rows are not ports of the door: they link as stand
 /// ins that refuse, naming the engines they wait on. The set of
-/// directories the run stands in goes with the ports: it is taken away
-/// when the last hold of the run's data ends, which is when the
-/// invocation returns on every path it ends by.
+/// directories the run stands in rides with the ports on one handle:
+/// that handle's drop, after the bundle's last clone ends, is what
+/// cleans them, which is when the invocation returns on every path it
+/// ends by.
 #[derive(Clone)]
 struct Bundle {
     files: Files,
     chan: CoreChannel,
     lines: Lines,
-    // Held for its end alone: the set of directories goes when the last
-    // hold of this bundle ends.
-    dirs: Arc<RunDirs>,
-}
-
-impl Drop for Bundle {
-    fn drop(&mut self) {
-        // This drop holds the run's set of directories: the last hold of
-        // this bundle is where the set goes, and the set's own drop is
-        // what cleans it.
-        let _ = &self.dirs;
-    }
+    // The run's set of directories, held by handle. No code reads it:
+    // the cleaning is this handle's own drop once every clone of the
+    // bundle has ended, and nothing else ends the set.
+    _dirs: Arc<RunDirs>,
 }
 
 impl Fs for Bundle {
@@ -1131,7 +1129,7 @@ impl Service {
     }
 
     /// One plugin run, from this ask to the body's answer: the plugin's
-    /// one place, the component compiled, the five ports linked once and
+    /// one place, the component compiled, the four ports linked once and
     /// the standing-in rows with them, and the run through the operator's
     /// own path. The run's channel goes whole to the run's `git` and
     /// `model` ports; its asker keeps its own end.
@@ -1199,7 +1197,7 @@ impl Service {
                         files: Files::new(roots, budget.clone()),
                         chan: CoreChannel::new(channel),
                         lines: Lines::new(),
-                        dirs: Arc::new(dirs),
+                        _dirs: Arc::new(dirs),
                     };
                     Ok(Host::with_budget(grants.clone(), bundle, budget.clone()))
                 },

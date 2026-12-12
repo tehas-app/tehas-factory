@@ -88,8 +88,8 @@ impl RunDirs {
     /// name is taken only once: with a set of that name standing, this
     /// is an error, so a run never starts inside what an earlier one
     /// left. An error means no directory was left behind. The plugin's
-    /// kept files are not part of the set: [`plugin_state`] keeps them
-    /// between its runs.
+    /// kept files are not part of the set: [`Self::plugin_state`] keeps
+    /// them between its runs.
     pub fn fresh(op: &Path, plugin: &str, run: u64, view: bool) -> io::Result<RunDirs> {
         name_ok(plugin)?;
         let name = format!("{plugin}_{run}");

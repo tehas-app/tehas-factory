@@ -11,3 +11,5 @@
   a full cap makes no directories at all. A plugin's kept files stand
   in its own directory beside the runs, kept between its runs and
   standing apart from every other plugin's. Part of #3298.
+- The door has no asker yet: no host program asks it, and the plugin
+  switch still refuses to turn on. Part of #3298.
