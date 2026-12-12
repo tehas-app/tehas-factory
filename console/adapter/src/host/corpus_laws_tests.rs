@@ -20,9 +20,13 @@ use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_ports::At;
 
+use super::answer_tests::same_shape;
 use super::table_tests::{given, loaded, ENDPOINT, REPO};
 use super::Data;
-use super::{connection_keys, limits, now_secs, operations, refused_persisted_answer, CORPUS};
+use super::{
+    checked_persisted_answer, connection_keys, limits, now_secs, operations, read_spans,
+    refused_persisted_answer, Checked, CORPUS,
+};
 use crate::egress::config::mint::{read, Word};
 
 /// The response keys the walk treats as reference positions: their nodes
@@ -1290,18 +1294,28 @@ const NO_JSON: [&str; 223] = [
 /// of nodes the check holds in it, which its reason names.
 const RESOLVED_IDS: [(&str, usize); 1] = [("edits/live/nodes.answer.json", 1)];
 
-/// The own list reads held by a closing pull request of another
-/// repository that carries content, each with the count of nodes the
-/// check holds in it, which its reason names.
-const CLOSER_PAGES: [(&str, usize); 7] = [
+/// The own list reads held only by closing pull requests of another
+/// repository that carry content: the host cuts each of those closers
+/// down to its coordinates and the page then passes. Each file is
+/// listed with the count of the nodes the host cuts in it. The
+/// recorded bytes do not change on disk: the host cuts what the wire
+/// answered, and the cut body is spliced from those same bytes.
+const CLOSER_CUTS: [(&str, usize); 6] = [
     ("closed/since-2026-02-02-Y3Vyc29yOjI=.json", 1),
     ("closed/since-2026-02-02.json", 1),
     ("numbers/foreign-closer/pull-25-closers.json", 1),
     ("numbers/no-base-closer/pull-25-closers.json", 1),
-    ("numbers/refresh/pull-21-closers.json", 3),
     ("work/closing-big/work-first.json", 1),
     ("work/queue/work-first.json", 1),
 ];
+
+/// The one page whose held nodes the cut cannot empty: an own pull
+/// request's `closers` lists an issue of another repository carrying
+/// `closedByPullRequestsReferences`, an issue is no closer, and only
+/// closers are cut. The two foreign closers under its own issue would
+/// cut, yet the foreign issue holds the whole read as before, and the
+/// check names its three nodes.
+const CLOSER_PAGES: [(&str, usize); 1] = [("numbers/refresh/pull-21-closers.json", 3)];
 
 /// The recorded answers that replay byte equal: the walk proves exactly
 /// this many, no more and none fewer.
@@ -1338,13 +1352,16 @@ fn recorded_repository(bytes: &[u8]) -> String {
 /// the shapes GitHub really gives, against the repository their own root
 /// names. Each either passes the host's request path byte equal,
 /// exactly `REPLAYED` of them do, or is one of the named files above,
-/// refused whole with exactly the reason named beside its name. The
-/// walk alone decides: no reading of the file votes on a refusal.
+/// refused whole with exactly the reason named beside its name, or is
+/// one of the `CLOSER_CUTS` files, which the check refuses as named and
+/// the host then cuts to the closers' coordinates and passes. The walk
+/// alone decides: no reading of the file votes on a refusal or a cut.
 #[test]
 fn every_recorded_graphql_answer_replays_through_the_host() {
     let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
     let mut seen = 0;
     let mut held = 0;
+    let mut cut_files = 0;
     for file in recorded_files(&base) {
         let bytes = std::fs::read(&file).expect("the answer reads");
         let name = file
@@ -1360,6 +1377,8 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
             (2, *n)
         } else if let Some((_, n)) = CLOSER_PAGES.iter().find(|(f, _)| *f == name) {
             (3, *n)
+        } else if let Some((_, n)) = CLOSER_CUTS.iter().find(|(f, _)| *f == name) {
+            (4, *n)
         } else {
             (0, 0)
         };
@@ -1385,8 +1404,45 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
                 );
                 held += 1;
             }
+            (Some(why), 4) => {
+                let want = format!(
+                    "the answer of a persisted read is held: {expect} {} of it cannot be proved the instance's",
+                    if expect == 1 { "node" } else { "nodes" }
+                );
+                assert_eq!(why, want, "{name}: held for another reason");
+                let Checked::Cut { body, cut } =
+                    checked_persisted_answer(&bytes, Some(repository.as_str()))
+                else {
+                    panic!("{name}: the foreign closers were not cut");
+                };
+                assert_eq!(cut, expect, "{name}: the count of nodes cut");
+                let got = through_host(&bytes)
+                    .unwrap_or_else(|e| panic!("{name}: the cut answer was refused: {e:?}"));
+                assert_eq!(got, body, "{name}: the host cut another way");
+                assert_ne!(got, bytes, "{name}: the answer passed uncut");
+                assert_eq!(
+                    refused_persisted_answer(&got, Some(repository.as_str())),
+                    None,
+                    "{name}: the cut body still holds an unproven node"
+                );
+                let whole: Value = serde_json::from_slice(&bytes)
+                    .unwrap_or_else(|e| panic!("{name}: the answer is no JSON: {e}"));
+                let cut_body: Value = serde_json::from_slice(&got)
+                    .unwrap_or_else(|e| panic!("{name}: the cut body is no JSON: {e}"));
+                assert!(
+                    is_subsequence(&got, &bytes),
+                    "{name}: the cut body is not spliced from the answer"
+                );
+                let root = whole
+                    .get("data")
+                    .and_then(|d| d.get("repository"))
+                    .and_then(|r| r.get("databaseId"))
+                    .and_then(Value::as_u64);
+                cut_matches(&whole, &cut_body, root, &repository, &name);
+                cut_files += 1;
+            }
             (Some(why), _) => panic!("{name}: held unlooked for: {why}"),
-            (None, 1) | (None, 2) | (None, 3) => {
+            (None, 1) | (None, 2) | (None, 3) | (None, 4) => {
                 panic!("{name}: listed as held, but it passed")
             }
             (None, _) => {
@@ -1399,10 +1455,191 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
     }
     assert_eq!(seen, REPLAYED, "the recorded answers replay: {seen}");
     assert_eq!(
+        cut_files,
+        CLOSER_CUTS.len(),
+        "the named files are exactly the cut ones"
+    );
+    assert_eq!(
         held,
         NO_JSON.len() + RESOLVED_IDS.len() + CLOSER_PAGES.len(),
         "the named files are exactly the held ones"
     );
+}
+
+/// Whether every byte of `cut` appears in `whole`, in order: the cut
+/// deletes from the answer and never rewrites a byte of it, so the cut
+/// body is the answer's own bytes with spans taken out.
+fn is_subsequence(cut: &[u8], whole: &[u8]) -> bool {
+    let mut at = 0;
+    cut.iter()
+        .all(|b| match whole[at..].iter().position(|w| w == b) {
+            Some(i) => {
+                at += i + 1;
+                true
+            }
+            None => false,
+        })
+}
+
+/// The keys a closer may keep when it is cut, and the keys its
+/// identity may keep, named once beside the check's own lists.
+const CUT_STUB_KEYS: [&str; 7] = [
+    "__typename",
+    "number",
+    "state",
+    "merged",
+    "url",
+    "repository",
+    "baseRepository",
+];
+
+/// The cut answer against the answer as it came: outside the closers
+/// the two read alike, and under each `closedByPullRequestsReferences`
+/// an own node stands whole while a foreign one keeps coordinates
+/// alone, each kept key reading as the answer gave it.
+fn cut_matches(whole: &Value, cut: &Value, root: Option<u64>, repository: &str, name: &str) {
+    match (whole, cut) {
+        (Value::Object(w), Value::Object(c)) => {
+            for (k, wv) in w {
+                if k == "closedByPullRequestsReferences" {
+                    closers_match(wv, c.get(k), root, repository, name);
+                } else {
+                    let cv = c
+                        .get(k)
+                        .unwrap_or_else(|| panic!("{name}: the cut lost {k}"));
+                    cut_matches(wv, cv, root, repository, name);
+                }
+            }
+        }
+        (Value::Array(w), Value::Array(c)) => {
+            assert_eq!(w.len(), c.len(), "{name}: the cut lost an item");
+            for (wv, cv) in w.iter().zip(c) {
+                cut_matches(wv, cv, root, repository, name);
+            }
+        }
+        _ => assert_eq!(whole, cut, "{name}: the cut changed a value"),
+    }
+}
+
+/// The connection around closers: its shape stands, and its nodes are
+/// compared one by one.
+fn closers_match(
+    whole: &Value,
+    cut: Option<&Value>,
+    root: Option<u64>,
+    repository: &str,
+    name: &str,
+) {
+    let (Value::Object(w), Some(Value::Object(c))) = (whole, cut) else {
+        panic!("{name}: the closers connection was not kept");
+    };
+    for (k, wv) in w {
+        if k == "nodes" {
+            let (Value::Array(wn), Some(Value::Array(cn))) = (wv, c.get("nodes")) else {
+                panic!("{name}: the closers nodes were not kept");
+            };
+            assert_eq!(wn.len(), cn.len(), "{name}: a closer was lost");
+            for (wv, cv) in wn.iter().zip(cn) {
+                closer_match(wv, cv, root, repository, name);
+            }
+        } else {
+            assert_eq!(Some(wv), c.get(k), "{name}: the connection changed");
+        }
+    }
+}
+
+/// One closer: the instance's own stands whole, and a foreign one, or
+/// one whose repository is null, keeps its coordinate keys alone, each
+/// value as the answer gave it and the identity as a number and a name
+/// or a null.
+fn closer_match(whole: &Value, cut: &Value, root: Option<u64>, repository: &str, name: &str) {
+    let Value::Object(w) = whole else {
+        assert_eq!(whole, cut, "{name}: a null closer changed");
+        return;
+    };
+    let id = w
+        .iter()
+        .find(|(k, _)| *k == "repository" || *k == "baseRepository")
+        .map(|(_, v)| v);
+    let own = match id {
+        Some(Value::Object(o)) => match (root, o.get("databaseId").and_then(Value::as_u64)) {
+            (Some(here), Some(n)) => n == here,
+            _ => o
+                .get("nameWithOwner")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case(repository)),
+        },
+        _ => false,
+    };
+    if own {
+        assert_eq!(whole, cut, "{name}: an own closer was cut");
+        return;
+    }
+    let Value::Object(c) = cut else {
+        panic!("{name}: a foreign closer is no object after the cut");
+    };
+    for (k, cv) in c {
+        assert!(
+            CUT_STUB_KEYS.contains(&k.as_str()),
+            "{name}: the cut kept {k} of a foreign closer"
+        );
+        assert_eq!(
+            w.get(k),
+            Some(cv),
+            "{name}: the cut changed the value of {k}"
+        );
+    }
+    for (k, wv) in w {
+        let keepable = (CUT_STUB_KEYS.contains(&k.as_str())
+            && !(k == "repository" || k == "baseRepository"))
+            || ((k == "repository" || k == "baseRepository")
+                && match wv {
+                    Value::Null => true,
+                    Value::Object(o) => o.iter().all(|(k, v)| {
+                        IDENTITY_KEYS.contains(&k.as_str()) && !v.is_object() && !v.is_array()
+                    }),
+                    _ => false,
+                });
+        if keepable {
+            assert!(c.contains_key(k), "{name}: the cut dropped {k}");
+        }
+    }
+    if let Some(Value::Object(o)) = c.get("repository").or(c.get("baseRepository")) {
+        for k in o.keys() {
+            assert!(
+                IDENTITY_KEYS.contains(&k.as_str()),
+                "{name}: the cut kept {k} in a closer's identity"
+            );
+        }
+    }
+}
+
+/// The mint reader's results on its existing inputs stand where they
+/// were, and the span reading the cut walks agrees with it: on every
+/// recorded answer the two readers take or refuse together, and where
+/// they take, the span tree reads the same answer as the word tree.
+/// The cut added a reading beside the mint's and changed none of it.
+#[test]
+fn the_recorded_answers_read_alike_by_the_mint_and_the_span_reader() {
+    let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
+    for file in recorded_files(&base) {
+        let bytes = std::fs::read(&file).expect("the answer reads");
+        let name = file
+            .strip_prefix(&base)
+            .expect("a recorded file")
+            .display()
+            .to_string();
+        let words = read(&bytes);
+        let spans = read_spans(&bytes);
+        assert_eq!(
+            words.is_some(),
+            spans.is_some(),
+            "{name}: the two readers disagree on taking the answer"
+        );
+        if let (Some(w), Some(s)) = (words, spans) {
+            same_shape(&w, &s, &name);
+        }
+    }
 }
 
 /// Every file under `base`, recursively.
