@@ -5,9 +5,10 @@
   the adapter host: it gives the cycle's token, the one `--cycle`
   gives, and its line names it as the cycle's token. `tehas plan` and
   `tehas dev` take the session's mint alone on that path and ask the
-  GitHub App nothing. The asks the GitHub App answers alone (`--access`,
-  `--release` and `--login`, which it mints, and `--check`, which checks
-  what a token reaches and mints nothing) still refuse with a named
+  GitHub App nothing. The asks the GitHub App answers alone (`--access`
+  and `--release`, which it mints, `--login`, which reads the App's
+  login, and `--check`, which checks what a token reaches and mints
+  nothing) still refuse with a named
   reason: the App is asked on the direct path only, and the release
   read gets nothing through the upstream. A refused renewal leaves a
   still valid kept token in place until a good renewal replaces it, a
