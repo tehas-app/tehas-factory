@@ -18,9 +18,10 @@
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, env_lookup, give_gh_the_app, kept_direct, law_resolve, main, no_route,
-    refused_line, release_token, session_token_env, set_law_resolver, time, token, token_env,
-    Caller, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    clear_law_resolver, env_lookup, give_gh_the_app, give_session_tokens, kept_direct,
+    law_resolve, main, no_route, refused_line, release_token, session_token_env, set_law_resolver,
+    time, token, token_env, Caller, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK,
+    UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
 use serde_json::Value;
@@ -67,7 +68,7 @@ fn kept_dir(home: &TestDir, t: TokenDir) -> std::path::PathBuf {
 /// the process's, so one law holds it at a time (the `API` lock).
 struct Env;
 
-fn env_names() -> [&'static str; 10] {
+fn env_names() -> [&'static str; 12] {
     [
         "TEHAS_HOME",
         "TEHAS_REPO",
@@ -77,8 +78,10 @@ fn env_names() -> [&'static str; 10] {
         "TEHAS_ADAPTER_SOCK_DIR",
         "TEHAS_READ_ONLY",
         "TEHAS_RELEASE_REPO",
+        "TEHAS_GITHUB_RENEW_EVERY",
         "GH_TOKEN",
         "TEHAS_GH_TOKEN",
+        tehas_core::sandbox::CYCLE_TOKEN,
     ]
 }
 
@@ -863,6 +866,204 @@ fn session_token_env_asks_the_app_nothing_when_its_mint_refuses() {
             "a session token stands"
         );
     });
+}
+
+/// `give_session_tokens` with an upstream named gives the container its
+/// own mint alone: the host's name comes down, the container's name
+/// holds the minted token, the rig saw one read-only ask on the cycle's
+/// table, the mint is kept in the session's directory under the
+/// upstream mark, and the App answered nothing at all.
+#[test]
+fn give_session_tokens_with_an_upstream_named_gives_the_container_its_mint_alone() {
+    let d = law_dir("give-upstream");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        std::env::set_var("TEHAS_READ_ONLY", "1");
+        std::env::set_var("GH_TOKEN", "ghs_of_the_host");
+        std::env::set_var(tehas_core::sandbox::CYCLE_TOKEN, "ghs_before");
+        assert_eq!(give_session_tokens("tehas dev"), Ok(()));
+        assert!(
+            std::env::var("GH_TOKEN").is_err(),
+            "the host's name kept a token on the upstream path"
+        );
+        assert_eq!(
+            std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
+                .ok()
+                .as_deref(),
+            Some(PLANTED),
+            "the container's name does not hold the minted token"
+        );
+        let asked = rig.ask();
+        assert_eq!(asked.len(), 1, "one mint frame");
+        assert!(asked[0].read_only, "the ask was not read only");
+        assert_eq!(
+            asked[0].bound.clone().unwrap(),
+            table(true),
+            "the frame did not carry the cycle's read-only bound"
+        );
+        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert!(
+            f.hits.lock().unwrap().is_empty(),
+            "the App path asked GitHub"
+        );
+    });
+    let kept = kept_dir(&d, TokenDir::Session);
+    assert_eq!(
+        fs::read_to_string(kept.join("token")).unwrap().trim(),
+        PLANTED
+    );
+    assert!(kept.join(UPSTREAM_MARK).exists());
+}
+
+/// A refused session mint is the end of the give: status 1, no token
+/// under the container's name (a stale one planted before is gone), one
+/// line naming the session token and the cause the host gave, never a
+/// token, and the App asked nothing. Both the plain mint failure and a
+/// timeout end it the same way.
+#[test]
+fn give_session_tokens_with_a_refused_mint_keeps_nothing_and_names_the_cause() {
+    for (fault, cause) in [
+        (Fault::Upstream(Sent::No, Cause::MintFailed), "mint failed"),
+        (Fault::Timeout(Sent::Maybe), "timed out"),
+    ] {
+        let d = law_dir("give-refuse");
+        let (rig, sock) = rig_with(vec![Reply::No(fault)]);
+        law(&[SLUG, INSTALLED, MINTED], |f| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            std::env::set_var("GH_TOKEN", "ghs_stale_app");
+            std::env::set_var(tehas_core::sandbox::CYCLE_TOKEN, "ghs_stale_cycle");
+            let (rc, out, err) = give_in_child();
+            assert_eq!(rc, 1, "{cause}");
+            assert_eq!(
+                child_out(&out),
+                vec!["rc=1 cycle=(none)".to_string()],
+                "{cause}: a stale token stood, or the child said more"
+            );
+            let err = String::from_utf8_lossy(&err);
+            assert!(
+                err.contains("the session token was not minted through the upstream"),
+                "{cause}: {err}"
+            );
+            assert!(err.contains(cause), "{cause}: {err}");
+            for secret in [PLANTED, "ghs_stale_app", "ghs_stale_cycle"] {
+                assert!(!err.contains(secret), "a line carries a token: {err}");
+            }
+            assert_eq!(rig.ask().len(), 1, "{cause}: the mint was asked twice");
+            assert!(
+                f.hits.lock().unwrap().is_empty(),
+                "{cause}: the App asked GitHub"
+            );
+        });
+    }
+}
+
+/// `give_session_tokens` on the direct path mints both tokens from the
+/// App: the command keeps the writer's token, and the container's name
+/// holds the session's mint, its body the cycle's on the product
+/// repository; the rig is asked nothing.
+#[test]
+fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
+    let d = law_dir("give-direct");
+    let app = app_of(&d);
+    let (rig, _sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::direct(&d);
+        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
+        assert_eq!(give_session_tokens("tehas plan"), Ok(()));
+        assert_eq!(
+            std::env::var("GH_TOKEN").ok().as_deref(),
+            Some("ghs_new"),
+            "the command's name does not hold the writer's mint"
+        );
+        assert_eq!(
+            std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
+                .ok()
+                .as_deref(),
+            Some("ghs_new"),
+            "the container's name does not hold the session's mint"
+        );
+        let bodies = f.sent(MINTED.0);
+        assert_eq!(bodies.len(), 2, "one mint for each token");
+        assert!(
+            bodies[0].contains("statuses") && bodies[0].contains("write"),
+            "the command's token was not minted on the writer's table: {}",
+            bodies[0]
+        );
+        assert_eq!(
+            bodies[1],
+            Narrowing::of("acme/widget", Caller::Cycle, false)
+                .unwrap()
+                .body(),
+            "the container's token was not minted on the cycle's body"
+        );
+        assert!(rig.ask().is_empty(), "the rig was asked on the direct path");
+    });
+    assert_eq!(
+        fs::read_to_string(kept_dir(&d, TokenDir::App).join("token"))
+            .unwrap()
+            .trim(),
+        "ghs_new"
+    );
+    assert_eq!(
+        fs::read_to_string(kept_dir(&d, TokenDir::Session).join("token"))
+            .unwrap()
+            .trim(),
+        "ghs_new"
+    );
+}
+
+/// A refused mint cools down for its minute across the give: a second
+/// `give_session_tokens` inside the minute refuses again without asking
+/// the rig a second time.
+#[test]
+fn give_session_tokens_asks_nothing_again_inside_the_refusal_minute() {
+    let d = law_dir("give-cooldown");
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Unavailable(Sent::No))]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(give_session_tokens("tehas dev").unwrap_err(), 1);
+        assert_eq!(rig.ask().len(), 1, "the first give did not ask");
+        assert_eq!(give_session_tokens("tehas dev").unwrap_err(), 1);
+        assert_eq!(rig.ask().len(), 1, "the second give asked the mint again");
+        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
+    });
+}
+
+/// One `give_session_tokens` in a child of this test binary, so its
+/// standard error is the law's to read whole and the container's name
+/// is the child's to report gone. The parent's environment rides.
+fn give_in_child() -> (i32, Vec<u8>, Vec<u8>) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "github::tests::upstream_tests::the_child_gives_the_session_tokens",
+            "--nocapture",
+        ])
+        .env("TEHAS_GIVE_CHILD", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the child runs");
+    (out.status.code().unwrap_or(-1), out.stdout, out.stderr)
+}
+
+#[test]
+fn the_child_gives_the_session_tokens() {
+    // Only the law above runs it with the marker; alone it is nothing.
+    if std::env::var("TEHAS_GIVE_CHILD").is_err() {
+        return;
+    }
+    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    let rc = match give_session_tokens("tehas dev") {
+        Ok(()) => 0,
+        Err(rc) => rc as i32,
+    };
+    let cycle = std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
+        .unwrap_or_else(|_| "(none)".to_string());
+    println!("rc={rc} cycle={cycle}");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    std::process::exit(rc);
 }
 
 /// Without an upstream every ask answers as it did before the port
