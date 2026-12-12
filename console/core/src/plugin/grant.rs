@@ -26,6 +26,10 @@
 //! (`docs/specs/2026-11-25-plugins-operator-floating.md`, revision 10,
 //! decision 84). The manifest asks it bare; the pages are the admin's
 //! `frame:<id>=<url>` words, which [`frame_page`] checks.
+//!
+//! A run with `ctx.viewer` runs with fewer words than it is granted
+//! (floating 6.2): [`withheld_from_viewer`] knows each withheld word and
+//! [`viewer_run_words`] cuts them out of a grants line.
 
 /// The most characters a parameterised name's value may hold.
 const VALUE_MAX: usize = 64;
@@ -155,6 +159,25 @@ fn is_value(s: &str) -> bool {
 /// A token count, as `model:<tokens>` wants.
 fn is_number(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a run with `ctx.viewer` is withheld `word` (floating 6.2):
+/// `keep`, `record`, any `issue:*` and any `model:` word, both the budget
+/// and `model:images`, so nothing that could hold the login is kept,
+/// filed, recorded or sent to a model. A word that only looks near, like
+/// `keeps` or bare `model`, is not withheld.
+pub fn withheld_from_viewer(word: &str) -> bool {
+    matches!(word, "keep" | "record") || word.starts_with("issue:") || word.starts_with("model:")
+}
+
+/// The words of a viewer run's grants line: `words` without the withheld,
+/// in their order (floating 6.2).
+pub fn viewer_run_words(words: &[String]) -> Vec<String> {
+    words
+        .iter()
+        .filter(|w| !withheld_from_viewer(w))
+        .cloned()
+        .collect()
 }
 
 /// Whether `word` is a token budget, `model:<tokens>`: the ask the 1h floor
@@ -465,7 +488,10 @@ fn is_ip_like(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, frame_page, frame_pages, is_model_budget, schedule, Schedule, PLAIN};
+    use super::{
+        check, frame_page, frame_pages, is_model_budget, schedule, viewer_run_words,
+        withheld_from_viewer, Schedule, PLAIN,
+    };
 
     fn ok(word: &str) {
         assert_eq!(check(word), Ok(()), "{word}");
@@ -1046,5 +1072,78 @@ mod tests {
             }
         }
         assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// A run with `ctx.viewer` runs without `keep`, `record`, `issue:*`
+    /// and `model` (floating 6.2). Each is withheld by its whole word.
+    #[test]
+    fn the_words_a_viewer_run_withholds() {
+        for word in [
+            "keep",
+            "record",
+            "issue:draft",
+            "issue:advisory",
+            "issue:anything",
+            "model:2000",
+            "model:1",
+            "model:images",
+        ] {
+            assert!(withheld_from_viewer(word), "{word}");
+        }
+        // The counter-assertions: the grant itself, and words that only
+        // look near, are not withheld.
+        for word in [
+            "viewer:login",
+            "product",
+            "view",
+            "view:energy",
+            "action:hello",
+            "feed:notes",
+            "history",
+            "menu",
+            "keeps",
+            "recorder",
+            "issues",
+            "model",
+            "models:1",
+            "live:status",
+            "frame",
+        ] {
+            assert!(!withheld_from_viewer(word), "{word}");
+        }
+    }
+
+    /// A viewer run's words are the granted ones without the withheld,
+    /// in their order.
+    #[test]
+    fn a_viewer_run_keeps_the_other_words_in_order() {
+        let words: Vec<String> = [
+            "keep",
+            "viewer:login",
+            "model:2000",
+            "product",
+            "issue:draft",
+            "view",
+            "record",
+            "action:hello",
+            "model:images",
+            "feed:notes",
+            "issue:advisory",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            viewer_run_words(&words),
+            [
+                "viewer:login",
+                "product",
+                "view",
+                "action:hello",
+                "feed:notes"
+            ]
+        );
+        assert!(viewer_run_words(&[]).is_empty());
+        let none = ["keep".to_string(), "record".to_string()];
+        assert!(viewer_run_words(&none).is_empty());
     }
 }
