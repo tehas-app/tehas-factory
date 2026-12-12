@@ -608,6 +608,10 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 | `item.url` | Where the site itself holds the issue's page: `https`, with no user part and no space. |
 | `item.parentStableId` | The stable id of the issue this one is a part of. |
 
+A run with `viewer` has no `keep`, `record`, `issue:*` or `model` grant,
+whatever else the plugin is granted, and its result goes only to the view
+that pressed.
+
 ## Our own plugins: the vetted list
 
 Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted

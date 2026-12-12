@@ -1,0 +1,3 @@
+### Changes
+
+- The plugin API now holds the rules of the signed-in login for a pressed run (tehas-app/tehas-factory#3344): a `viewer` carries the checked session's login and no more, a run that has one is left with no `keep` and no `model` in its grants and with no `keep`, `record`, `issue:*` or `model:` words in a grants line, and its result is never the shared output other people see. Nothing is wired into a run yet: the press runner takes these up when it is built.
