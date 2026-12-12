@@ -422,50 +422,69 @@ mod tests {
             "the per file loop stops the job when a file wrote no line"
         );
         // The glob must miss no property test, and no property may run
-        // beside check(): every *.mjs file under test/ is read, test/
-        // vendor/ excluded as a folder. A file that imports fast_check.mjs
-        // in any form, default, named, aliased or namespace, is a
-        // property test: named *_props_test.mjs and directly in test/, so
-        // the job's glob runs it. The import line is read, not the call
-        // text, so an aliased import or a direct fc.assert in a plain name
-        // cannot slip through. Only test/fast_check.mjs may import the
-        // vendored fast-check or call it; every other file runs its
-        // properties through check() and its larger number. Two files
-        // import the helper and stand excepted by name, each with its
-        // reason:
-        // fast_check_test.mjs tests the laws of check() itself, so it is
-        // the helper's own test and no page model's property test.
-        // vendor_test.mjs hashes the vendored bytes and uses fc only for
-        // its version stamp, so it runs no property to name.
+        // beside check(). The guard is at run time: the helper keeps the
+        // raw fast-check module private and exports a view in which its
+        // own assert and check throw, so no computed name, alias or
+        // destructuring reaches a runner, in either mode. This law is the
+        // other half: it names every importer. A file imports the helper
+        // when its WHOLE TEXT holds a quoted specifier ending in
+        // fast_check.mjs, whatever the line layout, so a multi line
+        // import or dynamic import() cannot hide. The text ban on the
+        // runner call forms stays as a cheap early message; the run time
+        // view is the guard. Exceptions and skips compare the path
+        // RELATIVE to test/, exactly, so a file in a subfolder can never
+        // take one:
+        // "fast_check.mjs" (skipped): the helper, the one file that owns
+        // the raw module and calls its assert, inside check().
+        // "fast_check_test.mjs" (excepted): the helper's own test. It
+        // imports the raw vendored module to prove the view passes every
+        // other member through identical, so the vendored-import ban
+        // names it too.
+        // "vendor_test.mjs" (excepted): it hashes the vendored bytes and
+        // reads fc only for the version stamp, so it runs no property to
+        // name. It keeps the vendored-import ban, and the law adds that
+        // its helper import is the default import only, so it cannot
+        // reach check() through a named import.
+        // The folder "vendor/" (skipped by the walk): the vendored
+        // sources themselves.
         let dir = repo_root().join("test");
-        const HELPER_EXCEPTIONS: [&str; 2] = ["fast_check_test.mjs", "vendor_test.mjs"];
         let mut found = 0;
         for path in test_mjs_files() {
-            let rel = path.strip_prefix(&dir).expect("under test/");
-            let name = rel.file_name().unwrap().to_string_lossy().to_string();
-            if name == "fast_check.mjs" {
-                continue; // the helper: it may read the vendored fast-check
+            let rel = path
+                .strip_prefix(&dir)
+                .expect("under test/")
+                .to_string_lossy()
+                .to_string();
+            if rel == "fast_check.mjs" {
+                continue; // the helper: it owns the raw module
             }
             let text = std::fs::read_to_string(&path).expect("a test file");
-            assert!(
-                !text.contains("vendor/fast-check")
-                    && !text.contains("fc.assert(")
-                    && !text.contains("fc.check(")
-                    && !text.contains(".assert(fc."),
-                "{rel:?} imports the vendored fast-check or calls it beside check()"
-            );
-            let imports_helper = text.lines().any(|line| {
-                let line = line.trim_start();
-                (line.starts_with("import")
-                    || line.starts_with("export")
-                    || line.contains("import("))
-                    && line.contains("fast_check.mjs")
-            });
-            if !imports_helper || HELPER_EXCEPTIONS.contains(&name.as_str()) {
+            if rel != "fast_check_test.mjs" {
+                assert!(
+                    !text.contains("vendor/fast-check")
+                        && !text.contains("fc.assert(")
+                        && !text.contains("fc.check(")
+                        && !text.contains(".assert(fc."),
+                    "{rel:?} imports the vendored fast-check or calls it beside check()"
+                );
+            }
+            if rel == "vendor_test.mjs" {
+                assert!(
+                    !text
+                        .replace("import fc from \"./fast_check.mjs\"", "")
+                        .contains("fast_check.mjs"),
+                    "vendor_test.mjs must hold only the default import of the helper: \
+                     a named or namespace import could reach check()"
+                );
+            }
+            let imports_helper = text.contains("fast_check.mjs\"")
+                || text.contains("fast_check.mjs'")
+                || text.contains("fast_check.mjs`");
+            if !imports_helper || rel == "fast_check_test.mjs" || rel == "vendor_test.mjs" {
                 continue;
             }
             assert!(
-                name.ends_with("_props_test.mjs") && path.parent() == Some(dir.as_path()),
+                rel.ends_with("_props_test.mjs") && path.parent() == Some(dir.as_path()),
                 "{rel:?} imports fast_check.mjs, so it is a property test: named \
                  *_props_test.mjs and directly in test/, or the properties job's glob misses it"
             );

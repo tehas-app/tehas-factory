@@ -259,12 +259,14 @@ jobs:
     # before the proofs. scripts/verify.sh runs 100 cases from a fixed
     # seed; here TEHAS_PROPERTY_RUNS=larger makes each run its own larger
     # number, and test/fast_check.mjs writes a line naming the file and
-    # the number for every check() that runs it. The step keeps the run's
-    # output and the grep holds one line per property test file: the law
-    # in console/xtask/src/tag/lane.rs is what makes every property of a
-    # file run through check(), and the step fails unless every file wrote
-    # its line, so a gated commit whose fast_check.mjs ignores the
-    # variable cannot pass under a title that names the property tests.
+    # the number for every check() that runs it. What holds a file's
+    # properties to check(): the helper keeps the raw fast-check private
+    # and its exported view refuses that module's own runners, and the
+    # release's law names every file that imports the helper. The step
+    # keeps the run's output and the grep holds one line per property
+    # test file, and the step fails unless every file wrote its line, so
+    # a gated commit whose fast_check.mjs ignores the variable cannot
+    # pass under a title that names the property tests.
     # Skipped with the proofs, for an alpha or a beta. Pure node: no
     # cargo, no secret, so a hosted runner.
     if: inputs.proofs
