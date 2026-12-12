@@ -28,7 +28,9 @@
 //! `frame:<id>=<url>` words, which [`frame_page`] checks.
 //!
 //! A run with `ctx.viewer` runs with fewer words than it is granted
-//! (floating 6.2): [`withheld_from_viewer`] knows each withheld word and
+//! (floating 6.2): keep, record, issue and model words as 6.2 says, plus
+//! the network words, because a run that holds the signed-in login sends
+//! nothing out. [`withheld_from_viewer`] knows each withheld word and
 //! [`viewer_run_words`] cuts them out of a grants line.
 
 /// The most characters a parameterised name's value may hold.
@@ -164,10 +166,15 @@ fn is_number(s: &str) -> bool {
 /// Whether a run with `ctx.viewer` is withheld `word` (floating 6.2):
 /// `keep`, `record`, any `issue:*` and any `model:` word, both the budget
 /// and `model:images`, so nothing that could hold the login is kept,
-/// filed, recorded or sent to a model. A word that only looks near, like
-/// `keeps` or bare `model`, is not withheld.
+/// filed, recorded or sent to a model; and `http` and any `net:` word,
+/// because a run that holds the signed-in login sends nothing out. A word
+/// that only looks near, like `keeps`, bare `model` or `network`, is not
+/// withheld.
 pub fn withheld_from_viewer(word: &str) -> bool {
-    matches!(word, "keep" | "record") || word.starts_with("issue:") || word.starts_with("model:")
+    matches!(word, "keep" | "record" | "http")
+        || word.starts_with("issue:")
+        || word.starts_with("model:")
+        || word.starts_with("net:")
 }
 
 /// The words of a viewer run's grants line: `words` without the withheld,
@@ -1074,8 +1081,9 @@ mod tests {
         assert!(got.is_empty(), "{got:#?}");
     }
 
-    /// A run with `ctx.viewer` runs without `keep`, `record`, `issue:*`
-    /// and `model` (floating 6.2). Each is withheld by its whole word.
+    /// A run with `ctx.viewer` runs without `keep`, `record`, `issue:*`,
+    /// `model` and the network words (floating 6.2). Each is withheld by
+    /// its whole word.
     #[test]
     fn the_words_a_viewer_run_withholds() {
         for word in [
@@ -1087,11 +1095,14 @@ mod tests {
             "model:2000",
             "model:1",
             "model:images",
+            "http",
+            "net:",
+            "net:github",
         ] {
             assert!(withheld_from_viewer(word), "{word}");
         }
-        // The counter-assertions: the grant itself, and words that only
-        // look near, are not withheld.
+        // The counter-assertions: the grant itself, words of other parts
+        // of the list, and words that only look near, are not withheld.
         for word in [
             "viewer:login",
             "product",
@@ -1108,6 +1119,11 @@ mod tests {
             "models:1",
             "live:status",
             "frame",
+            "answer:review",
+            "phase:build",
+            "hook:before:merge=hold",
+            "device:camera",
+            "network",
         ] {
             assert!(!withheld_from_viewer(word), "{word}");
         }
@@ -1123,11 +1139,14 @@ mod tests {
             "model:2000",
             "product",
             "issue:draft",
+            "http",
             "view",
             "record",
             "action:hello",
             "model:images",
+            "net:",
             "feed:notes",
+            "net:github",
             "issue:advisory",
         ]
         .map(String::from)
