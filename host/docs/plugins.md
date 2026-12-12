@@ -398,7 +398,10 @@ on `TEHAS_PLUGIN_GATE_ADDR`, by default `TEHAS_HOST_ADDR`'s address on port
 8095, where the edge router reaches it. It ends with 78, and is not started
 again, when a setting or the App's client files are missing.
 [The gate of the views](/tools-control#the-gate-of-the-views) has the rest.
-A blessed plugin's vetted entry names its repository exactly as GitHub answers it, owner and name in the same case, so after a rename or a case change the plugin is not blessed, the reason naming both spellings, until the entry is written the new way.
+A blessed plugin's vetted entry names its repository exactly as GitHub
+answers it, owner and name in the same case, so after a rename or a case
+change the plugin is not blessed, the reason naming both spellings, until
+the entry is written the new way.
 
 ### The plugins menu
 
