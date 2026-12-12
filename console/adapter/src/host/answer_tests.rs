@@ -578,12 +578,13 @@ fn an_account_of_more_than_its_login_is_refused() {
     assert!(why.contains("cannot be proved"), "{why}");
 }
 
-/// The two probes of the review, which the old proofs let through: an
-/// account of the owner's own login reaching a list of repositories by
-/// id, and a node named for the instance with the owner's login beside
-/// it. Neither proves anything, and both are refused whole.
+/// Two shapes an earlier proof let through, refused whole: a `user`
+/// root of the owner's own login reaching a list of repositories by
+/// id, and a `node` root named for the instance with the owner's login
+/// beside it. The instance's own words prove no root the request did
+/// not anchor: neither name proves anything.
 #[test]
-fn the_probes_are_refused() {
+fn the_owners_own_names_prove_no_root() {
     let body = r#"{"data":{"user":{"login":"acme","repositories":{"nodes":[{"id":"R_9","nameWithOwner":"other/things"}]}}}}"#;
     assert!(
         refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
