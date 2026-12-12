@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tokens_fall_back_to_prompt_plus_completion_and_then_to_none() {
+    fn the_tokens_fall_back_to_prompt_plus_completion_and_then_to_the_ask() {
         let sent = Sent::answering(vec![completion(
             said(
                 "one",
@@ -378,7 +378,16 @@ mod tests {
         assert_eq!(tokens(&reply), 10);
         let sent = Sent::answering(vec![completion(said("two", None), 200)]);
         let reply = ask(&sent, &upstream(), &request(500, &["hi"]));
-        assert_eq!(tokens(&reply), 0);
+        assert_eq!(tokens(&reply), 500, "no usage figures count as the ask");
+        let sent = Sent::answering(vec![completion(
+            said(
+                "three",
+                Some(serde_json::json!({"total_tokens": "many"})),
+            ),
+            200,
+        )]);
+        let reply = ask(&sent, &upstream(), &request(30, &["hi"]));
+        assert_eq!(tokens(&reply), 30, "figures that are not numbers count as the ask");
     }
 
     /// The heart of the rule: caller text chooses nothing. The sent

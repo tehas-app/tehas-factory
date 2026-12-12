@@ -10,6 +10,7 @@
 //! the core breaks, and the credential that never rides a frame. A call
 //! the rules stop is never written to the channel and spends nothing.
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,6 +28,7 @@ use tehas_operator::{
 };
 use tehas_plugin_api::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest, Message, Role};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Grant, Grants};
 use tehas_plugin_api::host::{Host, MESSAGES_MAX, PROMPT_MAX};
 use wasmtime::component::Component;
@@ -67,6 +69,32 @@ fn law<R>(
         body,
     )
     .expect("the run ends well")
+}
+
+/// One run of the probe on `operator`, granted `tokens`, whose budgets the
+/// law keeps to read after the run has ended: an abandoned call settles
+/// late, or never, and the law must see what its run left behind.
+fn held_run(
+    operator: &Operator,
+    channel: CoreChannel,
+    tokens: u32,
+    time: Duration,
+    body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<()>,
+) -> (Budget, Result<(), Ended>) {
+    let component = Component::new(operator.engine(), include_str!("model_laws/probe.wat"))
+        .expect("the probe compiles");
+    let mut imports = Imports::new(operator);
+    add_model(&mut imports).expect("the model function links");
+    let host = Host::new(Grants::new(vec![Grant::Model { tokens }]), channel);
+    let budget = host.budget();
+    let ended = operator.run(
+        &component,
+        &imports,
+        Limits::for_timeout(time),
+        host,
+        body,
+    );
+    (budget, ended)
 }
 
 fn request(contents: &[&str], max_tokens: u32) -> ChatRequest {
@@ -125,6 +153,9 @@ enum Out {
     Reply(Reply),
     Raw(Vec<u8>),
     Hang(Duration),
+    /// Wait, then answer this reply to the frame just read: the answer
+    /// of a call that may already be past its deadline.
+    Late(Duration, Reply),
 }
 
 #[derive(Clone, Default)]
@@ -168,6 +199,16 @@ fn scripted(outs: Vec<Out>) -> (CoreChannel, Seen) {
                     let _ = theirs.write_all(&bytes);
                 }
                 Some(Out::Hang(time)) => thread::sleep(time),
+                Some(Out::Late(time, reply)) => {
+                    thread::sleep(time);
+                    let body = reply.encode(frame.call).expect("the script's reply");
+                    let answer = Frame {
+                        call: frame.call,
+                        id: frame.id,
+                        body,
+                    };
+                    let _ = theirs.write_all(&answer.encode().expect("a frame"));
+                }
                 None => {}
             }
         }
@@ -291,9 +332,9 @@ fn the_prompts_bounds_are_the_channels() {
 }
 
 /// Law: each of the seven named errors the core answers comes back as
-/// that error, and a call that failed gives back all it reserved.
+/// that error, and a call that failed keeps its whole reservation spent.
 #[test]
-fn each_named_error_the_core_answers_comes_back_and_spends_nothing() {
+fn each_named_error_the_core_answers_comes_back_and_keeps_its_reservation() {
     let outs = ErrorName::ALL
         .iter()
         .map(|error| {
@@ -304,7 +345,7 @@ fn each_named_error_the_core_answers_comes_back_and_spends_nothing() {
         })
         .collect();
     let (channel, seen) = scripted(outs);
-    let (answers, spent) = law(channel, 50, |e| {
+    let (answers, spent) = law(channel, 100, |e| {
         let answers: Vec<&str> = (0..ErrorName::ALL.len())
             .map(|_| named(&chat(e, request(&["hi"], 10))))
             .collect();
@@ -312,13 +353,14 @@ fn each_named_error_the_core_answers_comes_back_and_spends_nothing() {
     });
     let names: Vec<&str> = ErrorName::ALL.iter().map(|e| e.name()).collect();
     assert_eq!(answers, names);
-    assert_eq!(spent, 50);
+    assert_eq!(spent, 30, "a failed call gave its reservation back");
     assert_eq!(seen.frames().len(), ErrorName::ALL.len());
 }
 
-/// Law: an answer that breaks the channel is `unavailable`, gives back
-/// what the call reserved, and breaks the channel for the rest of the
-/// run: the next call writes nothing.
+/// Law: an answer that breaks the channel is `unavailable`, keeps the
+/// whole reservation of the call it broke spent, and breaks the channel
+/// for the rest of the run: the next call writes nothing and keeps its
+/// reservation spent too.
 #[test]
 fn an_answer_that_breaks_the_channel_is_unavailable_for_good() {
     let mut junk = Frame {
@@ -337,7 +379,7 @@ fn an_answer_that_breaks_the_channel_is_unavailable_for_good() {
     });
     assert_eq!(named(&first), "unavailable");
     assert_eq!(named(&second), "unavailable");
-    assert_eq!(spent, 50);
+    assert_eq!(spent, 30, "a failed call gave its reservation back");
     assert_eq!(seen.frames().len(), 1);
 }
 
@@ -371,7 +413,170 @@ fn a_model_call_past_its_deadline_is_timeout_and_keeps_its_reservation() {
     assert_eq!(seen.frames().len(), 1);
 }
 
+/// Law: a call the run stopped waiting for is never settled, whatever
+/// answers after its deadline: a late `Ok` and a late failure each leave
+/// the whole reservation spent, once the late answer has arrived and the
+/// call's thread has ended.
+#[test]
+fn a_late_answer_never_gives_the_reservation_back() {
+    let operator = Operator::new(1).expect("an operator");
+    for (case, late) in [
+        (
+            "a late Ok",
+            Reply::Answer(Answer::Chat(CoreAnswer {
+                text: "late".into(),
+                tokens: 20,
+            })),
+        ),
+        (
+            "a late failure",
+            Reply::Failure(ErrorName::Timeout, "the model answered late".into()),
+        ),
+    ] {
+        let (channel, _seen) = scripted(vec![Out::Late(Duration::from_secs(4), late)]);
+        let (budget, ended) = held_run(
+            &operator,
+            channel,
+            100,
+            Duration::from_secs(3),
+            |e| {
+                let answer = chat(e, request(&["hi"], 40));
+                assert_eq!(named(&answer), "timeout", "{case}: {answer:?}");
+                Ok(())
+            },
+        );
+        ended.expect("the run ends well");
+        // The abandoned call goes on to its late answer; wait for its
+        // thread to end: it holds the run's slot until it does.
+        let start = Instant::now();
+        while operator.running() > 0 && start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(operator.running(), 0, "{case}: the call never ended");
+        assert_eq!(
+            budget.tokens_left(),
+            60,
+            "{case}: the late answer gave the reservation back"
+        );
+    }
+}
+
+/// Law: a call that passed the rules and did not answer `Ok` inside its
+/// deadline keeps its whole reservation spent: an upstream HTTP error,
+/// core's own timeout of the model, an answer over the size one call may
+/// answer, and an answer that is not JSON each keep it spent.
+#[test]
+fn a_call_that_does_not_answer_ok_in_time_keeps_its_whole_reservation() {
+    let huge = "x".repeat(channel::ANSWER_MAX + 1);
+    for (case, out, want) in [
+        (
+            "an upstream HTTP error answer",
+            Ok("{\"error\":\"the upstream is hurt\"}\n500".into()),
+            "unavailable",
+        ),
+        (
+            "core's own timeout of the model",
+            Err(NoAnswer::Failed(Some(28), "the model cut its curl".into())),
+            "timeout",
+        ),
+        (
+            "an answer over the size one call may answer",
+            Ok(format!(
+                "{{\"choices\":[{{\"message\":{{\"content\":\"{huge}\"}}}}]}}\n200"
+            )),
+            "too-large",
+        ),
+        (
+            "an answer that is not JSON",
+            Ok("not json at all\n200".into()),
+            "unavailable",
+        ),
+    ] {
+        let operator = Operator::new(1).expect("an operator");
+        let (budget, ended) = held_run(
+            &operator,
+            core_end(vec![out]),
+            100,
+            Duration::from_secs(60),
+            |e| {
+                let answer = chat(e, request(&["hi"], 40));
+                assert_eq!(named(&answer), want, "{case}: {answer:?}");
+                Ok(())
+            },
+        );
+        ended.expect("the run ends well");
+        assert_eq!(
+            budget.tokens_left(),
+            60,
+            "{case}: the failed call gave its reservation back"
+        );
+    }
+}
+
+/// Law: an upstream answer whose usage figures are absent, or are not
+/// numbers, counts as the tokens the call asked: the answer carries them
+/// and the run is charged them.
+#[test]
+fn an_upstream_answer_with_no_usage_figures_is_charged_the_ask() {
+    for (case, usage) in [
+        ("an answer with no usage figures", ""),
+        (
+            "usage figures that are not numbers",
+            ",\"usage\":{\"total_tokens\":\"many\",\"prompt_tokens\":false}",
+        ),
+    ] {
+        let document = format!(
+            "{{\"choices\":[{{\"message\":{{\"content\":\"the text\"}}}}]{usage}}}\n200"
+        );
+        let operator = Operator::new(1).expect("an operator");
+        let (budget, ended) = held_run(
+            &operator,
+            core_end(vec![Ok(document)]),
+            100,
+            Duration::from_secs(60),
+            |e| {
+                let answer = chat(e, request(&["hi"], 50));
+                assert_eq!(answer.map(|a| a.tokens), Ok(50), "{case}");
+                Ok(())
+            },
+        );
+        ended.expect("the run ends well");
+        assert_eq!(
+            budget.tokens_left(),
+            50,
+            "{case}: the run was not charged the ask"
+        );
+    }
+}
+
 // The core's own end.
+
+/// A channel whose far end is core's own `modelcall::respond`, with a
+/// curl that answers the law's outs in order.
+fn core_end(outs: Vec<Result<String, NoAnswer>>) -> CoreChannel {
+    let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+    thread::spawn(move || {
+        let mut theirs = theirs;
+        let outs = Mutex::new(VecDeque::from(outs));
+        let curl = move |_args: &[String], _input: &str| {
+            outs.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+                .unwrap_or(Err(NoAnswer::NotRun))
+        };
+        let upstream = Upstream {
+            url: "https://model.example/v1".into(),
+            key: "law-key".into(),
+            model: "the-instance-model".into(),
+        };
+        let get = |_name: &str| String::new();
+        let _ = serve(&mut theirs, |req| match req {
+            Request::Chat(chat) => modelcall::respond(&upstream, &get, &curl, chat),
+            _ => Reply::Failure(ErrorName::Refused, "not a model call".into()),
+        });
+    });
+    CoreChannel::new(ours)
+}
 
 const SECRET: &str = "SEKRIT-CREDENTIAL-LAW";
 
