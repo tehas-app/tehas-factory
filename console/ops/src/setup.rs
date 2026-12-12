@@ -1770,7 +1770,7 @@ fn give_the_run_the_app_shim(
     // are, and neither runs.
     if upstream {
         tell("no App shim: with an upstream named gh does not act as an App of the factory's");
-        tell("git keeps no helper: with an upstream named the token comes through the upstream, which the ops part adds");
+        tell("no credential helper: with an upstream named the token comes through the upstream, which the ops part adds");
         return Ok(());
     }
     act_as_the_app(vars, bash, &libexec.join("../lib/github-app.sh"))?;
@@ -3469,7 +3469,7 @@ mod tests {
         );
         assert!(
             said.iter()
-                .any(|l| l.contains("git keeps no helper") && l.contains("upstream")),
+                .any(|l| l.contains("no credential helper") && l.contains("upstream")),
             "the helper skip is said: {said:?}"
         );
     }
@@ -3504,7 +3504,7 @@ mod tests {
         assert!(
             !said
                 .iter()
-                .any(|l| l.contains("no App shim") || l.contains("git keeps no helper")),
+                .any(|l| l.contains("no App shim") || l.contains("no credential helper")),
             "the direct path says no skip: {said:?}"
         );
     }
