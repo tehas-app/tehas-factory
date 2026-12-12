@@ -167,7 +167,10 @@ impl Area {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub id: String,
-    /// The view's entry in `dist/view/`.
+    /// The view's entry: an HTML page in `dist/view/`, which the host
+    /// frames as it is. A script entry is refused: a browser shows a
+    /// script framed this way as source text, so the page loads the
+    /// view's scripts (spec 2.2 table, revision 15).
     pub entry: String,
     pub open: Open,
     /// As written: a view in a group is in the group's area.
@@ -512,6 +515,25 @@ fn folder_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Opti
     }
     out.say(format!(
         "{field} {}: expected a file or a folder under {prefix}, of letters, digits and ._-, with no . or ..", json_shown(v.to_string())
+    ));
+    None
+}
+
+/// A view's entry: an `.html` page under `dist/view/`, which the host
+/// frames as it is. The name is more than the extension. The check runs
+/// only after [`file_path`]'s, so a bad prefix or shape is said once.
+fn page_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
+    let s = file_path(v, field, "dist/view/", out)?;
+    let page = s.rsplit('/').next().is_some_and(|f| {
+        f.strip_suffix(".html")
+            .is_some_and(|stem| stem.chars().any(|c| c != '.'))
+    });
+    if page {
+        return Some(s);
+    }
+    out.say(format!(
+        "{field} {}: expected an HTML page under dist/view/, a .html file the host frames",
+        json_shown(v.to_string())
     ));
     None
 }
@@ -1549,8 +1571,8 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
             }
             Some(g.id.clone())
         });
-        let entry = need(o, "entry", &at, out)
-            .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/view/", out));
+        let entry =
+            need(o, "entry", &at, out).and_then(|v| page_path(v, &format!("{at}.entry"), out));
         let open = need(o, "open", &at, out).and_then(|v| match v.as_str() {
             Some("dock") => Some(Open::Dock),
             Some("page") => Some(Open::Page),
@@ -2427,10 +2449,7 @@ mod tests {
             entry["allOf"]
         );
         assert!(
-            entry["description"]
-                .as_str()
-                .unwrap()
-                .contains("HTML page"),
+            entry["description"].as_str().unwrap().contains("HTML page"),
             "the entry's description does not say an HTML page: {}",
             entry["description"]
         );
@@ -3623,21 +3642,27 @@ mod tests {
     /// check runs only after the path check, so each refusal is one line.
     #[test]
     fn a_view_entry_is_an_html_page_the_host_frames() {
+        // solid left out: with no view read it would say its own line.
         let refused = |entry: &str| {
             refuses(
                 &set(
-                    &full(),
+                    &without(&full(), "solid"),
                     "views",
                     json!([{"id": "map", "entry": entry, "open": "dock"}]),
                 ),
                 "expected an HTML page under dist/view/",
             )
         };
-        assert_eq!(refused("dist/view/map.js").len(), 1);
-        assert_eq!(refused("dist/view/.html").len(), 1);
-        assert_eq!(refused("dist/view/a/.html").len(), 1);
-        assert_eq!(refused("dist/view/map.htm").len(), 1);
-        assert_eq!(refused("dist/view/map.xhtml").len(), 1);
+        for entry in [
+            "dist/view/map.js",
+            "dist/view/.html",
+            "dist/view/a/.html",
+            "dist/view/map.htm",
+            "dist/view/map.xhtml",
+        ] {
+            let errs = refused(entry);
+            assert_eq!(errs.len(), 1, "{entry}: {errs:?}");
+        }
         reads(&set(
             &full(),
             "views",
@@ -3654,7 +3679,7 @@ mod tests {
         // not the page check's too.
         let errs = refuses(
             &set(
-                &full(),
+                &without(&full(), "solid"),
                 "views",
                 json!([
                     {"id": "map", "entry": "dist/other/map.js", "open": "dock"}]),
