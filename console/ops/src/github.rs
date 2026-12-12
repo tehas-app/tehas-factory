@@ -33,6 +33,17 @@
 //! callers take the stamping lender, or none, from the adapter api
 //! directly: no port call of theirs asks this module for a token.
 //!
+//! With an upstream named (`TEHAS_ADAPTER_UPSTREAM`, #4421), the cycle's
+//! and the session's token are minted through the mint port the adapter
+//! host serves on the cycle's socket instead: core asks, the host asks
+//! the upstream, and the token comes back as the two items a minted
+//! handle carries. This path reads no App key and asks no App endpoint;
+//! the asks the App mints alone (the host's own token, --access,
+//! --release, --login and --check) have no route through an upstream
+//! and refuse with 78. Kept tokens of the two paths are marked apart,
+//! so neither hands out the other's, and a refused mint is not asked
+//! again inside its minute.
+//!
 //! --login prints the app's login, `<slug>[bot]`. The installation of the app
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
 //! kept in state/github/installation (`<owner> <id>`, looked up again for
@@ -55,18 +66,26 @@
 //!
 //! Exit: 0 a token, or a check that passed; 1 no token could be had, or the
 //! token does not reach TEHAS_REPO; 64 an argument it does not know; 78 the
-//! settings name no GitHub App.
+//! settings name no GitHub App, or an App-only ask with an upstream named.
 
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use tehas_adapter_api::caller::{Connection, End};
+use tehas_adapter_api::frame::Item;
+use tehas_adapter_api::operator;
+use tehas_adapter_api::site::Lender;
+use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_adapter_api::stamp::Stamped;
+use tehas_adapter_api::typed::encode;
 use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::lock::Held;
@@ -476,6 +495,16 @@ fn text(file: &Path) -> Option<String> {
 /// it may write, so a read-only instance does not hand it on.
 const READ_ONLY_MARK: &str = "token.read-only";
 
+/// Beside a narrowed token minted through the upstream. A token kept without
+/// it was minted by the App: neither path hands out the other's token.
+const UPSTREAM_MARK: &str = "token.upstream";
+
+/// Beside an upstream token, the time the mint was last refused. While that
+/// time is within [`FAILED_WAIT`] of now no mint is asked again, the
+/// renewer's next ask included: a failure costs each ask no round trip and
+/// says its reason once.
+const FAILED_FILE: &str = "mint.failed";
+
 /// The kept token, when it lasts until `by`. `read_only` is the instance's
 /// setting for a narrowed token, None for the app's own: a narrowed token is
 /// handed on only when it was made under the same setting.
@@ -667,7 +696,7 @@ impl Narrowing {
 fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<String> {
     let read_only = narrowing.mark();
     let repo = narrowing.repo();
-    if let Some(token) = kept(dir, time::now() + LEFT, read_only) {
+    if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
         return Some(token);
     }
     if !app.readable() {
@@ -694,7 +723,7 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         return None;
     };
     // Another command may have made one while this one waited.
-    if let Some(token) = kept(dir, time::now() + LEFT, read_only) {
+    if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
         return Some(token);
     }
     let had_one = lookup.join("installation").exists();
@@ -720,10 +749,299 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         );
         return None;
     }
+    // The token now kept was minted by the App: any mark of the other
+    // path goes with the old token it stood beside.
+    let _ = fs::remove_file(dir.join(UPSTREAM_MARK));
     if let Some(login) = app.login_now(lookup) {
         adopt(&login);
     }
     Some(token)
+}
+
+/// The kept token of the direct path: `kept`, and only while no upstream
+/// mark stands beside it. A token minted through the upstream is never
+/// handed out on the direct path.
+fn kept_direct(dir: &Path, by: i64, read_only: Option<bool>) -> Option<String> {
+    if dir.join(UPSTREAM_MARK).exists() {
+        return None;
+    }
+    kept(dir, by, read_only)
+}
+
+/// What is said when the ask is one the App mints alone and an upstream
+/// is named: with an upstream named the App is never asked, so the ask
+/// mints nothing and reads no key.
+fn no_route(what: &str) -> u8 {
+    eprintln!(
+        "tehas github-token: {what} has no route through an upstream: the GitHub App mints it alone, and the App is asked on the direct path only"
+    );
+    78
+}
+
+/// The line of a mint the upstream refused: the thing asked, the path
+/// and the cause the host gave. Never the token.
+fn refused_line(what: &str, why: &str) -> String {
+    format!("tehas: the {what} was not minted through the upstream: {why}")
+}
+
+/// The settings as the mint reads them: the one upstream reader stays
+/// `Stamped::of`, which decides the path by the setting alone.
+fn env_lookup(name: &str) -> Option<String> {
+    env::var(name).ok()
+}
+
+/// The cycle's and the session's mint on the upstream path (#4421 G2b):
+/// the client of the mint port the host serves on the two sockets a cycle
+/// works on. Core asks, the host asks the upstream, and the token crosses
+/// back as the two items a minted handle carries. This path reads no App
+/// key, signs no JWT and asks no App endpoint; a refusal is one line
+/// naming the path and the cause the host gave, never the token. The
+/// frame's bound is the cycle's own pairs from `Caller::permissions`, the
+/// one table the mint's body is built from: no bound is ever taken from a
+/// frame or a file, and the choice between the cycle's two tables is the
+/// `read_only` ask alone.
+struct UpstreamMint {
+    /// The stamping lender of the cycle's socket: its existence is the
+    /// path choice (none where the settings name no upstream), and it
+    /// resolves the upstream's addresses per ask, as every stamped call
+    /// does.
+    keys: Stamped,
+    /// The clock the kept token and the remembered failure count on.
+    now: Clock,
+}
+
+/// The resolver of the upstream's name, as `Stamped::of` takes it.
+type Resolve = std::sync::Arc<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
+
+// The law's resolver: a law of `upstream_tests` sets one so no test
+// asks the system's resolver. The command always runs with None, which
+// resolves as every stamped call does.
+#[cfg(test)]
+thread_local! {
+    static LAW_RESOLVE: std::sync::Mutex<Option<Resolve>> =
+        const { std::sync::Mutex::new(None) };
+}
+
+/// The resolver a new mint reads: a law's fake where one is set, else
+/// the system's.
+fn law_resolve() -> Option<Resolve> {
+    #[cfg(test)]
+    {
+        LAW_RESOLVE.with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+fn set_law_resolver(f: impl Fn(&str) -> Vec<IpAddr> + Send + Sync + 'static) {
+    LAW_RESOLVE.with(|slot| {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(f))
+    });
+}
+
+#[cfg(test)]
+fn clear_law_resolver() {
+    LAW_RESOLVE.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = None);
+}
+
+impl UpstreamMint {
+    /// The mint over the settings `lookup` gives: None on the direct
+    /// path. `resolve` is the resolver of the upstream's name: None for
+    /// the system's, Some for a law's fake, which sees no real DNS.
+    fn of(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        resolve: Option<Resolve>,
+    ) -> Option<UpstreamMint> {
+        let keys = Stamped::of(Socket::Cycle, lookup, resolve)?;
+        Some(UpstreamMint {
+            keys,
+            now: Box::new(time::now),
+        })
+    }
+
+    /// The token of a cycle or a session, kept in `dir` under the
+    /// upstream mark: the kept one while it has [`LEFT`] seconds left
+    /// under the instance's read-only setting, else one mint, asked
+    /// once. None with one line on standard error naming `what`, the
+    /// path and the cause, never the token.
+    fn token(
+        &self,
+        dir: &Path,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        read_only: bool,
+        what: &str,
+    ) -> Option<String> {
+        if let Some(token) = self.kept(dir, read_only) {
+            return Some(token);
+        }
+        let lock = fs::create_dir_all(dir).and_then(|()| {
+            OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(dir.join("lock"))
+        });
+        let lock = match lock {
+            Ok(lock) => lock,
+            Err(e) => {
+                eprintln!(
+                    "tehas: the upstream's token cannot be kept in {}: {e}",
+                    dir.display()
+                );
+                return None;
+            }
+        };
+        let Some(_held) = wait_for(lock, LOCK_WAIT) else {
+            eprintln!("tehas: another command is making the GitHub token");
+            return None;
+        };
+        // Another command may have minted one while this one waited.
+        if let Some(token) = self.kept(dir, read_only) {
+            return Some(token);
+        }
+        if self.recently_failed(dir) {
+            eprintln!(
+                "tehas: the {what} mint failed just now: none is asked again inside its minute"
+            );
+            return None;
+        }
+        // A token of the other path is handed out at no point between
+        // the steps either: the old ones go before the ask, and the
+        // mark comes before the new token.
+        for name in ["token", "token.expires", READ_ONLY_MARK, UPSTREAM_MARK] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        let sock = match operator::sock_dir(lookup) {
+            Ok(sock) => sock,
+            Err(down) => {
+                eprintln!("tehas: the {what} has no host to ask: {}", down.why);
+                self.failed(dir);
+                return None;
+            }
+        };
+        match self.ask(&sock, read_only) {
+            Ok((token, until)) => {
+                if !keep_line(dir, UPSTREAM_MARK, "1") || !keep(dir, &token, until, Some(read_only))
+                {
+                    eprintln!(
+                        "tehas: the upstream's {what} could not be kept in {}",
+                        dir.display()
+                    );
+                    return None;
+                }
+                let _ = fs::remove_file(dir.join(FAILED_FILE));
+                Some(token)
+            }
+            Err(why) => {
+                eprintln!("{}", refused_line(what, &why));
+                self.failed(dir);
+                None
+            }
+        }
+    }
+
+    /// The kept token of this path alone: only a token kept under the
+    /// upstream mark is handed out here.
+    fn kept(&self, dir: &Path, read_only: bool) -> Option<String> {
+        if !dir.join(UPSTREAM_MARK).exists() {
+            return None;
+        }
+        kept(dir, (self.now)() + LEFT, Some(read_only))
+    }
+
+    /// Whether the last refusal was within [`FAILED_WAIT`] of now.
+    fn recently_failed(&self, dir: &Path) -> bool {
+        text(&dir.join(FAILED_FILE))
+            .and_then(|t| t.trim().parse::<i64>().ok())
+            .is_some_and(|at| (self.now)() < at + FAILED_WAIT)
+    }
+
+    /// The time of a refusal, kept so that no ask inside the minute
+    /// renews the question: not the next command, and not the renewer.
+    fn failed(&self, dir: &Path) {
+        let _ = write_new(&dir.join(FAILED_FILE), &(self.now)().to_string());
+    }
+
+    /// The one mint frame: the cycle's choice of its two tables, the
+    /// cycle's bound from the caller table, a fresh request id, and the
+    /// addresses resolved for the upstream on this ask. The token the
+    /// answer carries must be non-empty with its expiry ahead; an
+    /// answer that gives neither gives nothing.
+    fn ask(&self, sock: &Path, read_only: bool) -> Result<(String, i64), String> {
+        let mut conn = Connection::connect(sock, Socket::Cycle).map_err(|down| down.why)?;
+        let args = encode(&(read_only,)).map_err(|_| "its ask would not encode".to_string())?;
+        let mut frame = vec![
+            ("args".to_string(), args),
+            ("request".to_string(), Item::Bytes(request_id()?)),
+            ("permissions".to_string(), bound_item(read_only)),
+        ];
+        let resolved: Vec<(String, Item)> = self
+            .keys
+            .resolved(None)
+            .into_iter()
+            .map(|(name, addresses)| {
+                (
+                    name,
+                    Item::List(
+                        addresses
+                            .into_iter()
+                            .map(|a| Item::Text(a.to_string()))
+                            .collect(),
+                    ),
+                )
+            })
+            .collect();
+        if !resolved.is_empty() {
+            frame.push(("resolved".to_string(), Item::Map(resolved)));
+        }
+        let end = conn
+            .call(Port::Mint, "cycle", frame, None, None, &mut |_| None)
+            .map_err(|outcome| outcome.line().to_string())?;
+        match end {
+            End::Answer(item) if matches!(item, Item::Map(_)) => {
+                let token = item
+                    .get("token")
+                    .and_then(Item::text)
+                    .filter(|token| !token.is_empty())
+                    .ok_or("its answer held no token")?;
+                let until = item
+                    .get("until")
+                    .and_then(Item::int)
+                    .filter(|until| *until > (self.now)())
+                    .ok_or("its answer held no expiry ahead")?;
+                Ok((token.to_string(), until))
+            }
+            End::Answer(_) => Err("its answer was no token".to_string()),
+            End::Outcome(outcome, cause) => {
+                Err(cause.unwrap_or_else(|| outcome.line().to_string()))
+            }
+        }
+    }
+}
+
+/// The frame's bound: the pairs `Caller::permissions` gives the cycle,
+/// the one function both `Narrowing::body` and the mint port read, so
+/// the read-only and the writable ask ask the same on both paths.
+fn bound_item(read_only: bool) -> Item {
+    Item::Map(
+        Caller::Cycle
+            .permissions(read_only)
+            .iter()
+            .map(|(name, level)| (name.to_string(), Item::Text(level.to_string())))
+            .collect(),
+    )
+}
+
+/// The request id of the mint frame: 16 bytes of the system's random
+/// source. A factory-class request that names no id is held unformed.
+fn request_id() -> Result<Vec<u8>, String> {
+    let mut id = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut id))
+        .map_err(|_| "no request id could be read".to_string())?;
+    Ok(id.to_vec())
 }
 
 fn say(line: &str) {
@@ -899,6 +1217,10 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
 
 const NEEDS: [&str; 3] = ["TEHAS_HOME", "TEHAS_GITHUB_APP_ID", "TEHAS_REPO"];
 
+/// The settings the upstream path requires: the App ID, and with it the
+/// key, is needed only where the App path is chosen (#4421 G2b).
+const NEEDS_WITHOUT_APP: [&str; 2] = ["TEHAS_HOME", "TEHAS_REPO"];
+
 fn kept_in(cycle: bool) -> PathBuf {
     token_dir(if cycle {
         TokenDir::Cycle
@@ -959,6 +1281,9 @@ fn home_dir(dir: &str) -> PathBuf {
 /// left, for the command to put in its environment as GH_TOKEN. The error is
 /// the exit status, the reason already said on standard error.
 pub fn token_env() -> Result<String, u8> {
+    if UpstreamMint::of(&env_lookup, law_resolve()).is_some() {
+        return Err(no_route("the host's own token"));
+    }
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let Some(narrowing) = Narrowing::of(&repo, Caller::Writer, read_only::on()) else {
@@ -1093,6 +1418,11 @@ fn lender_with(
 /// the host finds, as before, and a private release repository it cannot
 /// read says so.
 pub fn release_token() -> Option<String> {
+    if UpstreamMint::of(&env_lookup, law_resolve()).is_some() {
+        // The release read is an App ask: with an upstream named it has
+        // no route, and the read goes through the gh the host finds.
+        return None;
+    }
     if NEEDS
         .iter()
         .any(|name| env::var_os(name).is_none_or(|v| v.is_empty()))
@@ -1135,19 +1465,26 @@ pub fn give_gh_the_app() -> Result<(), u8> {
 /// requests write, Issues read. The command keeps the app's own token (see
 /// `token_env`) for what it writes to the tracker itself.
 pub fn session_token_env() -> Result<String, u8> {
-    settings::require(&NEEDS)?;
+    let mint = UpstreamMint::of(&env_lookup, law_resolve());
+    let needs: &[&str] = if mint.is_some() {
+        &NEEDS_WITHOUT_APP
+    } else {
+        &NEEDS
+    };
+    settings::require(needs)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let Some(narrowing) = Narrowing::of(&repo, Caller::Cycle, read_only::on()) else {
         eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
         return Err(78);
     };
-    token(
-        &App::loaded(),
-        &token_dir(TokenDir::Session),
-        &kept_in(false),
-        &narrowing,
-    )
-    .ok_or(1)
+    let session = token_dir(TokenDir::Session);
+    if let Some(mint) = mint {
+        let _ = narrowing;
+        return mint
+            .token(&session, &env_lookup, read_only::on(), "session token")
+            .ok_or(1);
+    }
+    token(&App::loaded(), &session, &kept_in(false), &narrowing).ok_or(1)
 }
 
 /// Keeps state/github-session fresh for the rest of this process, as
@@ -1183,7 +1520,34 @@ pub fn main(given: &[String]) -> u8 {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };
-    if let Err(rc) = settings::require(&NEEDS) {
+    // The path is chosen once, by the one reader of the upstream
+    // setting: with an upstream named, --cycle and --session mint
+    // through the port and every App-only ask refuses.
+    let mint = UpstreamMint::of(&env_lookup, law_resolve());
+    if mint.is_some() {
+        let what = if ask.check {
+            "--check"
+        } else if ask.access {
+            "--access"
+        } else if ask.release {
+            "--release"
+        } else if ask.login {
+            "--login"
+        } else if ask.cycle || ask.session {
+            ""
+        } else {
+            "the host's own token"
+        };
+        if !what.is_empty() {
+            return no_route(what);
+        }
+    }
+    let needs: &[&str] = if mint.is_some() {
+        &NEEDS_WITHOUT_APP
+    } else {
+        &NEEDS
+    };
+    if let Err(rc) = settings::require(needs) {
         return rc;
     }
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -1196,6 +1560,24 @@ pub fn main(given: &[String]) -> u8 {
         }
     };
     let (dir, lookup) = (token_dir(dir), token_dir(lookup));
+    if let Some(mint) = mint {
+        // Only --cycle and --session reach here; the App's own asks
+        // refused above. Their token is the cycle's, kept in its own
+        // directory as the App path keeps it.
+        let what = if ask.session {
+            "session token"
+        } else {
+            "cycle token"
+        };
+        let _ = narrowing;
+        match mint.token(&dir, &env_lookup, read_only::on(), what) {
+            Some(token) => {
+                say(&token);
+                return 0;
+            }
+            None => return 1,
+        }
+    }
     let app = App::loaded();
     if ask.login {
         let Some(login) = app.login(&lookup) else {
@@ -1222,6 +1604,9 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    #[cfg(test)]
+    mod upstream_tests;
 
     /// The cycle's body on `repo`, as it was made before the callers had a
     /// table.
