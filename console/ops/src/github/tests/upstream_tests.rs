@@ -83,10 +83,14 @@ fn env_names() -> [&'static str; 10] {
 
 impl Env {
     /// An instance that names an upstream, with the App's settings beside
-    /// it: the key stands at no readable file, so any path that read it
-    /// would say so.
+    /// it and the key readable: a path that fell back to the App would
+    /// sign a JWT and ask GitHub, and the fake beside every law counts
+    /// it. The no-fallback laws rest on this: only the code can keep the
+    /// App from being asked, so the App must be able to answer (#4421).
     fn upstream(home: &TestDir, sock: &std::path::Path) -> Env {
         Env::base(home);
+        let app = app_of(home);
+        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
         std::env::set_var("TEHAS_ADAPTER_UPSTREAM", UPSTREAM);
         std::env::set_var("TEHAS_ADAPTER_SOCK_DIR", sock);
         set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
@@ -737,6 +741,53 @@ fn release_token_gives_nothing_and_asks_github_nothing_with_an_upstream() {
             assert_eq!(f.count(MINTED.0), 1);
         },
     );
+}
+
+/// A refused mint of the host's own token is the end of the ask: the App
+/// beside it could answer, yet `token_env` says the refusal, mints
+/// nothing and asks the App nothing (decision 1433 B5).
+#[test]
+fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
+    let d = law_dir("lib-nofall-token-env");
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed))]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(token_env().unwrap_err(), 1);
+        assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
+        assert_eq!(
+            f.count(MINTED.0),
+            0,
+            "the App minted over a refused upstream ask"
+        );
+        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
+        assert!(
+            !kept_dir(&d, TokenDir::App).join("token").exists(),
+            "a Writer token stands"
+        );
+    });
+}
+
+/// The same for the session's entry: a refused mint is the end of the
+/// ask, and the App mints nothing into the session's directory.
+#[test]
+fn session_token_env_asks_the_app_nothing_when_its_mint_refuses() {
+    let d = law_dir("lib-nofall-session");
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed))]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(session_token_env().unwrap_err(), 1);
+        assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
+        assert_eq!(
+            f.count(MINTED.0),
+            0,
+            "the App minted over a refused upstream ask"
+        );
+        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
+        assert!(
+            !kept_dir(&d, TokenDir::Session).join("token").exists(),
+            "a session token stands"
+        );
+    });
 }
 
 /// Without an upstream every ask answers as it did before the port
