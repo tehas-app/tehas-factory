@@ -645,17 +645,20 @@ pub struct Runtime {
 /// not told (`repository_of`), a file is a link or past the cap vetting
 /// reads it to, the file is not of the routes hash it is held to
 /// (`Held`, `Table::load`), or the table does not read or is refused
-/// (`Table::load`). The host holds an installed file to the routes hash
-/// of the default entry the release ships for the adapter's plugin,
-/// built in beside the corpus: the instance's own vetted entry sits in
-/// the state store the unit hides from this process (10.5), so the
-/// release's entry is the host's source, and an installed plugin that
-/// is not that entry's commit or version holds the adapter with a named
+/// (`Table::load`). `component_sha` is the sha256 of the installed
+/// component's own bytes. The host holds an installed routes file to the
+/// routes hash of the default entry the release ships for the adapter's
+/// plugin, built in beside the corpus, and the installed component to
+/// the sha256 the release's pin names: the instance's own vetted entry
+/// sits in the state store the unit hides from this process (10.5), so
+/// the release's entry and pin are the host's source, and a component or
+/// an installed plugin that is not theirs holds the adapter with a named
 /// reason.
 fn table_beside(
     component: &Path,
     repository: Option<&str>,
     held: &Held,
+    component_sha: &str,
 ) -> Result<Option<Table>, String> {
     use tehas_core::file::{read_regular, ReadError};
     let dir = component.parent().unwrap_or(Path::new("/"));
@@ -684,11 +687,16 @@ fn table_beside(
     // release that gives the host nothing to hold the file to holds the
     // adapter itself.
     let vetted = match held {
-        Held::Release => {
-            Some(release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES).map_err(refused)?)
-        }
+        Held::Release => Some(
+            release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, component_sha)
+                .map_err(refused)?,
+        ),
         #[cfg(test)]
         Held::Hash(sha) => Some(sha.clone()),
+        #[cfg(test)]
+        Held::Pinned { pin, defaults } => {
+            Some(release_routes_sha256(pin, defaults, component_sha).map_err(refused)?)
+        }
         #[cfg(test)]
         Held::None => None,
     };
@@ -795,18 +803,23 @@ impl Runtime {
             tick.increment_epoch();
             std::thread::sleep(shim::TICK);
         });
-        let (made, why) = match std::fs::read(component)
+        // The bytes are hashed as they are read, before any of them is
+        // given to the engine: the table load holds the installed
+        // component to the sha256 the release pins.
+        let (made, why, sha) = match std::fs::read(component)
             .map_err(|why| format!("the component {} does not read: {why}", component.display()))
             .and_then(|bytes| {
+                let sha = tehas_core::sum::sha256_hex(&bytes);
                 Component::new(&engine, bytes)
+                    .map(|component| (component, sha))
                     .map_err(|why| format!("the component does not compile: {why}"))
             }) {
-            Ok(component) => (Some(Arc::new(component)), None),
-            Err(why) => (None, Some(why)),
+            Ok((component, sha)) => (Some(Arc::new(component)), None, Some(sha)),
+            Err(why) => (None, Some(why), None),
         };
         let (made, why, table) = match why {
             Some(why) => (made, Some(why), None),
-            None => match table_beside(component, repository, &held) {
+            None => match table_beside(component, repository, &held, &sha.expect("read whole")) {
                 Ok(table) => (made, None, table.map(Arc::new)),
                 Err(held) => (None, Some(held), None),
             },
