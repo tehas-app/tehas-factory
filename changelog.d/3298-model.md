@@ -7,8 +7,9 @@
   answers in time gives back what it reserved and did not use; a call
   that failed, or that the run stopped waiting for, keeps its
   reservation spent; a call that never started gives back its whole
-  reservation; an answer with no usage figures counts as the
-  tokens asked. The whole call is held before it is sent: the prompt's
+  reservation; a model answer with no usage figures keeps its whole
+  hold, the prompt's tokens beside the ask, and gives nothing back. The
+  whole call is held before it is sent: the prompt's
   tokens (its bytes over three, rounded up) beside the token ask, and a
   call that is more than the run has left is refused with `budget` and
   sends nothing and reserves nothing, and a token ask over 16384 is

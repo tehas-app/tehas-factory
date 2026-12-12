@@ -624,10 +624,11 @@ fn a_call_that_does_not_answer_ok_in_time_keeps_its_whole_reservation() {
 }
 
 /// Law: an upstream answer whose usage figures are absent, or are not
-/// numbers, counts as the tokens the call asked: the answer carries them
-/// and the run is charged them.
+/// numbers, keeps its whole hold: the answer carries the prompt's tokens
+/// beside the ask, the run is charged all of it, and a second call the
+/// ask alone would have let through answers `budget` with no frame sent.
 #[test]
-fn an_upstream_answer_with_no_usage_figures_is_charged_the_ask() {
+fn an_upstream_answer_with_no_usage_figures_keeps_the_whole_hold() {
     for (case, usage) in [
         ("an answer with no usage figures", ""),
         (
@@ -638,22 +639,29 @@ fn an_upstream_answer_with_no_usage_figures_is_charged_the_ask() {
         let document =
             format!("{{\"choices\":[{{\"message\":{{\"content\":\"the text\"}}}}]{usage}}}\n200");
         let operator = Operator::new(1).expect("an operator");
-        let (budget, ended) = held_run(
-            &operator,
-            core_end(vec![Ok(document)]),
-            100,
-            Duration::from_secs(60),
-            |e| {
-                let answer = chat(e, request(&["hi"], 50));
-                assert_eq!(answer.map(|a| a.tokens), Ok(50), "{case}");
-                Ok(())
-            },
-        );
+        let (channel, seen) = core_end_kept(vec![Ok(document)]);
+        let (budget, ended) = held_run(&operator, channel, 100, Duration::from_secs(60), |e| {
+            // "hi" is two bytes: the call holds one token of prompt
+            // beside its ask of fifty. The second call holds fifty
+            // again, one past the forty-nine the first left: the
+            // ask alone would have let it through.
+            let first = chat(e, request(&["hi"], 50));
+            assert_eq!(
+                first.map(|a| a.tokens),
+                Ok(51),
+                "{case}: the answer lost the prompt"
+            );
+            assert_eq!(left(e), 49, "{case}: the run kept the prompt's part");
+            let second = named(&chat(e, request(&["hi"], 49))).to_string();
+            assert_eq!(second, "budget", "{case}: the second call slipped through");
+            Ok(())
+        });
         ended.expect("the run ends well");
+        assert_eq!(budget.tokens_left(), 49, "{case}: the hold was not kept");
         assert_eq!(
-            budget.tokens_left(),
-            50,
-            "{case}: the run was not charged the ask"
+            seen.frames().len(),
+            1,
+            "{case}: the refused call sent a frame"
         );
     }
 }
@@ -663,7 +671,16 @@ fn an_upstream_answer_with_no_usage_figures_is_charged_the_ask() {
 /// A channel whose far end is core's own `modelcall::respond`, with a
 /// curl that answers the law's outs in order.
 fn core_end(outs: Vec<Result<String, NoAnswer>>) -> CoreChannel {
+    core_end_kept(outs).0
+}
+
+/// The same core end, keeping every frame the operator sent: a law that
+/// drives core's own answer path can still see that a refused call
+/// wrote none.
+fn core_end_kept(outs: Vec<Result<String, NoAnswer>>) -> (CoreChannel, Seen) {
     let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+    let seen = Seen::default();
+    let record = seen.clone();
     thread::spawn(move || {
         let mut theirs = theirs;
         let outs = Mutex::new(VecDeque::from(outs));
@@ -679,12 +696,26 @@ fn core_end(outs: Vec<Result<String, NoAnswer>>) -> CoreChannel {
             model: "the-instance-model".into(),
         };
         let get = |_name: &str| String::new();
-        let _ = serve(&mut theirs, |req| match req {
-            Request::Chat(chat) => modelcall::respond(&upstream, &get, &curl, chat),
-            _ => Reply::Failure(ErrorName::Refused, "not a model call".into()),
-        });
+        while let Ok(frame) = read_frame(&mut theirs) {
+            record.frames().push(frame.clone());
+            let reply = match Request::decode(frame.call, &frame.body) {
+                Ok(Request::Chat(chat)) => modelcall::respond(&upstream, &get, &curl, &chat),
+                Ok(_) => Reply::Failure(ErrorName::Refused, "not a model call".into()),
+                Err(bad) => Reply::Failure(
+                    ErrorName::Refused,
+                    format!("not a request of the channel ({})", bad.name()),
+                ),
+            };
+            let body = reply.encode(frame.call).expect("the core end's reply");
+            let answer = Frame {
+                call: frame.call,
+                id: frame.id,
+                body,
+            };
+            let _ = theirs.write_all(&answer.encode().expect("a frame"));
+        }
     });
-    CoreChannel::new(ours)
+    (CoreChannel::new(ours), seen)
 }
 
 const SECRET: &str = "SEKRIT-CREDENTIAL-LAW";

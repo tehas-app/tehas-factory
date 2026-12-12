@@ -41,6 +41,15 @@ const UPSTREAM_SECONDS: u64 = 300;
 /// text one call may answer, room for the document around it.
 const UPSTREAM_MAX: usize = 2 * ANSWER_MAX;
 
+/// The prompt bytes one held token stands for. It must equal the
+/// operator's rule: `chat_rules` in the plugin-api's `host.rs` holds a
+/// request's bytes over this same number beside its token ask, and the
+/// figure core answers for an upstream with no usage figures is that
+/// whole hold. The law that ties the two rules is
+/// `a_model_call_reserves_its_ask_and_gives_back_what_it_did_not_use`
+/// in the plugin-api's `grant_laws.rs`.
+const BYTES_PER_TOKEN: usize = 3;
+
 /// One request, answered: the chat's bytes in the shape of the world's
 /// `chat-answer`, or one of the seven named errors. Never a panic, and
 /// never an upstream the request chose.
@@ -98,7 +107,21 @@ pub fn respond(
         }
         Err(_) => return unavailable("model.chat: the model could not be asked"),
     };
-    answer(&out, u64::from(request.max_tokens))
+    answer(&out, hold(request))
+}
+
+/// What one call holds: the prompt's bytes over `BYTES_PER_TOKEN`,
+/// rounded up, plus the token ask, saturating. The same figure the
+/// operator reserved before it sent the call (`chat_rules` in the
+/// plugin-api's `host.rs`): an answer with no usage figures keeps all
+/// of it, the prompt and the ask.
+fn hold(request: &Chat) -> u64 {
+    let size = request.messages.iter().fold(0usize, |size, message| {
+        size.saturating_add(message.content.len())
+    });
+    u64::try_from(size.div_ceil(BYTES_PER_TOKEN))
+        .unwrap_or(u64::MAX)
+        .saturating_add(u64::from(request.max_tokens))
 }
 
 /// The upstream as a request may be sent to it, its URL without a
@@ -155,10 +178,11 @@ fn config(auth: &str, body: &str) -> String {
 /// The status line and answer curl printed, as the world's answer: the
 /// status is taken from curl's own trailing digits, and only the model's
 /// text and token count pass on. Usage figures absent or not numbers
-/// count as `asked`, the tokens core sent upstream: the run is charged
-/// for the call it made. Nothing of an upstream body is echoed: its
-/// words are untrusted data, and the errors here are this program's own.
-fn answer(out: &str, asked: u64) -> Reply {
+/// keep the call's whole hold, `hold` above: the prompt's tokens beside
+/// the ask, the figure the operator reserved before it sent the call.
+/// Nothing of an upstream body is echoed: its words are untrusted data,
+/// and the errors here are this program's own.
+fn answer(out: &str, held: u64) -> Reply {
     let Some(at) = out.rfind('\n') else {
         return unavailable("model.chat: the model gave no status");
     };
@@ -194,7 +218,7 @@ fn answer(out: &str, asked: u64) -> Reply {
     let tokens = u32::try_from(
         figure("total_tokens")
             .or_else(|| Some(figure("prompt_tokens")?.saturating_add(figure("completion_tokens")?)))
-            .unwrap_or(asked),
+            .unwrap_or(held),
     )
     .unwrap_or(u32::MAX);
     Reply::Answer(Answer::Chat(ChatAnswer {
@@ -367,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tokens_fall_back_to_prompt_plus_completion_and_then_to_the_ask() {
+    fn the_tokens_fall_back_to_prompt_plus_completion_and_then_to_the_hold() {
         let sent = Sent::answering(vec![completion(
             said(
                 "one",
@@ -377,9 +401,10 @@ mod tests {
         )]);
         let reply = ask(&sent, &upstream(), &request(500, &["hi"]));
         assert_eq!(tokens(&reply), 10);
+        // "hi" is two bytes: one token of prompt rounded up, beside the ask.
         let sent = Sent::answering(vec![completion(said("two", None), 200)]);
         let reply = ask(&sent, &upstream(), &request(500, &["hi"]));
-        assert_eq!(tokens(&reply), 500, "no usage figures count as the ask");
+        assert_eq!(tokens(&reply), 501, "no usage figures gave the prompt back");
         let sent = Sent::answering(vec![completion(
             said("three", Some(serde_json::json!({"total_tokens": "many"}))),
             200,
@@ -387,8 +412,43 @@ mod tests {
         let reply = ask(&sent, &upstream(), &request(30, &["hi"]));
         assert_eq!(
             tokens(&reply),
-            30,
-            "figures that are not numbers count as the ask"
+            31,
+            "figures that are not numbers gave the prompt back"
+        );
+    }
+
+    /// The figure core answers when the upstream gives none: the whole
+    /// hold, the prompt's bytes over three rounded up beside the ask.
+    #[test]
+    fn an_answer_with_no_usage_figures_keeps_the_whole_hold() {
+        // "a" and "bb" are three bytes: one token of prompt beside the ask.
+        let sent = Sent::answering(vec![completion(said("ok", None), 200)]);
+        let reply = ask(&sent, &upstream(), &request(7, &["a", "bb"]));
+        assert_eq!(tokens(&reply), 8, "the prompt of no figures was given back");
+        // "abcde" is five bytes: two tokens of prompt, rounded up.
+        let sent = Sent::answering(vec![completion(
+            said("ok", Some(serde_json::json!({"total_tokens": "many"}))),
+            200,
+        )]);
+        let reply = ask(&sent, &upstream(), &request(7, &["abcde"]));
+        assert_eq!(
+            tokens(&reply),
+            9,
+            "the prompt of figures that are not numbers was given back"
+        );
+        // Figures that are numbers are still used as they are.
+        let sent = Sent::answering(vec![completion(
+            said(
+                "ok",
+                Some(serde_json::json!({"prompt_tokens": 3, "completion_tokens": 1})),
+            ),
+            200,
+        )]);
+        let reply = ask(&sent, &upstream(), &request(7, &["abcde"]));
+        assert_eq!(
+            tokens(&reply),
+            4,
+            "present figures were not used as they are"
         );
     }
 

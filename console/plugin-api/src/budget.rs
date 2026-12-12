@@ -93,8 +93,9 @@ impl Budget {
     /// reservation spent: the caller settles a failed call with all of it
     /// used, and never settles an abandoned one at all. A call that never
     /// started is settled with none of it used, which gives the whole
-    /// reservation back. An answer with no usage figures counts as the
-    /// tokens asked. A call past the run's host call cap is refused
+    /// reservation back. An answer with no usage figures keeps its whole
+    /// hold, the prompt's tokens beside the ask, and gives nothing back.
+    /// A call past the run's host call cap is refused
     /// before its rules run, reserves nothing, and is never settled.
     pub fn settle_tokens(&self, reserved: u32, used: u32) {
         let mut spent = self.spent();
