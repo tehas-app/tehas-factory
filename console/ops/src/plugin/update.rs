@@ -550,17 +550,17 @@ mod tests {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["menu", "view:map", "view:health", "view:debts"],
             "views": [
-              {"id": "map", "entry": "dist/view/map.js", "open": "dock"},
-              {"id": "health", "entry": "dist/view/health.js", "open": "page"},
-              {"id": "debts", "entry": "dist/view/debts.js", "open": "page"}]}"#;
-        let view = "export const v = 1;\n";
+              {"id": "map", "entry": "dist/view/map.html", "open": "dock"},
+              {"id": "health", "entry": "dist/view/health.html", "open": "page"},
+              {"id": "debts", "entry": "dist/view/debts.html", "open": "page"}]}"#;
+        let view = "<!doctype html><p>x</p>\n";
         let (home, mut x) = good(
             "plugin-update-menu",
             &[
                 ("tehas-plugin.json", m),
-                ("dist/view/map.js", view),
-                ("dist/view/health.js", view),
-                ("dist/view/debts.js", view),
+                ("dist/view/map.html", view),
+                ("dist/view/health.html", view),
+                ("dist/view/debts.html", view),
             ],
         );
         x.on("systemctl", ok(""));
@@ -619,12 +619,12 @@ mod tests {
     fn a_granted_dock_view_is_listed_and_goes_when_the_plugin_is_refused() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["menu", "view:map"],
-            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+            "views": [{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]}"#;
         let (home, mut x) = good(
             "plugin-update-view",
             &[
                 ("tehas-plugin.json", m),
-                ("dist/view/map.js", "export const v = 1;\n"),
+                ("dist/view/map.html", "<!doctype html><p>x</p>\n"),
             ],
         );
         x.on("systemctl", ok(""));
@@ -664,12 +664,12 @@ mod tests {
     fn a_view_granted_without_menu_is_ready_and_not_listed() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["view:map"],
-            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+            "views": [{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]}"#;
         let (home, mut x) = good(
             "plugin-update-view-no-menu",
             &[
                 ("tehas-plugin.json", m),
-                ("dist/view/map.js", "export const v = 1;\n"),
+                ("dist/view/map.html", "<!doctype html><p>x</p>\n"),
             ],
         );
         x.on(SYSTEMCTL_BIN, ok(""));
@@ -699,7 +699,7 @@ mod tests {
             panel: None,
             views: vec![View {
                 id: "map".to_string(),
-                entry: "dist/view/map.js".to_string(),
+                entry: "dist/view/map.html".to_string(),
                 open: Open::Dock,
                 area: None,
                 group: None,
@@ -747,7 +747,7 @@ mod tests {
             panel: None,
             views: vec![View {
                 id: "map".to_string(),
-                entry: "dist/view/map.js".to_string(),
+                entry: "dist/view/map.html".to_string(),
                 open: Open::Dock,
                 area: None,
                 group: None,
@@ -795,12 +795,12 @@ mod tests {
     fn a_bare_view_with_a_view_of_id_and_no_menu_writes_no_entry() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["view", "view:map"],
-            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+            "views": [{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]}"#;
         let (home, mut x) = good(
             "plugin-update-bare-view-no-menu",
             &[
                 ("tehas-plugin.json", m),
-                ("dist/view/map.js", "export const v = 1;\n"),
+                ("dist/view/map.html", "<!doctype html><p>x</p>\n"),
             ],
         );
         x.on(SYSTEMCTL_BIN, ok(""));
@@ -846,12 +846,12 @@ mod tests {
         let old = "1".repeat(40);
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["view:map"],
-            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+            "views": [{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]}"#;
         let (home, mut x) = good(
             "plugin-update-moved",
             &[
                 ("tehas-plugin.json", m),
-                ("dist/view/map.js", "export const v = 1;\n"),
+                ("dist/view/map.html", "<!doctype html><p>x</p>\n"),
             ],
         );
         x.on("systemctl", ok(""));
@@ -904,14 +904,14 @@ mod tests {
         let c2 = "1".repeat(40);
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
             "asks": ["menu", "view:map"],
-            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+            "views": [{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]}"#;
         let gm = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "github", "label": "Github",
             "asks": ["menu", "view:map"],
-            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
-        let view = "export const v = 1;\n";
+            "views": [{"id": "map", "entry": "dist/view/map.html", "open": "dock"}]}"#;
+        let view = "<!doctype html><p>x</p>\n";
         let (home, mut x) = good(
             "plugin-update-off-list",
-            &[("tehas-plugin.json", m), ("dist/view/map.js", view)],
+            &[("tehas-plugin.json", m), ("dist/view/map.html", view)],
         );
         // The second plugin: its repository is there, at its own pin.
         let repo = prepare::dir(&home, "github").join("repo.git");
@@ -920,7 +920,7 @@ mod tests {
         commit_files(
             &mut x,
             &c2,
-            &[("tehas-plugin.json", gm), ("dist/view/map.js", view)],
+            &[("tehas-plugin.json", gm), ("dist/view/map.html", view)],
         );
         x.on(SYSTEMCTL_BIN, ok(""));
         x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
