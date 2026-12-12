@@ -417,6 +417,32 @@ mod tests {
         );
     }
 
+    /// The release binds the default entry's repository: the entry names
+    /// the one repository the release fetches the pinned adapter asset
+    /// from, so the entry and the asset can never drift apart.
+    #[test]
+    fn the_release_fetches_the_default_entry_from_the_repository_it_names() {
+        let bytes = std::fs::read(repo_root().join("api/plugins-default"))
+            .expect("the release carries api/plugins-default");
+        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+            .expect("the release's default entries parse");
+        let fetched = RELEASE
+            .lines()
+            .filter(|l| l.contains("releases/download/") && l.contains(".plugin.tgz"))
+            .collect::<Vec<_>>();
+        assert_eq!(fetched.len(), 1, "the release fetches one plugin package");
+        let (_, after) = fetched[0]
+            .split_once("https://github.com/")
+            .expect("the fetch is a GitHub release download");
+        let (repo, _) = after
+            .split_once("/releases/download/")
+            .expect("the fetch names its repository");
+        assert_eq!(
+            d.entries[0].entry.repo, repo,
+            "the entry names the repository the release fetches the asset from"
+        );
+    }
+
     #[test]
     fn the_release_blessed_list_parses() {
         let text = std::fs::read_to_string(repo_root().join("api/plugins-blessed"))
