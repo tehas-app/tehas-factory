@@ -3101,6 +3101,22 @@ fn the_answer_check_never_panics_on_a_malformed_answer() {
             bodies.push(one);
         }
     }
+    // An expiry of any other length, inside a body that still reads:
+    // short, empty and one byte long are what a loose check indexes.
+    for cut in 0..=FUTURE.len() {
+        let expiry = if cut == FUTURE.len() {
+            format!("{FUTURE}x")
+        } else {
+            FUTURE[..cut].to_string()
+        };
+        let body = mint_body(
+            &format!("\"{TOKEN}\""),
+            &format!("\"{expiry}\""),
+            &perms_within(false),
+            &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+        );
+        bodies.push(body.into_bytes());
+    }
     for body in bodies {
         let f = fake(A, vec![Act::Answer(answer_bytes(FINE, &[], &body))]);
         match mint_of(&f, &bound) {
