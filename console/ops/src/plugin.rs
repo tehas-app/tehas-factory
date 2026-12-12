@@ -36,7 +36,7 @@ use tehas_core::features::AdapterPin;
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::vetted::Blessing;
+use tehas_core::plugin::vetted::{Blessing, VettedList};
 use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
@@ -181,8 +181,9 @@ pub struct Row {
     /// the value a release pins. None: not an adapter, or the package is not
     /// read. No source yet: the fetch is by git and reads no package.
     pub package_sha256: Option<String>,
-    /// The serial of the accepted vetted list. None: the host has accepted
-    /// no vetted list yet.
+    /// The serial of the vetted list the host accepted, or, before it has
+    /// accepted a signed list, the list_serial of the release's default
+    /// entry it runs the adapter by. None: neither covers the plugin.
     pub vetted_serial: Option<i64>,
     /// Named on `TEHAS_PLUGINS_OFF`, and the reason its enablement record
     /// keeps. The listing says off with it, whatever state.json holds: the
@@ -254,9 +255,9 @@ pub fn rows(
             let (last, tokens_today) = runs(&pin.name);
             let off = is_off(&pin.name).then(|| off_reason(enablement(&pin.name)));
             // No source yet for the package digest and the accepted vetted
-            // serial: the fetch is by git, no release package is read, and
-            // there is no accepted vetted list. The fields stay null until
-            // those land.
+            // serial of these rows: the fetch is by git, no release package
+            // is read, and the store holds no accepted vetted list. The
+            // adapter's row reads the release's own default entry instead.
             match grants {
                 Some(g) if g.commit != pin.commit => Row {
                     state: State::refused(&pin.commit, "the grants are for another commit"),
@@ -361,11 +362,17 @@ fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
 }
 
 /// The adapter's row: the pin `pin` names and whether `home` has it
-/// installed. Ready only when the adapter host is in libexec, the selector
-/// names nothing, and the component beside it has the pinned sha256;
-/// anything else, a pin that does not parse among it, is refused with the
-/// reason.
-fn adapter_row(home: &Path, get: &dyn Fn(&str) -> String, pin: &str) -> Row {
+/// installed, shown under the serial `accepted` or the release's default
+/// entry covers by plugin and commit. Ready only when the adapter host is
+/// in libexec, the selector names nothing, and the component beside it has
+/// the pinned sha256; anything else, a pin that does not parse among it, is
+/// refused with the reason.
+fn adapter_row(
+    home: &Path,
+    get: &dyn Fn(&str) -> String,
+    pin: &str,
+    accepted: Option<&VettedList>,
+) -> Row {
     let pinned = AdapterPin::parse(pin);
     let commit = pinned
         .as_ref()
@@ -375,6 +382,7 @@ fn adapter_row(home: &Path, get: &dyn Fn(&str) -> String, pin: &str) -> Row {
         None => State::new(Word::Ready, &commit),
         Some(why) => State::refused(&commit, why),
     };
+    let vetted_serial = shown_serial(accepted, RELEASE_DEFAULTS, DEFAULT_ADAPTER, &commit);
     Row {
         pin: Pin {
             name: DEFAULT_ADAPTER.to_string(),
@@ -386,7 +394,7 @@ fn adapter_row(home: &Path, get: &dyn Fn(&str) -> String, pin: &str) -> Row {
         last: None,
         tokens_today: 0,
         package_sha256: None,
-        vetted_serial: None,
+        vetted_serial,
         off: None,
         annex: None,
         standing_why: Some(RUN_BY_THE_HOST.to_string()),
@@ -544,6 +552,41 @@ fn named() -> Blessing {
 /// blesses nobody.
 fn blessed(text: &str) -> Blessing {
     Blessing::from_list(text).unwrap_or_else(|_| Blessing::none())
+}
+
+/// The default entries this release ships, read at build time beside the
+/// pin: install.sh installs no api/, so a host has no copy of them to read.
+const RELEASE_DEFAULTS: &str = include_str!("../../../api/plugins-default");
+
+/// The serial a row shows: the serial of the signed vetted list the host
+/// accepted, only when that list has an entry of this plugin at this
+/// commit; before that, the list_serial of the release's default entry of
+/// the same plugin and commit; otherwise None. Two default entries of the
+/// same plugin at the same commit are refused the file's way, never the
+/// first of them. A defaults file that does not parse covers nothing, as a
+/// blessed list that does not parse blesses nobody: never a guessed value.
+fn shown_serial(
+    accepted: Option<&VettedList>,
+    defaults: &str,
+    plugin: &str,
+    commit: &str,
+) -> Option<i64> {
+    if let Some(list) = accepted.filter(|l| l.serial >= 1 && list_covers(l, plugin, commit)) {
+        return Some(list.serial as i64);
+    }
+    tehas_core::plugin::vetted::parse_defaults(defaults.as_bytes())
+        .ok()?
+        .entries
+        .into_iter()
+        .find(|d| d.plugin == plugin && d.entry.commit == commit)
+        .map(|d| d.list_serial as i64)
+}
+
+/// Whether `list` has a vetted entry of `plugin` at `commit`.
+fn list_covers(list: &VettedList, plugin: &str, commit: &str) -> bool {
+    list.plugins
+        .iter()
+        .any(|p| p.name == plugin && p.vetted.as_ref().is_some_and(|e| e.commit == commit))
 }
 
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
@@ -876,7 +919,10 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
                     crate::account::gid(),
                 ),
             );
-            rows.push(adapter_row(&home, &get, RELEASE_PIN));
+            // The host has no accepted signed vetted list on this path
+            // until the signed vetted list reader is wired
+            // (tehas-app/tehas-factory#4690).
+            rows.push(adapter_row(&home, &get, RELEASE_PIN, None));
             if json_out {
                 outln!("{}", json(&rows).dump());
             } else {
@@ -1180,6 +1226,7 @@ mod tests {
             home.path(),
             &vars(&[]),
             &pin,
+            None,
         )))
         .unwrap();
         assert_eq!(all["adapter"], "github");
@@ -1196,7 +1243,7 @@ mod tests {
         assert_eq!(row["url"], serde_json::Value::Null);
         assert_eq!(row["grants"], serde_json::json!([]));
         assert_eq!(
-            text(&[adapter_row(home.path(), &vars(&[]), &pin)]),
+            text(&[adapter_row(home.path(), &vars(&[]), &pin, None)]),
             [
                 "no plugins: TEHAS_PLUGINS names none".to_string(),
                 format!("github\tadapter v1.0.0-rc.5@{PIN}\tready")
@@ -1215,6 +1262,7 @@ mod tests {
                 home,
                 &vars(&[]),
                 pin,
+                None,
             )))
             .unwrap();
             let row = all["plugins"][0].clone();
@@ -1254,6 +1302,7 @@ mod tests {
             home.path(),
             &vars(&[("TEHAS_ADAPTER", "plugin:github")]),
             &pin,
+            None,
         )))
         .unwrap();
         assert_eq!(all["plugins"][0]["state"], "refused");
@@ -1262,7 +1311,7 @@ mod tests {
 
     /// The adapter's row: its state and refusal, as `--json` prints them.
     fn adapter_state(home: &Path, pin: &str) -> (String, String) {
-        let dump = adapter_dump(adapter_row(home, &vars(&[]), pin));
+        let dump = adapter_dump(adapter_row(home, &vars(&[]), pin, None));
         let all: serde_json::Value = serde_json::from_str(&dump).unwrap();
         let row = &all["plugins"][0];
         (
@@ -1381,6 +1430,7 @@ mod tests {
                 home.path(),
                 &vars(&[]),
                 bad,
+                None,
             )))
             .unwrap();
             let row = &all["plugins"][0];
@@ -1398,6 +1448,175 @@ mod tests {
         }
     }
 
+    /// The shipped file is read as it stands: it parses, ships the one
+    /// entry, and that entry covers the adapter this release pins. A file
+    /// that does not parse fails this law, never a guessed value.
+    #[test]
+    fn the_shipped_default_entries_cover_the_adapter_this_release_pins() {
+        let d = tehas_core::plugin::vetted::parse_defaults(RELEASE_DEFAULTS.as_bytes())
+            .expect("the shipped default entries parse");
+        assert_eq!(d.entries.len(), 1);
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        assert_eq!(d.entries[0].plugin, "github");
+        assert_eq!(d.entries[0].entry.commit, pin.commit);
+    }
+
+    /// A signed vetted list the host would have accepted: one row of
+    /// `plugin` with its vetted entry at `commit`, under `serial`. The
+    /// serial lookup reads the plugin and the commit and nothing else, so
+    /// the entry's other words are the release's own.
+    fn signed_list(serial: u64, plugin: &str, commit: &str) -> VettedList {
+        use tehas_core::plugin::vetted::{Entry, Needs, Plugin, Word as ListWord};
+        let shipped = tehas_core::plugin::vetted::parse_defaults(RELEASE_DEFAULTS.as_bytes())
+            .expect("the shipped default entries parse")
+            .entries
+            .into_iter()
+            .next()
+            .expect("the release ships one entry")
+            .entry;
+        let entry = Entry {
+            commit: commit.to_string(),
+            ..shipped
+        };
+        VettedList {
+            api: 1,
+            about: None,
+            serial,
+            expires: "2027-12-31T00:00:00Z".to_string(),
+            plugins: vec![Plugin {
+                name: plugin.to_string(),
+                about: None,
+                repo: None,
+                asks: Vec::new(),
+                model: false,
+                needs: Needs {
+                    tehas: "2.1".to_string(),
+                },
+                state: ListWord::Vetted,
+                vetted: Some(entry),
+            }],
+        }
+    }
+
+    /// The serial a row shows: the accepted list's when it has an entry of
+    /// the plugin at the commit, the release's default entry of the plugin
+    /// and commit before that, and nothing when neither covers it. A file
+    /// that does not parse covers nothing, and two matching default entries
+    /// are refused, never the first of them.
+    #[test]
+    fn the_serial_shown_is_the_list_or_the_default_entry_or_none() {
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(7, "github", &pin.commit)),
+                "",
+                "github",
+                &pin.commit
+            ),
+            Some(7),
+            "the list's own serial, when its entry covers the commit"
+        );
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(7, "github", PIN)),
+                RELEASE_DEFAULTS,
+                "github",
+                &pin.commit
+            ),
+            Some(1),
+            "a list with no entry at the commit falls to the default entry"
+        );
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(0, "github", &pin.commit)),
+                "",
+                "github",
+                &pin.commit
+            ),
+            None,
+            "a list that carries no serial shows nothing"
+        );
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(7, "board", &pin.commit)),
+                "",
+                "github",
+                &pin.commit
+            ),
+            None,
+            "another plugin's list covers nothing"
+        );
+        assert_eq!(
+            shown_serial(None, RELEASE_DEFAULTS, "github", &pin.commit),
+            Some(1),
+            "the defaults alone give the shipped serial"
+        );
+        assert_eq!(shown_serial(None, "", "github", &pin.commit), None);
+        assert_eq!(
+            shown_serial(None, "{ not json", "github", &pin.commit),
+            None,
+            "a file that does not parse covers nothing"
+        );
+        assert_eq!(
+            shown_serial(None, RELEASE_DEFAULTS, "github", PIN),
+            None,
+            "a different commit shows no serial"
+        );
+        assert_eq!(
+            shown_serial(None, RELEASE_DEFAULTS, "board", &pin.commit),
+            None,
+            "the adapter's entry covers no other plugin"
+        );
+        // The same plugin and commit twice in the file is refused the
+        // file's way: the row shows neither, never the first of the two.
+        let mut twice: serde_json::Value = serde_json::from_str(RELEASE_DEFAULTS).unwrap();
+        let one = twice["entries"][0].clone();
+        twice["entries"].as_array_mut().unwrap().push(one);
+        assert_eq!(
+            shown_serial(None, &twice.to_string(), "github", &pin.commit),
+            None,
+            "two matching default entries are refused, never first wins"
+        );
+    }
+
+    /// The adapter's row shows the serial of the release's default entry,
+    /// the accepted list's when its entry covers the pinned commit, and
+    /// none for a commit neither covers.
+    #[test]
+    fn the_adapter_row_shows_the_release_default_serial() {
+        let home = TestDir::new("adapter-default-serial");
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, None);
+        assert_eq!(row.vetted_serial, Some(1));
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(all["plugins"][0]["vetted_serial"], 1);
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(9, "github", &pin.commit)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(9),
+            "an accepted list that covers the commit gives its serial"
+        );
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(9, "github", PIN)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "an accepted list that covers no commit falls to the default entry"
+        );
+        let (_, other) = adapter_home("adapter-other-serial", None, &"b".repeat(64));
+        let row = adapter_row(home.path(), &vars(&[]), &other, None);
+        assert_eq!(row.vetted_serial, None);
+    }
+
     /// The release's own pin is the source of the row: it parses, and the
     /// row's commit and asset digest are the pin's. The top level names the
     /// release's default with the selector unset or empty.
@@ -1410,6 +1629,7 @@ mod tests {
                 home.path(),
                 &get,
                 RELEASE_PIN,
+                None,
             )))
             .unwrap();
             assert_eq!(all["adapter"], "github");
@@ -1419,6 +1639,7 @@ mod tests {
             assert_eq!(row["component_sha256"], pin.component.as_str());
             assert_eq!(row["tag"], pin.tag.as_str());
             assert_eq!(row["package_sha256"], serde_json::Value::Null);
+            assert_eq!(row["vetted_serial"], 1, "the release's entry covers it");
         }
     }
 
@@ -1457,7 +1678,7 @@ mod tests {
         ]);
         let why = features::needs("plugins", "this plugin", &get).unwrap_err();
         let mut all = listed(Some(&why), &get, &none, &never, &no_record, Vec::new());
-        all.push(adapter_row(home.path(), &get, &pin));
+        all.push(adapter_row(home.path(), &get, &pin, None));
         assert_eq!(json(&all), sample("adapter"));
     }
 
@@ -1512,7 +1733,7 @@ mod tests {
     /// checkout lists it: refused, not installed.
     fn with_adapter(mut rows: Vec<Row>) -> Vec<Row> {
         let home = TestDir::new("adapter-checkout-row");
-        rows.push(adapter_row(home.path(), &vars(&[]), &test_pin()));
+        rows.push(adapter_row(home.path(), &vars(&[]), &test_pin(), None));
         rows
     }
 
