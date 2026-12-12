@@ -447,7 +447,11 @@ pub(crate) fn report(a: &Asked, o: &mut impl Outside) -> (Vec<String>, bool) {
     if let Some(tree) = &a.product {
         let proof = o.push(&a.home, tree);
         found |= !proof.starts();
-        lines.extend(push::lines(&proof, &a.repo));
+        lines.extend(push::lines(
+            &proof,
+            &a.repo,
+            crate::github::names_upstream(),
+        ));
     }
 
     // A follow-up an earlier run never finished is still owed, and a record
