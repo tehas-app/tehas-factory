@@ -24,11 +24,15 @@ use tehas_ports::{At, Outcome, Passing, Secret, Sent, Token};
 /// failed with the fault the answer left.
 pub trait Minter: Send + Sync {
     /// The cycle's token, bound as asked: all of the cycle's permissions
-    /// with `read_only` false, the reading set with it true. `stamp` is
-    /// what the frame carried: the request id and the resolved
-    /// addresses, which the request of the upstream must name. `until`
-    /// is the call's deadline in seconds when it carried one; None when
-    /// it did not, and the host bounds the request with its own limit.
+    /// with `read_only` false, the reading set with it true. Core is the
+    /// only peer of the cycle's and the console's sockets and makes this
+    /// choice between the cycle's two tables; no frame can reach wider
+    /// than the writable one, and the frame's own permission entries
+    /// bind nothing. `stamp` is what the frame carried: the request id
+    /// and the resolved addresses, which the request of the upstream
+    /// must name. `until` is the call's deadline in seconds when it
+    /// carried one; None when it did not, and the host bounds the
+    /// request with its own limit either way, never past it.
     fn cycle(&self, read_only: bool, stamp: &Stamp, until: Option<i64>) -> Result<Token, Fault>;
 }
 

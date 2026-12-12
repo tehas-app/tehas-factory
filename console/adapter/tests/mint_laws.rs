@@ -870,18 +870,94 @@ fn the_mint_needs_no_lent_token() {
     assert_eq!(f.accepts(), 2);
 }
 
-// --- an answer past the cap -----------------------------------------
+// --- the bound's ceiling, the frame's deadline, and the cap ----------
+
+/// No frame on either socket can get a bound wider than the writable
+/// cycle table: the table's words alone go upstream, whatever names and
+/// levels the frame brings beside them, at either of the two asks.
+#[test]
+fn no_frame_asks_wider_than_the_writable_cycle_table() {
+    let rank = |level: &str| match level {
+        "read" => 1,
+        "write" => 2,
+        _ => 9,
+    };
+    for socket in [Socket::Cycle, Socket::Console] {
+        for read_only in [false, true] {
+            let (up, f) = Loopback::start(vec![good_answer(read_only)]);
+            let rig = Rig::start(Some(up), Some(REPO));
+            let extra = vec![(
+                "permissions".to_string(),
+                levels(&[
+                    ("contents", "write"),
+                    ("actions", "write"),
+                    ("admin", "write"),
+                    ("pull_requests", "write"),
+                ]),
+            )];
+            let end = mint_frame(&rig.sock, socket, read_only, extra, Some(UNTIL))
+                .expect("the frame is answered");
+            assert!(
+                token_of(&end).is_some(),
+                "a wider ask in the frame is no refusal: {end:?}"
+            );
+            let saw = f.only_request();
+            assert!(
+                !saw.contains("admin") && !saw.contains("actions"),
+                "the frame's own entries crossed nowhere: {saw}"
+            );
+            let line = saw
+                .lines()
+                .find(|l| l.starts_with("tehas-permissions: "))
+                .expect("the mint names its bound");
+            for pair in line["tehas-permissions: ".len()..].split_whitespace() {
+                let (name, level) = pair.split_once(':').expect("a name and a level");
+                assert!(
+                    Caller::Cycle
+                        .permissions(false)
+                        .iter()
+                        .any(|(n, a)| *n == name && rank(level) <= rank(a)),
+                    "nothing crossed beyond the writable table: {pair}, {socket:?} read_only {read_only}"
+                );
+            }
+        }
+    }
+}
+
+/// A frame that names a deadline far past the host's own request limit
+/// is bounded by the limit, as every other served call: the request
+/// leaves with a deadline the host itself set, the frame answers, and
+/// the host stands to serve again: a far number in a frame neither
+/// overflows the clock nor holds the host.
+#[test]
+fn a_frame_deadline_far_ahead_is_capped_by_the_host() {
+    let (up, f) = Loopback::start(vec![good_answer(false), good_answer(false)]);
+    let rig = Rig::start(Some(up), Some(REPO));
+    let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(i64::MAX))
+        .expect("a far deadline is no refusal");
+    assert!(token_of(&end).is_some(), "the capped frame still mints");
+    let saw = f.only_request();
+    assert!(
+        deadline_capped(&saw),
+        "the host's own request limit bounds the deadline: {saw}"
+    );
+    let again = mint_frame(
+        &rig.sock,
+        Socket::Console,
+        false,
+        Vec::new(),
+        Some(i64::MAX),
+    )
+    .expect("the host serves on after a far frame");
+    assert!(token_of(&again).is_some(), "and mints again");
+}
 
 /// An answer past the cap leaves the mint's own named cause on the host
 /// too: the end names it, the told line says only that, and no byte of
 /// the body reaches the end or a line.
 #[test]
 fn an_answer_past_the_cap_tells_the_mints_own_cause() {
-    let fat = mint_body(
-        &format!("PLANTED{}", "a".repeat(17 << 20)),
-        FUTURE,
-        false,
-    );
+    let fat = mint_body(&format!("PLANTED{}", "a".repeat(17 << 20)), FUTURE, false);
     let (up, f) = Loopback::start(vec![answer_bytes(200, &[], &fat)]);
     let rig = Rig::start(Some(up), Some(REPO));
     let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(UNTIL))
@@ -904,32 +980,10 @@ fn an_answer_past_the_cap_tells_the_mints_own_cause() {
     );
     let lines = rig.lines();
     assert!(
-        lines.iter().all(|l| !l.contains("PLANTED") && !l.contains("ghs-")),
+        lines
+            .iter()
+            .all(|l| !l.contains("PLANTED") && !l.contains("ghs-")),
         "no byte of the body is a line's: {lines:?}"
     );
     assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
-}
-
-// --- the frame's deadline, capped -----------------------------------
-
-/// A frame that names a deadline far past the host's own request limit
-/// is bounded by the limit, as every other served call: the request
-/// leaves with a deadline the host itself set, the frame answers, and
-/// the host stands to serve again: a far number in a frame neither
-/// overflows the clock nor holds the host.
-#[test]
-fn a_frame_deadline_far_ahead_is_capped_by_the_host() {
-    let (up, f) = Loopback::start(vec![good_answer(false), good_answer(false)]);
-    let rig = Rig::start(Some(up), Some(REPO));
-    let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(i64::MAX))
-        .expect("a far deadline is no refusal");
-    assert!(token_of(&end).is_some(), "the capped frame still mints");
-    let saw = f.only_request();
-    assert!(
-        deadline_capped(&saw),
-        "the host's own request limit bounds the deadline: {saw}"
-    );
-    let again = mint_frame(&rig.sock, Socket::Console, false, Vec::new(), Some(i64::MAX))
-        .expect("the host serves on after a far frame");
-    assert!(token_of(&again).is_some(), "and mints again");
 }

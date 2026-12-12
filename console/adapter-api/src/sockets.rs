@@ -42,7 +42,9 @@ pub enum Socket {
     PluginGate,
 }
 
-/// A handle the world exports, named by the handle it makes (10.2).
+/// A port the host serves: a handle the world exports, named by the
+/// handle it makes, or the cycle's mint, which is core's alone and no
+/// handle at all (10.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Port {
     /// The site itself: `realms`, `meter`, `mark-name`, `marker-text`,

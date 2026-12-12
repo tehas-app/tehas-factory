@@ -163,13 +163,14 @@ fn limits() -> Limits {
 
 /// The host's answer to the cycle mint port (tehas-factory #4421 G2a):
 /// the one request the host makes of its own upstream, made for the two
-/// sockets a cycle works on. The bound is never the frame's: it comes
-/// from the caller's table alone, so no caller can ask the upstream for
-/// a permission its socket does not carry. The token it hands back is
-/// the one the contract's checks kept whole; the host keeps no copy
-/// past handing it over the socket, and no token's bytes reach a line:
-/// the line names the host's own cause of a refusal, nothing of the
-/// answer.
+/// sockets a cycle works on. The bound is never the frame's own
+/// entries: core, the only peer of these sockets, carries with the
+/// frame which of the cycle's two tables to ask for, and nothing a
+/// frame holds can reach wider than the writable cycle table. The
+/// token it hands back is the one the contract's checks kept whole;
+/// the host keeps no copy past handing it over the socket, and no
+/// token's bytes reach a line: the line names the host's own cause of a
+/// refusal, nothing of the answer.
 pub struct CycleMint {
     upstream: Option<Upstream>,
     repository: Option<String>,
@@ -205,7 +206,9 @@ impl Minter for CycleMint {
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
-        // The one source of the bound: the cycle's own pair of tables.
+        // The one source of the bound: the cycle's own pair of tables,
+        // picked by core alone: the frame's permission entries are read
+        // nowhere, so no frame can ask wider than the writable table.
         let bound: Vec<(String, String)> = Caller::Cycle
             .permissions(read_only)
             .iter()

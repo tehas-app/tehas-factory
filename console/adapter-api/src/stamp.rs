@@ -89,7 +89,10 @@ const ADAPTER_READ: &[(&str, &str)] = &[
 
 impl Caller {
     /// The caller's permissions; `read_only` is the instance's setting, which
-    /// only the cycle's token follows.
+    /// only the cycle's token follows. The mint port takes this one choice
+    /// from the frame: core, the only peer of the cycle's and the
+    /// console's sockets, picks between the cycle's two tables, and
+    /// nothing a frame holds can ask wider than the writable one.
     pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
         match self {
             Caller::Writer => WRITER,
