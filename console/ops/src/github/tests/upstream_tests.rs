@@ -1757,7 +1757,7 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
         assert!(made.success(), "the pipe could not be made");
         let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
         let dir = kept.clone();
-        let worker = std::thread::spawn(move || token(&app, &dir, &dir, &narrowing));
+        let renewal = std::thread::spawn(move || token(&app, &dir, &dir, &narrowing));
         // The renewal reaches its first new file only past the point
         // where an old token could have been taken away: what the kept
         // token holds at that instant is what a reader would have seen.
@@ -1775,7 +1775,7 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
             .read(true)
             .open(kept.join("token.expires.new"))
             .expect("the law frees the renewal");
-        let got = worker.join().unwrap();
+        let got = renewal.join().unwrap();
         drop(reader);
         assert_eq!(
             held.as_deref(),
