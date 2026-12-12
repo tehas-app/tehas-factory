@@ -870,6 +870,7 @@ fn terms(q: &str) -> (Vec<String>, bool) {
             quoted = !quoted;
         } else if c == ' ' && !quoted {
             terms.push(String::new());
+            continue;
         }
         terms.last_mut().expect("a term is always open").push(c);
     }
