@@ -932,9 +932,8 @@ impl Peer<'_> {
             }
             let frame = self.recv(left)?;
             if frame.call != call && is_drop(&frame) {
-                // The line holds the drop's call and gives no seam to
-                // close one that answers nothing: its place frees when
-                // the connection ends (#4447, the merge note).
+                // The drop's call closed on the line with its frame:
+                // it is answered by nothing.
                 if let Some(handle) = self.held(&frame.body) {
                     self.later.insert(handle);
                 }
@@ -1191,8 +1190,7 @@ impl Peer<'_> {
             let call = frame.call;
             if is_drop(&frame) {
                 // The one call with no `end`: it is answered by nothing,
-                // and the line frees its place when the connection ends
-                // (#4447, the merge note).
+                // and its call closed on the line with the frame.
                 self.let_go(&frame.body);
                 continue;
             }

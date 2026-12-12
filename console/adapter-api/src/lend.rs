@@ -315,6 +315,12 @@ impl Line {
     fn take(&mut self, buffer: &[u8]) -> Option<Frame> {
         let frame = frame::decode(buffer).ok()?;
         self.in_bound.take(&frame, &mut self.calls).ok()?;
+        if frame.kind == Kind::Call && frame.body.text("method") == Some("drop") {
+            // A drop is answered by nothing: no `end` will ever close
+            // its call, so it closes on the line with the frame. The id
+            // is free again, and the line holds no call that cannot end.
+            self.calls.close(frame.call);
+        }
         Some(frame)
     }
 
@@ -851,6 +857,48 @@ mod tests {
         desk.open(2, None, None, None, Stamp::default());
         assert_eq!(bot.bot_id(), None, "a call of none");
         desk.close();
+    }
+
+    /// Many drops on one connection leave no call in flight: a drop is
+    /// answered by nothing, so its call closes on the line with its
+    /// frame, and its id is free for the caller to use again.
+    #[test]
+    fn a_drop_closes_its_call_on_the_line() {
+        let (ours, mut theirs) = UnixStream::pair().expect("a pair");
+        let desk = Desk::new(Duration::from_secs(540));
+        desk.attach(ours);
+        let mut out = Direction::new();
+        let mut calls = Calls::new();
+        const N: u64 = 64;
+        for n in 0..N {
+            let body = Body::map(vec![
+                ("port".to_string(), Item::Text("tickets".to_string())),
+                ("method".to_string(), Item::Text("drop".to_string())),
+                ("handle".to_string(), Item::Int(n as i64)),
+            ]);
+            let frame = Frame {
+                v: frame::PROTOCOL_V,
+                seq: out.next_seq(),
+                call: n,
+                kind: Kind::Call,
+                body,
+            };
+            out.take(&frame, &mut calls).expect("in profile");
+            theirs
+                .write_all(&frame::encode(&frame))
+                .expect("the frame goes out");
+        }
+        for _ in 0..N {
+            let frame = desk
+                .recv(Duration::from_secs(5))
+                .expect("the drop arrives");
+            assert_eq!(frame.kind, Kind::Call, "a drop rides the call frame");
+        }
+        let line = lock(&desk.inner.line);
+        let line = line.as_ref().expect("the line is attached");
+        for n in 0..N {
+            assert!(!line.calls.has(n), "the drop's call {n} left nothing in flight");
+        }
     }
 
     /// Tokens of different lengths are each found where they sit, and a

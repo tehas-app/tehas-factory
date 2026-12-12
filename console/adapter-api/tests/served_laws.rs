@@ -1249,6 +1249,25 @@ fn a_dropped_handle_number_answers_unknown_and_is_never_given_again() {
 }
 
 #[test]
+fn a_dropped_calls_id_may_be_used_again() {
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let mut raw = Raw::connect(&served, Socket::Dispatch);
+    let first = raw.open("tickets");
+    let second = raw.open("tickets");
+    // The drop's call ends on the host with its frame, as it does on
+    // this end: the profile gives it no `end`, so the id a drop spent
+    // opens a call again and the connection stays in step.
+    let spent = raw.next;
+    raw.drop_handle("tickets", first);
+    raw.next = spent;
+    assert!(
+        matches!(raw.count(second), End::Answer(_)),
+        "the id the drop spent carries a call again"
+    );
+}
+
+#[test]
 fn a_drop_of_a_number_not_held_is_a_no_op_with_no_answer() {
     let w = World::same_item().ticket(1, |t| t.title("a ticket"));
     let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
