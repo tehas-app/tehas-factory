@@ -308,18 +308,29 @@ fn adapter_site(
         Some(home) => tehas_github::project_pin(home),
         None => Ok(None),
     };
-    // The MCP server mints nothing: core lends for its socket, and until
-    // then it lends nothing.
+    // The MCP server mints nothing: see mcp_lender.
     tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::Mcp,
         pin,
         // The in tree site of the MCP server names no bot either.
         None,
-        None,
+        mcp_lender(lookup),
     )
     .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)
+}
+
+/// The MCP server's lender (10.4): the server mints nothing, so on the
+/// upstream path the stamping lender stamps its socket's read bound and
+/// the addresses the factory resolved for the upstream's host, and lends
+/// no token; on the direct path it lends nothing. The law in the tests
+/// below reads the bound this one function gives, so a wrong socket at
+/// the connect site goes red.
+fn mcp_lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Mcp, lookup)
 }
 
 /// The links' maker the server is served with: the operator's site over the
@@ -373,7 +384,7 @@ impl tehas_core::forge::GhRunner for NoCalls {
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_on, github_site, links_of, NoCalls};
+    use super::{adapter_on, github_site, links_of, mcp_lender, NoCalls};
     use mcp::sessions::Linker;
     use mcp::tools::Links;
     use std::io::Read as _;
@@ -393,6 +404,33 @@ mod tests {
 
     /// The repository the tests link.
     const REPO: &str = "acme/widget";
+
+    /// G1: the connect site's lender gives the Mcp socket the reader's
+    /// bound on a real setting, and lends no token: the server stamps
+    /// read levels alone, and a wrong socket at the site reads a
+    /// different bound here.
+    #[test]
+    fn the_connect_site_lender_stamps_the_mcp_bound() {
+        let lookup = |name: &str| {
+            (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
+        };
+        let keys = mcp_lender(&lookup).expect("an upstream named makes the lender");
+        assert!(keys.lend().is_none(), "the upstream path lends no token");
+        let bound = keys.bound().expect("the server stamps its bound");
+        assert!(
+            bound.iter().all(|(_, level)| level == "read"),
+            "the server is a reader: {bound:?}"
+        );
+        assert_eq!(
+            bound,
+            vec![
+                ("contents".to_string(), "read".to_string()),
+                ("issues".to_string(), "read".to_string()),
+                ("pull_requests".to_string(), "read".to_string()),
+            ],
+            "the read bound, not the writer's"
+        );
+    }
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
     /// the environment for a test.

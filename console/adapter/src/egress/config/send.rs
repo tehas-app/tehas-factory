@@ -34,7 +34,7 @@ use hyper::{Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
 use rustls::AlertDescription;
 use tehas_adapter_api::http::grant::Credential;
-use tehas_adapter_api::http::wire::{dns_name, Cause, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{dns_name, unservable, Cause, Fault, Incoming, Outgoing, Wire};
 use tehas_ports::Sent;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -161,22 +161,66 @@ fn sent(wrote: &AtomicBool) -> Sent {
 /// order, each in its canonical form and none that names no one host.
 /// The URL's host is never looked up and never dialled.
 fn addresses(inner: &Inner, out: &Outgoing<'_>) -> Result<Vec<IpAddr>, Fault> {
-    let list: Vec<IpAddr> = out
-        .resolved
-        .iter()
-        .find(|(name, _)| name == &inner.host)
-        .map(|(_, list)| {
-            list.iter()
-                .map(IpAddr::to_canonical)
-                .filter(|a| !a.is_unspecified() && !a.is_multicast())
-                .filter(|a| !matches!(a, IpAddr::V4(v4) if v4.is_broadcast()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let list = dialed(out.resolved, &inner.host);
     if list.is_empty() {
         return Err(Fault::Upstream(Sent::No, Cause::NoAddress));
     }
     Ok(list)
+}
+
+/// The dial list of one answer: the addresses kept under `host`, each
+/// judged and kept in its canonical form, so a `::ffff:` address of four
+/// written in six is dialled as four, and none unspecified, multicast
+/// or broadcast is dialled in either form.
+fn dialed(resolved: &[(String, Vec<IpAddr>)], host: &str) -> Vec<IpAddr> {
+    resolved
+        .iter()
+        .find(|(name, _)| name == host)
+        .map(|(_, list)| {
+            list.iter()
+                .copied()
+                .map(|a| a.to_canonical())
+                .filter(|a| !unservable(*a))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dialed;
+
+    fn at(text: &str) -> std::net::IpAddr {
+        text.parse().expect("an address")
+    }
+
+    /// The dial list is in canonical form: a `::ffff:` address of four
+    /// written in six is dialled as four, the unspecified, multicast
+    /// and broadcast ones are refused in either form, and the order of
+    /// the rest is core's own.
+    #[test]
+    fn the_dial_list_is_canonical_and_unservable_free() {
+        let resolved = vec![("up.example".to_string(), Vec::new())];
+        assert!(
+            dialed(&resolved, "other.example").is_empty(),
+            "no name, no list"
+        );
+        let resolved = vec![(
+            "up.example".to_string(),
+            vec![
+                at("::ffff:192.0.2.7"),
+                at("192.0.2.8"),
+                at("::ffff:0.0.0.0"),
+                at("224.0.0.1"),
+                at("::ffff:255.255.255.255"),
+            ],
+        )];
+        assert_eq!(
+            dialed(&resolved, "up.example"),
+            vec![at("192.0.2.7"), at("192.0.2.8")],
+            "the mapped address is dialled in its v4 form"
+        );
+    }
 }
 
 /// The request's connection, its handshake and its one exchange, read to
