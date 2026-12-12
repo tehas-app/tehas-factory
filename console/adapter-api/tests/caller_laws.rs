@@ -1402,13 +1402,20 @@ fn opened(host: &mut Host, number: i64) {
     host.end_ok(open.call, Item::Int(number));
 }
 
-/// The drop of `number` on `port`, as it arrives.
+/// The drop of `number` on `port`, as it arrives: a drop carries its
+/// port, its method and its handle, and nothing else.
 fn dropped(host: &mut Host, port: &str, number: i64) -> Frame {
     let drop = host.recv();
     assert_eq!(drop.kind, Kind::Call, "a drop rides the call frame");
-    assert_eq!(drop.body.text("method"), Some("drop"));
-    assert_eq!(drop.body.text("port"), Some(port));
-    assert_eq!(drop.body.int("handle"), Some(number));
+    assert_eq!(
+        drop.body.item_of(),
+        Item::Map(vec![
+            ("port".to_string(), Item::Text(port.to_string())),
+            ("method".to_string(), Item::Text("drop".to_string())),
+            ("handle".to_string(), Item::Int(number)),
+        ]),
+        "a drop carries its port, its method and its handle, and nothing else"
+    );
     drop
 }
 
@@ -1872,7 +1879,8 @@ fn stamped(
 
 /// The frames a site connected with `keys` sends for two port calls and
 /// a site question, each answered, after its preflight: the preflight's
-/// frame first.
+/// frame first, and the two drop frames of the handles, which go at the
+/// site thread's end and are read unanswered.
 fn stamped_frames(keys: Option<Arc<dyn Lender>>) -> Vec<Frame> {
     stamped_frames_on(Socket::Dispatch, keys)
 }
@@ -1892,8 +1900,10 @@ fn stamped_frames_on(socket: Socket, keys: Option<Arc<dyn Lender>>) -> Vec<Frame
         let c = tehas_ports::Caller::new("test.stamp");
         // The gate's table serves identity and the site alone: the law
         // asks its socket a port the table gives it.
-        // The handles live until the exchange is over: dropping one
-        // sends a drop frame, and this law reads the four calls only.
+        // The gate's table serves identity and the site alone: the law
+        // asks its socket a port the table gives it. The handles live
+        // until the exchange is over: each drop sends a drop frame of
+        // its own, and the reader takes them after the four calls.
         let open = |s: &AdapterSite| -> Box<dyn std::any::Any + Send> {
             if socket == Socket::PluginGate {
                 Box::new(s.identity(&by, c).ok())
@@ -1925,6 +1935,11 @@ fn stamped_frames_on(socket: Socket, keys: Option<Arc<dyn Lender>>) -> Vec<Frame
     let meter = host.recv();
     host.end_ok(meter.call, Item::List(Vec::new()));
     frames.push(meter);
+    // The two handles go at the site thread's end: each sends its own
+    // drop frame, answered by nothing, so it is read and not answered.
+    for _ in 0..2 {
+        frames.push(host.recv());
+    }
     site.join().expect("the site returns");
     let _ = std::fs::remove_dir_all(&dir);
     frames
@@ -1948,7 +1963,7 @@ fn every_call_carries_a_fresh_request_id_of_its_own() {
             None,
             "the preflight carries none"
         );
-        let ids: Vec<Vec<u8>> = frames[1..]
+        let ids: Vec<Vec<u8>> = frames[1..4]
             .iter()
             .map(|f| {
                 f.body
@@ -2038,7 +2053,7 @@ fn an_empty_bound_or_address_list_is_not_sent() {
         "up.example".to_string(),
         Item::List(vec![Item::Text("192.0.2.7".to_string())]),
     )]);
-    for f in &frames[1..] {
+    for f in &frames[1..4] {
         assert_eq!(f.body.get("permissions"), None, "no empty bound");
         assert_eq!(f.body.get("resolved"), Some(resolved.clone()));
     }
@@ -2183,18 +2198,58 @@ fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
     }
 }
 
+/// A drop names its handle alone, whoever the calls are stamped for: on
+/// the lending site, where the port calls carry the lender's bound and
+/// the resolved addresses, a drop still carries its port, its method
+/// and its handle, and no request id, no bound, no addresses and no
+/// token entry.
+#[test]
+fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
+    let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
+    let keys = Arc::new(Stamps {
+        bound: Some(vec![
+            ("contents".to_string(), "read".to_string()),
+            ("issues".to_string(), "write".to_string()),
+        ]),
+        resolved: vec![("up.example".to_string(), vec![at])],
+    });
+    let frames = stamped_frames(Some(keys));
+    assert_eq!(
+        frames.len(),
+        6,
+        "the preflight, two opens, a site question and the two drops"
+    );
+    for (n, drop) in frames[4..].iter().enumerate() {
+        assert_eq!(drop.kind, Kind::Call, "a drop rides the call frame");
+        assert_eq!(
+            drop.body.item_of(),
+            Item::Map(vec![
+                ("port".to_string(), Item::Text("tickets".to_string())),
+                ("method".to_string(), Item::Text("drop".to_string())),
+                ("handle".to_string(), Item::Int(i64::try_from(n + 1).unwrap())),
+            ]),
+            "a drop carries its port, its method and its handle, and nothing else"
+        );
+        assert_eq!(drop.body.get("request"), None, "no request id");
+        assert_eq!(drop.body.get("permissions"), None, "no bound");
+        assert_eq!(drop.body.get("resolved"), None, "no addresses");
+        assert_eq!(drop.body.get("token"), None, "no token");
+    }
+}
+
 /// G1 (b), the bytes themselves: the direct path's frames are these
 /// fixed bodies, entry for entry, on every socket a connect site uses.
 /// On the direct path a frame carries no bound, no resolved and no
 /// token entry without a lender, and the one wire change of the
 /// lender's bound is a filter the encoder never calls, so what is
 /// written here is what the direct path sends. A handle let go of
-/// sends a `drop` frame of its own; the law holds its handles to its
-/// end, so the frames it reads are the four calls alone. The request id is fixed
+/// sends a `drop` frame of its own, at the law's end: the six frames
+/// read are the four calls and the two drops, a drop carrying its
+/// port, its method and its handle alone. The request id is fixed
 /// out by taking it away (`unrequested`): it is fresh by its own law,
 /// and nothing else moves.
-/// A frame that grew an empty `resolved` or `permissions` entry, or any
-/// other byte, is red here.
+/// A frame that grew an empty `resolved` or `permissions` entry, a
+/// request id or a token on a drop, or any other byte, is red here.
 #[test]
 fn the_direct_frames_are_these_fixed_bytes() {
     let entry = |k: &str, v: &str| (k.to_string(), Item::Text(v.to_string()));
@@ -2209,6 +2264,13 @@ fn the_direct_frames_are_these_fixed_bytes() {
                 Item::Map(vec![("Ours".to_string(), Item::Text("Full".to_string()))]),
             ),
             entry("caller", "test.stamp"),
+        ])
+    };
+    let want_drop = |port: &str, handle: i64| {
+        Item::Map(vec![
+            entry("port", port),
+            entry("method", "drop"),
+            ("handle".to_string(), Item::Int(handle)),
         ])
     };
     for socket in [
@@ -2235,6 +2297,16 @@ fn the_direct_frames_are_these_fixed_bytes() {
             meter(),
             "{socket:?}: the site question"
         );
+        assert_eq!(
+            frames[4].body.item_of(),
+            want_drop("tickets", 1),
+            "{socket:?}: the first drop, its port, its method and its handle only"
+        );
+        assert_eq!(
+            frames[5].body.item_of(),
+            want_drop("tickets", 2),
+            "{socket:?}: the second drop, no request id and no other entry"
+        );
     }
     // The gate's direct composition too: the same calls, its own port.
     let frames = stamped_frames_on(Socket::PluginGate, None);
@@ -2254,6 +2326,16 @@ fn the_direct_frames_are_these_fixed_bytes() {
         unrequested(&frames[3]),
         meter(),
         "the gate: the site question"
+    );
+    assert_eq!(
+        frames[4].body.item_of(),
+        want_drop("identity", 1),
+        "the gate: the first drop, its port, its method and its handle only"
+    );
+    assert_eq!(
+        frames[5].body.item_of(),
+        want_drop("identity", 2),
+        "the gate: the second drop, no request id and no other entry"
     );
 }
 
