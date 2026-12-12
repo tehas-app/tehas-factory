@@ -1,6 +1,7 @@
 // fast-check for the property tests of the page models, from the copy under
-// test/vendor (test/vendor/VERSIONS), and check(), which runs a property the
-// way a pull request does.
+// test/vendor (test/vendor/VERSIONS), and check(), which runs a property at
+// the pull request's number, or at the test's larger number when the release
+// gate asks for it (TEHAS_PROPERTY_RUNS).
 //
 // The vendored fast-check imports pure-rand by bare name, as
 // "pure-rand/generator/mersenne" and the like. node --test takes no import
@@ -31,10 +32,36 @@ export default fc;
 export const SEED = 1207;
 export const PULL_REQUEST_RUNS = 100;
 
-// Checks a property on a pull request's run. `larger` is the number of cases
-// the release gate of a release candidate or a final runs instead (std4 §7);
-// each test writes its own beside it.
+// The basename of the test file that called check(): the first stack frame
+// that is not this file. The release gate's properties job looks for one
+// larger-number line per property test file, so a file that ran none is
+// noticed.
+function callerFile() {
+  for (const frame of String(new Error().stack ?? "").split("\n").slice(1)) {
+    const m = /([^/\\/()]+\.mjs)(?::\d+)*\)?$/.exec(frame);
+    if (m && m[1] !== "fast_check.mjs") return m[1];
+  }
+  return "unknown";
+}
+
+// Checks a property. `larger` is the number of cases the release gate of a
+// release candidate or a final runs instead (std4 §7); each test writes its
+// own beside it. TEHAS_PROPERTY_RUNS is read at call time and picks the
+// number: unset or empty runs the pull request's number, exactly "larger"
+// runs the test's larger number and names it and the file on stderr (the
+// release gate's properties job reads that line), and any other value
+// throws, so a typo in the workflow cannot quietly run 100. The seed is
+// fixed at both numbers, so the first 100 cases of a larger run are the
+// pull request's.
 export function check(property, larger) {
   assert.ok(Number.isSafeInteger(larger) && larger > PULL_REQUEST_RUNS, "the larger number of cases");
-  fc.assert(property, { seed: SEED, numRuns: PULL_REQUEST_RUNS });
+  const requested = process.env.TEHAS_PROPERTY_RUNS;
+  let numRuns = PULL_REQUEST_RUNS;
+  if (requested === "larger") {
+    numRuns = larger;
+    process.stderr.write(`tehas property tests: ${callerFile()} at the larger number ${larger}\n`);
+  } else if (requested !== undefined && requested !== "") {
+    throw new Error(`TEHAS_PROPERTY_RUNS holds ${JSON.stringify(requested)}: it is "larger" or unset or empty`);
+  }
+  fc.assert(property, { seed: SEED, numRuns });
 }
