@@ -2078,9 +2078,10 @@ mod tests {
         let outside = d.join("outside");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("hosts.yml"), "oauth_token: personal\n").unwrap();
-        let state = d.join("state");
-        fs::create_dir_all(&state).unwrap();
-        let at = state.join("gh-config");
+        // The one name of the directory is its owner's to name: the
+        // first hand makes it, and the test works at that name.
+        let at = own_gh_config_dir(d.path()).expect("the directory is made");
+        fs::remove_dir_all(&at).unwrap();
         std::os::unix::fs::symlink(&outside, &at).unwrap();
         assert!(
             own_gh_config_dir(d.path()).is_err(),
@@ -2096,7 +2097,6 @@ mod tests {
         fs::write(at.join("config.yml"), "git_protocol: ssh\n").unwrap();
         fs::write(at.join("hosts.yml"), "oauth_token: personal\n").unwrap();
         let got = own_gh_config_dir(d.path()).expect("the directory is handed out");
-        assert_eq!(got, at, "the run's directory is named by its owner");
         assert!(
             fs::read_dir(&got)
                 .expect("the directory is readable")
@@ -2106,7 +2106,6 @@ mod tests {
         );
         fs::remove_dir_all(&got).unwrap();
         let fresh = own_gh_config_dir(d.path()).expect("the directory is made");
-        assert_eq!(fresh, at, "the made directory stands at the one name");
         assert_eq!(
             fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
             0o700,

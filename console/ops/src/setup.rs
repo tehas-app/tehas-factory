@@ -4155,14 +4155,28 @@ mod tests {
             header.is_empty(),
             "no extra header of the person's stands for github: {header}"
         );
-        // The person's insteadOf does not send the run over ssh.
-        let url = asked(
-            program(&vars, "git")
-                .args(["ls-remote", "--get-url", "https://github.com/acme/widget"])
-                .stderr(Stdio::null()),
-        );
+        // The person's insteadOf does not send the run over ssh, and
+        // the person's netrc answers no git child of the run: against a
+        // server that 401s, curl may send a netrc login of its own
+        // accord, before the factory's helper is asked for anything.
+        // One site runs both ls-remote probes.
+        let (port, asked_auth) = http_401_server();
+        let remote = format!("http://127.0.0.1:{port}/acme/widget");
+        let mut outs = Vec::new();
+        for args in [
+            vec!["ls-remote", "--get-url", "https://github.com/acme/widget"],
+            vec!["ls-remote", remote.as_str()],
+        ] {
+            let out = program(&vars, "git")
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .expect("the ls-remote probe starts");
+            outs.push(String::from_utf8_lossy(&out.stdout).to_string());
+        }
         assert_eq!(
-            url.trim(),
+            outs[0].trim(),
             "https://github.com/acme/widget",
             "the run's github remote stays https"
         );
@@ -4190,9 +4204,6 @@ mod tests {
             !name.contains("personal-name-of-the-person"),
             "a child of the run reads no user of the person's file: {name}"
         );
-        // The person's netrc answers no git child of the run: against a
-        // server that 401s, curl may send a netrc login of its own
-        // accord, before the factory's helper is asked for anything.
         assert_eq!(
             vars.text("NETRC"),
             "/dev/null",
@@ -4202,13 +4213,6 @@ mod tests {
             seen.lines().any(|l| l == "NETRC=/dev/null"),
             "the child holds NETRC=/dev/null: {seen}"
         );
-        let (port, asked_auth) = http_401_server();
-        let _ = program(&vars, "git")
-            .args(["ls-remote", &format!("http://127.0.0.1:{port}/acme/widget")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
         assert!(
             !asked_auth.load(std::sync::atomic::Ordering::SeqCst),
             "the person's netrc answered a 401 of the run's git child"
