@@ -364,12 +364,12 @@ fn clean_below<Fd: AsFd>(
                 // take it as the non directory it is and never follow.
                 match rfs::unlinkat(dir, name, AtFlags::empty()) {
                     Ok(()) | Err(rustix::io::Errno::NOENT) => {}
-                    Err(e) => failed = failed.or(Some(e.into())),
+                    Err(e) => failed = failed.or(Some(e)),
                 }
                 continue;
             }
             Err(e) => {
-                failed = failed.or(Some(e.into()));
+                failed = failed.or(Some(e));
                 // A directory that cannot be opened cannot be taken
                 // away either; say so and go on with the siblings.
                 continue;
