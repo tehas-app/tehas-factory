@@ -891,11 +891,11 @@ fn board_a_change_items_closing_not_asked_cuts_the_read() {
             ..change_ask()
         };
         let asked = change_ask();
-        let want = site.board(&full(), C).unwrap().open_changes(&not_asked, b(50));
-        let want_asked = site
+        let want = site
             .board(&full(), C)
             .unwrap()
-            .open_changes(&asked, b(50));
+            .open_changes(&not_asked, b(50));
+        let want_asked = site.board(&full(), C).unwrap().open_changes(&asked, b(50));
         assert!(want.is_ok() && want_asked.is_ok(), "the world reads");
         let whole = want_asked.as_ref().unwrap();
         assert!(

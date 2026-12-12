@@ -9,7 +9,7 @@ use std::num::NonZeroU64;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
 use tehas_ports::{
-    At, Board, BoardAsk, Blueprint, ChangeAsk, ChangeItem, Got, Happened, HappenedKind, Item,
+    At, Blueprint, Board, BoardAsk, ChangeAsk, ChangeItem, Got, Happened, HappenedKind, Item,
     TargetId, TicketDigest, TicketKey, WorkItem,
 };
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
