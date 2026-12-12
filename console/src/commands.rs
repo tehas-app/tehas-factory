@@ -515,7 +515,7 @@ fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::
 }
 
 /// A tickets read handle on `repo` for the approval read of `tehas start`,
-/// on the branch the poll takes: with the adapter host on, the operator's
+/// on the branch the host holds: with the adapter host on, the operator's
 /// handle over the console's own caller socket, and `Err` with the reason
 /// when that host answers no tickets port, does not answer at all, or was
 /// given no socket directory; the start refuses on an `Err`, it does not ask
@@ -527,21 +527,44 @@ fn start_tickets(
     bound: std::time::Duration,
 ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
     let (home, pin) = crate::wiring::home_pin();
-    tehas_ops::github::operator_tickets(
+    start_read(
         &tehas_core::features::env_lookup,
         home.as_deref(),
-        "start",
         pin,
-        || {
-            crate::wiring::tickets_over(
-                repo,
-                Box::new(tehas_core::forge::Bounded::new(
-                    crate::wiring::host_gh(),
-                    bound,
-                )),
-            )
-        },
+        repo,
+        crate::wiring::host_gh(),
+        bound,
     )
+    .map(|(tickets, _runner)| tickets)
+}
+
+/// The branch of the start's read as one function a law can drive: the
+/// environment `lookup`, the instance `home` and the project's `pin` on
+/// record as the caller read them, the repository, the `program` of the
+/// direct path and the `bound` of one call all come from the caller, so a
+/// law names the host and sees what the command would do. The answer is the
+/// handle, or the reason there is none; with a handle made on the direct
+/// path, also the program and bound handed to its runner, and None when the
+/// adapter branch answered without making one.
+fn start_read(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+    repo: &str,
+    program: &str,
+    bound: std::time::Duration,
+) -> Result<(Box<dyn tehas_ports::Tickets>, Option<(String, std::time::Duration)>), String>
+{
+    // The branch itself is ops' one composition; what is kept here is what
+    // the direct path hands its runner, given back so a law can read it
+    // without a gh ever running.
+    let handed = std::cell::RefCell::new(None);
+    let tickets = tehas_ops::github::operator_tickets(lookup, home, "start", pin, || {
+        let runner = tehas_core::forge::Bounded::new(program, bound);
+        *handed.borrow_mut() = Some((runner.program.clone(), runner.bound));
+        crate::wiring::tickets_over(repo, Box::new(runner))
+    })?;
+    Ok((tickets, handed.into_inner()))
 }
 
 #[cfg(test)]
@@ -550,6 +573,111 @@ mod tests {
 
     fn words(given: &[&str]) -> Vec<String> {
         given.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// A lookup over fixed pairs, as the host's units leave them.
+    fn fixed(pairs: &[(String, String)]) -> impl Fn(&str) -> Option<String> {
+        let owned = pairs.to_vec();
+        move |name| {
+            owned
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        }
+    }
+
+    fn pair(name: &str, value: &str) -> (String, String) {
+        (name.to_string(), value.to_string())
+    }
+
+    /// A home where install.sh put the adapter host's program: the branch
+    /// is settled by what the host holds.
+    fn adapter_home(name: &str) -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("cmd-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
+        std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
+        home
+    }
+
+    /// The adapter host installed and on with no socket directory in the
+    /// environment, as a login shell leaves it: the read refuses by name
+    /// and the gh program of the direct path never becomes a runner.
+    #[test]
+    fn an_adapter_host_with_no_socket_directory_refuses_without_a_runner() {
+        let home = adapter_home("nosock");
+        let pairs = vec![pair(tehas_core::features::TEST_VAR, "adapter")];
+        let answer = start_read(
+            &fixed(&pairs),
+            Some(&home),
+            Ok(None),
+            "acme/widget",
+            "gh-under-law",
+            std::time::Duration::from_secs(20),
+        );
+        let Err(why) = answer else {
+            panic!("the start ran gh on an adapter host with no socket directory");
+        };
+        assert!(why.contains("TEHAS_ADAPTER_SOCK_DIR"), "{why}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The adapter host installed and on with a socket directory that
+    /// holds no answering host: the branch goes to the operator, the
+    /// refusal is by name, and the gh program never becomes a runner.
+    #[test]
+    fn an_adapter_host_that_stands_silent_refuses_without_a_runner() {
+        let home = adapter_home("silent");
+        let silent = std::env::temp_dir().join(format!("cmd-{}-dir", std::process::id()));
+        std::fs::create_dir_all(&silent).expect("the directory is made");
+        let pairs = vec![
+            pair(tehas_core::features::TEST_VAR, "adapter"),
+            pair(tehas_core::features::ADAPTER_SOCK_VAR, silent.to_str().unwrap()),
+        ];
+        let answer = start_read(
+            &fixed(&pairs),
+            Some(&home),
+            Ok(None),
+            "acme/widget",
+            "gh-under-law",
+            std::time::Duration::from_secs(20),
+        );
+        let Err(why) = answer else {
+            panic!("the start ran gh beside a silent operator host");
+        };
+        assert!(why.contains("does not answer"), "{why}");
+        let _ = std::fs::remove_dir_all(&silent);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The gh stub keeps the caller on the host's own gh, as the suites
+    /// and a lab leave it: the direct handle is made over the program
+    /// given, with exactly the start's bound of one call. The start's own
+    /// law holds that bound, READ_BOUND, at twenty seconds.
+    #[test]
+    fn the_direct_read_hands_its_runner_the_program_and_the_bound() {
+        let home = adapter_home("stubbed");
+        let pairs = vec![
+            pair(tehas_core::features::TEST_VAR, "adapter"),
+            pair(tehas_core::features::GH_STUB_VAR, "1"),
+        ];
+        let (_tickets, handed) = start_read(
+            &fixed(&pairs),
+            Some(&home),
+            Ok(None),
+            "acme/widget",
+            "gh-under-law",
+            std::time::Duration::from_secs(20),
+        )
+        .expect("the direct path answers a handle");
+        assert_eq!(
+            handed,
+            Some((
+                "gh-under-law".to_string(),
+                std::time::Duration::from_secs(20)
+            )),
+            "the runner of the direct read is the given program under the given bound"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
