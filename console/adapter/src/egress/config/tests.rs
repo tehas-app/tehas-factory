@@ -2961,41 +2961,36 @@ fn a_reset_in_the_middle_of_an_answer_mints_nothing() {
 #[test]
 fn the_error_header_names_its_cause_over_an_answer_that_cannot_be_read() {
     let junk = format!("PLANTED-not-gzip-{}", "x".repeat(64));
-    let rows: [(u16, &str, Vec<(&str, &str)>, Vec<u8>, Cause); 2] = [
-        (
-            UNSERVED,
-            "not-served",
-            vec![
-                ("tehas-upstream-error", "not-served"),
-                ("content-encoding", "br"),
-            ],
-            good_body(false).into_bytes(),
-            Cause::NotServed,
-        ),
-        (
-            UNSERVED,
-            "busy",
-            vec![
-                ("tehas-upstream-error", "busy"),
-                ("content-encoding", "gzip"),
-            ],
-            junk.into_bytes(),
-            Cause::Busy,
-        ),
-    ];
-    for (status, word, headers, body, want) in rows {
-        let f = fake(A, vec![Act::Answer(answer_bytes(status, &headers, &body))]);
+    let refused = |word: &str, encoding: &str, body: &[u8], want: Cause| {
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(
+                UNSERVED,
+                &[
+                    ("tehas-upstream-error", word),
+                    ("content-encoding", encoding),
+                ],
+                body,
+            ))],
+        );
         let why = mint_fault(&f, &cycle_bound(false));
         assert_eq!(
             why,
             Fault::Upstream(Sent::Maybe, want),
-            "{word} with {headers:?}"
+            "{word} in an answer of {encoding}"
         );
         assert!(
             !format!("{why:?}").contains("PLANTED"),
             "the fault holds no answer: {why:?}"
         );
-    }
+    };
+    refused(
+        "not-served",
+        "br",
+        good_body(false).as_bytes(),
+        Cause::NotServed,
+    );
+    refused("busy", "gzip", junk.as_bytes(), Cause::Busy);
 }
 
 /// The contract's words for a mint that did not happen name the mint's
