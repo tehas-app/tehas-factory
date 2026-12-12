@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::{aws_lc_rs, WebPkiSupportedAlgorithms};
@@ -53,13 +53,12 @@ const REPO: &str = "acme/web";
 const TOKEN: &str = "ghs-PLANTED-ANSWER-BYTES";
 /// A minted expiry, far enough ahead that the run's clock cannot reach it.
 const FUTURE: &str = "2999-12-31T23:59:59Z";
-/// The frame's own deadline, seconds ahead of every run's now.
+/// The frame's own deadline, far ahead of every run's now and of the
+/// host's request limit: the mint's header must carry the capped one.
 const UNTIL: i64 = 2_000_000_000;
 /// The seconds of the minted expiry the answer carries, and the `until`
 /// the end hands core: the token's own, not the frame's.
 const MINTED: i64 = 32_503_679_999;
-/// The same deadline as the request's header: `tehas_core::time::iso`.
-const DEADLINE_ISO: &str = "2033-05-18T03:33:20Z";
 /// The request id a stamped frame carries, and its header text.
 const REQ: [u8; 16] = [9; 16];
 const REQ_HEX: &str = "09090909090909090909090909090909";
@@ -435,6 +434,20 @@ fn settled(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
 }
 
+/// Whether the request's deadline header stands where the host's own
+/// request limit puts it: at or after now, and no farther ahead than
+/// the limit plus its slack. A frame naming a far deadline, or none,
+/// must find its request bounded here.
+fn deadline_capped(saw: &str) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs() as i64;
+    (now..now + 40)
+        .map(|s| tehas_core::time::iso(s).to_lowercase())
+        .any(|iso| saw.contains(&format!("tehas-deadline: {iso}\r\n")))
+}
+
 // --- the port is the cycle's and the console's, and no other's ---------
 
 /// The mint is answered on the two sockets a cycle works on, and what
@@ -549,11 +562,8 @@ fn the_host_asks_the_upstream_with_the_tables_bound_alone() {
             "the frame's own id: {saw}"
         );
         assert!(
-            saw.contains(&format!(
-                "tehas-deadline: {}\r\n",
-                DEADLINE_ISO.to_lowercase()
-            )),
-            "the frame's deadline: {saw}"
+            deadline_capped(&saw),
+            "the host's own limit bounds the frame's far deadline: {saw}"
         );
         for absent in [
             "authorization",
@@ -579,15 +589,25 @@ fn the_frames_own_entries_cannot_widen_a_mint() {
     let end = mint_frame(&rig.sock, Socket::Cycle, false, extra, Some(UNTIL))
         .expect("the frame is answered");
     assert!(token_of(&end).is_some(), "odd valid entries are no refusal");
+    let saw = f.only_request();
+    assert!(
+        deadline_capped(&saw),
+        "the request's deadline is the host's own bound: {saw}"
+    );
+    // The one line the cap moves is the deadline: every other byte of
+    // the head is the table's bound alone, in the client's own order.
+    let headless: Vec<&str> = saw
+        .lines()
+        .filter(|l| !l.starts_with("tehas-deadline: "))
+        .collect();
     assert_eq!(
-        f.only_request(),
+        headless.join("\r\n") + "\r\n",
         format!(
             "post /v1/mint/cycle http/1.1\r\nhost: {NAME}:{}\r\ntehas-request-id: {REQ_HEX}\r\n\
-             tehas-deadline: {}\r\ntehas-permissions: {}\r\n\
+             tehas-permissions: {}\r\n\
              user-agent: tehas-adapter\r\naccept-encoding: gzip\r\nconnection: close\r\n\
              content-length: 0\r\n\r\n",
             f.port,
-            DEADLINE_ISO.to_lowercase(),
             bound_words(false)
         ),
         "the table's bound alone, in the client's own header order"
@@ -888,4 +908,28 @@ fn an_answer_past_the_cap_tells_the_mints_own_cause() {
         "no byte of the body is a line's: {lines:?}"
     );
     assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+// --- the frame's deadline, capped -----------------------------------
+
+/// A frame that names a deadline far past the host's own request limit
+/// is bounded by the limit, as every other served call: the request
+/// leaves with a deadline the host itself set, the frame answers, and
+/// the host stands to serve again: a far number in a frame neither
+/// overflows the clock nor holds the host.
+#[test]
+fn a_frame_deadline_far_ahead_is_capped_by_the_host() {
+    let (up, f) = Loopback::start(vec![good_answer(false), good_answer(false)]);
+    let rig = Rig::start(Some(up), Some(REPO));
+    let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(i64::MAX))
+        .expect("a far deadline is no refusal");
+    assert!(token_of(&end).is_some(), "the capped frame still mints");
+    let saw = f.only_request();
+    assert!(
+        deadline_capped(&saw),
+        "the host's own request limit bounds the deadline: {saw}"
+    );
+    let again = mint_frame(&rig.sock, Socket::Console, false, Vec::new(), Some(i64::MAX))
+        .expect("the host serves on after a far frame");
+    assert!(token_of(&again).is_some(), "and mints again");
 }

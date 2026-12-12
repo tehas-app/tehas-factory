@@ -213,7 +213,13 @@ impl Minter for CycleMint {
         let now_secs = now
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let secs = until.unwrap_or_else(|| now_secs + limits().request.as_secs() as i64);
+        // The earlier of the frame's deadline and the cap of a served
+        // call (10.9), as every other call the host serves: a frame
+        // naming no deadline, or one far ahead, holds the host no
+        // longer than its own request limit, and a far one cannot
+        // overflow the clock.
+        let cap = now_secs + limits().request.as_secs() as i64;
+        let secs = until.map_or(cap, |u| u.min(cap));
         let left = secs.saturating_sub(now_secs).max(1) as u64;
         let ask = crate::egress::config::mint::Mint {
             request: stamp.request,
