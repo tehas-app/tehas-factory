@@ -3672,7 +3672,7 @@ mod tests {
             &mut |_| Ok(Some("999".to_string())),
         ) {
             Err(Bad(words)) => words,
-            other => panic!("a mismatched id must stop the run at 78, and it did not"),
+            _ => panic!("a mismatched id must stop the run at 78, and it did not"),
         };
         assert!(
             words.contains("999") && words.contains("123456"),
@@ -3714,7 +3714,7 @@ mod tests {
             &mut |_| panic!("GitHub is asked with no token"),
         ) {
             Err(Bad(words)) => words,
-            other => panic!("no mint must stop the run at 78, and it did not"),
+            _ => panic!("no mint must stop the run at 78, and it did not"),
         };
         assert!(
             words.contains("minted through the upstream") && words.contains("acme/widget"),
@@ -3733,7 +3733,7 @@ mod tests {
             &mut |_| Ok(None),
         ) {
             Err(Bad(words)) => words,
-            other => panic!("no answered id must stop the run at 78, and it did not"),
+            _ => panic!("no answered id must stop the run at 78, and it did not"),
         };
         assert!(
             words.contains("no id") && words.contains("acme/widget"),
@@ -3751,7 +3751,7 @@ mod tests {
             &mut |_| Err(": HTTP 502".to_string()),
         ) {
             Err(Bad(words)) => words,
-            other => panic!("a failed read must stop the run at 78, and it did not"),
+            _ => panic!("a failed read must stop the run at 78, and it did not"),
         };
         assert!(words.contains("HTTP 502"), "the reason is kept: {words}");
         assert_eq!(shown_id(home.path()), None, "nothing was recorded");
