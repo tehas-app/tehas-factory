@@ -46,7 +46,10 @@ pub fn read(bytes: &[u8]) -> Result<Draft, Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for key in m.keys() {
         if !["draft", "title", "body", "record"].contains(&key.as_str()) {
-            out.push(format!("{key}: no field of draft version 1"));
+            out.push(format!(
+                "{}: no field of draft version 1",
+                super::shown(key, super::is_key(key))
+            ));
         }
     }
     if m.get("draft") != Some(&Value::from(1)) {

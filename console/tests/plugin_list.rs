@@ -1,0 +1,268 @@
+//! `tehas plugin` while a release holds plugins, end to end through
+//! bin/tehas and the settings load: the list and its `--json` form answer
+//! with 0 and write nothing, every other verb that needs the feature still
+//! stops with 78, and `TEHAS_PLUGIN=on` stops even the list at the load.
+
+mod common;
+
+use common::{root, MINIMAL};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use tehas_core::testdir::TestDir;
+
+/// The flag that asks the list for one JSON object.
+const JSON: &str = "--json";
+
+const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A host with a fresh, empty home and an instance of the minimal settings
+/// and `more`.
+struct Fresh {
+    t: TestDir,
+}
+
+impl Fresh {
+    fn new(name: &str, more: &[&str]) -> Fresh {
+        let t = TestDir::new(&format!("plugin-list-{name}"));
+        fs::create_dir_all(t.join("home/tehas")).unwrap();
+        fs::create_dir_all(t.join("instance")).unwrap();
+        fs::create_dir_all(t.join("tmp")).unwrap();
+        let mut lines: Vec<&str> = MINIMAL.to_vec();
+        lines.extend_from_slice(more);
+        fs::write(
+            t.join("instance/instance.env"),
+            format!("{}\n", lines.join("\n")),
+        )
+        .unwrap();
+        Fresh { t }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.t.join("home/tehas")
+    }
+
+    /// bin/tehas of the checkout with these words: its exit status, standard
+    /// output and standard error.
+    fn tehas(&self, words: &[&str]) -> (i32, String, String) {
+        let out = Command::new(root().join("bin/tehas"))
+            .args(words)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", self.t.join("home"))
+            .env("TEHAS_HOME", self.home())
+            .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
+            .env("TEHAS_CONSOLE", env!("CARGO_BIN_EXE_console"))
+            .env("TEHAS_SETTINGS_CMD", env!("CARGO_BIN_EXE_console"))
+            .env("TMPDIR", self.t.join("tmp"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// Every path under the home and the instance, with its size and
+    /// modification time.
+    fn tree(&self) -> BTreeMap<PathBuf, (u64, i64, i64)> {
+        let mut all = BTreeMap::new();
+        for top in [self.home(), self.t.join("instance")] {
+            walk(&top, &mut all);
+        }
+        all
+    }
+}
+
+fn walk(dir: &Path, all: &mut BTreeMap<PathBuf, (u64, i64, i64)>) {
+    let m = fs::symlink_metadata(dir).unwrap();
+    all.insert(dir.to_path_buf(), (m.size(), m.mtime(), m.mtime_nsec()));
+    if m.is_dir() {
+        for e in fs::read_dir(dir).unwrap() {
+            walk(&e.unwrap().path(), all);
+        }
+    }
+}
+
+/// The list and its `--json` form answer with 0 on a fresh, empty home
+/// while the release holds plugins, with no pin and with one.
+#[test]
+fn the_list_answers_under_the_hold() {
+    let pin = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
+    for (name, more) in [("bare", vec![]), ("pinned", vec![pin.as_str()])] {
+        let h = Fresh::new(name, &more);
+        let (rc, out, err) = h.tehas(&["plugin"]);
+        assert_eq!(rc, 0, "{name}: {out}{err}");
+        assert!(
+            out.ends_with("\trefused: not installed: libexec has no tehas-adapter\n"),
+            "{out}"
+        );
+        assert!(
+            out.lines().last().unwrap().starts_with("github\tadapter "),
+            "{out}"
+        );
+        let (rc, out, err) = h.tehas(&["plugin", JSON]);
+        assert_eq!(rc, 0, "{name}: {out}{err}");
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(j["api"], 1, "{out}");
+        assert_eq!(j["adapter"], "github", "{out}");
+        // An install from a checkout carries no adapter.
+        let adapter = j["plugins"].as_array().unwrap().last().unwrap();
+        assert_eq!(adapter["kind"], "adapter", "{out}");
+        assert_eq!(adapter["state"], "refused", "{out}");
+        assert_eq!(
+            adapter["refusal"], "not installed: libexec has no tehas-adapter",
+            "{out}"
+        );
+        let pinned: Vec<&serde_json::Value> = j["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["name"] == "floorplan")
+            .collect();
+        assert_eq!(pinned.len(), usize::from(name == "pinned"), "{out}");
+        for p in pinned {
+            assert_eq!(p["state"], "off", "{out}");
+            assert_eq!(
+                p["refusal"],
+                "this plugin needs the feature plugins, and this release does not turn plugins on",
+                "{out}"
+            );
+        }
+    }
+}
+
+/// The schema check the core's tests hold api/ to.
+mod fits {
+    use serde_json::{json, Value};
+    include!("../core/src/plugin/schema/fits.rs");
+}
+
+/// Under the hold the list answers with JSON its schema holds, however
+/// many plugins a host pins up to TEHAS_PLUGINS_MAX's default of 42, and
+/// with a plugin an annex delivered after them.
+#[test]
+fn the_list_under_the_hold_fits_its_schema_with_many_plugins() {
+    let schema = fs::read_to_string(root().join("api/plugin.schema.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+    for count in [5, 42] {
+        let pins: Vec<String> = (0..count)
+            .map(|i| format!("p{i}=https://github.com/acme/p{i}@{PIN}"))
+            .collect();
+        let h = Fresh::new(
+            &format!("many{count}"),
+            &[&format!("TEHAS_PLUGINS='{}'", pins.join(" "))],
+        );
+        // Industry's vouched set names one plugin of an annex: its row
+        // follows the pins.
+        let set = serde_json::json!({"obeya": {"annex": "obeya", "tag": "v1.1.0",
+            "key_sha256": "b".repeat(64), "plugins": [{"name": "panel",
+            "repo_id": "R_kgDOH3xk7c", "commit": PIN, "package_sha256": "c".repeat(64)}]}});
+        let vouched = h.t.join("instance/vouched.json");
+        fs::write(&vouched, set.to_string()).unwrap();
+        fs::set_permissions(&vouched, fs::Permissions::from_mode(0o600)).unwrap();
+        let (rc, out, err) = h.tehas(&["plugin", JSON]);
+        assert_eq!(rc, 0, "{count}: {out}{err}");
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let rows = j["plugins"].as_array().unwrap();
+        assert_eq!(rows.len(), count + 2, "{out}");
+        assert_eq!(rows[count]["annex"], "obeya", "{out}");
+        assert!(rows[..=count].iter().all(|p| p["state"] == "off"), "{out}");
+        assert_eq!(rows[count + 1]["kind"], "adapter", "{out}");
+        assert!(fits::fits(&j, &schema), "{count} pins: {out}");
+    }
+}
+
+/// Review, skills and test still need the feature: 78 under the hold.
+#[test]
+fn every_other_verb_stops_under_the_hold() {
+    let h = Fresh::new(
+        "verbs",
+        &[&format!(
+            "TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}"
+        )],
+    );
+    let folder = h.t.join("plugin");
+    fs::create_dir_all(&folder).unwrap();
+    let folder = folder.to_str().unwrap();
+    for words in [
+        &["plugin", "review", "floorplan"][..],
+        &["plugin", "review", "floorplan", JSON],
+        &["plugin", "skills"],
+        &["plugin", "skills", JSON],
+        &["plugin", "test", folder],
+    ] {
+        let (rc, out, err) = h.tehas(words);
+        assert_eq!(rc, 78, "{words:?}: {out}{err}");
+        assert!(
+            err.contains("needs the feature plugins"),
+            "{words:?}: {err}"
+        );
+    }
+}
+
+/// TEHAS_PLUGIN=on is refused at the load, before the list is reached.
+#[test]
+fn the_switch_on_stops_the_list_at_the_load() {
+    let h = Fresh::new("switch", &["TEHAS_PLUGIN=on"]);
+    for words in [&["plugin"][..], &["plugin", JSON]] {
+        let (rc, out, err) = h.tehas(words);
+        assert_eq!(rc, 78, "{words:?}: {out}{err}");
+        assert!(
+            err.contains("TEHAS_PLUGIN is on and this release does not turn plugins on"),
+            "{err}"
+        );
+        assert!(out.is_empty(), "{out}");
+    }
+}
+
+/// The list on a fresh home creates, migrates and writes nothing: every
+/// path under the home and the instance is the same after it.
+#[test]
+fn the_list_on_a_fresh_home_writes_nothing() {
+    let h = Fresh::new(
+        "still",
+        &[&format!(
+            "TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}"
+        )],
+    );
+    let before = h.tree();
+    for words in [&["plugin"][..], &["plugin", JSON]] {
+        let (rc, out, err) = h.tehas(words);
+        assert_eq!(rc, 0, "{words:?}: {out}{err}");
+    }
+    assert_eq!(h.tree(), before);
+}
+
+/// Under the hold the list leaves a home that has the store's program as
+/// it was: no database is opened, created or migrated there. The store runs
+/// in the console's own process, so this test cannot see a call; the unit
+/// law `under_the_hold_the_list_reads_nothing_of_the_home` of
+/// console/ops/src/plugin.rs pins that no store is called, with readers
+/// that panic if they are.
+#[test]
+fn the_list_under_the_hold_leaves_a_home_with_a_store_unchanged() {
+    let h = Fresh::new(
+        "nostore",
+        &[&format!(
+            "TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}"
+        )],
+    );
+    let store = h.home().join("libexec/store");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, "#!/bin/sh\nexit 97\n").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = h.tree();
+    for words in [&["plugin"][..], &["plugin", JSON]] {
+        let (rc, out, err) = h.tehas(words);
+        assert_eq!(rc, 0, "{words:?}: {out}{err}");
+    }
+    let after = h.tree();
+    let new: Vec<&PathBuf> = after.keys().filter(|p| !before.contains_key(*p)).collect();
+    assert!(new.is_empty(), "{new:?}");
+    assert_eq!(after, before);
+}

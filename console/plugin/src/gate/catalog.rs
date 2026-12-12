@@ -27,6 +27,10 @@ pub struct Facts {
     /// Kept files to frame at `/_frame/`. `keep:` is not a capability yet,
     /// so no plugin has any.
     pub keep: bool,
+    /// The version of the view's paths `/_v/<version>/`, the digest its
+    /// refresh wrote, with a view to serve. None: the view is served at its
+    /// plain paths only.
+    pub version: Option<String>,
 }
 
 pub trait Catalog: Send + Sync {
@@ -63,6 +67,7 @@ pub fn facts_of(
             .collect(),
         paths: Vec::new(),
         keep: false,
+        version: None,
     }
 }
 
@@ -190,6 +195,10 @@ impl Catalog for Installed {
         // Read on each request: a refresh swaps a view in without touching
         // state.json.
         f.view &= made_at(&self.home, name, &pin.commit);
+        f.version = f
+            .view
+            .then(|| tehas_ops::plugin::runs::view_version(&self.home, name))
+            .flatten();
         // Read on each request too: the host turns a plugin off without
         // touching its other files, and only a record that reads as enabled
         // serves. A file dropped to nothing readable holds the plugin.
@@ -211,6 +220,20 @@ pub fn made_at(home: &Path, name: &str, commit: &str) -> bool {
 /// The files of the kit's MANIFEST, `kit 1` and then `file <sha256> <size>
 /// <path>` lines. None: no manifest of kit 1.
 pub fn kit_files(manifest: &str) -> Option<Vec<String>> {
+    kit_lines(manifest).map(|l| l.into_iter().map(|(_, _, p)| p.to_string()).collect())
+}
+
+/// The sha256 and size the kit's MANIFEST lists for `file`. None: not
+/// listed, or no manifest of kit 1.
+pub(super) fn kit_file(manifest: &str, file: &str) -> Option<(String, u64)> {
+    kit_lines(manifest)?
+        .into_iter()
+        .find(|(_, _, p)| *p == file)
+        .and_then(|(sum, size, _)| Some((sum.to_string(), size.parse().ok()?)))
+}
+
+/// The `(sha256, size, path)` of each line of a MANIFEST of kit 1.
+fn kit_lines(manifest: &str) -> Option<Vec<(&str, &str, &str)>> {
     let mut lines = manifest.lines();
     if lines.next()? != "kit 1" {
         return None;
@@ -219,7 +242,7 @@ pub fn kit_files(manifest: &str) -> Option<Vec<String>> {
     for line in lines.filter(|l| !l.is_empty()) {
         let w: Vec<&str> = line.split(' ').collect();
         match w.as_slice() {
-            ["file", _, _, path] => out.push(path.to_string()),
+            ["file", sum, size, path] => out.push((*sum, *size, *path)),
             _ => return None,
         }
     }

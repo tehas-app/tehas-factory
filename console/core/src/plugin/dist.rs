@@ -5,12 +5,44 @@
 //! calls need, and the hash the approval is tied to. It reads bytes it is
 //! given and nothing else: the commands fetch them.
 
+/// A closed set of a file's words: the enum the host names, which serde
+/// does not read, and the private one `$wire` that serde reads it as.
+/// One list of variants for both.
+macro_rules! words {
+    (
+        $(#[$m:meta])*
+        $vis:vis enum $name:ident, read as $wire:ident in $case:literal {
+            $($(#[$vm:meta])* $v:ident,)+
+        }
+    ) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $vis enum $name {
+            $($(#[$vm])* $v,)+
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = $case)]
+        pub(super) enum $wire {
+            $($v,)+
+        }
+
+        impl From<$wire> for $name {
+            fn from(w: $wire) -> Self {
+                match w {
+                    $($wire::$v => Self::$v,)+
+                }
+            }
+        }
+    };
+}
+
 // Reachable from the fuzz surface (`crate::fuzz`), which reads a file as
 // vetting does (#3352).
 pub(crate) mod js;
 pub mod kit;
-mod operations;
-mod routes;
+pub mod operations;
+pub mod routes;
 mod web;
 
 #[cfg(test)]
@@ -20,6 +52,8 @@ use super::grant::is_model_budget;
 use super::manifest::{self, Kind, Manifest, Upstream};
 use super::page;
 use crate::sum::sha256_hex;
+use operations::{OperationType, Operations};
+use routes::{RouteKind, RouteTable};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a plugin's deployable code is.
@@ -93,6 +127,69 @@ const VIEW_WASM: &str = "dist/view/wasm/";
 const VENDOR: &str = "dist/vendor/";
 const WASM: &str = "dist/wasm/";
 
+/// An adapter's route table and its persisted operations, read together
+/// and held to each other as vetting holds them. Only [`read_adapter`]
+/// makes one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Adapter {
+    /// The route table, its graphql routes each naming an operation below.
+    routes: RouteTable,
+    /// None for an adapter whose release carries no `dist/operations.json`.
+    operations: Option<Operations>,
+}
+
+impl Adapter {
+    /// The route table of the pair that was read.
+    pub fn routes(&self) -> &RouteTable {
+        &self.routes
+    }
+
+    /// The operations beside the table, None for an adapter whose release
+    /// carries no `dist/operations.json`.
+    pub fn operations(&self) -> Option<&Operations> {
+        self.operations.as_ref()
+    }
+}
+
+/// An adapter's `dist/routes.json` and its `dist/operations.json`, if its
+/// release carries one, each held to what vetting holds it to and then to
+/// each other, or the first refusal vetting gives the two, `<path>: <why>`.
+/// The host reads an adapter's routes and operations through this alone.
+/// An operation's sha256 here is the plugin's: the host takes it from its
+/// own corpus, never from this field.
+pub fn read_adapter(routes: &[u8], operations: Option<&[u8]>) -> Result<Adapter, String> {
+    let operations = operations
+        .map(operations::read)
+        .transpose()
+        .map_err(|why| format!("{}: {why}", operations::OPERATIONS))?;
+    let routes = routes::read(routes).map_err(|why| format!("{}: {why}", routes::ROUTES))?;
+    if let Some(why) = paired(&routes, operations.as_ref()) {
+        return Err(format!("{}: {why}", routes::ROUTES));
+    }
+    Ok(Adapter { routes, operations })
+}
+
+/// Why a route table and the operations beside it do not hold to each
+/// other: each route of kind GraphQL names an operation of the list, of
+/// the route's type, a query when the route leaves it out.
+fn paired(t: &RouteTable, ops: Option<&Operations>) -> Option<String> {
+    let say = |why: &str| Some(format!("{why}, as api/adapter-routes.schema.json has it"));
+    for r in t.routes.iter().filter(|r| r.kind == RouteKind::Graphql) {
+        let Some(o) = ops
+            .into_iter()
+            .flat_map(|l| &l.operations)
+            .find(|o| o.name == r.operation)
+        else {
+            return say("a route of kind GraphQL names an operation of dist/operations.json");
+        };
+        if r.op_type.unwrap_or(OperationType::Query) != o.op_type {
+            return say("a route of kind GraphQL has its operation's type, a query when left out");
+        }
+    }
+    None
+}
+
 /// What vetting found of a `dist/`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Vetted {
@@ -144,12 +241,15 @@ where
         for (file, sha) in &v.files {
             match fetch(&v.name, file) {
                 Err(why) => unrun.push(format!(
-                    "dist/vendor/{}/{file}: upstream {}: the fetch did not run: {why}",
-                    v.name, v.upstream
+                    "{}: upstream {}: the fetch did not run: {}",
+                    super::shown(&format!("{VENDOR}{}/{file}", v.name), true),
+                    super::shown(&v.upstream, true),
+                    super::shown(&why, false)
                 )),
                 Ok(bytes) if sha256_hex(&bytes) != *sha => mismatches.push(format!(
-                    "dist/vendor/{}/{file}: upstream {}: its bytes are not the ones the manifest's vendor lists",
-                    v.name, v.upstream
+                    "{}: upstream {}: its bytes are not the ones the manifest's vendor lists",
+                    super::shown(&format!("{VENDOR}{}/{file}", v.name), true),
+                    super::shown(&v.upstream, true)
                 )),
                 Ok(_) => {}
             }
@@ -257,16 +357,22 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
     let mut reached: BTreeSet<String> = BTreeSet::new();
     // What every page of the plugin may still build, one bound for all.
     let budget = page::Budget::default();
+    // An adapter's two files as read, held to each other after the loop.
+    let mut table: Option<RouteTable> = None;
+    let mut ops: Option<Operations> = None;
+    let mut ops_refused = false;
     let mut sorted: Vec<_> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, bytes) in sorted {
         let len = bytes.len() as u64;
         if !plain_name(path) {
             out.push(format!(
-                "{path}: a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"
+                "{}: a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part",
+                super::shown(path, false)
             ));
             continue;
         }
+        let at = super::shown(path, true);
         if let Some(area) = [VIEW_WASM, VIEW, VENDOR, WASM]
             .into_iter()
             .find(|a| path.starts_with(a))
@@ -274,14 +380,15 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             *sizes.entry(area).or_default() += len;
         }
         if path.starts_with(KIT) {
-            out.push(format!("{path}: the kit's place, which the gate serves"));
+            out.push(format!("{at}: the kit's place, which the gate serves"));
             continue;
         }
         if path.starts_with(VENDOR) {
             match listed.get(path.as_str()) {
-                None => out.push(format!("{path}: not a file the manifest's vendor lists")),
+                None => out.push(format!("{at}: not a file the manifest's vendor lists")),
                 Some((lib, sha)) if *sha != sha256_hex(bytes) => out.push(format!(
-                    "{path}: its sha256 is not the one vendor[{lib}] lists"
+                    "{at}: its sha256 is not the one vendor[{}] lists",
+                    super::shown(lib, true)
                 )),
                 Some(_) if path.ends_with(".js") || path.ends_with(".mjs") => {
                     libraries.insert(path.as_str(), bytes.as_slice());
@@ -292,20 +399,21 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         }
         if path == routes::ROUTES {
             let why = match m.kind {
-                Kind::Adapter => routes::refused(bytes),
+                Kind::Adapter => routes::read(bytes).map(|t| table = Some(t)).err(),
                 Kind::Plugin => Some("an adapter's route table, and this is a plugin".to_string()),
             };
-            out.extend(why.map(|w| format!("{path}: {w}")));
+            out.extend(why.map(|w| format!("{at}: {w}")));
             continue;
         }
         if path == operations::OPERATIONS {
             let why = match m.kind {
-                Kind::Adapter => operations::refused(bytes),
+                Kind::Adapter => operations::read(bytes).map(|l| ops = Some(l)).err(),
                 Kind::Plugin => {
                     Some("an adapter's persisted operations, and this is a plugin".to_string())
                 }
             };
-            out.extend(why.map(|w| format!("{path}: {w}")));
+            ops_refused = why.is_some();
+            out.extend(why.map(|w| format!("{at}: {w}")));
             continue;
         }
         let side = if path.starts_with(VIEW) {
@@ -318,26 +426,32 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
             "wasm" if modules.contains(path.as_str()) => {
                 if len > MODULE_MAX {
                     out.push(format!(
-                        "{path}: {len} bytes, over a module's cap of {MODULE_MAX}"
+                        "{at}: {len} bytes, over a module's cap of {MODULE_MAX}"
                     ));
                 }
             }
             "wasm" => out.push(format!(
-                "{path}: a .wasm the manifest's wasm and view_wasm do not list"
+                "{at}: a .wasm the manifest's wasm and view_wasm do not list"
             )),
             "js" | "mjs" => {
                 let said = code(m, path, bytes, side, &paths, &listed, &mut reached);
-                out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+                out.extend(said.into_iter().map(|w| format!("{at}: {w}")));
             }
             "html" | "css" => {
                 let html = (ext == "html").then_some(&budget);
                 let said = page(path, bytes, html, side, &paths, &listed, &mut reached);
-                out.extend(said.into_iter().map(|w| format!("{path}: {w}")));
+                out.extend(said.into_iter().map(|w| format!("{at}: {w}")));
             }
             _ => out.push(format!(
-                "{path}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"
+                "{at}: not a file dist/ may hold: JS, HTML, CSS, a core .wasm the manifest lists, a vendor file it lists, or an adapter's dist/routes.json and dist/operations.json"
             )),
         }
+    }
+    // As read_adapter: a refused operations file leaves nothing to hold the
+    // table to.
+    if let Some(t) = table.filter(|_| !ops_refused) {
+        let why = paired(&t, ops.as_ref());
+        out.extend(why.map(|w| format!("{}: {w}", routes::ROUTES)));
     }
     // A listed file no import or load of the plugin's reaches (a library's
     // own tools) runs in no driver and no view: its sha256 is held, not the
@@ -359,18 +473,24 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         todo.extend(more);
     }
     for (path, got) in said {
-        out.extend(got.into_iter().map(|w| format!("{path}: {w}")));
+        let at = super::shown(path, true);
+        out.extend(got.into_iter().map(|w| format!("{at}: {w}")));
     }
     for (path, (lib, _)) in &listed {
         if !paths.contains(path.as_str()) {
             out.push(format!(
-                "{path}: the manifest's vendor[{lib}] lists it, not in dist/"
+                "{}: the manifest's vendor[{}] lists it, not in dist/",
+                super::shown(path, plain_name(path)),
+                super::shown(lib, true)
             ));
         }
     }
     for (path, field) in named(m) {
         if !paths.contains(path) {
-            out.push(format!("{path}: the manifest's {field}, not in dist/"));
+            out.push(format!(
+                "{}: the manifest's {field}, not in dist/",
+                super::shown(path, plain_name(path))
+            ));
         }
     }
     // A git upstream stands on a host the release names: the fetch of
@@ -380,9 +500,10 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         if let Some(Upstream::Git { host, .. }) = manifest::upstream(&v.upstream) {
             if !GIT_HOSTS.contains(&host.as_str()) {
                 out.push(format!(
-                    "dist/vendor/{}: upstream {} names the host {host}, and the release names none but {}",
-                    v.name,
-                    v.upstream,
+                    "{}: upstream {} names the host {}, and the release names none but {}",
+                    super::shown(&format!("{VENDOR}{}", v.name), true),
+                    super::shown(&v.upstream, true),
+                    super::shown(&host, true),
                     GIT_HOSTS.join(" ")
                 ));
             }
@@ -440,13 +561,19 @@ fn named(m: &Manifest) -> Vec<(&str, String)> {
         out.push((&v.entry, format!("views[{}].entry", v.id)));
     }
     for h in &m.hooks {
-        out.push((&h.entry, format!("hooks[{}].entry", h.at)));
+        out.push((
+            &h.entry,
+            format!("hooks[{}].entry", super::shown(&h.at, true)),
+        ));
     }
     for w in &m.wasm {
-        out.push((&w.path, format!("wasm[{}]", w.name)));
+        out.push((&w.path, format!("wasm[{}]", super::shown(&w.name, true))));
     }
     for w in &m.view_wasm {
-        out.push((&w.path, format!("view_wasm[{}]", w.name)));
+        out.push((
+            &w.path,
+            format!("view_wasm[{}]", super::shown(&w.name, true)),
+        ));
     }
     if let Some(a) = &m.adapter {
         out.push((&a.component, "adapter.component".to_string()));
@@ -500,7 +627,7 @@ fn code(
             out.push(format!(
                 "line {}: imports {}, {why}",
                 i.line,
-                shown(&i.spec)
+                super::shown(&i.spec, false)
             ));
         } else if VIEW_PACKAGES.contains(&i.spec.as_str()) {
             // A name the kit's Solid does not export is an import error
@@ -590,15 +717,16 @@ fn kit_fit(i: &js::Import) -> Vec<String> {
         out.push(format!(
             "line {}: imports the default of {}, which the kit's Solid does not export",
             i.line,
-            shown(&i.spec)
+            super::shown(&i.spec, false)
         ));
     }
     for n in &i.named {
         if !held(n) {
             out.push(format!(
-                "line {}: imports {n} from {}, which the kit's Solid does not export",
+                "line {}: imports {} from {}, which the kit's Solid does not export",
                 i.line,
-                shown(&i.spec)
+                super::shown(n, super::is_key(n)),
+                super::shown(&i.spec, false)
             ));
         }
     }
@@ -727,23 +855,14 @@ fn page(
             local(path, url, side, paths, listed)
         };
         if let Some(why) = why {
-            out.push(format!("line {}: loads {}, {why}", r.line, shown(url)));
+            out.push(format!(
+                "line {}: loads {}, {why}",
+                r.line,
+                super::shown(url, false)
+            ));
         }
     }
     out
-}
-
-/// `url` as a refusal shows it: a control character by its escape.
-fn shown(url: &str) -> String {
-    url.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 
 /// What a call needs of the asks.
@@ -847,11 +966,20 @@ fn fit(m: &Manifest, known: &BTreeMap<&str, Vec<String>>, u: &js::Use) -> Option
         ),
         (Some(i), f) => {
             let Some(fs) = known.get(i.as_str()) else {
-                return Some(format!("uses {i}, which {} does not have", world()));
+                return Some(format!(
+                    "uses {}, which {} does not have",
+                    super::shown(i, super::is_key(i)),
+                    world()
+                ));
             };
             match f {
                 Some(f) if !fs.contains(f) => {
-                    return Some(format!("uses {i}.{f}, which {} does not have", world()))
+                    return Some(format!(
+                        "uses {}.{}, which {} does not have",
+                        super::shown(i, super::is_key(i)),
+                        super::shown(f, super::is_key(f)),
+                        world()
+                    ))
                 }
                 Some(f) => (format!("{i}.{f}"), Need::of(i, f).into_iter().collect()),
                 None => (
@@ -1019,6 +1147,139 @@ mod tests {
         );
     }
 
+    const SAMPLE_ROUTES: &str = include_str!("../../../../api/adapter-routes.sample.json");
+    const SAMPLE_OPS: &str = include_str!("../../../../api/adapter-operations.sample.json");
+    const UNNAMED: &str = "dist/routes.json: a route of kind GraphQL names an operation of dist/operations.json, as api/adapter-routes.schema.json has it";
+    const RETYPED: &str = "dist/routes.json: a route of kind GraphQL has its operation's type, a query when left out, as api/adapter-routes.schema.json has it";
+
+    /// What vetting says of an adapter's two files, and only of them.
+    fn vetted_pair(routes: &str, ops: Option<&str>) -> Vec<String> {
+        let m = manifest::read(
+            include_bytes!("../../../../api/fixtures/manifest/valid/adapter.json"),
+            "relay",
+        )
+        .unwrap();
+        let mut got = files(&[("dist/wasm/relay.wasm", ""), ("dist/routes.json", routes)]);
+        got.extend(ops.map(|o| ("dist/operations.json".to_string(), o.as_bytes().to_vec())));
+        vet(&m, &got)
+            .refusals
+            .into_iter()
+            .filter(|w| {
+                w.starts_with("dist/routes.json: ") || w.starts_with("dist/operations.json: ")
+            })
+            .collect()
+    }
+
+    /// The sample's route table with its route of kind GraphQL bent, and
+    /// the port method that sends it naming its new operation.
+    fn graphql_route(field: &str, word: &str) -> String {
+        let v = json!(word);
+        let mut t: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
+        if field == "operation" {
+            t["methods"]["tickets.extras"]["operations"][1] = v.clone();
+        }
+        t["routes"][2][field] = v;
+        t.to_string()
+    }
+
+    /// The pair read gives the table and the operations back whole.
+    #[test]
+    fn the_pair_read_gives_back_both_files() {
+        let a = read_adapter(SAMPLE_ROUTES.as_bytes(), Some(SAMPLE_OPS.as_bytes())).unwrap();
+        assert_eq!(a.routes, routes::read(SAMPLE_ROUTES.as_bytes()).unwrap());
+        assert_eq!(
+            a.operations,
+            Some(operations::read(SAMPLE_OPS.as_bytes()).unwrap())
+        );
+    }
+
+    /// A route of kind GraphQL names an operation the list holds, of its
+    /// type: the pair read refuses a name the list lacks, a list that is
+    /// not there and a type that differs.
+    #[test]
+    fn a_graphql_route_names_an_operation_of_the_list() {
+        let missing = graphql_route("operation", "TicketNotes");
+        let refused =
+            |r: &str, o: Option<&str>| read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
+        assert_eq!(
+            refused(&missing, Some(SAMPLE_OPS)).as_deref(),
+            Some(UNNAMED)
+        );
+        assert_eq!(refused(SAMPLE_ROUTES, None).as_deref(), Some(UNNAMED));
+        let mutation = graphql_route("type", "mutation");
+        assert_eq!(
+            refused(&mutation, Some(SAMPLE_OPS)).as_deref(),
+            Some(RETYPED)
+        );
+        // A route of no type is a query, and so is the sample's operation.
+        let mut untyped: Value = serde_json::from_str(SAMPLE_ROUTES).unwrap();
+        untyped["routes"][2].as_object_mut().unwrap().remove("type");
+        assert_eq!(refused(&untyped.to_string(), Some(SAMPLE_OPS)), None);
+        let label_add = graphql_route("operation", "LabelAdd");
+        assert_eq!(
+            refused(&label_add, Some(SAMPLE_OPS)).as_deref(),
+            Some(RETYPED)
+        );
+    }
+
+    /// An operation named twice is refused by the pair read and by
+    /// vetting, whichever of its two types comes first.
+    #[test]
+    fn an_operation_named_twice_is_refused_in_either_order() {
+        const TWICE: &str = "dist/operations.json: the operation TicketExtras is named twice";
+        let sample: Value = serde_json::from_str(SAMPLE_OPS).unwrap();
+        let query = sample["operations"][0].clone();
+        let mut mutation = query.clone();
+        mutation["type"] = json!("mutation");
+        for typed in ["query", "mutation"] {
+            let routes = graphql_route("type", typed);
+            for pair in [[&query, &mutation], [&mutation, &query]] {
+                let mut l = sample.clone();
+                l["operations"] = json!(pair);
+                let l = l.to_string();
+                let read = read_adapter(routes.as_bytes(), Some(l.as_bytes())).err();
+                assert_eq!(read.as_deref(), Some(TWICE), "{typed} {l}");
+                assert_eq!(vetted_pair(&routes, Some(&l)), [TWICE], "{typed} {l}");
+            }
+        }
+    }
+
+    /// Vetting and the pair read agree on the two files: both accept, or
+    /// both refuse, the pair read with vetting's first word of the two.
+    #[test]
+    fn vetting_and_the_pair_read_agree() {
+        let rest_only = r#"{"mapping": 1,
+            "origins": [{"id": "api", "host": "api.example.com", "credential": "factory"}],
+            "routes": [{"operation": "issues.get", "kind": "rest", "origin": "api",
+                "pools": ["calls"], "credential": "factory"}]}"#;
+        let bad_routes = SAMPLE_ROUTES.replace("\"mapping\": 1", "\"mapping\": 2");
+        let bad_ops = SAMPLE_OPS.replace("\"corpus\": 1", "\"corpus\": 2");
+        let missing = graphql_route("operation", "TicketNotes");
+        let mutation = graphql_route("type", "mutation");
+        let cases: [(&str, Option<&str>, Option<&str>); 10] = [
+            (SAMPLE_ROUTES, Some(SAMPLE_OPS), None),
+            (rest_only, None, None),
+            (rest_only, Some(SAMPLE_OPS), None),
+            (SAMPLE_ROUTES, None, Some(UNNAMED)),
+            (&missing, Some(SAMPLE_OPS), Some(UNNAMED)),
+            (&mutation, Some(SAMPLE_OPS), Some(RETYPED)),
+            (&bad_routes, Some(SAMPLE_OPS), Some("dist/routes.json: mapping is 1, as api/adapter-routes.schema.json has it")),
+            (SAMPLE_ROUTES, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+            (&missing, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+            (&bad_routes, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+        ];
+        for (n, (r, o, want)) in cases.into_iter().enumerate() {
+            let read = read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
+            let vetted = vetted_pair(r, o);
+            assert_eq!(read.as_deref(), want, "case {n}: the pair read");
+            assert_eq!(
+                vetted.first().map(String::as_str),
+                want,
+                "case {n}: vetting"
+            );
+        }
+    }
+
     #[test]
     fn only_known_files_are_kept() {
         let m = manifest(json!({"wasm": {"score": {"path": "dist/wasm/score.wasm"}}}));
@@ -1046,7 +1307,12 @@ mod tests {
             ("dist/\u{e4}.js", "a name vetting cannot list: only ASCII letters, digits and . _ - / name a file of dist/, with no empty, . or .. part"),
         ] {
             let got = with(ok.clone(), path, b"x".to_vec());
-            assert_eq!(refused(&m, &got), [format!("{path}: {why}")], "{path}");
+            let at = if why.starts_with("a name vetting") {
+                super::super::shown(path, false)
+            } else {
+                path.to_string()
+            };
+            assert_eq!(refused(&m, &got), [format!("{at}: {why}")], "{path}");
         }
     }
 
@@ -1204,7 +1470,9 @@ mod tests {
         let got = with(base, "dist/driver/open.js", b"const s = \"open;\n".to_vec());
         assert_eq!(
             refused(&m, &got),
-            ["dist/driver/open.js: could not be read as JavaScript: line 1: Unterminated string"]
+            [
+                r#"dist/driver/open.js: could not be read as JavaScript: line 1: "Unterminated string""#
+            ]
         );
     }
 
@@ -1235,9 +1503,9 @@ mod tests {
             refused(&m, &got),
             [
                 "dist/vendor/lib/a.js: line 1: eval",
-                "dist/vendor/lib/a.js: line 2: imports ./b.js, not a file the manifest's vendor lists",
+                "dist/vendor/lib/a.js: line 2: imports \"./b.js\", not a file the manifest's vendor lists",
                 "dist/vendor/lib/m.js: line 4: the Function constructor",
-                "dist/vendor/lib/m.js: line 3: imports ../../view/v.js, not a file the manifest's vendor lists",
+                "dist/vendor/lib/m.js: line 3: imports \"../../view/v.js\", not a file the manifest's vendor lists",
             ]
         );
     }
@@ -1275,7 +1543,7 @@ mod tests {
             of("a.js"),
             [
                 "dist/vendor/lib/a.js: line 5: eval",
-                "dist/vendor/lib/a.js: line 4: imports ./b.js, not a file the manifest's vendor lists",
+                "dist/vendor/lib/a.js: line 4: imports \"./b.js\", not a file the manifest's vendor lists",
             ]
         );
         let o = of("o.js");
@@ -1314,6 +1582,49 @@ mod tests {
             refused[16],
             "dist/view/index.html: and 4984 more errors of the tokenizer, counted and not listed"
         );
+    }
+
+    /// The tokenizer's message names the page's own character: a refusal
+    /// shows it quoted and escaped, in a page and in a page of its
+    /// `srcdoc`.
+    #[test]
+    fn a_tokenizer_message_shows_the_page_character_escaped() {
+        let m = manifest(json!({
+            "asks": ["view:host"],
+            "views": [{"id": "host", "entry": "dist/view/index.html", "open": "dock"}]
+        }));
+        let mut got = Vec::new();
+        for c in ["\u{202e}", "\u{1b}[2J", "\0", "\u{200b}"] {
+            for page in [
+                format!("<p>a</p><{c}"),
+                format!("<iframe srcdoc=\"<p>a</p><{c}\"></iframe>"),
+            ] {
+                let why = refused(&m, &files(&[("dist/view/index.html", &page)]));
+                let errors: Vec<&String> = why
+                    .iter()
+                    .filter(|w| w.contains("recovering from an error"))
+                    .collect();
+                if errors.is_empty() {
+                    got.push(format!("{page:?}: no error of the tokenizer, of {why:?}"));
+                }
+                for w in errors {
+                    let raw = w.chars().any(|c| {
+                        c != ' '
+                            && !c.is_ascii_graphic()
+                            && super::super::printed(c) != c.to_string()
+                    });
+                    let shown = w
+                        .split_once("an error (")
+                        .and_then(|(_, t)| t.strip_suffix(')'))
+                        .unwrap_or_default();
+                    let quoted = shown.len() > 1 && shown.starts_with('"') && shown.ends_with('"');
+                    if raw || !quoted || shown.chars().count() > super::super::SHOWN_MAX + 2 {
+                        got.push(format!("{page:?}: {w:?}"));
+                    }
+                }
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 
     /// An address is resolved by the URL parser a browser uses, and one a
@@ -1397,15 +1708,15 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                "dist/driver/main.js: line 3: imports ./missing.js, which is not in dist/",
-                "dist/driver/main.js: line 4: imports node:fs, a node: module",
-                "dist/driver/main.js: line 5: imports lodash, a package",
-                "dist/driver/main.js: line 6: imports https://x.example/a.js, an outside URL",
-                "dist/driver/main.js: line 7: imports //x.example/a.js, an outside URL",
-                "dist/driver/main.js: line 8: imports /etc/a.js, an absolute path",
-                "dist/driver/main.js: line 9: imports ../../../a.js, outside dist/",
-                "dist/driver/main.js: line 10: imports data:text/javascript,1, an outside URL",
-                "dist/driver/main.js: line 11: imports solid-js, a package",
+                "dist/driver/main.js: line 3: imports \"./missing.js\", which is not in dist/",
+                "dist/driver/main.js: line 4: imports \"node:fs\", a node: module",
+                "dist/driver/main.js: line 5: imports \"lodash\", a package",
+                "dist/driver/main.js: line 6: imports \"https://x.example/a.js\", an outside URL",
+                "dist/driver/main.js: line 7: imports \"//x.example/a.js\", an outside URL",
+                "dist/driver/main.js: line 8: imports \"/etc/a.js\", an absolute path",
+                "dist/driver/main.js: line 9: imports \"../../../a.js\", outside dist/",
+                "dist/driver/main.js: line 10: imports \"data:text/javascript,1\", an outside URL",
+                "dist/driver/main.js: line 11: imports \"solid-js\", a package",
             ]
         );
     }
@@ -1434,9 +1745,9 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                "dist/view/a.js: line 6: imports tehas, which only a driver may",
-                "dist/view/a.js: line 7: imports ../driver/main.js, outside dist/view/ and dist/vendor/",
-                "dist/view/a.js: line 8: imports @solidjs/other, a package",
+                "dist/view/a.js: line 6: imports \"tehas\", which only a driver may",
+                "dist/view/a.js: line 7: imports \"../driver/main.js\", outside dist/view/ and dist/vendor/",
+                "dist/view/a.js: line 8: imports \"@solidjs/other\", a package",
             ]
         );
     }
@@ -1520,7 +1831,7 @@ mod tests {
         assert_eq!(
             v.refusals,
             [
-                "dist/vendor/pad/pad.js: upstream npm:pad@1.0.0: the fetch did not run: the egress process is not built"
+                "dist/vendor/pad/pad.js: upstream npm:pad@1.0.0: the fetch did not run: \"the egress process is not built\""
             ]
         );
         assert_eq!(v.verified, Vec::<String>::new());
@@ -1560,10 +1871,10 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                "dist/view/a.js: line 1: imports notAName from solid-js, which the kit's Solid does not export",
-                "dist/view/a.js: line 2: imports the default of solid-js, which the kit's Solid does not export",
-                "dist/view/a.js: line 3: imports bogus from @solidjs/web, which the kit's Solid does not export",
-                "dist/view/a.js: line 4: imports alsoBogus from @solidjs/web, which the kit's Solid does not export",
+                "dist/view/a.js: line 1: imports notAName from \"solid-js\", which the kit's Solid does not export",
+                "dist/view/a.js: line 2: imports the default of \"solid-js\", which the kit's Solid does not export",
+                "dist/view/a.js: line 3: imports bogus from \"@solidjs/web\", which the kit's Solid does not export",
+                "dist/view/a.js: line 4: imports alsoBogus from \"@solidjs/web\", which the kit's Solid does not export",
             ]
         );
         // A listed library the plugin reaches keeps the rule as a view does.
@@ -1582,7 +1893,7 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                "dist/vendor/lib/x.js: line 1: imports nope from solid-js, which the kit's Solid does not export",
+                "dist/vendor/lib/x.js: line 1: imports nope from \"solid-js\", which the kit's Solid does not export",
             ]
         );
     }
@@ -1614,7 +1925,8 @@ mod tests {
         assert_eq!(
             refused(&at("git.example"), &got),
             [format!(
-                "dist/vendor/lib: upstream git:git.example/o/r@{commit} names the host git.example, and the release names none but github.com"
+                "dist/vendor/lib: upstream \"git:git.example/o/r@{}…\" names the host git.example, and the release names none but github.com",
+                &commit[..27]
             )]
         );
     }
@@ -1639,13 +1951,13 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                "dist/view/a.css: line 1: loads //cdn.example/b.css, an outside URL",
+                "dist/view/a.css: line 1: loads \"//cdn.example/b.css\", an outside URL",
                 "dist/view/index.html: line 6: a script written into the page",
-                "dist/view/index.html: line 1: loads https://cdn.example/a.css, an outside URL",
-                "dist/view/index.html: line 2: loads data:text/javascript,1, an outside URL",
-                "dist/view/index.html: line 5: loads gone.js?v=1, which is not in dist/",
-                "dist/view/index.html: line 7: loads /etc/a.png, an absolute path",
-                "dist/view/index.html: line 8: loads img/a:b.png, which is not in dist/",
+                "dist/view/index.html: line 1: loads \"https://cdn.example/a.css\", an outside URL",
+                "dist/view/index.html: line 2: loads \"data:text/javascript,1\", an outside URL",
+                "dist/view/index.html: line 5: loads \"gone.js?v=1\", which is not in dist/",
+                "dist/view/index.html: line 7: loads \"/etc/a.png\", an absolute path",
+                "dist/view/index.html: line 8: loads \"img/a:b.png\", which is not in dist/",
             ]
         );
     }
@@ -1668,9 +1980,9 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                "dist/view/a.css: line 1: loads data:text/css,x, an outside URL",
-                "dist/view/index.html: line 1: loads data:text/html,x, an outside URL",
-                "dist/view/index.html: line 2: loads data:text/css,x, an outside URL",
+                "dist/view/a.css: line 1: loads \"data:text/css,x\", an outside URL",
+                "dist/view/index.html: line 1: loads \"data:text/html,x\", an outside URL",
+                "dist/view/index.html: line 2: loads \"data:text/css,x\", an outside URL",
             ]
         );
     }
@@ -1692,11 +2004,96 @@ mod tests {
         assert_eq!(
             refused(&m, &got),
             [
-                format!("dist/view/%2e%2e/%2e%2e/y.js: {name}"),
-                "dist/view/index.html: line 1: loads ./%2e%2e/%2e%2e/y.js, outside dist/"
+                format!("\"dist/view/%2e%2e/%2e%2e/y.js\": {name}"),
+                "dist/view/index.html: line 1: loads \"./%2e%2e/%2e%2e/y.js\", outside dist/"
                     .to_string(),
             ]
         );
+    }
+
+    /// A long dist path and the parser's words on a long name are copied
+    /// into the reason quoted, every character that does not print
+    /// escaped, and cut.
+    #[test]
+    fn a_long_path_and_a_parser_s_words_are_quoted_and_cut() {
+        let long = "a".repeat(4000);
+        // Under the cap of a line, which vetting holds before it parses.
+        let name = format!("a\u{200d}\u{200c}{}", "b".repeat(900));
+        let twice = format!("let {name} = 1;\nlet {name} = 2;\n");
+        let paths = [
+            format!("{DIST}{long}.txt"),
+            format!("{KIT}{long}.js"),
+            format!("{VENDOR}x/{long}.js"),
+            format!("{WASM}{long}.wasm"),
+        ];
+        let mut list: Vec<(&str, &str)> = vec![("dist/driver/main.js", MAIN)];
+        list.extend(paths.iter().map(|p| (p.as_str(), "1;\n")));
+        list.push(("dist/driver/twice.js", &twice));
+        let why = refused(&manifest(json!({})), &files(&list));
+        let mut got = Vec::new();
+        for needle in [
+            "not a file dist/ may hold",
+            "the kit's place",
+            "not a file the manifest's vendor lists",
+            "a .wasm the manifest's wasm and view_wasm do not list",
+            "dist/driver/twice.js",
+        ] {
+            match why.iter().find(|w| w.contains(needle)) {
+                None => got.push(format!("{needle}: no reason, of {}", why.len())),
+                Some(w) => got.extend(super::super::unruly(w).map(|e| format!("{needle}: {e}"))),
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
+    }
+
+    /// What a refusal copies from a plugin's code, pages and vendor list,
+    /// an address, an imported name, a library's name, shows quoted,
+    /// every character that does not print escaped, and cut.
+    #[test]
+    fn what_a_file_names_is_quoted_and_cut() {
+        let text = format!("\u{202e}{}\u{200b}", "x".repeat(200));
+        let name = format!("a\u{200d}{}", "b".repeat(200));
+        let lib = "l".repeat(60);
+        let sha = "0".repeat(64);
+        let m = manifest(json!({"vendor": {lib.as_str(): {
+            "version": "1.0.0", "upstream": "npm:lib@1.0.0", "files": {"x.js": sha}}}}));
+        let list = [
+            ("dist/driver/main.js", MAIN.to_string()),
+            (
+                "dist/driver/b.js",
+                "import x from \"\\u001b[2J\\u202exxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.js\";\nx();\n".to_string(),
+            ),
+            (
+                "dist/driver/c.js",
+                format!("import {{ {name} }} from \"tehas\";\n{name}.go();\n"),
+            ),
+            (
+                "dist/driver/d.js",
+                format!("import {{ fs }} from \"tehas\";\nfs.{name}();\n"),
+            ),
+            (
+                "dist/view/a.js",
+                format!("import {{ {name} }} from \"solid-js\";\n"),
+            ),
+            ("dist/view/index.html", format!("<img src=\"{text}\">\n")),
+        ];
+        let list: Vec<(&str, &str)> = list.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let why = refused(&m, &files(&list));
+        let mut got = Vec::new();
+        for needle in [
+            "dist/driver/b.js: line 1: imports",
+            "dist/driver/c.js: uses",
+            "dist/driver/d.js: uses",
+            "the kit's Solid does not export",
+            "loads",
+            "lists it, not in dist/",
+        ] {
+            match why.iter().find(|w| w.contains(needle)) {
+                None => got.push(format!("{needle}: no reason, of {why:#?}")),
+                Some(w) => got.extend(super::super::unruly(w).map(|e| format!("{needle}: {e}"))),
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 
     /// Each use of an interface the world lacks is said once, however its

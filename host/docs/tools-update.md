@@ -725,7 +725,8 @@ production host.
 
 Health warns on a lab build whether the variable is set or not. Set, it says
 `A lab build: TEHAS_TEST_FEATURES names plugins, still being built. No
-release reads it.` and `checks.testFeatures` says `{"read": true, "features":
+release reads it.` (plugins has shipped, and a release holds it off, so it
+is named with the building features) and `checks.testFeatures` says `{"read": true, "features":
 ["plugins"], "lab": true}`. Unset, it says `A lab build: TEHAS_TEST_FEATURES
 is unset, so no building feature is on. ./install.sh without --lab-build goes
 back.` and `features` is empty. `tehas status` prints a `features` line either

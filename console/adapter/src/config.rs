@@ -2,7 +2,8 @@
 //! socket directory it binds, the component it runs, the spool of the
 //! fetch-only run, and the peer every served connection must show (10.5).
 //!
-//! Nothing comes of a person's settings. On the host every name is what
+//! Nothing but the instance's repository and its upstream comes of a
+//! person's settings. On the host every name is what
 //! the instance's bootstrap made: the process runs as `tehas-ad-` and the
 //! id it carries names its run directory under `/var/lib/tehas`, the
 //! record under `/etc/tehas/instances` names the instance directory, and
@@ -15,8 +16,19 @@
 //! bootstrap layout; the units set none of them, and the host's unit
 //! reads no environment file (10.5). [`LOGIN_UID`] is the fifth name and
 //! the one the unit renders in: without it the host has no callers to
-//! serve. The host never reads the login user's home: the settings, the
-//! state store and the keys live there, and the unit hides it besides.
+//! serve. The host reads three settings from its environment, the
+//! `Environment=` lines of its unit: the instance's repository,
+//! `TEHAS_REPO`, which the route table's calls name, so a host with a
+//! table and no repository holds the adapter; and the upstream every
+//! request leaves through, `TEHAS_ADAPTER_UPSTREAM`, with its pinned keys,
+//! `TEHAS_ADAPTER_UPSTREAM_SPKI` (`egress::config`). It reads two
+//! credentials, the upstream's client certificate and its key, from the
+//! directory systemd loads them into, `CREDENTIALS_DIRECTORY`, on the
+//! upstream path alone. A setting of the upstream path that is no UTF-8,
+//! or one that does not read, stops the host: never read as unset, which
+//! is the direct path. The host never reads the login user's home: the
+//! settings, the state store and the keys live there, and the unit hides
+//! it besides.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -45,6 +57,13 @@ const RECORDS: &str = "/etc/tehas/instances";
 const RUNS: &str = "/var/lib/tehas";
 /// The prefix of the adapter host's own user name.
 const USER_PREFIX: &str = "tehas-ad-";
+/// The instance's repository: the existing setting of that name, the one
+/// the route table's calls name (10.3: the repository is the host's).
+const REPO: &str = "TEHAS_REPO";
+/// The upstream every request leaves through (`egress::config`).
+const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
+/// The upstream's pinned keys (`egress::config`).
+const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
 
 /// What the host was told to be: every path it touches, and the peer it
 /// serves. The `load` of it makes no change anywhere.
@@ -64,6 +83,14 @@ pub struct Config {
     /// The `/etc/group` text the peer check reads the instance's group
     /// from.
     pub group_text: String,
+    /// The instance's repository, `owner/name`: the existing setting
+    /// `TEHAS_REPO`, as the host's environment gives it, trimmed. None
+    /// where it is not given; the host then holds an adapter whose route
+    /// table is installed (`host::Runtime::open`).
+    pub repo: Option<String>,
+    /// The upstream every request leaves through, as its settings name it;
+    /// None on the direct path.
+    pub upstream: Option<crate::egress::config::Upstream>,
 }
 
 /// The user of the uid `uid`, as `/etc/passwd` text gives it: the name
@@ -180,6 +207,10 @@ pub fn load(
         })?)
         .ok_or_else(|| "the program sits where no component can sit beside it".to_string())?,
     };
+    let repo = lookup(REPO)
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty());
+    let upstream = crate::egress::config::load(lookup)?;
     Ok(Config {
         id,
         sock_dir,
@@ -187,18 +218,44 @@ pub fn load(
         run,
         peer,
         group_text: group.to_string(),
+        repo,
+        upstream,
     })
 }
 
 /// [`load`] over the process's environment and the system's own texts.
 pub fn from_env(own_uid: u32) -> Result<Config, String> {
+    // A setting of the upstream path that is no UTF-8 stops the host: read
+    // as unset, it would be the direct path. The credentials' directory is
+    // read on the upstream path alone, where one that is no UTF-8 reads as
+    // none and stops the host there.
+    for name in [UPSTREAM, UPSTREAM_SPKI] {
+        if let Err(std::env::VarError::NotUnicode(_)) = std::env::var(name) {
+            return Err(format!("{name} is not UTF-8"));
+        }
+    }
     let read = |path: &str| {
         std::fs::read_to_string(path).map_err(|why| format!("{path} does not read: {why}"))
     };
     load(
-        &|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()),
+        &|name| setting(&|n| std::env::var(n).ok(), name),
         own_uid,
         &read("/etc/passwd")?,
         &read("/etc/group")?,
     )
 }
+
+/// The setting `name` as the host reads it from its environment, `var`.
+/// The upstream and its pinned keys are read as they are, so their own
+/// reader refuses a value of spaces alone: read as unset, it would be the
+/// direct path. Every other setting of spaces alone is read as unset.
+fn setting(var: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    let value = var(name);
+    if name == UPSTREAM || name == UPSTREAM_SPKI {
+        return value;
+    }
+    value.filter(|v| !v.trim().is_empty())
+}
+
+#[cfg(test)]
+mod env_tests;

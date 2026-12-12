@@ -28,6 +28,8 @@
 #                               [--dispatch <path>] [--cycle <path>]
 #                               [--plugin-gate <path>]
 #                               [--adapter <path> --component <path>]
+#                               [--front <path>]
+#                               [--engine <path> --engine-wit <path>]
 #                               [--commit <40 hex>]
 #                               [--rukas-commit <40 hex>]
 #                               [--rukas-digest sha256:<64 hex>]
@@ -60,13 +62,23 @@
 #                libexec/tehas-plugin-gate: the gate of the plugins' views.
 #                install.sh installs it only while TEHAS_PLUGIN is on
 #   --adapter    the built tehas-adapter, copied to libexec/tehas-adapter: the
-#                adapter host. install.sh installs it only while TEHAS_ADAPTER
+#                adapter host. install.sh installs it only while the adapter
 #                is on. It needs --component, and --component needs it
 #   --component  the adapter's component, copied to libexec/adapter/adapter.wasm,
 #                where the host reads it. It is never built here: it is the one
 #                the github plugin released, and its sha256 has to be the one
 #                api/adapter/component.pin in the tree names. It is held to the
 #                adapter's world in api/adapter, as xtask adapter-component holds it
+#   --front      the built front of a machine with no factory, copied to
+#                libexec/front/tehas-front. install.sh does not install it: a
+#                part takes it from the tarball
+#   --engine     the plugin engine, copied to libexec/engine/engine.wasm. It is
+#                never built here: it is the one api/engine/pin in the tree
+#                names, and its sha256 has to be the pin's sha256. It needs
+#                --engine-wit, and --engine-wit needs it
+#   --engine-wit the engine's WIT listing, copied to
+#                libexec/engine/engine.wasm.wit; its sha256 has to be the
+#                pin's wit_sha256
 #   --commit     the commit of tehas the tree is, 40 hex digits, written to
 #                COMMIT. A tree with no git has no other way to say it, and
 #                install.sh refuses a tree whose commit it cannot read
@@ -93,13 +105,16 @@
 #       architecture, --console is missing, is not a file or is the tree's own
 #       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate or --adapter names no program,
 #       --adapter or --component is given without the other, --component names no file,
+#       --front names no program, --engine or --engine-wit is given without the
+#       other or names no file,
 #       --rukas-digest is given without --rukas-commit, the tree does not answer to TEHAS_PACK_ROOT, or an
 #       out dir cannot be made or already holds that tarball); 1 the tree is
 #       missing something install.sh reads, one of the programs given is no ELF
 #       for the architecture named, a pin's or --commit's value has the wrong
 #       shape, the component pin is missing or malformed, the component is not
-#       the one it pins or not of the adapter's world, or staging, tar or the
-#       hash failed; another status when cargo
+#       the one it pins or not of the adapter's world, the engine pin is
+#       missing or malformed, the engine or its WIT listing is not the one it
+#       pins, or staging, tar or the hash failed; another status when cargo
 #       cannot build the task.
 set -uo pipefail
 

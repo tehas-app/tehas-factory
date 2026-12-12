@@ -14,12 +14,22 @@
 //! of its own, so the site holds each write, and each push remote, to the
 //! id on record the program gave `connect`, as the shim and the native
 //! site hold theirs.
+//!
+//! The caller names the factory's own account too: every open carries
+//! the bot id on record the program gave `connect_as`, and the host reads
+//! a bot of that id as `Ours` on that handle, and nothing else, never an
+//! adapter's word for it. Only a process that can open the caller's
+//! socket can name it, the login user's instance group, the same principal
+//! that writes the state store the id is read from. A program that names
+//! none sees no account of the factory's own.
 
 use std::io::Read as _;
+use std::net::IpAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -27,6 +37,7 @@ use tehas_ports as p;
 
 use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
+use crate::lend::{handle_item, links_item, Book};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -43,6 +54,24 @@ struct Inner {
     /// The project's id on record the caller's writes are held to
     /// (#3437), as `connect` was given it.
     pin: Result<Option<p::ProjectId>, String>,
+    /// Where the tokens this caller lends come from; None lends none.
+    keys: Option<Arc<dyn Lender>>,
+    /// Where the links each board call carries come from; None sends
+    /// same-item.
+    book: Option<Arc<dyn LinkBook>>,
+    /// The factory's own account id on record, which every open carries;
+    /// None carries none.
+    bot: Option<NonZeroU64>,
+    /// The id of the next handle lent.
+    lent: AtomicU64,
+}
+
+impl Inner {
+    /// A fresh handle of a token from the lender, or None.
+    fn lend(&self) -> Option<(u64, p::Token)> {
+        let token = self.keys.as_ref()?.lend()?;
+        Some((self.lent.fetch_add(1, Ordering::Relaxed), token))
+    }
 }
 
 /// The connection the calls ride, and which one it is. A call that leaves
@@ -83,18 +112,63 @@ struct SiteView {
 
 impl SiteView {
     /// One `call` frame out and its `end` back, with the bytes of any
-    /// stream that came before the end. The caller mints no tokens while
-    /// the keyring stays core's (10.4): the host's renewal question is
-    /// answered refused, and the call ends `SignedOut` (10.2), never with
-    /// a request sent again behind a stale handle.
+    /// stream that came before the end.
     fn exchange(
         &self,
         port: Port,
         method: &str,
         args: Vec<(String, Wire)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
+        // The lender's slow work goes first, as the links do: a resolver
+        // that keeps a call waiting holds no other call, and ages no
+        // connection, from behind the connection's lock.
+        let resolved = self.stamp_resolved();
         let mut link = self.link();
-        self.over(&mut link, port, method, args, None)
+        self.over(&mut link, port, method, args, None, resolved)
+    }
+
+    /// The lender's addresses for one call, asked before the call takes
+    /// the connection's lock, with the time the call's deadline leaves.
+    fn stamp_resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
+        match &self.inner.keys {
+            Some(keys) => keys.resolved(self.stamp_wait()),
+            None => Vec::new(),
+        }
+    }
+
+    /// The time left before this view's deadline, None where it names
+    /// none; zero once the time has passed. The clock is read to the
+    /// microsecond: a call that asks its resolver asks no longer than
+    /// what its own deadline leaves, whole seconds and fraction.
+    fn stamp_wait(&self) -> Option<Duration> {
+        self.until.map(|at| {
+            let left = Duration::from_secs(at.secs().max(0) as u64);
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(Duration::ZERO, |now| {
+                    left.checked_sub(now).unwrap_or_default()
+                })
+        })
+    }
+
+    /// The links entry of a call on `port`: a board call's alone, read
+    /// from the book before the call takes the link, so a slow read holds
+    /// no other call and ages no connection. With no book it is
+    /// same-item. A book that cannot be read answers as a server that
+    /// failed, and links past the bound as too large: either way nothing
+    /// is sent, and the connection stays in step.
+    fn links_for(&self, port: Port) -> p::Got<Option<Wire>> {
+        if port != Port::Board {
+            return Ok(None);
+        }
+        let book = match &self.inner.book {
+            None => Book::SameItem,
+            Some(book) => book.book().map_err(|_| p::Outcome::Unavailable {
+                why: p::Passing::Server,
+                sent: p::Sent::No,
+            })?,
+        };
+        links_item(&book).map(Some)
     }
 
     fn link(&self) -> std::sync::MutexGuard<'_, Link> {
@@ -110,6 +184,9 @@ impl SiteView {
     /// unreachable, and the call was never sent. `max_bytes` is the
     /// stream limit of a streaming method, held by the caller as well as
     /// asked of the host.
+    /// `resolved` is the lender's answer for this call, asked by the
+    /// caller before it took the lock: `over` never asks the lender, so
+    /// no slow answer holds the connection.
     fn over(
         &self,
         link: &mut Link,
@@ -117,6 +194,7 @@ impl SiteView {
         method: &str,
         args: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
+        resolved: Vec<(String, Vec<IpAddr>)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         self.ready(link)?;
         let Some(conn) = link.conn.as_mut() else {
@@ -125,13 +203,56 @@ impl SiteView {
                 sent: p::Sent::No,
             });
         };
-        let mut refused = |_id: u64| None;
+        // A port call lends a token handle with it (10.4), and the host's
+        // renewal is answered for that handle alone, while the call is in
+        // flight; any other handle is refused. The site's own questions
+        // reach no port and lend nothing.
+        let mut args = args;
+        // Every call carries a request id of its own (5.4), and the
+        // addresses core resolved; a port call carries the calling
+        // socket's bound too (10.4).
+        if let Some(id) = request_id() {
+            args.push(("request".to_string(), Wire::Bytes(id.to_vec())));
+        }
+        let keys = self.inner.keys.as_ref();
+        // A bound of no permission and a name of no address say nothing:
+        // neither is sent.
+        let bound = keys
+            .filter(|_| port != Port::Site)
+            .and_then(|k| k.bound())
+            .filter(|b| !b.is_empty());
+        if let Some(bound) = bound {
+            let levels = bound.into_iter().map(|(k, v)| (k, Wire::Text(v)));
+            args.push(("permissions".to_string(), Wire::Map(levels.collect())));
+        }
+        let mut resolved = resolved;
+        resolved.retain(|(_, addresses)| !addresses.is_empty());
+        if !resolved.is_empty() {
+            let names = resolved.into_iter().map(|(name, addresses)| {
+                let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));
+                (name, Wire::List(texts.collect()))
+            });
+            args.push(("resolved".to_string(), Wire::Map(names.collect())));
+        }
+        let lent = (port != Port::Site).then(|| self.inner.lend()).flatten();
+        let mut current = lent.as_ref().map(|(id, _)| *id);
+        if let Some((id, token)) = &lent {
+            args.push(("token".to_string(), handle_item(*id, token)));
+        }
+        let mut renew = |asked: u64| {
+            if current != Some(asked) {
+                return None;
+            }
+            let (id, token) = self.inner.lend()?;
+            current = Some(id);
+            Some(handle_item(id, &token))
+        };
         let got = conn.stream(
             port,
             method,
             args,
             (self.until, self.until),
-            &mut refused,
+            &mut renew,
             max_bytes,
         );
         // Stamped when the answer ends, not before the call: a long call
@@ -174,17 +295,27 @@ impl SiteView {
         Ok(())
     }
 
-    /// One `open` on the link: the handle's number and the connection it
-    /// belongs to.
-    fn open_on(&self, link: &mut Link, port: Port, by: &Wire, caller: p::Caller) -> p::Got<Opened> {
-        let args = vec![
+    /// One `open` on the link, with the `links` of a board's: the
+    /// handle's number and the connection it belongs to.
+    fn open_on(
+        &self,
+        link: &mut Link,
+        port: Port,
+        by: &Wire,
+        caller: p::Caller,
+        links: Option<Wire>,
+        resolved: Vec<(String, Vec<IpAddr>)>,
+    ) -> p::Got<Opened> {
+        let mut args = vec![
             ("by".to_string(), by.clone()),
             (
                 "caller".to_string(),
                 Wire::Text(caller.as_str().to_string()),
             ),
         ];
-        match self.over(link, port, "open", args, None)? {
+        args.extend(links.map(|l| ("links".to_string(), l)));
+        args.extend(self.bot_item().map(|b| ("bot".to_string(), b)));
+        match self.over(link, port, "open", args, None, resolved)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
                 number: n as u64,
@@ -193,6 +324,13 @@ impl SiteView {
             // typed answer is no handle (10.2), read as unread.
             _ => Err(p::Outcome::Unread(p::Unread::Inconsistent)),
         }
+    }
+
+    /// The bot id an open carries; none where it is not on record or does
+    /// not fit the wire's number.
+    fn bot_item(&self) -> Option<Wire> {
+        let id = i64::try_from(self.inner.bot?.get()).ok()?;
+        Some(Wire::Int(id))
     }
 
     /// One call whose answer is the end's item alone.
@@ -318,6 +456,50 @@ pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     Some(rows)
 }
 
+/// A fresh request id, 16 bytes of the system's random source; None
+/// where it cannot be read, and the call then carries none.
+fn request_id() -> Option<[u8; 16]> {
+    let mut id = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut id))
+        .ok()?;
+    Some(id)
+}
+
+/// What a caller sends the host with each port call: the token it lends,
+/// and the fresh one the host's renewal asks for (10.4), the calling
+/// socket's permission bound and the addresses core resolved (10.3,
+/// 10.4). A program that connects with none lends nothing, and the host
+/// then sends nothing that needs the factory's token.
+pub trait Lender: Send + Sync {
+    /// A token for one port call, with its expiry; None when core has none
+    /// to give, and the call carries none.
+    fn lend(&self) -> Option<p::Token>;
+    /// The calling socket's permission bound, as pairs of permission and
+    /// level, carried with each port call; None carries none.
+    fn bound(&self) -> Option<Vec<(String, String)>> {
+        None
+    }
+    /// The addresses core resolved, by name, carried with every call;
+    /// none carries none. `within` is the time left before the call's
+    /// deadline: a lender that spends time getting an answer waits no
+    /// longer than that, and answers with nothing past it. None names no
+    /// deadline of the call, and the lender's own wait bounds it.
+    fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
+        Vec::new()
+    }
+}
+
+/// Where a caller takes the links each board call carries (10.2): the
+/// store's book of which blueprints each ticket's approval covers. A
+/// program that connects with none sends same-item, which is right on
+/// every setup where ticket and blueprint are one item.
+pub trait LinkBook: Send + Sync {
+    /// The links as the store holds them now; Err where they cannot be
+    /// read, and the board call is then not sent.
+    fn book(&self) -> Result<Book, String>;
+}
+
 /// One caller's site over the adapter host's socket: what the programs
 /// take their ports from.
 pub struct AdapterSite {
@@ -325,6 +507,18 @@ pub struct AdapterSite {
 }
 
 impl AdapterSite {
+    /// As [`AdapterSite::connect`], lending a token from `keys` with each
+    /// port call, and answering the host's renewal of that call's token
+    /// from it too.
+    pub fn connect_lending(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Arc<dyn Lender>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_with(sock_dir, socket, pin, Some(keys))
+    }
+
     /// Connect to `socket` in `sock_dir` and ask the site its realms
     /// (10.6): no listener, a silent host or a realm answer that does not
     /// read is the `Down` a caller answers with before any write (hard
@@ -340,6 +534,56 @@ impl AdapterSite {
         sock_dir: &Path,
         socket: Socket,
         pin: Result<Option<p::ProjectId>, String>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_with(sock_dir, socket, pin, None)
+    }
+
+    /// As [`AdapterSite::connect`], lending a token from `keys` where it
+    /// gives one, and sending with each board call the links `book`
+    /// holds at that call. A book that cannot be read sends nothing. It
+    /// names no bot id, so nothing it reads is the factory's own.
+    pub fn connect_linked(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
+        book: Arc<dyn LinkBook>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, Some(book), None)
+    }
+
+    /// As [`AdapterSite::connect`], lending a token from `keys` where it
+    /// gives one, and naming `bot` as the factory's own account id with
+    /// every open: the host reads a bot of that id as the factory's own,
+    /// and no other account. `bot` is the id on record, as the caller read
+    /// it (`state/account-ids`); None, or 0, names none.
+    pub fn connect_as(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        bot: Option<u64>,
+        keys: Option<Arc<dyn Lender>>,
+    ) -> Result<AdapterSite, Down> {
+        let bot = bot.and_then(NonZeroU64::new);
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, None, bot)
+    }
+
+    fn connect_with(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
+    ) -> Result<AdapterSite, Down> {
+        AdapterSite::connect_all(sock_dir, socket, pin, keys, None, None)
+    }
+
+    fn connect_all(
+        sock_dir: &Path,
+        socket: Socket,
+        pin: Result<Option<p::ProjectId>, String>,
+        keys: Option<Arc<dyn Lender>>,
+        book: Option<Arc<dyn LinkBook>>,
+        bot: Option<NonZeroU64>,
     ) -> Result<AdapterSite, Down> {
         // The realm question is the preflight, asked on the bare
         // connection before any handle opens and before the command
@@ -394,6 +638,10 @@ impl AdapterSite {
                     }),
                     realms,
                     pin,
+                    keys,
+                    book,
+                    bot,
+                    lent: AtomicU64::new(0),
                 }),
                 until: None,
             }),
@@ -413,9 +661,12 @@ impl AdapterSite {
             return Err(p::Outcome::Forbidden);
         }
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let links = self.view.links_for(port)?;
+        let resolved = self.view.stamp_resolved();
         let opened = {
             let mut link = self.view.link();
-            self.view.open_on(&mut link, port, &by, caller)?
+            self.view
+                .open_on(&mut link, port, &by, caller, links, resolved)?
         };
         Ok(Box::new(Remote {
             view: self.view.clone(),
@@ -425,6 +676,28 @@ impl AdapterSite {
             handle: Mutex::new(opened),
             confirmed: Mutex::new(Confirmed::default()),
         }))
+    }
+
+    /// The cycle's token, minted by the host through the upstream
+    /// (#4421 G2a): the one port a cycle asks of its host alone, served
+    /// on the two sockets a cycle works on and nowhere else. The host
+    /// makes the request of its upstream and hands back the token and
+    /// its expiry, the same two items a minted handle carries; a host
+    /// with no upstream answers the port with the refusal its wire gives
+    /// with none.
+    pub fn mint_cycle(&self, read_only: bool) -> p::Got<p::Token> {
+        if !sockets::serves(self.view.inner.socket, Port::Mint) {
+            // The port exists and this socket does not serve it: the
+            // honest word, with no request (10.5).
+            return Err(p::Outcome::Forbidden);
+        }
+        let Ok(args) = encode(&(read_only,)) else {
+            return Err(p::Outcome::Refused(p::Refusal::Invalid));
+        };
+        let item = self
+            .view
+            .call(Port::Mint, "cycle", vec![("args".to_string(), args)])?;
+        crate::mint::of(&item).ok_or(p::Outcome::Unread(p::Unread::Inconsistent))
     }
 
     /// One question of the site itself, its arguments crossing whole.
@@ -562,8 +835,14 @@ impl Remote {
         mut entries: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
     ) -> p::Got<(Wire, Vec<u8>)> {
+        let links = self.view.links_for(self.port)?;
+        let resolved = self.view.stamp_resolved();
         let mut link = self.view.link();
-        let on = if held { self.confirm(&mut link)? } else { None };
+        let on = if held {
+            self.confirm(&mut link, &resolved)?
+        } else {
+            None
+        };
         self.view.ready(&mut link)?;
         if on.is_some_and(|on| on != link.generation) {
             // The connection the id was confirmed on broke after its
@@ -576,15 +855,21 @@ impl Remote {
         let number = {
             let mut handle = self.handle.lock().expect("one lock, never across a wait");
             if handle.generation != link.generation {
-                *handle = self
-                    .view
-                    .open_on(&mut link, self.port, &self.by, self.caller)?;
+                *handle = self.view.open_on(
+                    &mut link,
+                    self.port,
+                    &self.by,
+                    self.caller,
+                    links.clone(),
+                    resolved.clone(),
+                )?;
             }
             handle.number
         };
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
+        entries.extend(links.map(|l| ("links".to_string(), l)));
         self.view
-            .over(&mut link, self.port, method, entries, max_bytes)
+            .over(&mut link, self.port, method, entries, max_bytes, resolved)
     }
 
     /// The pin before a write or a push remote, as the shim and the native
@@ -595,7 +880,7 @@ impl Remote {
     /// asks again. The connection it was found on is the answer, None
     /// where nothing is on record. A record that could not be read
     /// refuses before anything is asked or sent.
-    fn confirm(&self, link: &mut Link) -> p::Got<Option<u64>> {
+    fn confirm(&self, link: &mut Link, resolved: &[(String, Vec<IpAddr>)]) -> p::Got<Option<u64>> {
         let id = match &self.view.inner.pin {
             Ok(None) => return Ok(None),
             Ok(Some(id)) => id,
@@ -612,9 +897,14 @@ impl Remote {
         let number = match &confirmed.ask {
             Some(ask) if ask.generation == link.generation => ask.number,
             _ => {
-                let ask = self
-                    .view
-                    .open_on(link, Port::CodeHost, &self.by, self.caller)?;
+                let ask = self.view.open_on(
+                    link,
+                    Port::CodeHost,
+                    &self.by,
+                    self.caller,
+                    None,
+                    resolved.to_vec(),
+                )?;
                 let number = ask.number;
                 confirmed.ask = Some(ask);
                 number
@@ -625,9 +915,14 @@ impl Remote {
             ("args".to_string(), args),
             ("handle".to_string(), Wire::Int(number as i64)),
         ];
-        let (item, _) = self
-            .view
-            .over(link, Port::CodeHost, "facts", entries, None)?;
+        let (item, _) = self.view.over(
+            link,
+            Port::CodeHost,
+            "facts",
+            entries,
+            None,
+            resolved.to_vec(),
+        )?;
         let facts: p::Got<p::Facts> =
             decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
         crate::pin_holds(id, &facts?)?;
@@ -722,8 +1017,9 @@ impl Remote {
     ) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         {
+            let resolved = self.view.stamp_resolved();
             let mut link = self.view.link();
-            self.confirm(&mut link)?;
+            self.confirm(&mut link, &resolved)?;
         }
         let mut held = Vec::new();
         for sum in sums {

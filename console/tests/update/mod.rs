@@ -809,6 +809,8 @@ exec '{}' "$@""#,
     /// cargo as install.sh runs it, and the store stand-in it builds.
     pub fn stub_cargo(&self) {
         self.stub("cargo", CARGO);
+        // install.sh asks for musl's C compiler before the MCP server's build.
+        self.stub("musl-gcc", "");
         let text = STORE_STAND_IN.replace("@DB@", State::StoreDb.relative());
         fs::write(self.t.join("store-stand-in"), text).unwrap();
     }

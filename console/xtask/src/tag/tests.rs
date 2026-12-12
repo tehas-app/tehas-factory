@@ -356,9 +356,8 @@ impl Remote {
         r.git(&["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
         r.git(&["init", "--quiet", "-b", "main", "up"]);
         r.git(&["-C", "up", "remote", "add", "origin", "../origin.git"]);
-        // A releasable head carries both plugin lists: the release
-        // publishes them as assets of their own, and the tag step reads
-        // them at the head.
+        // A releasable head carries both plugin lists: the release packs
+        // them into its tarball, and the tag step reads them at the head.
         r.write("up/api/plugins-default", "{\"api\":1,\"entries\":[]}\n");
         r.write(
             "up/api/plugins-blessed",
@@ -737,7 +736,7 @@ fn a_tag_pins_the_pi_rukas_the_gate_built_against() {
 #[test]
 fn plugin_lists_refuses_absent_and_unparsable_files() {
     let defaults = br#"{"api":1,"entries":[]}"#;
-    let blessed = "# one immutable repository id per line\n";
+    let blessed = "# one numeric repository id per line\n";
     // An absent file is refused, and the message names it.
     let m = plugin_lists(None, Some(blessed)).unwrap_err();
     assert!(m.contains("api/plugins-default"), "{m}");
@@ -753,6 +752,9 @@ fn plugin_lists_refuses_absent_and_unparsable_files() {
     let m = plugin_lists(Some(defaults), Some("\u{feff}abc\n")).unwrap_err();
     assert!(m.contains("api/plugins-blessed"), "{m}");
     let m = plugin_lists(Some(defaults), Some("two ids\n")).unwrap_err();
+    assert!(m.contains("api/plugins-blessed"), "{m}");
+    // A node id is no numeric repository id.
+    let m = plugin_lists(Some(defaults), Some("R_kgDOH3xk7c\n")).unwrap_err();
     assert!(m.contains("api/plugins-blessed"), "{m}");
     // The pair the release ships is accepted: empty default entries over a
     // blessed list of comments only.
