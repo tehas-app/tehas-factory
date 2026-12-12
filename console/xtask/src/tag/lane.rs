@@ -417,30 +417,58 @@ mod tests {
         );
     }
 
-    /// The release binds the default entry's repository: the entry names
-    /// the one repository the release fetches the pinned adapter asset
-    /// from, so the entry and the asset can never drift apart.
+    /// The release binds the default entry's repository: the release
+    /// fetches its plugin package, every URL that fetches one names the
+    /// repository the entry names, and no line fetches a release the other
+    /// way, with gh release download, unless it names the same repository
+    /// with -R. Comment lines carry no fetch, and every URL of a line it
+    /// reads counts, not the first of it: a good URL beside a second one
+    /// fails, as does a good URL written only in a comment.
     #[test]
     fn the_release_fetches_the_default_entry_from_the_repository_it_names() {
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
             .expect("the release carries api/plugins-default");
         let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
             .expect("the release's default entries parse");
-        let fetched = RELEASE
-            .lines()
-            .filter(|l| l.contains("releases/download/") && l.contains(".plugin.tgz"))
-            .collect::<Vec<_>>();
-        assert_eq!(fetched.len(), 1, "the release fetches one plugin package");
-        let (_, after) = fetched[0]
-            .split_once("https://github.com/")
-            .expect("the fetch is a GitHub release download");
-        let (repo, _) = after
-            .split_once("/releases/download/")
-            .expect("the fetch names its repository");
-        assert_eq!(
-            d.entries[0].entry.repo, repo,
-            "the entry names the repository the release fetches the asset from"
+        assert!(!d.entries.is_empty(), "the release ships a default entry");
+        let repo = &d.entries[0].entry.repo;
+        const PREFIX: &str = "https://github.com/";
+        const DOWNLOAD: &str = "/releases/download/";
+        let mut fetched: Vec<&str> = Vec::new();
+        for line in RELEASE.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            if line.contains("gh release download") {
+                let names_it = ["-R", "--repo ", "--repo="]
+                    .into_iter()
+                    .any(|flag| line.contains(&format!("{flag}{repo}")));
+                assert!(
+                    names_it,
+                    "a line fetches a release with gh release download and does not name {repo}: {line}"
+                );
+            }
+            if !line.contains(".plugin.tgz") {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(at) = rest.find(PREFIX) {
+                rest = &rest[at + PREFIX.len()..];
+                if let Some((owner_repo, _)) = rest.split_once(DOWNLOAD) {
+                    fetched.push(owner_repo);
+                }
+            }
+        }
+        assert!(
+            !fetched.is_empty(),
+            "the release fetches the plugin package of the entry"
         );
+        for owner_repo in &fetched {
+            assert_eq!(
+                repo, owner_repo,
+                "the entry names the repository the release fetches the plugin package from"
+            );
+        }
     }
 
     #[test]
