@@ -926,15 +926,16 @@ vendored library among them, and the refusal names the cap. Split the
 file, or trim what it bundles, until it fits; a raise of a cap goes with
 tehas-app/tehas-factory#4537. A plugin that builds code from a string
 at run time, with `Function`, `eval` or the like, now fails where it
-does so: ship that code as written in the module instead. A plugin
-whose module calls `import()` with anything but a string literal or a
-template literal with no substitution, which the vetting already
-refused, now fails to load too: write each specifier as a string
-literal. Code that never compiles a string runs as before, with two
-changes: in strict code an assignment to a function's `constructor`,
-or to `Function` or `eval`, now throws a `TypeError`, because those
-slots are locked; and `toString` of the function constructors and of
-`eval` gives the text of the function that throws.
+does so: ship that code as written in the module instead. Vetting
+takes only a string literal as what `import()` imports, as before. The
+engine's loader now also refuses, when it loads a module, an `import()`
+of anything but a string literal or a template literal with no
+substitution. Write each specifier as a string literal. Code that
+never compiles a string runs as before, with two changes: in strict
+code an assignment to a function's `constructor`, or to `Function` or
+`eval`, now throws a `TypeError`, because those slots are locked; and
+`toString` of the function constructors and of `eval` gives the text
+of the function that throws.
 
 Plugin authors: a view page's own address, and so `location.pathname`,
 now starts `/_v/<version>/`; code that reads the path must allow for that

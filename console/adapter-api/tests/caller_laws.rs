@@ -160,6 +160,12 @@ fn served(mut host: Host, seen: Arc<Mutex<Vec<Frame>>>) {
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("the host reads with a long clock");
     while let Some(frame) = host.try_recv() {
+        // The one call a host answers with nothing (#4447): read past
+        // it, ended by no one. A law holds the `seen` lock while its
+        // handles go, so a drop is dropped here rather than pushed.
+        if frame.kind == Kind::Call && frame.body.text("method") == Some("drop") {
+            continue;
+        }
         let answer = match frame.body.text("method") {
             Some("open") => Item::Int(1),
             _ => Item::Text(String::new()),
@@ -1373,6 +1379,143 @@ fn a_frame_past_the_bound_is_refused_unsent_and_the_connection_stays() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A handle the caller lets go of (tehas-factory #4447): dropping it sends
+// one `drop` call on the link it was opened on, waits for nothing and
+// reads nothing of it; an older host that answers the word as unknown is
+// passed over, and the call after it reads its own answer.
+
+/// The site's start over the scripted host: its realm question answered.
+fn site_over(listener: &UnixListener) -> Host {
+    let mut host = Host::accept(listener);
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("code-host".to_string())]),
+    );
+    host
+}
+
+/// The handle the site asks for, opened with `number`.
+fn opened(host: &mut Host, number: i64) {
+    let open = host.recv();
+    assert_eq!(open.body.text("method"), Some("open"));
+    host.end_ok(open.call, Item::Int(number));
+}
+
+/// The drop of `number` on `port`, as it arrives: a drop carries its
+/// port, its method and its handle, and nothing else.
+fn dropped(host: &mut Host, port: &str, number: i64) -> Frame {
+    let drop = host.recv();
+    assert_eq!(drop.kind, Kind::Call, "a drop rides the call frame");
+    assert_eq!(
+        drop.body.item_of(),
+        Item::Map(vec![
+            ("port".to_string(), Item::Text(port.to_string())),
+            ("method".to_string(), Item::Text("drop".to_string())),
+            ("handle".to_string(), Item::Int(number)),
+        ]),
+        "a drop carries its port, its method and its handle, and nothing else"
+    );
+    drop
+}
+
+/// One meter row, so the answer the caller reads is the host's own.
+fn meter_row() -> Item {
+    Item::List(vec![Item::Map(vec![
+        ("caller".to_string(), Item::Text("test.drop".to_string())),
+        ("port".to_string(), Item::Text("identity".to_string())),
+        ("pool".to_string(), Item::Text("calls".to_string())),
+        ("calls".to_string(), Item::Int(1)),
+        ("points".to_string(), Item::Int(1)),
+    ])])
+}
+
+/// The meter question as it arrives, answered with one row.
+fn meter(host: &mut Host) {
+    let ask = host.recv();
+    assert_eq!(
+        ask.body.text("method"),
+        Some("meter"),
+        "the call after the drop, and no second drop before it"
+    );
+    host.end_ok(ask.call, meter_row());
+}
+
+#[test]
+fn dropping_a_handle_sends_one_drop_and_waits_for_nothing() {
+    let (dir, listener) = listening("drop", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site =
+            AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)).expect("a realm host");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let h = site
+            .identity(&by, tehas_ports::Caller::new("test.drop"))
+            .expect("the host opens identity");
+        drop(h);
+        site.meter()
+    });
+    let mut host = site_over(&listener);
+    opened(&mut host, 3);
+    // The drop is never answered: the caller goes on to its next call.
+    dropped(&mut host, "identity", 3);
+    meter(&mut host);
+    let rows = caller.join().expect("the caller returns");
+    assert_eq!(rows.len(), 1, "the meter's own answer was read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_older_host_answering_the_drop_unknown_is_passed_over() {
+    let (dir, listener) = listening("older", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site =
+            AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)).expect("a realm host");
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let c = tehas_ports::Caller::new("test.older");
+        let first = site.identity(&by, c).expect("the host opens identity");
+        let second = site.identity(&by, c).expect("the host opens identity");
+        drop(first);
+        let one = site.meter();
+        drop(second);
+        let two = site.meter();
+        (one, two)
+    });
+    let mut host = site_over(&listener);
+    opened(&mut host, 0);
+    opened(&mut host, 1);
+    // An older host knows no such word: the method is unsupported on the
+    // handle's port, or the number unknown. Either answer comes before
+    // the next call's own.
+    let drop = dropped(&mut host, "identity", 0);
+    host.end_outcome(
+        drop.call,
+        vec![
+            ("outcome", Item::Text("refused".to_string())),
+            ("why", Item::Text("unsupported".to_string())),
+        ],
+    );
+    meter(&mut host);
+    let drop = dropped(&mut host, "identity", 1);
+    host.end_outcome(
+        drop.call,
+        vec![
+            ("outcome", Item::Text("refused".to_string())),
+            ("why", Item::Text("invalid".to_string())),
+        ],
+    );
+    meter(&mut host);
+    let (one, two) = caller.join().expect("the caller returns");
+    assert_eq!(
+        one.len(),
+        1,
+        "the call after the answered drop reads its own"
+    );
+    assert_eq!(two.len(), 1, "and so does the next, nothing broken");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A lender that lends its tokens in order, and counts what it was asked.
 struct Lends {
     tokens: Mutex<Vec<(&'static str, i64)>>,
@@ -1736,7 +1879,8 @@ fn stamped(
 
 /// The frames a site connected with `keys` sends for two port calls and
 /// a site question, each answered, after its preflight: the preflight's
-/// frame first.
+/// frame first, and the two drop frames of the handles, which go at the
+/// site thread's end and are read unanswered.
 fn stamped_frames(keys: Option<Arc<dyn Lender>>) -> Vec<Frame> {
     stamped_frames_on(Socket::Dispatch, keys)
 }
@@ -1756,16 +1900,21 @@ fn stamped_frames_on(socket: Socket, keys: Option<Arc<dyn Lender>>) -> Vec<Frame
         let c = tehas_ports::Caller::new("test.stamp");
         // The gate's table serves identity and the site alone: the law
         // asks its socket a port the table gives it.
-        let open = |s: &AdapterSite| {
+        // The gate's table serves identity and the site alone: the law
+        // asks its socket a port the table gives it. The handles live
+        // until the exchange is over: each drop sends a drop frame of
+        // its own, and the reader takes them after the four calls.
+        let open = |s: &AdapterSite| -> Box<dyn std::any::Any + Send> {
             if socket == Socket::PluginGate {
-                s.identity(&by, c).map(|_| ())
+                Box::new(s.identity(&by, c).ok())
             } else {
-                s.tickets(&by, c).map(|_| ())
+                Box::new(s.tickets(&by, c).ok())
             }
         };
-        let _ = open(&site);
-        let _ = open(&site);
+        let h1 = open(&site);
+        let h2 = open(&site);
         let _ = site.meter();
+        drop((h1, h2));
     });
     let mut host = Host::accept(&listener);
     let mut frames = Vec::new();
@@ -1786,6 +1935,11 @@ fn stamped_frames_on(socket: Socket, keys: Option<Arc<dyn Lender>>) -> Vec<Frame
     let meter = host.recv();
     host.end_ok(meter.call, Item::List(Vec::new()));
     frames.push(meter);
+    // The two handles go at the site thread's end: each sends its own
+    // drop frame, answered by nothing, so it is read and not answered.
+    for _ in 0..2 {
+        frames.push(host.recv());
+    }
     site.join().expect("the site returns");
     let _ = std::fs::remove_dir_all(&dir);
     frames
@@ -1809,7 +1963,7 @@ fn every_call_carries_a_fresh_request_id_of_its_own() {
             None,
             "the preflight carries none"
         );
-        let ids: Vec<Vec<u8>> = frames[1..]
+        let ids: Vec<Vec<u8>> = frames[1..4]
             .iter()
             .map(|f| {
                 f.body
@@ -1899,7 +2053,7 @@ fn an_empty_bound_or_address_list_is_not_sent() {
         "up.example".to_string(),
         Item::List(vec![Item::Text("192.0.2.7".to_string())]),
     )]);
-    for f in &frames[1..] {
+    for f in &frames[1..4] {
         assert_eq!(f.body.get("permissions"), None, "no empty bound");
         assert_eq!(f.body.get("resolved"), Some(resolved.clone()));
     }
@@ -2044,17 +2198,61 @@ fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
     }
 }
 
+/// A drop names its handle alone, whoever the calls are stamped for: on
+/// the lending site, where the port calls carry the lender's bound and
+/// the resolved addresses, a drop still carries its port, its method
+/// and its handle, and no request id, no bound, no addresses and no
+/// token entry.
+#[test]
+fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
+    let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
+    let keys = Arc::new(Stamps {
+        bound: Some(vec![
+            ("contents".to_string(), "read".to_string()),
+            ("issues".to_string(), "write".to_string()),
+        ]),
+        resolved: vec![("up.example".to_string(), vec![at])],
+    });
+    let frames = stamped_frames(Some(keys));
+    assert_eq!(
+        frames.len(),
+        6,
+        "the preflight, two opens, a site question and the two drops"
+    );
+    for (n, drop) in frames[4..].iter().enumerate() {
+        assert_eq!(drop.kind, Kind::Call, "a drop rides the call frame");
+        assert_eq!(
+            drop.body.item_of(),
+            Item::Map(vec![
+                ("port".to_string(), Item::Text("tickets".to_string())),
+                ("method".to_string(), Item::Text("drop".to_string())),
+                (
+                    "handle".to_string(),
+                    Item::Int(i64::try_from(n + 1).unwrap())
+                ),
+            ]),
+            "a drop carries its port, its method and its handle, and nothing else"
+        );
+        assert_eq!(drop.body.get("request"), None, "no request id");
+        assert_eq!(drop.body.get("permissions"), None, "no bound");
+        assert_eq!(drop.body.get("resolved"), None, "no addresses");
+        assert_eq!(drop.body.get("token"), None, "no token");
+    }
+}
+
 /// G1 (b), the bytes themselves: the direct path's frames are these
 /// fixed bodies, entry for entry, on every socket a connect site uses.
-/// The capture is main's own: on the direct path this change adds
-/// nothing to a frame (no bound, no resolved and no token entry
-/// without a lender), `frame.rs` and `caller.rs` are as main has them,
-/// and the one wire change is a filter the encoder never calls, so
-/// what is written here is what main sends. The request id is fixed
+/// On the direct path a frame carries no bound, no resolved and no
+/// token entry without a lender, and the one wire change of the
+/// lender's bound is a filter the encoder never calls, so what is
+/// written here is what the direct path sends. A handle let go of
+/// sends a `drop` frame of its own, at the law's end: the six frames
+/// read are the four calls and the two drops, a drop carrying its
+/// port, its method and its handle alone. The request id is fixed
 /// out by taking it away (`unrequested`): it is fresh by its own law,
 /// and nothing else moves.
-/// A frame that grew an empty `resolved` or `permissions` entry, or any
-/// other byte, is red here.
+/// A frame that grew an empty `resolved` or `permissions` entry, a
+/// request id or a token on a drop, or any other byte, is red here.
 #[test]
 fn the_direct_frames_are_these_fixed_bytes() {
     let entry = |k: &str, v: &str| (k.to_string(), Item::Text(v.to_string()));
@@ -2069,6 +2267,13 @@ fn the_direct_frames_are_these_fixed_bytes() {
                 Item::Map(vec![("Ours".to_string(), Item::Text("Full".to_string()))]),
             ),
             entry("caller", "test.stamp"),
+        ])
+    };
+    let want_drop = |port: &str, handle: i64| {
+        Item::Map(vec![
+            entry("port", port),
+            entry("method", "drop"),
+            ("handle".to_string(), Item::Int(handle)),
         ])
     };
     for socket in [
@@ -2095,6 +2300,16 @@ fn the_direct_frames_are_these_fixed_bytes() {
             meter(),
             "{socket:?}: the site question"
         );
+        assert_eq!(
+            frames[4].body.item_of(),
+            want_drop("tickets", 1),
+            "{socket:?}: the first drop, its port, its method and its handle only"
+        );
+        assert_eq!(
+            frames[5].body.item_of(),
+            want_drop("tickets", 2),
+            "{socket:?}: the second drop, no request id and no other entry"
+        );
     }
     // The gate's direct composition too: the same calls, its own port.
     let frames = stamped_frames_on(Socket::PluginGate, None);
@@ -2114,6 +2329,16 @@ fn the_direct_frames_are_these_fixed_bytes() {
         unrequested(&frames[3]),
         meter(),
         "the gate: the site question"
+    );
+    assert_eq!(
+        frames[4].body.item_of(),
+        want_drop("identity", 1),
+        "the gate: the first drop, its port, its method and its handle only"
+    );
+    assert_eq!(
+        frames[5].body.item_of(),
+        want_drop("identity", 2),
+        "the gate: the second drop, no request id and no other entry"
     );
 }
 

@@ -1,0 +1,662 @@
+//! Every node of a persisted read's answer is proved by the request, or
+//! the answer is refused whole before the adapter sees it.
+//! Each answer the host gets from
+//! upstream for a persisted read passes the check on the host's answer
+//! path, after the gate let the request out: the root of the answer is
+//! the instance's repository because the request names it, and nothing
+//! the answer carries beyond that anchor is believed by name alone.
+//! References to other repositories pass as identity stubs; the viewer
+//! passes as the credential's own account; an item of `nodes(ids:)` is
+//! refused whoever it is. An object carrying a `repository`, a
+//! `baseRepository` or a `nameWithOwner` under an anchored node must
+//! name the instance's repository, and an account carries its typename,
+//! login, number and date alone, each of them a scalar. Anything the
+//! check cannot prove refuses the whole
+//! answer with a named reason, from which no id, no name of another
+//! repository and nothing else of the answer can reach the adapter or a
+//! line. A fully own answer passes byte equal. A rest answer is no
+//! persisted read: it passes unwalked, as it did before the check
+//! existed.
+
+use std::sync::{Arc, Mutex};
+
+use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+use tehas_adapter_api::blobs::Given;
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::lend::Desk;
+use tehas_ports::At;
+
+use super::table_tests::{given, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO};
+use super::{limits, now_secs, refused_persisted_answer, Data, Table};
+
+/// A request's URL and body, as the wire was handed them.
+type Handed = (String, Vec<u8>);
+
+/// What the laws' wire was handed: each request's URL and body.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<Handed>>>);
+
+impl Seen {
+    fn all(&self) -> Vec<Handed> {
+        self.0.lock().expect("one lock").clone()
+    }
+}
+
+/// A wire that answers every request 200 with one fixed body, and keeps
+/// what it was handed.
+struct Fixed(Seen, Vec<u8>);
+
+impl Wire for Fixed {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let body = out.body.map(<[u8]>::to_vec).unwrap_or_default();
+        self.0
+             .0
+            .lock()
+            .expect("one lock")
+            .push((out.url.to_string(), body));
+        Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body: self.1.clone(),
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The host's data of a pass over the laws' table, its wire answering
+/// every request with `body`.
+fn answered(body: &[u8]) -> (Seen, Data) {
+    let seen = Seen::default();
+    let d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(loaded())),
+        Box::new(Fixed(seen.clone(), body.to_vec())),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    (seen, d)
+}
+
+/// Thirty seconds from now: a call's bound with time to spare.
+fn soon() -> At {
+    At::new(now_secs() + 30)
+}
+
+/// The adapter's persisted read of `BoardOnePull` on the table's route.
+fn ask_graphql() -> wh::Outbound {
+    wh::Outbound {
+        origin: "api".to_string(),
+        method: "POST".to_string(),
+        path: ENDPOINT.to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: Some(b"{\"operation\":\"BoardOnePull\",\"variables\":{}}".to_vec()),
+    }
+}
+
+/// The call the laws enter before their persisted read.
+fn enter(d: &mut Data) {
+    let args = given(&[("number", &["7"])]);
+    d.enter(Some(("board.open_change", &args)), soon());
+}
+
+/// The root of the answer the request anchors: the instance's
+/// repository by its number, as every rooted operation of the corpus
+/// selects it.
+const ROOT: &str = r#""repository":{"databaseId":7001}"#;
+
+/// An answer of the shape `BoardOnePull` asks, the instance's own
+/// throughout: one pull request of its author, its labels of their own
+/// ids, and its closers of the same repository by their number.
+fn own_answer() -> String {
+    r#"{"data":{"repository":{"databaseId":7001,"pullRequest":{"number":7,"title":"a","url":"https://github.com/acme/widgets/pull/7","state":"OPEN","author":{"__typename":"User","login":"someone","databaseId":901},"labels":{"totalCount":1,"nodes":[{"id":"L_1","name":"bug"}]},"closingIssuesReferences":{"totalCount":1,"nodes":[{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}]}}}}}"#.to_string()
+}
+
+/// A fully own answer passes the check byte equal: the host hands the
+/// adapter the very bytes the origin answered.
+#[test]
+fn a_fully_own_answer_passes_byte_equal() {
+    let body = own_answer().into_bytes();
+    let (_seen, mut d) = answered(&body);
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    match answer {
+        Ok(a) => assert_eq!(a.body, body),
+        Err(why) => panic!("the own answer was refused: {why:?}"),
+    }
+}
+
+/// A `nameWithOwner` that differs only in case from the instance's
+/// repository is its own: GitHub names compare apart from case.
+#[test]
+fn a_name_with_owner_of_another_case_passes() {
+    let body =
+        r#"{"data":{"repository":{"id":"R_1","nameWithOwner":"Acme/Widgets","name":"Widgets"}}}"#;
+    let (_seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    match answer {
+        Ok(a) => assert_eq!(a.body, body.as_bytes()),
+        Err(why) => panic!("the own answer was refused: {why:?}"),
+    }
+}
+
+/// An answer with one node of another repository is refused whole: the
+/// adapter gets the refusal and no data, and the request is one that left
+/// the host.
+#[test]
+fn an_answer_with_one_foreign_node_is_refused_whole() {
+    let body = r#"{"data":{"repository":{"id":"R_1","nameWithOwner":"acme/widgets"},"other":{"id":"R_2","nameWithOwner":"other/things"}}}"#;
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the foreign answer must be refused after it was sent"
+    );
+    assert_eq!(seen.all().len(), 1, "the request left the host once");
+    assert!(d.made_request(), "a refused answer still left the host");
+}
+
+/// A `nodes(ids:)` answer of one id of another repository is refused
+/// whole: an id alone that sits under nothing proven is no node of the
+/// instance, wherever it came from.
+#[test]
+fn a_nodes_answer_with_an_id_of_another_repository_is_refused() {
+    let body = r#"{"data":{"nodes":[{"id":"I_1","nameWithOwner":"acme/widgets","title":"own"},{"id":"I_foreign"}]}}"#;
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the foreign id must refuse the whole answer"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// An account at the root of an answer is no node the request anchored:
+/// a `user` root is refused whole, whoever its login is. A login
+/// argument can reach any account, which is why none proves anything.
+#[test]
+fn a_user_root_is_refused_whatever_its_login() {
+    let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the foreign account must be refused"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// The instance's owner's account at the root is no node the request
+/// anchored: no login proves anything, and a root of `owner` is refused
+/// whole, whoever its login is.
+#[test]
+fn the_owners_account_node_is_refused() {
+    let body = r#"{"data":{"owner":{"id":"U_1","login":"acme"}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("held"), "{why}");
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the root of no anchor must be refused"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// An answer that is no JSON is no answer to a persisted read: it is
+/// refused, and its bytes reach no adapter.
+#[test]
+fn an_answer_that_is_no_json_is_refused() {
+    let body = b"an upstream's error page, not JSON";
+    let (seen, mut d) = answered(body);
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: bytes that are no JSON are no persisted answer"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// The refusal is a named reason of the host's own: it names the count
+/// of the nodes it could not prove, and holds nothing of the answer, no
+/// id value and no name of another repository.
+#[test]
+fn the_refusal_names_the_count_and_nothing_of_the_answer() {
+    let body = r#"{"data":{"repository":{"id":"R_1","nameWithOwner":"acme/widgets"},"other":{"id":"R_foreign_9","nameWithOwner":"other/things"}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("held"), "{why}");
+    assert!(why.contains("node"), "{why}");
+    for word in ["other/things", "R_foreign_9", "R_1", "acme", "widgets"] {
+        assert!(!why.contains(word), "the reason names {word}: {why}");
+    }
+}
+
+/// An answer the check proves whole gives no reason.
+#[test]
+fn an_own_answer_gives_no_reason() {
+    assert_eq!(
+        refused_persisted_answer(own_answer().as_bytes(), Some(REPO)),
+        None
+    );
+}
+
+/// With no repository of the instance to prove against, a persisted
+/// answer is held: the check fails closed.
+#[test]
+fn an_answer_with_no_instance_repository_is_held() {
+    let why = refused_persisted_answer(own_answer().as_bytes(), None).expect("held");
+    assert!(why.contains("no repository"), "{why}");
+}
+
+/// A rest answer is no persisted read: the same foreign node under a
+/// rest route answers as it did before the check, untouched.
+#[test]
+fn a_rest_answer_is_not_walked() {
+    let route = rest("comments.list", "GET", COMMENTS, &[]);
+    let table = rest_table(&[route]);
+    let t = Table::load(table.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    let foreign = br#"{"user":{"login":"mallory"},"repository":{"nameWithOwner":"other/things"}}"#;
+    let seen = Seen::default();
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(t)),
+        Box::new(Fixed(seen.clone(), foreign.to_vec())),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    let method = port("comments.list");
+    let none = |_: &str| None;
+    d.enter(Some((&method, &none)), soon());
+    let answer = wh::Host::request(
+        &mut d,
+        wh::Outbound {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: COMMENTS.to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        },
+    );
+    match answer {
+        Ok(a) => assert_eq!(a.body, foreign.to_vec(), "the rest bytes pass untouched"),
+        Err(why) => panic!("a rest answer was walked: {why:?}"),
+    }
+    assert_eq!(seen.all().len(), 1);
+}
+
+// ---------------------------------------------------- the foreign
+// variants: each shape of another repository, refused whole with the
+// count reason, or admitted as the class the request proves it by.
+
+/// The repository a foreign identity names, by number and by name alike.
+const FOREIGN_ID: &str = r#""repository":{"databaseId":999,"nameWithOwner":"other/things"}"#;
+
+/// The answer of an anchored read: the instance's repository by its
+/// number, and one issue of it carrying `under` at the position `key`.
+fn anchored(key: &str, under: &str) -> String {
+    format!(
+        r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{{"number":7,"{key}":{under}}}}}}}}}"#
+    )
+}
+
+/// Every reference position of the corpus, each with whether it answers
+/// as a connection of nodes.
+const REFERENCE_POSITIONS: [(&str, bool); 9] = [
+    ("closingIssuesReferences", true),
+    ("closers", true),
+    ("closedByPullRequestsReferences", true),
+    ("blockedBy", true),
+    ("subIssues", true),
+    ("parent", false),
+    ("source", false),
+    ("closer", false),
+    ("blockingIssue", false),
+];
+
+/// The positions whose answer carries the content of another
+/// repository's pull request: a foreign node there refuses the whole
+/// answer.
+const CONTENT_POSITIONS: [&str; 2] = ["closedByPullRequestsReferences", "closers"];
+
+/// The identity of another repository, the coordinates alone.
+fn foreign_identity() -> String {
+    FOREIGN_ID.to_string()
+}
+
+/// The node of another repository as a stub alone: coordinates of the
+/// reference keys' stub shape.
+fn foreign_stub() -> String {
+    format!(
+        r#"{{"__typename":"Issue","number":5,"state":"OPEN","url":"https://github.com/other/things/issues/5",{}}}"#,
+        foreign_identity()
+    )
+}
+
+/// The node of another repository with content beside its coordinates:
+/// a title of its own, and an author.
+fn foreign_content() -> String {
+    format!(
+        r#"{{"__typename":"PullRequest","number":5,"title":"a foreign one","state":"OPEN","author":{{"__typename":"User","login":"mallory","databaseId":12}},"merged":true,"url":"https://github.com/other/things/pull/5",{}}}"#,
+        foreign_identity()
+    )
+}
+
+/// The value a reference position answers: a connection of one node
+/// `node`, or the node itself where the position is no connection.
+fn reference_value(node: &str, connection: bool) -> String {
+    if connection {
+        format!(r#"{{"totalCount":1,"nodes":[{node}]}}"#)
+    } else {
+        node.to_string()
+    }
+}
+
+/// A foreign stub passes at every reference position: the frozen port
+/// carries the coordinates of a reference another repository made, and
+/// the adapter cannot choose them.
+#[test]
+fn a_foreign_stub_passes_at_every_reference_position() {
+    for (key, connection) in REFERENCE_POSITIONS {
+        let body = anchored(key, &reference_value(&foreign_stub(), connection));
+        assert_eq!(
+            refused_persisted_answer(body.as_bytes(), Some(REPO)),
+            None,
+            "{key}: the foreign stub was held"
+        );
+    }
+}
+
+/// A foreign node with content is refused at every content position:
+/// a pull request of another repository that closes an instance issue
+/// arrives whole, and the whole answer goes with it.
+#[test]
+fn a_foreign_node_at_a_content_position_is_refused() {
+    for key in CONTENT_POSITIONS {
+        let body = anchored(key, &reference_value(&foreign_content(), true));
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+            .unwrap_or_else(|| panic!("{key}: the foreign content passed"));
+        assert!(why.contains("1 node"), "{why}");
+    }
+}
+
+/// A foreign stub carrying a title is no stub: content under the stub
+/// keys is unproven, wherever the reference sits. A coordinate carries
+/// a scalar alone, so a stub key of an object or an array of its own is
+/// content too, under its own name or under a second identity key.
+#[test]
+fn a_foreign_stub_carrying_a_title_is_refused() {
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node = format!(
+            r#"{{"number":5,"title":"not a stub",{}}}"#,
+            foreign_identity()
+        );
+        let body = anchored(key, &reference_value(&node, connection));
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+            .unwrap_or_else(|| panic!("{key}: the titled stub passed"));
+        assert!(why.contains("cannot be proved"), "{key}: {why}");
+    }
+    let node = format!(
+        r#"{{"number":{{"title":"SECRET"}},{}}}"#,
+        foreign_identity()
+    );
+    let body = anchored("parent", &node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a coordinate of an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let node = format!(
+        r#"{{"number":3,{},"baseRepository":{{"databaseId":999,"description":"SECRET"}}}}"#,
+        foreign_identity()
+    );
+    let body = anchored("parent", &node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("content under a second identity key passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let node = format!(r#"{{"number":5,"url":["x"],{}}}"#, foreign_identity());
+    let body = anchored("parent", &node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a coordinate of an array passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let node = r#"{"__typename":"Issue","number":5,"state":{"nameWithOwner":"other/things"}}"#;
+    let body = anchored("parent", node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a stub coordinate of no identity carrying an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+}
+
+/// An identity of the instance's own number with another name is still
+/// the instance's: the number of this answer's root proves it, and the
+/// content of its own node passes with it.
+#[test]
+fn an_own_database_id_with_another_name_passes() {
+    let identity = r#""repository":{"databaseId":7001,"nameWithOwner":"old-name/things"}"#;
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node = format!(r#"{{"number":5,"title":"a title",{identity}}}"#);
+        let body = anchored(key, &reference_value(&node, connection));
+        assert_eq!(
+            refused_persisted_answer(body.as_bytes(), Some(REPO)),
+            None,
+            "{key}: the own number was held: {body}"
+        );
+    }
+}
+
+/// An identity of another number with the instance's own name is not
+/// the instance's: the root's number decides, and content under another
+/// repository's number is refused whole.
+#[test]
+fn a_foreign_database_id_with_the_own_name_is_refused() {
+    let identity = r#""repository":{"databaseId":999,"nameWithOwner":"acme/widgets"}"#;
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node = format!(r#"{{"number":5,"title":"a title",{identity}}}"#);
+        let body = anchored(key, &reference_value(&node, connection));
+        assert!(
+            refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+            "{key}: the other number passed"
+        );
+    }
+}
+
+/// A `repository` of another repository, or a `nameWithOwner` of
+/// another repository, met under an anchored node, is refused: it is a
+/// node no edge of the instance reaches.
+#[test]
+fn a_foreign_identity_injected_at_an_own_position_is_refused() {
+    let body = format!(
+        r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{{"number":7,{FOREIGN_ID}}}}}}}}}"#
+    );
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "repository"
+    );
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"nameWithOwner":"other/things"}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "nameWithOwner"
+    );
+}
+
+/// A root the corpus has no operation of is refused whole, whoever the
+/// node under it is: only the request's anchors prove a root, and a
+/// `user`, an `organization`, an `owner`, a `node` or a
+/// `repositoryOwner` is none of them, even of the instance's own owner.
+#[test]
+fn a_root_of_no_anchor_is_refused() {
+    for key in ["user", "organization", "owner", "node", "repositoryOwner"] {
+        let body = format!(r#"{{"data":{{{ROOT},"{key}":{{"id":"U_1","login":"acme"}}}}}}"#);
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+            .unwrap_or_else(|| panic!("root {key} passed"));
+        assert!(why.contains("1 node"), "{key}: {why}");
+    }
+}
+
+/// An item of `nodes(ids:)` is refused whoever it is: the ids come from
+/// the adapter, and no request anchored them. An issue comment of the
+/// instance's own making, a node of nothing but its typename that leaks
+/// an id's existence, and an item of its own account alike are held, and
+/// a list of none resolved passes.
+#[test]
+fn an_item_of_nodes_is_refused_and_null_passes() {
+    let body = r#"{"data":{"repository":{"databaseId":7001},"nodes":[{"__typename":"IssueComment","id":"IC_1","body":"mine"}]}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("1 node"), "{why}");
+    let body = r#"{"data":{"nodes":[{"__typename":"Repository"}]}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "a typename of nothing else passes"
+    );
+    let body =
+        r#"{"data":{"nodes":[null,null]},"errors":[{"message":"Could not resolve to a node"}]}"#;
+    assert_eq!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        None,
+        "none resolved passes"
+    );
+}
+
+/// The viewer passes as the credential's own account, which no argument
+/// reaches: its login and number alone. Anything it carries beyond
+/// them, a list of its repositories or an id of its own, is refused.
+#[test]
+fn the_viewer_passes_alone_and_is_refused_with_more() {
+    let body = r#"{"data":{"repository":{"databaseId":7001},"viewer":{"__typename":"Bot","login":"tehas-bot[bot]","databaseId":900}}}"#;
+    assert_eq!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        None,
+        "the viewer was held"
+    );
+    let body = r#"{"data":{"viewer":{"login":"tehas-bot","repositories":{"nodes":[{"nameWithOwner":"other/things"}]}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the viewer of repositories passed"
+    );
+    let body = r#"{"data":{"viewer":{"id":"U_1","login":"tehas-bot","databaseId":900}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the viewer of an id passed"
+    );
+}
+
+/// An account of the instance's own content carries its typename,
+/// login, number and date alone, each of them a scalar: an id of its
+/// own, an object beside it, or an object or an array in the place of
+/// one of those keys, is refused.
+#[test]
+fn an_account_of_more_than_its_login_is_refused() {
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"author":{"__typename":"User","login":"someone","databaseId":901,"id":"U_9"}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account of an id passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"editor":{"login":"someone","editors":{"nodes":[{"login":"other"}]}}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account of a nested object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let body = r#"{"data":{"repository":{"databaseId":7001,"pullRequest":{"author":{"login":{"nameWithOwner":"other/private","body":"x"}}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account whose login is an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"mergedBy":{"login":"someone","date":[{"id":"R_9","nameWithOwner":"other/secret"}]}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account whose date is an array passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+}
+
+/// Two shapes an earlier proof let through, refused whole: a `user`
+/// root of the owner's own login reaching a list of repositories by
+/// id, and a `node` root named for the instance with the owner's login
+/// beside it. The instance's own words prove no root the request did
+/// not anchor: neither name proves anything.
+#[test]
+fn the_owners_own_names_prove_no_root() {
+    let body = r#"{"data":{"user":{"login":"acme","repositories":{"nodes":[{"id":"R_9","nameWithOwner":"other/things"}]}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the owner's login proved a root it cannot reach"
+    );
+    let body = r#"{"data":{"node":{"id":"R_9","name":"widgets","owner":{"login":"acme"}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "a login beside a name proved a root it cannot reach"
+    );
+}
+
+/// A mutation shape is no read's answer: the payload of no anchor is
+/// refused whole, however own its nodes read.
+#[test]
+fn a_mutation_shape_is_refused() {
+    let body = r#"{"data":{"addComment":{"clientMutationId":"1","issue":{"number":7}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("1 node"), "{why}");
+}
+
+/// The reason names the count alone: an answer of two nodes the check
+/// cannot prove names two, and no id value and no name of another
+/// repository appears in it.
+#[test]
+fn the_reason_names_the_count_only() {
+    let body = r#"{"data":{"user":{"id":"U_secretive","login":"mallory"},"organization":{"databaseId":42,"nameWithOwner":"other/things"}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("2 nodes"), "{why}");
+    for word in ["U_secretive", "mallory", "other/things", "42"] {
+        assert!(!why.contains(word), "the reason names {word}: {why}");
+    }
+}
+
+/// A search answer's references compare by name, apart from ASCII case:
+/// a parent of the instance's repository in another case is its own,
+/// and one of another repository is refused.
+#[test]
+fn search_references_compare_by_name_apart_from_case() {
+    let body = r#"{"data":{"search":{"nodes":[{"number":7,"parent":{"number":3,"repository":{"nameWithOwner":"ACME/WIDGETS"}}}]}}}"#;
+    assert_eq!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        None,
+        "the own name in another case was held"
+    );
+    let body = r#"{"data":{"search":{"nodes":[{"number":7,"parent":{"number":3,"title":"a foreign one","repository":{"nameWithOwner":"other/things"}}}]}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the foreign search reference passed"
+    );
+}
+
+/// After the host refuses an answer, the gate's record of the request
+/// says refused after it was sent: the adapter was given the refusal,
+/// and the record tells the operator so. The refusal reuses `secret`,
+/// which the port words as an answer that holds a secret the host
+/// keeps; the host reuses it for any answer it holds back.
+#[test]
+fn after_a_refusal_the_gate_record_says_refused() {
+    let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
+    let (_seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}"
+    );
+    let records = d.gate.records();
+    let last = records.last().expect("the request is recorded");
+    assert_eq!(
+        last.decision,
+        Decision::RefusedAfterSend(wh::Rule::Secret),
+        "the record still says the answer came"
+    );
+}

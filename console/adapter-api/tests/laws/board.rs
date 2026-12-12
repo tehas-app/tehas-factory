@@ -931,3 +931,195 @@ fn board_a_change_items_closing_not_asked_cuts_the_read() {
         );
     }
 }
+
+/// Through the component, the served board that answers ticket `n` with a
+/// link that does not read, its lists as `over` says: in each read that
+/// holds it that item answers `want`, and every other item stays whole as
+/// the fake answers it. The honest reads pass whole in both shapes.
+fn broken_item(w: &World, ask: &BoardAsk, n: u64, over: Option<Over>, want: &Outcome, what: &str) {
+    let key = w.key(n);
+    let site = FakeSite::new(w);
+    let mut direct = site.board(&full(), C).unwrap();
+    let whole = per_item(direct.as_mut(), w, ask);
+    for (shape, lie) in shapes() {
+        let (_a, mut h) = board(w, &full(), lie);
+        assert!(
+            per_item(h.as_mut(), w, ask) == whole,
+            "{what}: {shape}: honest"
+        );
+    }
+    let (_a, mut h) = board(w, &full(), Lie::Broken(Item::Ticket(key.clone()), over));
+    let got = per_item(h.as_mut(), w, ask);
+    let mut seen = 0;
+    for (read, (got, whole)) in got.iter().zip(&whole).enumerate() {
+        let got = got
+            .as_ref()
+            .unwrap_or_else(|o| panic!("{what}: read {read}: {o:?}"));
+        let whole = whole.as_ref().unwrap();
+        assert_eq!(
+            got.items().len(),
+            whole.items().len(),
+            "{what}: read {read}"
+        );
+        for ((k, item), (_, answered)) in got.items().iter().zip(whole.items()) {
+            if *k != key {
+                assert!(item == answered, "{what}: read {read}: {k:?} is not whole");
+                continue;
+            }
+            seen += 1;
+            assert_eq!(item.as_ref().map(drop), Err(want), "{what}: read {read}");
+        }
+    }
+    assert!(seen >= 2, "{what}: {key:?} read {seen} times");
+}
+
+/// An item past a window the ask names is `unread` of `cut` whether or not
+/// it reads, and one within every window that does not read is `unread` of
+/// `malformed`: both sides, for each per item read.
+#[test]
+fn board_an_unreadable_item_past_its_window_is_cut_and_within_it_malformed() {
+    for w in both() {
+        let w = windows(w);
+        let cut = Outcome::Unread(Unread::Cut);
+        let unreadable = Outcome::Unread(Unread::Malformed);
+        let depth = |notes| {
+            let mut ask = BoardAsk::new(Depth::Last { notes: n32(notes) });
+            ask.history = Some(Window::Whole(b(50)));
+            ask.changes = Some((ChangeStates::All, Window::Whole(b(50))));
+            ask
+        };
+        for n in [2, 4] {
+            for list in [List::Notes, List::Comments] {
+                let k = all_of(&w, n, list);
+                if k == 0 {
+                    continue;
+                }
+                let what = format!("{list:?} of {n}");
+                broken_item(
+                    &w,
+                    &depth(k),
+                    n,
+                    Some(Over::Twice(list)),
+                    &cut,
+                    &format!("{what}, past"),
+                );
+                broken_item(
+                    &w,
+                    &depth(2 * k),
+                    n,
+                    Some(Over::Twice(list)),
+                    &unreadable,
+                    &format!("{what}, within"),
+                );
+            }
+        }
+        // One more event, of a kind the ask names no window for: the item
+        // is cut where the kind is named none, and malformed where the
+        // windows of both its kinds hold it.
+        let by_kind = |kinds: Vec<(HappenedKind, Window)>| {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.history_by_kind = kinds;
+            ask
+        };
+        let one_kind = by_kind(vec![(HappenedKind::Marked, Window::Whole(b(50)))]);
+        broken_item(
+            &w,
+            &one_kind,
+            2,
+            Some(Over::Stray),
+            &cut,
+            "a kind not named",
+        );
+        let both_kinds = by_kind(vec![
+            (HappenedKind::Marked, Window::Whole(b(50))),
+            (HappenedKind::Retitled, Window::Whole(b(50))),
+        ]);
+        broken_item(
+            &w,
+            &both_kinds,
+            2,
+            Some(Over::Stray),
+            &unreadable,
+            "a kind named",
+        );
+    }
+}
+
+/// A change past the ask is judged before it is read: past the ask the
+/// read is `unread` of `cut`, within every bound and unreadable it is
+/// `unread` of `malformed`, and a list holding one change that does not
+/// read and one past the ask answers `cut`, whichever of the two the
+/// list holds first.
+#[test]
+fn board_an_unreadable_change_past_the_ask_is_cut_before_malformed() {
+    for w in both() {
+        let w = windows(w);
+        let (_, ch) = firsts(&w);
+        let cut = Err(Outcome::Unread(Unread::Cut));
+        let unreadable = Err(Outcome::Unread(Unread::Malformed));
+        let site = FakeSite::new(&w);
+        let all = site
+            .board(&full(), C)
+            .unwrap()
+            .open_changes(&change_ask(), b(50))
+            .unwrap();
+        let first = all
+            .items()
+            .iter()
+            .find(|c| c.change.no == cn(ch))
+            .expect("the open change");
+        let files = u32::try_from(first.files.as_ref().unwrap().items().len()).unwrap();
+        let siblings = u32::try_from(first.siblings.len()).unwrap();
+        let activity = u32::try_from(first.activity.as_ref().unwrap().items.len()).unwrap();
+        let ask = |files, siblings, activity| ChangeAsk {
+            filter: ChangeFilter::default(),
+            files: Some(b(files)),
+            closing: true,
+            siblings: Some(b(siblings)),
+            activity: Some(Window::Whole(b(activity))),
+        };
+        let exact = ask(files, siblings + 1, activity);
+        assert!(changes_of(&w, &exact, Lie::None).is_ok(), "the honest read");
+        let over = Over::Twice(List::Files);
+        assert_eq!(
+            changes_of(&w, &exact, Lie::Broken(Item::Change(cn(ch)), Some(over))),
+            cut,
+            "unreadable and past"
+        );
+        let roomy = ask(2 * files, 2 * siblings + 1, 2 * activity);
+        assert_eq!(
+            changes_of(&w, &roomy, Lie::Broken(Item::Change(cn(ch)), Some(over))),
+            unreadable,
+            "unreadable and within"
+        );
+        assert_eq!(
+            changes_of(&w, &exact, Lie::Broken(Item::Change(cn(ch)), None)),
+            unreadable,
+            "unreadable, within the bounds"
+        );
+        // The world serves the changes in number order, so the list
+        // holds the lower number first. The world's second change holds
+        // no files, so it goes past the ask through its activity.
+        let unreadable_first = Lie::Two(
+            Box::new(Lie::Broken(Item::Change(cn(ch)), None)),
+            Box::new(Lie::Item(
+                Item::Change(cn(ch + 1)),
+                Over::More(List::Activity),
+            )),
+        );
+        assert_eq!(
+            changes_of(&w, &exact, unreadable_first),
+            cut,
+            "unreadable first, one past the ask later"
+        );
+        let past_first = Lie::Two(
+            Box::new(Lie::Broken(Item::Change(cn(ch + 1)), None)),
+            Box::new(Lie::Item(Item::Change(cn(ch)), Over::Twice(List::Files))),
+        );
+        assert_eq!(
+            changes_of(&w, &exact, past_first),
+            cut,
+            "one past the ask first, one unreadable later"
+        );
+    }
+}
