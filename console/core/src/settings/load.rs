@@ -1230,8 +1230,12 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     internal_names(vars, host);
     unknown_names(vars, host);
     renamed(vars, host, &file)?;
-    app_login(vars, host, &file)?;
+    // The given set is what the instance gave, taken here: after
+    // app_login it would hold the login the load worked out of
+    // state/github/login, and the rules row would then check the file's
+    // answer as if the manager had written the line.
     let gave = given(vars);
+    app_login(vars, host, &file)?;
     // Asked before the defaults fill the feature's settings in; said after the
     // values are checked, so a malformed one is named as such first.
     let set = |name: &str| match name.strip_suffix(rules::FAMILY) {
@@ -3211,6 +3215,47 @@ mod tests {
                 "{odd:?}: {bad}"
             );
         }
+    }
+
+    /// What the rules table checks is what the instance gave: the line the
+    /// manager wrote. A login the load worked out of state/github/login
+    /// never reaches the row, and loads exactly as at the base, with and
+    /// without an upstream named (decision 1528 keeps the file's answer
+    /// without one, decision 1515 keeps the load from stopping with one
+    /// and no line). The same value written in instance.env as a line is
+    /// refused, naming the setting and the file.
+    #[test]
+    fn the_rules_row_checks_the_line_the_manager_wrote_not_the_file() {
+        for odd in ["acme_app[bot]", "acme.app[bot]"] {
+            let file = format!("{odd}\n");
+            // No upstream: the file's login gives the bot and the
+            // millwright, as at the base, and nothing is said.
+            let mut host = Fake::with(&[]).file(&login(), &file);
+            let (vars, got) = run(&mut host);
+            assert_eq!(got, Ok(()), "{odd}: the file's login loads as at the base");
+            assert_eq!(vars.text("TEHAS_BOT_LOGIN"), odd);
+            assert_eq!(vars.text("TEHAS_MILLWRIGHT_LOGIN"), odd);
+            assert!(host.warned.is_empty(), "{odd}: {:?} said", host.warned);
+            // An upstream named and no line: the same file loads, the
+            // load does not stop (decision 1515).
+            let mut host = Fake::new(&refs(&upstream_instance(&[], false))).file(&login(), &file);
+            let got = run(&mut host).1;
+            assert_eq!(got, Ok(()), "{odd}: no line, no stop");
+            // The same value as a line the manager wrote is refused, the
+            // setting named and the file, the value never echoed.
+            let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={odd}")]);
+            assert_eq!(
+                got,
+                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see /i/instance.env)"
+            );
+        }
+        // A file login of the ordinary shape stays silent without an
+        // upstream too.
+        let mut host = Fake::with(&[]).file(&login(), "old-app[bot]\n");
+        let (vars, got) = run(&mut host);
+        assert_eq!(got, Ok(()));
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "old-app[bot]");
+        assert!(host.warned.is_empty(), "{:?}", host.warned);
     }
 
     #[test]
