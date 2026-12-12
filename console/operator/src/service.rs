@@ -101,12 +101,12 @@ const REASON_MAX: usize = 1 << 10;
 /// How long the door waits for a peer to write its whole ask before it
 /// drops the connection: the asker wrote it before it connected, so only
 /// a peer that stopped talking reaches this.
-pub const ASK_WAIT: Duration = Duration::from_secs(30);
+const ASK_WAIT: Duration = Duration::from_secs(30);
 
 /// The environment variable naming the instance's login user, which the
 /// unit gives the door. Without it the door cannot check a peer's uid
 /// against anything, so it does not start.
-pub const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
+const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
 
 /// The reasons the peer check answers, each with its index on the wire.
 /// The words are for the asker's log and the operator's own; no reason
@@ -261,29 +261,53 @@ fn group_of(group_text: &str, gid: u32) -> Option<String> {
 pub struct Ask {
     /// The asker's own key for this ask: it ties the answer to the ask,
     /// across an operator restart, so a reply left by an earlier ask
-    /// never reads as this ask's answer.
+    /// never reads as this ask's answer. The asker compares it, so it
+    /// stands where the asker can read it.
     pub key: u64,
     /// The call id within the ask: together with `key` it ties an answer
-    /// to this ask and no other.
+    /// to this ask and no other, and the asker compares it likewise.
     pub id: u32,
     /// The plugin's name: the name its one run at a time is kept to.
-    pub plugin: String,
+    plugin: String,
     /// The run's grants, as the typed values core hands a run.
-    pub grants: Vec<Grant>,
+    grants: Vec<Grant>,
     /// The run's time, in milliseconds, as the manifest's `timeout`.
-    pub timeout_ms: u64,
+    timeout_ms: u64,
     /// The run's ctx, as api/plugin-ctx.schema.json gives it.
-    pub ctx: String,
+    ctx: String,
     /// The run's directories: the narrow view core prepared and the
     /// run's own places.
-    pub roots: Roots,
+    roots: Roots,
     /// The plugin's compiled component.
-    pub component: Vec<u8>,
+    component: Vec<u8>,
 }
 
 impl Ask {
+    /// One ask whole: the plugin's name, the run's grants, time and ctx,
+    /// the run's directories, and the component bytes to run. The asker
+    /// sets `key` and `id` on the ask itself: they tie its answer.
+    pub fn new(
+        plugin: String,
+        grants: Vec<Grant>,
+        timeout_ms: u64,
+        ctx: String,
+        roots: Roots,
+        component: Vec<u8>,
+    ) -> Ask {
+        Ask {
+            key: 0,
+            id: 0,
+            plugin,
+            grants,
+            timeout_ms,
+            ctx,
+            roots,
+            component,
+        }
+    }
+
     /// The bytes of this ask as one door frame.
-    pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+    fn encode(&self) -> Result<Vec<u8>, &'static str> {
         let mut body = Vec::new();
         bounded(&mut body, &self.plugin, NAME_MAX)?;
         if self.grants.len() > GRANTS_MAX {
@@ -548,7 +572,7 @@ impl Stopped {
 /// Why reading a door frame ended: the peer is gone, the peer is quiet
 /// past its deadline, or the bytes are no frame of the door. None of the
 /// three ever reads as an answer.
-pub(crate) enum Bad {
+enum Bad {
     Closed,
     Wait,
     Shape,
@@ -612,7 +636,7 @@ fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
 /// answer. Ok(None) says the stream ended before one came; Err(Wait)
 /// says nothing came in time; Err(Shape) says what came is no answer of
 /// the door.
-pub(crate) fn read_answer_at(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>, Bad> {
+fn read_answer_at(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>, Bad> {
     let (kind, key, id, len) = read_head(stream)?;
     if kind != KIND_ANSWER {
         return Err(Bad::Shape);
@@ -636,29 +660,10 @@ fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-/// The asker's whole ask out. The channel follows it as a gift of the
-/// same stream: see [`send_channel`].
-pub fn write_ask(stream: &mut UnixStream, ask: &Ask) -> io::Result<()> {
+/// The asker's whole ask out, as one door frame. The run's channel
+/// follows it as a gift of the same stream, gifted by the asker itself.
+pub(crate) fn write_ask(stream: &mut UnixStream, ask: &Ask) -> io::Result<()> {
     write_frame(stream, &ask.encode().map_err(io::Error::other)?)
-}
-
-/// The run's channel gifted over the asker's stream: one `SCM_RIGHTS`
-/// hop, the one byte it must ride with and the descriptor with it. The
-/// asker gifts its end of the socketpair and keeps none of it; the door
-/// reads the byte and the descriptor together, before it runs.
-pub fn send_channel(stream: &UnixStream, channel: &UnixStream) -> io::Result<()> {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
-    let data = [0u8; 1];
-    let iov = [std::io::IoSlice::new(&data)];
-    let fds = [channel.as_fd()];
-    let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
-        return Err(io::Error::other("no room for the channel's descriptor"));
-    }
-    rustix::net::sendmsg(stream, &iov, &mut control, SendFlags::empty())
-        .map_err(io::Error::from)
-        .map(|_| ())
 }
 
 /// The channel an ask gifted: the descriptor that rode with the byte.
@@ -685,12 +690,7 @@ fn recv_channel(stream: &UnixStream) -> io::Result<Option<OwnedFd>> {
 }
 
 /// The door's whole answer out, echoing its ask's key and id.
-pub(crate) fn write_answer(
-    stream: &mut UnixStream,
-    key: u64,
-    id: u32,
-    answer: &Answer,
-) -> io::Result<()> {
+fn write_answer(stream: &mut UnixStream, key: u64, id: u32, answer: &Answer) -> io::Result<()> {
     write_frame(stream, &answer.encode(key, id).map_err(io::Error::other)?)
 }
 
@@ -825,7 +825,7 @@ impl<'a> Reader<'a> {
 /// `wasm` and `run` rows are not ports of the door: they link as stand
 /// ins that refuse, naming the engines they wait on.
 #[derive(Clone)]
-pub struct Bundle {
+struct Bundle {
     files: Files,
     chan: CoreChannel,
     lines: Lines,
@@ -955,7 +955,7 @@ impl Model for Bundle {
 /// the module's own calls follow no handle, because no load hands one
 /// out. `wasm.load`'s success case would carry the module's handle as a
 /// number; no refusal of the door ever answers one.
-pub fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
+fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
     imports.func("wasm.load", |_data, (_name,): (String,)| {
         Ok((
             || -> Result<u32, Error> {
@@ -971,7 +971,7 @@ pub fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Resul
 
 /// `run.module`: the JavaScript engine's row, standing in and naming the
 /// engine it waits on (issue #4200).
-pub fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
+fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
     imports.func(
         "run.module",
         |_data, (_entry, _argv, _env): (String, Vec<String>, Vec<(String, String)>)| {
@@ -1014,7 +1014,7 @@ impl Service {
     }
 
     /// The engine a component is compiled with.
-    pub fn engine(&self) -> &Engine {
+    fn engine(&self) -> &Engine {
         self.operator.engine()
     }
 
@@ -1032,7 +1032,7 @@ impl Service {
     /// The peer check of one accepted connection, before any frame of its
     /// ask is read. The credentials come from the kernel: unreadable ones
     /// refuse, as nothing about a peer one cannot read is ever an answer.
-    pub fn peer_check(&self, stream: &UnixStream) -> Result<(), &'static str> {
+    fn peer_check(&self, stream: &UnixStream) -> Result<(), &'static str> {
         let cred = cred_of(stream).map_err(|_| REFUSALS[3])?;
         accepts(&cred, &self.peer, &self.group_text)
     }
@@ -1056,7 +1056,7 @@ impl Service {
     /// the standing-in rows with them, and the run through the
     /// operator's own path. The run's channel goes whole to the run's
     /// `git` and `model` ports; its asker keeps its own end.
-    pub fn run_with<R>(
+    fn run_with<R>(
         &self,
         ask: &Ask,
         channel: UnixStream,
@@ -1102,7 +1102,7 @@ impl Service {
     /// One ask as the asker's `drive` asks it: the run of the ask's
     /// component, its driver called with its ctx, and the answer's
     /// bytes. An answer past `ANSWER_MAX_BYTES` is a run that failed.
-    pub fn run(&self, ask: &Ask, channel: UnixStream) -> Result<Vec<u8>, Stopped> {
+    fn run(&self, ask: &Ask, channel: UnixStream) -> Result<Vec<u8>, Stopped> {
         let answer = self.run_with(ask, channel, |exports| {
             let ctx = Ctx::read(&ask.ctx).expect("run_with read the same ctx first");
             exports.drive(&ctx)
@@ -1265,22 +1265,9 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     ))
 }
 
-/// The door's own answer of one ask, for the asker: mapped from the
-/// door's frame to the asker's endings.
-pub fn mapped(answer: Answer) -> Result<Vec<u8>, Stopped> {
-    match answer {
-        Answer::Returned(bytes) => Ok(bytes),
-        Answer::Peer(why) => Err(Stopped::Peer(why)),
-        Answer::Refused(why) => Err(Stopped::Refused(why)),
-        Answer::Full => Err(Stopped::Ended(Ended::Full)),
-        Answer::Trapped(cause) => Err(Stopped::Ended(Ended::Trapped(cause))),
-        Answer::Failed(reason) => Err(Stopped::Ended(Ended::Failed(wasmtime::Error::msg(reason)))),
-    }
-}
-
 /// The asker's read endings, as `read_answer` reports them: gone, quiet,
 /// or unreadable. Each is no answer, and the asker names which.
-pub(crate) fn stopped_of(bad: Bad) -> Stopped {
+fn stopped_of(bad: Bad) -> Stopped {
     match bad {
         Bad::Closed | Bad::Shape => Stopped::Crashed,
         Bad::Wait => Stopped::Late,

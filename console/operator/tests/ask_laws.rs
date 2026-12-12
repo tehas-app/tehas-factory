@@ -9,7 +9,9 @@
 //! operator as permission.
 
 use tehas_core::plugin::gate::{Gated, NoAnswer};
-use tehas_operator::{gate_of, Cause, Ended, Stopped, DOOR_REFUSALS, REFUSALS};
+use tehas_operator::ask::gate_of;
+use tehas_operator::service::{Stopped, DOOR_REFUSALS, REFUSALS};
+use tehas_operator::{Cause, Ended};
 
 fn read(answer: Result<&[u8], &Stopped>) -> Gated {
     gate_of(answer)

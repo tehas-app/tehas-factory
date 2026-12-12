@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
-use tehas_operator::service::{self, accepts, Answer as DoorAnswer};
-use tehas_operator::{
-    ask, connect, gate_of, Ask, Cred, Ended, Operator, Peer, Roots, Service, Stopped,
-    DOOR_REFUSALS, REFUSALS,
+use tehas_operator::ask::{ask, connect, gate_of};
+use tehas_operator::service::{
+    self, accepts, Answer as DoorAnswer, Ask, Cred, Peer, Service, Stopped, DOOR_REFUSALS, REFUSALS,
 };
+use tehas_operator::{Ended, Operator, Roots};
 use tehas_plugin_api::grant::Grant;
 
 /// The probe: it imports every port the door links, exports each again,
@@ -158,16 +158,17 @@ fn open_door(service: Service) -> (Arc<Service>, PathBuf, tempfile::TempDir) {
 
 /// One ask of the door: the probe's bytes, this plugin, these grants.
 fn law_ask(plugin: &str, key: u64, out: &Path) -> Ask {
-    Ask {
-        key,
-        id: 1,
-        plugin: plugin.to_string(),
-        grants: vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
-        timeout_ms: 30_000,
-        ctx: CTX.to_string(),
-        roots: Roots::new(out),
-        component: PROBE.as_bytes().to_vec(),
-    }
+    let mut a = Ask::new(
+        plugin.to_string(),
+        vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
+        30_000,
+        CTX.to_string(),
+        Roots::new(out),
+        PROBE.as_bytes().to_vec(),
+    );
+    a.key = key;
+    a.id = 1;
+    a
 }
 
 /// The run's `/out`, made real.
@@ -526,23 +527,44 @@ fn a_listening_socket_on_standard_input_serves() {
 
 // The door's own refusals, and the endings of a run, are no answer.
 
+/// One answer of the door written whole on a connection of its own and
+/// read back as the asker reads: its key, its call id and the answer.
+fn answer_of_the_wire(answer: DoorAnswer) -> (u64, u32, DoorAnswer) {
+    let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+    let frame = answer.encode(7, 3).expect("a frame of the answer");
+    door_end.write_all(&frame).expect("the answer went out");
+    drop(door_end);
+    service::read_answer(&mut asker)
+        .expect("the answer read")
+        .expect("it came")
+}
+
 #[test]
 fn door_refusals_read_as_no_answer() {
-    // Every reason the door answers, on the wire and back: each maps to
+    // Every reason the door answers, on the wire and back: the frame of
+    // each reads whole, keyed as it came, and the ending it stands for is
     // no answer of the gate's, holding the act, never a refusal.
     for why in REFUSALS {
-        let Err(stopped @ Stopped::Peer(_)) = service::mapped(DoorAnswer::Peer(why)) else {
-            panic!("a peer refusal read otherwise: {why}");
+        let (key, id, read) = answer_of_the_wire(DoorAnswer::Peer(why));
+        assert_eq!((key, id), (7, 3), "the refusal lost its key");
+        let DoorAnswer::Peer(reason) = read else {
+            panic!("a peer refusal read otherwise: {read:?}");
         };
+        assert_eq!(reason, why, "the refusal read another reason");
+        let stopped = Stopped::Peer(why);
         assert_eq!(stopped.no_answer(), NoAnswer::Down, "{why}");
         let gate = gate_of(Err(&stopped));
         assert_eq!(gate, Gated::Unavailable(NoAnswer::Down), "{why}");
         assert!(gate.holds() && !gate.refused(), "{why}");
     }
     for why in DOOR_REFUSALS {
-        let Err(stopped @ Stopped::Refused(_)) = service::mapped(DoorAnswer::Refused(why)) else {
-            panic!("a door refusal read otherwise: {why}");
+        let (key, id, read) = answer_of_the_wire(DoorAnswer::Refused(why));
+        assert_eq!((key, id), (7, 3), "the refusal lost its key");
+        let DoorAnswer::Refused(reason) = read else {
+            panic!("a door refusal read otherwise: {read:?}");
         };
+        assert_eq!(reason, why, "the refusal read another reason");
+        let stopped = Stopped::Refused(why);
         assert_eq!(stopped.no_answer(), NoAnswer::Down, "{why}");
         let gate = gate_of(Err(&stopped));
         assert_eq!(gate, Gated::Unavailable(NoAnswer::Down), "{why}");
