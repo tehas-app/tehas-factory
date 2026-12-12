@@ -24,13 +24,13 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::MultiGzDecoder;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::header::{HeaderName, HeaderValue};
-use hyper::{Method, Request, Uri, Version};
+use hyper::{HeaderMap, Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
 use rustls::AlertDescription;
 use tehas_adapter_api::http::grant::Credential;
@@ -40,6 +40,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use super::mint::Mint;
 use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_MAX};
 
 /// The `User-Agent` of a request whose adapter named none: the upstream
@@ -94,58 +95,72 @@ impl Wire for Upstream {
             return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
         }
         let request = head(inner, out, (inner.clock)())?;
-        let addresses = addresses(inner, out)?;
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
-        let wrote = Arc::new(AtomicBool::new(false));
-        let until = tokio::time::Instant::from_std(out.deadline);
-        // The timer is the runtime's: it is made inside it.
-        let got = rt.block_on(async {
-            tokio::time::timeout_at(
-                until,
-                exchange(inner, &addresses, request, out.answer, wrote.clone()),
-            )
-            .await
-        });
-        drop(rt);
-        let answered = match got {
-            Ok(answered) => answered?,
-            Err(_) => return Err(Fault::Timeout(sent(&wrote))),
-        };
-        let cap = out.answer as usize;
-        let mut headers = answered.headers;
-        // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
-        // has nothing to inflate: it returns as it came.
-        let body = if answered.gzip && !answered.body.is_empty() {
-            let mut inflated = Vec::new();
-            MultiGzDecoder::new(answered.body.as_slice())
-                .take(cap as u64 + 1)
-                .read_to_end(&mut inflated)
-                .map_err(|_| Fault::Upstream(Sent::Maybe, Cause::Other))?;
-            if inflated.len() > cap {
-                return Err(Fault::TooLarge);
-            }
-            // The framing named the bytes that came, not the ones the
-            // gate is given.
-            headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
-            inflated
-        } else {
-            answered.body
-        };
-        Ok(Incoming {
-            status: answered.status,
-            headers,
-            body,
-            peer: Some(answered.peer),
-        })
+        let addresses = resolved_addresses(inner, out.resolved)?;
+        answered(inner, request, out.deadline, out.answer, addresses)
     }
 
     fn upstream(&self) -> bool {
         true
     }
+}
+
+/// One formed request's connection, handshake, one exchange and answer
+/// read to `cap`, on a runtime of its own that drops with it: the gate's
+/// calls go through here, and so does the cycle mint's request of the
+/// upstream (#4421 G2a).
+fn answered(
+    inner: &Inner,
+    request: Request<Full<Bytes>>,
+    deadline: Instant,
+    cap: u32,
+    addresses: Vec<IpAddr>,
+) -> Result<Incoming, Fault> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
+    let wrote = Arc::new(AtomicBool::new(false));
+    let until = tokio::time::Instant::from_std(deadline);
+    // The timer is the runtime's: it is made inside it.
+    let got = rt.block_on(async {
+        tokio::time::timeout_at(
+            until,
+            exchange(inner, &addresses, request, cap, wrote.clone()),
+        )
+        .await
+    });
+    drop(rt);
+    let answered = match got {
+        Ok(answered) => answered?,
+        Err(_) => return Err(Fault::Timeout(sent(&wrote))),
+    };
+    let cap = cap as usize;
+    let mut headers = answered.headers;
+    // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
+    // has nothing to inflate: it returns as it came.
+    let body = if answered.gzip && !answered.body.is_empty() {
+        let mut inflated = Vec::new();
+        MultiGzDecoder::new(answered.body.as_slice())
+            .take(cap as u64 + 1)
+            .read_to_end(&mut inflated)
+            .map_err(|_| unreadable(&headers))?;
+        if inflated.len() > cap {
+            return Err(Fault::TooLarge);
+        }
+        // The framing named the bytes that came, not the ones the
+        // gate is given.
+        headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
+        inflated
+    } else {
+        answered.body
+    };
+    Ok(Incoming {
+        status: answered.status,
+        headers,
+        body,
+        peer: Some(answered.peer),
+    })
 }
 
 /// Whether the request's first byte reached the connection.
@@ -157,11 +172,15 @@ fn sent(wrote: &AtomicBool) -> Sent {
     }
 }
 
-/// The addresses core resolved for the upstream's own name, in core's
-/// order, each in its canonical form and none that names no one host.
-/// The URL's host is never looked up and never dialled.
-fn addresses(inner: &Inner, out: &Outgoing<'_>) -> Result<Vec<IpAddr>, Fault> {
-    let list = dialed(out.resolved, &inner.host);
+/// The dial list for one call's resolved addresses, in core's order,
+/// each in its canonical form and none that names no one host: the
+/// gate's calls and the mint both dial only what core resolved, and the
+/// URL's host is never looked up and never dialled (#4421 G2a).
+fn resolved_addresses(
+    inner: &Inner,
+    resolved: &[(String, Vec<IpAddr>)],
+) -> Result<Vec<IpAddr>, Fault> {
+    let list = dialed(resolved, &inner.host);
     if list.is_empty() {
         return Err(Fault::Upstream(Sent::No, Cause::NoAddress));
     }
@@ -263,36 +282,10 @@ async fn exchange(
         .await
         .map_err(|e| broke(&wrote, &e))?;
     let (parts, mut body) = answer.into_parts();
-    let other = Fault::Upstream(Sent::Maybe, Cause::Other);
-    if parts.status.is_informational()
-        || parts.version != Version::HTTP_11
-        || parts.headers.contains_key(hyper::header::UPGRADE)
-        || both.load(Ordering::SeqCst)
-    {
-        return Err(other);
-    }
-    let coding: Vec<&HeaderValue> = parts
-        .headers
-        .get_all(hyper::header::TRANSFER_ENCODING)
-        .iter()
-        .collect();
-    // A coding's name is read in any case (RFC 9112 7), as the HTTP
-    // library reads it.
-    let chunked = |v: &HeaderValue| v.as_bytes().eq_ignore_ascii_case(b"chunked");
-    if !(coding.is_empty() || coding.len() == 1 && chunked(coding[0])) {
-        return Err(other);
-    }
-    let encoding: Vec<&HeaderValue> = parts
-        .headers
-        .get_all(hyper::header::CONTENT_ENCODING)
-        .iter()
-        .collect();
-    let gzip = match encoding.as_slice() {
-        [] => false,
-        [one] if one.as_bytes().eq_ignore_ascii_case(b"identity") => false,
-        [one] if one.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
-        _ => return Err(other),
-    };
+    // The head came: the request's first byte reached the connection.
+    // The headers are kept before anything is made of the answer, so
+    // the error header can name its cause even where the answer fails
+    // to read.
     let headers = parts
         .headers
         .iter()
@@ -303,11 +296,44 @@ async fn exchange(
             );
             (k.as_str().to_string(), value)
         })
+        .collect::<Vec<_>>();
+    if parts.status.is_informational()
+        || parts.version != Version::HTTP_11
+        || parts.headers.contains_key(hyper::header::UPGRADE)
+        || both.load(Ordering::SeqCst)
+    {
+        return Err(unreadable(&headers));
+    }
+    let coding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::TRANSFER_ENCODING)
+        .iter()
         .collect();
+    // A coding's name is read in any case (RFC 9112 7), as the HTTP
+    // library reads it.
+    let chunked = |v: &HeaderValue| v.as_bytes().eq_ignore_ascii_case(b"chunked");
+    if !(coding.is_empty() || coding.len() == 1 && chunked(coding[0])) {
+        return Err(unreadable(&headers));
+    }
+    let encoding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::CONTENT_ENCODING)
+        .iter()
+        .collect();
+    let gzip = match encoding.as_slice() {
+        [] => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+        _ => return Err(unreadable(&headers)),
+    };
     let cap = cap as usize;
     let mut got: Vec<u8> = Vec::new();
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|e| broke(&wrote, &e))?;
+        // An answer whose body breaks after its head is an answer the
+        // host cannot read, not a connection lost: its error header
+        // names the cause, and an answer that named none is the host's
+        // own catch-all.
+        let frame = frame.map_err(|_| unreadable(&headers))?;
         if let Ok(data) = frame.into_data() {
             if got.len().saturating_add(data.len()) > cap {
                 return Err(Fault::TooLarge);
@@ -385,6 +411,15 @@ fn shaken(e: &io::Error) -> Fault {
     Fault::Upstream(Sent::No, cause)
 }
 
+/// The fault of an answer whose head came and whose rest the host
+/// cannot read: the head came, so the request's first byte left and
+/// every such fault is `Sent::Maybe`. An error header names the cause
+/// on any status (10.4), read from the head that came; an answer the
+/// host cannot read that named none leaves the host's own catch-all.
+fn unreadable(headers: &[(String, String)]) -> Fault {
+    Fault::Upstream(Sent::Maybe, Cause::named(headers).unwrap_or(Cause::Other))
+}
+
 /// The fault of an exchange that broke: `Sent::Maybe` once a byte of the
 /// request left.
 fn broke(wrote: &AtomicBool, e: &hyper::Error) -> Fault {
@@ -450,14 +485,7 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
     if body.len() > REQUEST_MAX {
         return Err(unformed());
     }
-    let secs = out
-        .until
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| unformed())?
-        .as_secs();
-    if UNIX_EPOCH + std::time::Duration::from_secs(secs) <= now {
-        return Err(Fault::Timeout(Sent::No));
-    }
+    let secs = deadline_secs(out.until, now)?;
     let call = out.call;
     if call.is_empty() || call.len() > CALL_MAX || !call.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(unformed());
@@ -469,15 +497,8 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
         .body(Full::new(Bytes::copy_from_slice(body)))
         .map_err(|_| unformed())?;
     let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
-    let mut own: Vec<(&'static str, HeaderValue)> = vec![
-        ("host", value(&inner.authority)?),
-        ("tehas-request-id", value(&super::hex(id))?),
-        (
-            "tehas-deadline",
-            value(&tehas_core::time::iso(secs as i64))?,
-        ),
-        ("tehas-port-method", value(call)?),
-    ];
+    let mut own = stamped_headers(inner, *id, secs)?;
+    own.push(("tehas-port-method", value(call)?));
     if out.class == Credential::Factory {
         let bound = permissions(out.bound).ok_or_else(unformed)?;
         own.push(("tehas-permissions", value(&bound)?));
@@ -505,7 +526,58 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
         let text = HeaderValue::from_str(text).map_err(|_| unformed())?;
         headers.append(name, text);
     }
-    if !agent {
+    let length = match out.body {
+        Some(body) => Some(body.len()),
+        None if matches!(method, Method::POST | Method::PUT | Method::PATCH) => Some(0),
+        None => None,
+    };
+    client_tail(headers, !agent, length);
+    Ok(request)
+}
+
+/// The seconds of a request's deadline, read and checked before a
+/// socket opens: an unreadable one is the request unformed, one
+/// already gone is a timeout with nothing sent. Every request of this
+/// client checks its deadline through here.
+fn deadline_secs(until: SystemTime, now: SystemTime) -> Result<u64, Fault> {
+    let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
+    let secs = until
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| unformed())?
+        .as_secs();
+    if UNIX_EPOCH + std::time::Duration::from_secs(secs) <= now {
+        return Err(Fault::Timeout(Sent::No));
+    }
+    Ok(secs)
+}
+
+/// The three headers every request of this client carries first, in the
+/// client's order: its host, the request id, and the deadline. A port
+/// call and the mint name the same one here, so their heads cannot
+/// drift apart.
+fn stamped_headers(
+    inner: &Inner,
+    id: [u8; 16],
+    secs: u64,
+) -> Result<Vec<(&'static str, HeaderValue)>, Fault> {
+    let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
+    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
+    Ok(vec![
+        ("host", value(&inner.authority)?),
+        ("tehas-request-id", value(&super::hex(&id))?),
+        (
+            "tehas-deadline",
+            value(&tehas_core::time::iso(secs as i64))?,
+        ),
+    ])
+}
+
+/// The block that closes every request of this client after the
+/// caller's own headers: the client's own agent when `carry_agent`
+/// asks for it, the encodings it takes, the close word, and the length
+/// it sends.
+fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>) {
+    if carry_agent {
         headers.append(hyper::header::USER_AGENT, HeaderValue::from_static(AGENT));
     }
     headers.append(
@@ -513,14 +585,54 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
         HeaderValue::from_static("gzip"),
     );
     headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
-    let length = match out.body {
-        Some(body) => Some(body.len()),
-        None if matches!(method, Method::POST | Method::PUT | Method::PATCH) => Some(0),
-        None => None,
-    };
     if let Some(n) = length {
         headers.append(hyper::header::CONTENT_LENGTH, HeaderValue::from(n));
     }
+}
+
+/// The mint's one request and its answer: the mint's own head, built
+/// from the parts every request of this client shares, the addresses
+/// core resolved, and one exchange. Kept beside `head` and `answered`
+/// so the mint's request cannot drift from a port call's (#4421 G2a).
+pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fault> {
+    let request = mint_head(inner, ask, (inner.clock)())?;
+    let addresses = resolved_addresses(inner, ask.resolved)?;
+    answered(inner, request, ask.deadline, ask.answer, addresses)
+}
+
+/// The mint's request: the same name, authority, deadline header and
+/// header order as any other request of this client, its own path and
+/// its `Tehas-Permissions` of the bound asked. No `Authorization`, no
+/// `Idempotency-Key`, no port method: the mint is the host's own
+/// request, not a port call, and nothing in it crosses further.
+fn mint_head(
+    inner: &Inner,
+    ask: &Mint<'_>,
+    now: SystemTime,
+) -> Result<Request<Full<Bytes>>, Fault> {
+    let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
+    let uri: Uri = "/v1/mint/cycle".parse().map_err(|_| unformed())?;
+    let id = ask.request.ok_or_else(unformed)?;
+    let secs = deadline_secs(ask.until, now)?;
+    // The bound goes out as the client's own formatter reads it: an
+    // ill-formed name or level, or a name that came twice, refuses the
+    // request before a socket opens, so no header is ever made from
+    // text that could carry one.
+    let bound = permissions(Some(ask.bound)).ok_or_else(unformed)?;
+    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
+    let mut own = stamped_headers(inner, id, secs)?;
+    own.push(("tehas-permissions", value(&bound)?));
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .version(Version::HTTP_11)
+        .body(Full::new(Bytes::new()))
+        .map_err(|_| unformed())?;
+    let headers = request.headers_mut();
+    for (name, v) in own {
+        headers.append(HeaderName::from_static(name), v);
+    }
+    client_tail(headers, true, Some(0));
     Ok(request)
 }
 
