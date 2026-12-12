@@ -1,0 +1,125 @@
+#!/bin/sh
+# Fetch a tehas release and run the installer it carries, checked first, as root:
+#
+#   curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- <user>
+#
+# From v2.1.0-beta.3 a release publishes its tarball, its .sha256 and its
+# .minisig only; the installer is inside the tarball, at host/release/install.
+# This script is what a person runs first. It downloads the newest release (or
+# the one --version names), checks the tarball against its .sha256 and its
+# minisign signature with the key written below, never one from the download,
+# extracts that release's installer from the checked tarball alone, and runs
+# it with --from. Nothing from the download runs before both checks pass.
+#
+# Usage: get [--version vX.Y.Z[-beta.N]] [--repo owner/name]
+#            [--no-bootstrap] [<upstream options>] <user>
+#   --version  a release other than the newest, or a prerelease
+#              (vX.Y.Z-alpha.N, -beta.N, -rc.N), which is never the newest
+#   --repo     where the releases are, owner/name on GitHub
+#   --from     refused: this script exists to download
+#   anything else, the user and the upstream options included, goes to the
+#   release's installer unchanged
+#
+# Exit: 0 the release's installer ended 0; 1 a download, a check or the
+#       extract failed, and nothing from the download ran; 64 usage, --from,
+#       or not run as root.
+set -eu
+
+repo=tehas-app/tehas-factory
+version=""
+user=""
+
+# The key every release is signed with, the same as host/release/minisign.pub; test/release_install_test.sh fails when the three differ.
+pubkey='untrusted comment: minisign public key FE1F47199BDF1A8A
+RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12'
+
+say() { printf 'get: %s\n' "$*"; }
+die() { printf 'get: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" >&2; exit 64; }
+
+# The architecture in the name of the asset: the same choice as
+# console/ops/src/update/release.rs, repeated because this script runs on a host that has
+# nothing of tehas on it yet. Releases are published for x86_64 only, so
+# another machine stops before anything is downloaded.
+release_arch() {
+  case "$(uname -m)" in
+    x86_64 | amd64) echo x86_64 ;;
+    *) return 1 ;;
+  esac
+}
+
+prev=""
+for a in "$@"; do
+  if [ -n "$prev" ]; then
+    case $prev in
+      --version) version=$a ;;
+      --repo) repo=$a ;;
+    esac
+    prev=""
+  else
+    case $a in
+      --from) printf 'get: --from belongs to the release installer; this script exists to download\n' >&2; exit 64 ;;
+      --version | --repo) prev=$a ;;
+      -*) ;;
+      *) user=$a ;;
+    esac
+  fi
+done
+[ -z "$prev" ] || usage
+[ -n "$user" ] || { printf 'get: name the user tehas runs as\n' >&2; exit 64; }
+case "$repo" in */*) ;; *) printf 'get: --repo is owner/name: %s\n' "$repo" >&2; exit 64 ;; esac
+if [ -n "$version" ]; then
+  printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$' ||
+    { printf 'get: --version is vX.Y.Z, or vX.Y.Z-alpha.N, -beta.N or -rc.N: %s\n' "$version" >&2; exit 64; }
+fi
+[ "$(id -u)" = 0 ] || { printf 'get: run this as root (sudo sh -s -- <user>)\n' >&2; exit 64; }
+
+for tool in curl tar sha256sum uname; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
+done
+if ! command -v minisign >/dev/null 2>&1; then
+  command -v apt-get >/dev/null 2>&1 || die "minisign is not installed, and this host has no apt-get to install it with"
+  say "installing minisign to check the signature"
+  apt-get install -y minisign >/dev/null || die "apt-get could not install minisign"
+fi
+
+arch=$(release_arch) ||
+  die "this machine has no tehas release to install: releases are published for x86_64 only, and uname -m says $(uname -m)"
+
+if [ -z "$version" ]; then
+  # The latest release's page redirects to its tag.
+  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
+    die "could not ask GitHub for the newest release of $repo"
+  version=${url##*/}
+  printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "$repo has no release to install"
+fi
+tarball=tehas-$version-linux-$arch.tar.gz
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/tehas-get.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+for f in "$tarball" "$tarball.sha256" "$tarball.minisig"; do
+  curl -fsSL -o "$work/$f" "https://github.com/$repo/releases/download/$version/$f" || die "could not download $f"
+done
+
+[ "$(awk '{print $2}' "$work/$tarball.sha256")" = "$tarball" ] || die "$tarball.sha256 does not name $tarball"
+(cd "$work" && sha256sum -c --status "$tarball.sha256") || die "$tarball does not match its .sha256"
+printf '%s\n' "$pubkey" >"$work/minisign.pub"
+minisign -q -V -p "$work/minisign.pub" -m "$work/$tarball" -x "$work/$tarball.minisig" >/dev/null 2>&1 ||
+  die "$tarball is not signed by the tehas release key"
+say "$tarball matches its .sha256 and its signature"
+
+# The installer, from the checked tarball only, and only as a regular file
+# at its exact path under tehas-<version>/.
+member=tehas-$version/host/release/install
+tar -tzvf "$work/$tarball" | awk -v m="$member" '
+  { type = substr($1, 1, 1); name = $6 }
+  name == m && type == "-" { good = 1 }
+  name == m && type != "-" { bad = 1 }
+  END { exit !(good && !bad) }' ||
+  die "$tarball holds no regular installer at host/release/install"
+mkdir "$work/tree"
+tar -xzf "$work/$tarball" -C "$work/tree" --no-same-owner "$member" ||
+  die "could not unpack the installer from $tarball"
+say "running the installer of $version"
+sh "$work/tree/$member" --from "$work" --version "$version" "$@"

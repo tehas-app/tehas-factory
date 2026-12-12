@@ -190,7 +190,7 @@ GitHub and an OpenAI-compatible model endpoint. `bootstrap.sh` supports Ubuntu
 As root:
 
 ```
-curl -fsSL https://github.com/tehas-app/tehas-factory/releases/latest/download/install | sudo sh -s -- boss
+curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- boss
 ```
 
 The installer downloads the newest release and checks the tarball against its

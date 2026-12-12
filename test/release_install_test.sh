@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Tests for host/release/install, the installer a release carries: the key it
-# checks with is the repository's, a failed check puts nothing in the user's
-# home, and a good tarball, engine and front included, is placed as
-# versions/<version> with current at it after bootstrap.sh root ran. id, getent
-# and chown are stubs; minisign accepts a signature file saying "signed".
+# Tests for host/release/install, the installer a release carries, and for
+# host/release/get, the script that fetches a release and runs it: the key the
+# two check with is the repository's, a failed check puts nothing in the user's
+# home and runs no installer, and a good tarball, engine and front included, is
+# placed as versions/<version> with current at it after bootstrap.sh root ran.
+# id, getent and chown are stubs; minisign accepts a signature file saying
+# "signed"; the curl of get's cases copies the three files of the release from
+# the test's own directory, so no case reaches the network.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -55,9 +58,17 @@ for a in "$@"; do [ "$prev" != -x ] || x=$a; prev=$a; done
 [ "$(cat "$x")" = signed ]'
 }
 
-t_case "the key the installer checks with is host/release/minisign.pub"
-embedded=$(sed -n "/^pubkey='/,/'\$/p" "$installer" | sed "s/^pubkey='//; s/'\$//")
-t_eq "$embedded" "$(cat "$T_ROOT/host/release/minisign.pub")"
+t_case "the key the installer and get check with is host/release/minisign.pub"
+key=$(cat "$T_ROOT/host/release/minisign.pub")
+for script in "$installer" "$T_ROOT/host/release/get"; do
+  embedded=$(sed -n "/^pubkey='/,/'\$/p" "$script" | sed "s/^pubkey='//; s/'\$//")
+  t_eq "$embedded" "$key"
+done
+
+t_case "no tracked file outside the changelog and the audits names the loose installer"
+# The address is split so the law's own file holds no match for it.
+loose='releases/latest/down'"load/install"
+t_eq "$(git -C "$T_ROOT" grep -l "$loose" -- ':!CHANGELOG.md' ':!changelog.d' ':!docs/audits' || true)" ""
 
 t_case "a good release is placed in the user's home after bootstrap.sh root"
 make_release
@@ -196,5 +207,64 @@ for machine in riscv64 aarch64 arm64; do
   t_eq "$(t_calls bootstrap)" ""
   t_eq "$(ls -A "$bob")" ""
 done
+
+# get. The three files of the release are served by a curl stub that copies
+# them from the test's directory, and the tarball holds a stub installer that
+# records the arguments get hands it in $T/calls/handed.
+get=$T_ROOT/host/release/get
+
+make_get_release() { # the release of get's cases: the tarball carries the stub installer
+  local v=${VER:-v1.0.0} name src
+  src=$T/src/tehas-$v
+  name=$(asset_for) || return 1
+  rm -rf "$T/src" "$rel"
+  mkdir -p "$src/host/release" "$rel"
+  echo "$v" >"$src/VERSION"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/calls/handed"\nexit "${HANDED_RC:-0}"\n' "$T" >"$src/host/release/install"
+  chmod 755 "$src/host/release/install"
+  tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
+  (cd "$rel" && sha256sum "$name" >"$name.sha256")
+  echo signed >"$rel/$name.minisig"
+}
+
+get_stubs() { # curl answers a GET by copying the named file from $T/release
+  stubs
+  t_stub curl 'o="" prev=""
+for a in "$@"; do [ "$prev" != -o ] || o=$a; prev=$a; done
+[ -n "$o" ] || exit 2
+f=${a##*/}
+[ -f "$T/release/$f" ] || exit 22
+cp "$T/release/$f" "$o"'
+}
+
+t_case "get refuses a tarball that does not match its .sha256, and no installer runs"
+make_get_release
+get_stubs
+name=$(asset_for)
+echo tampered >>"$rel/$name"
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "does not match its .sha256"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses a .minisig it does not accept, and no installer runs"
+make_get_release
+get_stubs
+name=$(asset_for)
+echo forged >"$rel/$name.minisig"
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "is not signed by the tehas release key"
+t_eq "$(t_calls handed)" ""
+
+t_case "get hands the checked release to the tarball's installer, with --from, --version and the passed arguments"
+make_get_release
+get_stubs
+t_run "sh '$get' --version v1.0.0 --no-bootstrap boss"
+t_eq "$t_rc" 0
+t_contains "$t_out" "matches its .sha256 and its signature"
+handed=$(t_calls handed)
+t_contains "$handed" "--from $T/tmp/tehas-get."
+t_contains "$handed" "--version v1.0.0 --no-bootstrap boss"
 
 t_done

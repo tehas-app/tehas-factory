@@ -458,46 +458,61 @@ through a plain `tehas update` until a newer release is out.
 
 ### The installer
 
-`host/release/install` is the first install of a host, a POSIX shell script
-run as root. Every release carries it inside its tarball, at
-`tehas-<version>/host/release/install`. The releases up to v2.1.0-beta.2,
-the latest release among them, also publish it as the asset `install`, which
-the command below takes:
+`host/release/get` is the first install of a host, a POSIX shell script
+served from the repository and run as root:
 
 ```
-curl -fsSL https://github.com/tehas-app/tehas-factory/releases/latest/download/install | sudo sh -s -- boss
+curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- boss
 ```
 
-It downloads the newest release (or the release or prerelease `--version` names) of this machine: the
-asset is `tehas-<version>-linux-<arch>.tar.gz`, `<arch>` the architecture
-`uname -m` answers. The release workflow builds for `x86_64` only, with
-`amd64` read as that. A machine whose `uname -m` says anything else, `aarch64`
-among them, stops before anything is downloaded, with the words it answered. It checks the `.sha256`
-and the signature with the key written into the script, which
-`test/release_install_test.sh` keeps equal to `host/release/minisign.pub`, and
-unpacks it. It installs `minisign` with apt-get when the host has none. It runs
-that release's `bootstrap.sh root <user>` (not with `--no-bootstrap`), then
-puts the release in `~<user>/tehas/versions/<version>`, points
-`~<user>/tehas/current` at it, gives both to the user and says to run
-`tehas setup` as that user. A failed check or a failed `bootstrap.sh` puts
-nothing in the user's home. The adapter host's upstream options, `--upstream`,
-`--upstream-spki`, `--upstream-cert` and `--upstream-cert-key`, go to that
-`bootstrap.sh root <user>` unchanged; the script holds them to the forms
-[the bootstrap page](/bootstrap) gives before it downloads anything, and
-refuses them with `--no-bootstrap` (64). The script cannot check itself. To check it before
-running it, or to install a release that has no `install` asset, take it
-from the tarball the signature covers:
+From v2.1.0-beta.3 a release publishes its tarball, its `.sha256` and its
+`.minisig` only: the installer is inside the tarball, at
+`tehas-<version>/host/release/install`, and no longer published beside it.
+get downloads the newest release (or the release or prerelease `--version`
+names) of this machine: the asset is `tehas-<version>-linux-<arch>.tar.gz`,
+`<arch>` the architecture `uname -m` answers. The release workflow builds for
+`x86_64` only, with `amd64` read as that. A machine whose `uname -m` says
+anything else, `aarch64` among them, stops before anything is downloaded,
+with the words it answered. It installs `minisign` with apt-get when the host
+has none, and checks the `.sha256` and the signature with the key written
+into it, which `test/release_install_test.sh` keeps equal to
+`host/release/minisign.pub`. Only after both checks pass does it extract the
+release's own installer from the checked tarball, as a regular file at its
+exact path, and run it with `--from`, the resolved `--version` and the
+arguments it was given; `--from` itself is refused here (64), because get
+exists to download. Nothing from the download runs before both checks pass.
+The installer checks the `.sha256` and the signature again before it unpacks
+anything. It runs that release's `bootstrap.sh root <user>` (not with
+`--no-bootstrap`), then puts the release in
+`~<user>/tehas/versions/<version>`, points `~<user>/tehas/current` at it,
+gives both to the user and says to run `tehas setup` as that user. A failed
+check or a failed `bootstrap.sh` puts nothing in the user's home. The adapter
+host's upstream options, `--upstream`, `--upstream-spki`, `--upstream-cert`
+and `--upstream-cert-key`, go through get unchanged to that
+`bootstrap.sh root <user>`; the installer holds them to the forms
+[the bootstrap page](/bootstrap) gives, and refuses them with
+`--no-bootstrap` (64).
+
+A host that will not pipe a script can do the same steps by hand. Take the
+three files of a release, with `gh`:
 
 ```
-gh release download <tag> --repo tehas-app/tehas-factory --pattern 'tehas-*' --dir rel
-minisign -Vm rel/tehas-<tag>-linux-x86_64.tar.gz -p host/release/minisign.pub
-tar -xzf rel/tehas-<tag>-linux-x86_64.tar.gz --strip-components=3 tehas-<tag>/host/release/install
-sudo sh install --version <tag> --from rel boss
+gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*'
 ```
 
-with the key from the repository. `gh` also works while the repository is
-private. The installer checks the `.sha256` and the signature again before
-it unpacks anything.
+or with `curl` of the tarball, its `.sha256` and its `.minisig` from the
+release's download addresses. Then, in the directory holding the three:
+
+```
+sha256sum -c tehas-<tag>-linux-x86_64.tar.gz.sha256
+minisign -Vm tehas-<tag>-linux-x86_64.tar.gz -P 'untrusted comment: minisign public key FE1F47199BDF1A8A
+RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12'
+tar -xzf tehas-<tag>-linux-x86_64.tar.gz --strip-components=3 tehas-<tag>/host/release/install
+sudo sh install --from . --version <tag> boss
+```
+
+The key is the one in `host/release/minisign.pub`, with the key id
+`FE1F47199BDF1A8A`.
 
 ### What the gate covers, and what a person adds
 
