@@ -172,7 +172,7 @@ fn law_ask(plugin: &str, key: u64, out: &Path) -> Ask {
 
 /// The run's `/out`, made real.
 fn out_dir(keep: &Path) -> PathBuf {
-    let out = keep.join("run/out");
+    let out = keep.join("place/out");
     fs::create_dir_all(&out).expect("the run's out");
     out
 }
