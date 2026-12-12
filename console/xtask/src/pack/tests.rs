@@ -1062,6 +1062,37 @@ fn action_sha(release: &str, action: &str) -> String {
     sha
 }
 
+/// The lines under `key` (a line of its own) that are indented deeper than it.
+fn block_under<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == key)
+        .unwrap_or_else(|| panic!("no {key:?} line:\n{text}"));
+    let indent = key.len() - key.trim_start().len();
+    lines[at + 1..]
+        .iter()
+        .take_while(|l| l.len() > indent && l.starts_with(&" ".repeat(indent + 1)))
+        .copied()
+        .collect()
+}
+
+#[test]
+fn the_workflow_grants_nothing_and_only_the_release_job_writes_contents() {
+    let release = release_yml();
+    let top: Vec<&str> = release
+        .lines()
+        .filter(|l| l.starts_with("permissions:"))
+        .collect();
+    assert_eq!(top, ["permissions: {}"], "the workflow's own permissions");
+    let job = release_job(&release, "release");
+    assert_eq!(
+        block_under(&job, "    permissions:"),
+        ["      contents: write"],
+        "the release job's permissions:\n{job}"
+    );
+}
+
 #[test]
 fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() {
     let release = release_yml();
