@@ -88,17 +88,21 @@ impl<T> Run<T> {
     /// runs `handed` once it has received the answer inside the deadline;
     /// an abandoned call never runs it. The call past the run's cap answers
     /// `budget` before the port is asked anything (part 1.4, H3): a spent
-    /// budget fails the call, not the run.
+    /// budget fails the call, not the run. This thread runs
+    /// `never_started` instead, on each path where the call never starts
+    /// (`crate::deadline`); the call counts against the cap there too, as
+    /// it always has.
     pub(crate) fn call<R: Send + 'static>(
         &mut self,
         own: Duration,
         call: impl FnOnce() -> Result<R, Error> + Send + 'static,
         handed: impl FnOnce(),
+        never_started: impl FnOnce(),
     ) -> Result<R, Error> {
         self.call_left()?;
         self.calls += 1;
         let limit = deadline::within_run(own, self.end, Instant::now());
-        deadline::call(limit, &self.slot, call, handed)
+        deadline::call_never_started(limit, &self.slot, call, handed, never_started)
     }
 
     /// Whether a host call may still be made: `Ok` while the run has one

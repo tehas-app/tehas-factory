@@ -44,6 +44,19 @@ pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration 
     own.min(end.saturating_duration_since(now))
 }
 
+/// [`call_never_started`] with nothing to run on the paths where the call
+/// never starts: the call of the rows that hand nothing, which the tests
+/// of the ports and the runs stand on (`crate::files`, the tests here).
+#[cfg(test)]
+pub(crate) fn call<R: Send + 'static>(
+    limit: Duration,
+    slot: &Arc<Slot>,
+    call: impl FnOnce() -> Result<R, Error> + Send + 'static,
+    handed: impl FnOnce(),
+) -> Result<R, Error> {
+    call_never_started(limit, slot, call, handed, || ())
+}
+
 /// `call`'s answer, or `timeout` once `limit` has passed. A call with no
 /// time left answers `timeout` and never starts, so nothing it does lands
 /// after the run. A call past the run's `CALLS` is `unavailable` and never
@@ -53,14 +66,20 @@ pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration 
 /// its deadline, before the answer goes back to the run. A call the run
 /// stopped waiting for never runs it: what a caller owes only for an
 /// answer its run took, as the model row's settling of the token
-/// reservation, belongs there and nowhere else.
-pub(crate) fn call<R: Send + 'static>(
+/// reservation, belongs there and nowhere else. The run's thread runs
+/// `never_started` once instead, on each path that answers without
+/// starting the call: no time left, the run's calls past their deadline
+/// holding its places, and no thread for the call. The two hooks never
+/// both run for one call.
+pub(crate) fn call_never_started<R: Send + 'static>(
     limit: Duration,
     slot: &Arc<Slot>,
     call: impl FnOnce() -> Result<R, Error> + Send + 'static,
     handed: impl FnOnce(),
+    never_started: impl FnOnce(),
 ) -> Result<R, Error> {
     if limit.is_zero() {
+        never_started();
         return Err(Error::Timeout(
             "the run has no time left for the call".into(),
         ));
@@ -68,6 +87,7 @@ pub(crate) fn call<R: Send + 'static>(
     // The run holds one; only its own thread adds more, so the count can
     // only go down while it is read.
     if Arc::strong_count(slot) > CALLS {
+        never_started();
         return Err(Error::Unavailable(format!(
             "the run has {CALLS} host calls still running past their deadline"
         )));
@@ -76,7 +96,7 @@ pub(crate) fn call<R: Send + 'static>(
     let (tx, rx) = mpsc::sync_channel(1);
     // Taken before the wait starts, so it is never later than the answer.
     let until = Instant::now().checked_add(limit);
-    thread::Builder::new()
+    if let Err(e) = thread::Builder::new()
         .name("tehas-host-call".into())
         .spawn(move || {
             UNTIL.with(|u| u.set(until));
@@ -86,7 +106,10 @@ pub(crate) fn call<R: Send + 'static>(
             // The run stopped waiting when this fails.
             let _ = tx.send(answer);
         })
-        .map_err(|e| Error::Unavailable(format!("no thread for the call: {e}")))?;
+    {
+        never_started();
+        return Err(Error::Unavailable(format!("no thread for the call: {e}")));
+    }
     match rx.recv_timeout(limit) {
         Ok(answer) => {
             handed();
@@ -277,6 +300,86 @@ mod tests {
             !ran.load(Ordering::Acquire),
             "an abandoned call ran the hook"
         );
+    }
+
+    #[test]
+    fn a_call_with_no_time_left_runs_the_never_started_hook() {
+        let slots = Slots::new(1);
+        let fired = Arc::new(AtomicUsize::new(0));
+        let handed = fired.clone();
+        let back = fired.clone();
+        let answer: Result<(), Error> = call_never_started(
+            Duration::ZERO,
+            &held(&slots),
+            || unreachable!("a call with no time left ran"),
+            move || {
+                handed.fetch_add(1, Ordering::Release);
+            },
+            move || {
+                back.fetch_add(2, Ordering::Release);
+            },
+        );
+        assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
+        // Only the never-started hook ran: it adds two, the handed hook one.
+        assert_eq!(fired.load(Ordering::Acquire), 2, "the wrong hook ran");
+    }
+
+    #[test]
+    fn a_call_the_run_could_not_start_runs_the_never_started_hook() {
+        let slots = Slots::new(1);
+        let slot = held(&slots);
+        let release = Arc::new(AtomicBool::new(false));
+        // The run's places, held by its calls past their deadline.
+        let started_backs = Arc::new(AtomicUsize::new(0));
+        for _ in 0..CALLS {
+            let release = release.clone();
+            let started_back = started_backs.clone();
+            let answer: Result<(), Error> = call_never_started(
+                Duration::from_millis(10),
+                &slot,
+                move || {
+                    while !release.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Ok(())
+                },
+                || (),
+                move || {
+                    started_back.fetch_add(1, Ordering::Release);
+                },
+            );
+            assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
+        }
+        // A call that started and was abandoned ran neither hook.
+        assert_eq!(
+            started_backs.load(Ordering::Acquire),
+            0,
+            "an abandoned call ran the never-started hook"
+        );
+        let fired = Arc::new(AtomicUsize::new(0));
+        let handed = fired.clone();
+        let back = fired.clone();
+        let answer: Result<(), Error> = call_never_started(
+            FS_CALL,
+            &slot,
+            || unreachable!("the call past the cap started"),
+            move || {
+                handed.fetch_add(1, Ordering::Release);
+            },
+            move || {
+                back.fetch_add(2, Ordering::Release);
+            },
+        );
+        assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
+        assert_eq!(fired.load(Ordering::Acquire), 2, "the wrong hook ran");
+        // The run ends; its abandoned calls keep its slot until they end.
+        drop(slot);
+        release.store(true, Ordering::Release);
+        let start = Instant::now();
+        while slots.taken() > 0 && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(slots.taken(), 0, "the calls' end freed the slot");
     }
 
     #[test]

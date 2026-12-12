@@ -106,6 +106,28 @@ impl<T: 'static> Imports<T> {
         J: FnOnce() -> Result<R, Error> + Send + 'static,
         H: FnOnce(),
     {
+        self.func_never_started(name, move |data, params| {
+            prepare(data, params).map(|(call, handed)| (call, handed, || ()))
+        })
+    }
+
+    /// Links the function `name` of the world as [`func`](Self::func)
+    /// links one, for a row with something to hand back when its call
+    /// never starts: `prepare` answers the call, the hook for an answer
+    /// the run received, and a hook for each path where the call never
+    /// starts. The two hooks never both run for one call.
+    pub(crate) fn func_never_started<P, R, J, H, N>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&mut T, P) -> Result<(J, H, N), Error> + Send + Sync + 'static,
+    ) -> wasmtime::Result<()>
+    where
+        P: ComponentNamedList + Lift + 'static,
+        R: ComponentType + Lower + Send + 'static,
+        J: FnOnce() -> Result<R, Error> + Send + 'static,
+        H: FnOnce(),
+        N: FnOnce(),
+    {
         let (deadline, interface, function) = Self::of_world(name)?;
         self.linker.instance(&interface)?.func_wrap(
             &function,
@@ -116,8 +138,11 @@ impl<T: 'static> Imports<T> {
                 // past the cap is refused before prepare runs, so its
                 // rules reserve nothing.
                 let answer = match run.call_left() {
-                    Ok(()) => prepare(run.data_mut(), params)
-                        .and_then(|(call, handed)| run.call(deadline, call, handed)),
+                    Ok(()) => {
+                        prepare(run.data_mut(), params).and_then(|(call, handed, never_started)| {
+                            run.call(deadline, call, handed, never_started)
+                        })
+                    }
                     Err(err) => Err(err),
                 };
                 Ok((answer,))
@@ -148,7 +173,7 @@ impl<T: 'static> Imports<T> {
                 // prepares and reserves nothing.
                 if run.call_left().is_ok() {
                     let prepared = prepare(run.data_mut(), params);
-                    let _ = prepared.and_then(|call| run.call(deadline, call, || ()));
+                    let _ = prepared.and_then(|call| run.call(deadline, call, || (), || ()));
                 }
                 Ok(())
             },

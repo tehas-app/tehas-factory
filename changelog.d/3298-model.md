@@ -6,7 +6,8 @@
   core's own call to the model has its fixed 300 s bound. A call that
   answers in time gives back what it reserved and did not use; a call
   that failed, or that the run stopped waiting for, keeps its
-  reservation spent; an answer with no usage figures counts as the
+  reservation spent; a call that never started gives back its whole
+  reservation; an answer with no usage figures counts as the
   tokens asked. Core answers it with the instance's own model and key,
   which never travel on the channel. A prompt is at most 64 messages
   of 1 MiB together; a call refused by these rules sends nothing and

@@ -206,11 +206,15 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
 /// once it has received the answer inside its deadline: a call that
 /// answers in time gives back what it reserved and did not use, and a
 /// call that failed keeps its reservation spent. A call the run stopped
-/// waiting for is never settled and keeps its reservation spent too.
+/// waiting for is never settled and keeps its reservation spent too. A
+/// call that never starts reserves nothing in the end: its whole
+/// reservation comes back, whether the run had no time left for it, its
+/// calls past their deadline held its places, or its thread would not
+/// start.
 pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
     imports: &mut Imports<Host<P>>,
 ) -> wasmtime::Result<()> {
-    imports.func(
+    imports.func_never_started(
         "model.chat",
         |host: &mut Host<P>, (request,): (ChatRequest,)| {
             let (asked, reserved) = host.chat_rules(&request)?;
@@ -221,6 +225,9 @@ pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
             // the run paying for the call it made, not for what came back.
             let used = Arc::new(AtomicU32::new(reserved));
             let call_used = used.clone();
+            // A call that never started is settled with none of it used:
+            // the whole reservation comes back (`crate::deadline`).
+            let back = budget.clone();
             Ok((
                 move || {
                     let answer = model.chat(asked);
@@ -229,6 +236,7 @@ pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
                     answer
                 },
                 move || budget.settle_tokens(reserved, used.load(Ordering::Acquire)),
+                move || back.settle_tokens(reserved, 0),
             ))
         },
     )
