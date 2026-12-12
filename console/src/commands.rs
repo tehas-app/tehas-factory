@@ -553,8 +553,13 @@ fn start_read(
     repo: &str,
     program: &str,
     bound: std::time::Duration,
-) -> Result<(Box<dyn tehas_ports::Tickets>, Option<(String, std::time::Duration)>), String>
-{
+) -> Result<
+    (
+        Box<dyn tehas_ports::Tickets>,
+        Option<(String, std::time::Duration)>,
+    ),
+    String,
+> {
     // The branch itself is ops' one composition; what is kept here is what
     // the direct path hands its runner, given back so a law can read it
     // without a gh ever running.
@@ -631,7 +636,10 @@ mod tests {
         std::fs::create_dir_all(&silent).expect("the directory is made");
         let pairs = vec![
             pair(tehas_core::features::TEST_VAR, "adapter"),
-            pair(tehas_core::features::ADAPTER_SOCK_VAR, silent.to_str().unwrap()),
+            pair(
+                tehas_core::features::ADAPTER_SOCK_VAR,
+                silent.to_str().unwrap(),
+            ),
         ];
         let answer = start_read(
             &fixed(&pairs),

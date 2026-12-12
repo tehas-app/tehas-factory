@@ -419,12 +419,10 @@ mod tests {
             depth: Depth,
             history: Option<tehas_ports::Window>,
         ) -> tehas_ports::Got<tehas_ports::Ticket> {
-            self.0
-                .ticket(key, depth, history)
-                .map(|mut t| {
-                    t.raw = None;
-                    t
-                })
+            self.0.ticket(key, depth, history).map(|mut t| {
+                t.raw = None;
+                t
+            })
         }
         fn what_is(&mut self, number: std::num::NonZeroU64) -> tehas_ports::Got<Item> {
             self.0.what_is(number)
@@ -461,13 +459,19 @@ mod tests {
         fn several(
             &mut self,
             _keys: &[tehas_ports::TicketKey],
-        ) -> Vec<(tehas_ports::TicketKey, tehas_ports::Got<tehas_ports::TicketDigest>)> {
+        ) -> Vec<(
+            tehas_ports::TicketKey,
+            tehas_ports::Got<tehas_ports::TicketDigest>,
+        )> {
             panic!("the approval read asks one ticket")
         }
         fn several_with_closers(
             &mut self,
             _keys: &[tehas_ports::TicketKey],
-        ) -> Vec<(tehas_ports::TicketKey, tehas_ports::Got<tehas_ports::WithCloser>)> {
+        ) -> Vec<(
+            tehas_ports::TicketKey,
+            tehas_ports::Got<tehas_ports::WithCloser>,
+        )> {
             panic!("the approval read asks one ticket")
         }
         fn history(
@@ -603,7 +607,8 @@ mod tests {
             .collect::<Vec<String>>()
             .join("\n");
         let world = World::new().ticket(12, |t| t.title("A title").text(&long));
-        let mut tickets = NoRaw(opener(&world)(REPO, READ_BOUND).expect("the site serves the port"));
+        let mut tickets =
+            NoRaw(opener(&world)(REPO, READ_BOUND).expect("the site serves the port"));
         let (rc, line) = issue_of(&mut tickets, REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
@@ -860,8 +865,7 @@ mod tests {
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
-            line,
-            "GitHub did not answer for #12: the site failed",
+            line, "GitHub did not answer for #12: the site failed",
             "the read's failure is not sent: the plain site failure"
         );
 
