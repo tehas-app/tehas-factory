@@ -1609,17 +1609,19 @@ fn lender_with(
     Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
 }
 
-/// A tickets handle for a read a person waits on, on the branch the host's
-/// units settled (`tehas_core::features::adapter_host_in`): with the adapter
-/// host installed and its socket directory given, the operator's site over
-/// the console's own caller socket, asked as the factory by `caller`, and
-/// `Err` with the reason when there is no handle: a host that is down or
-/// silent, an empty socket directory, an unreadable project pin, or a site
-/// that serves no tickets port. The caller refuses on an `Err` and asks
-/// GitHub no other way. On every other host `direct` is the handle, and on
-/// the adapter branch it never runs, so no runner of gh is made there. `pin`
-/// is the project's id on record as the caller read it, which the site holds
-/// its writes to.
+/// A tickets handle for a read a person waits on, on the branch the host
+/// holds: `tehas_core::features::adapter_host_in` with the socket directory
+/// asked for by no one here, so an adapter host installed and on is the
+/// branch whether or not this process was given the directory. With the
+/// directory given, the operator's site over the console's own caller
+/// socket, asked as the factory by `caller`; `Err` with the reason when
+/// there is no handle: no directory named for a shell the units' drop in
+/// never reached, a host that is down or silent, an empty socket directory,
+/// an unreadable project pin, or a site that serves no tickets port. The
+/// caller refuses on an `Err` and asks GitHub no other way. On every other
+/// host `direct` is the handle, and on the adapter branch it never runs, so
+/// no runner of gh is made there. `pin` is the project's id on record as
+/// the caller read it, which the site holds its writes to.
 pub fn operator_tickets(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
@@ -1627,8 +1629,19 @@ pub fn operator_tickets(
     pin: Result<Option<tehas_ports::ProjectId>, String>,
     direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
 ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
-    if !tehas_core::features::adapter_host_in(lookup, home) {
+    // The branch is settled by what the host holds, not by what this
+    // process was given: a shell the units' drop in never reached is no
+    // licence to run gh on a host that runs none. Without the directory
+    // the run says so by name instead, and the line tells the person where
+    // the units take it.
+    if !tehas_core::features::adapter_host_in(lookup, home, false) {
         return Ok(direct());
+    }
+    if lookup(tehas_core::features::ADAPTER_SOCK_VAR).is_none() {
+        return Err(format!(
+            "{} is not set: the tehas units take the adapter host's socket directory in their drop in, /var/lib/tehas/<id>/sock; set it and run again",
+            tehas_core::features::ADAPTER_SOCK_VAR
+        ));
     }
     operator_site(lookup, home, caller, pin)
 }

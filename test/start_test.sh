@@ -120,6 +120,24 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "GitHub did not answer for #12: the site failed; it may have been sent; nothing was recorded"
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 
+t_case "an adapter host whose shell lacks the socket directory refuses by name"
+reset
+# The units' drop in gives the socket directory and a login shell has none.
+# The stub variable must stand empty: set, it turns the adapter branch off
+# and the case would answer the direct path instead. The refusal runs no
+# gh, so the stub below stands uncalled.
+T_ENV=(TEHAS_TEST_GH_STUB=)
+mkdir -p "$th/libexec"
+printf '#!/bin/sh\nexit 78\n' >"$th/libexec/tehas-adapter"
+t_run "$start_cmd 12"
+T_ENV=()
+t_eq "$t_rc" 1
+t_contains "$t_out" "TEHAS_ADAPTER_SOCK_DIR"
+t_contains "$t_out" "/var/lib/tehas/<id>/sock"
+t_contains "$t_out" "nothing was recorded"
+t_eq "$(t_calls gh)" ""
+t_eq "$(t_row approval-current 12 -- '.approval')" null
+
 t_case "--clear withdraws an approval that waits, and a second --clear has nothing to do"
 reset
 t_run "$start_cmd 12"

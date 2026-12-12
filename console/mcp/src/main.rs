@@ -276,7 +276,7 @@ fn main() {
 /// and otherwise it reads GitHub directly
 /// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
-    tehas_core::features::adapter_host_in(lookup, home)
+    tehas_core::features::adapter_host_in(lookup, home, true)
 }
 
 /// The site the operator's adapter gave at start-up, kept on the adapter

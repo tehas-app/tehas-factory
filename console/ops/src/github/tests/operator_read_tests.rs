@@ -38,6 +38,12 @@ fn adapter(sock_dir: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// A home where install.sh put no adapter host's program: the host before
+/// the adapter, the one that reads GitHub directly.
+fn not_installed() -> PathBuf {
+    temp("nohost")
+}
+
 /// A home where install.sh put the adapter host's program.
 fn installed() -> PathBuf {
     let home = temp("home");
@@ -65,14 +71,14 @@ fn world() -> World {
     World::new().ticket(12, |t| t.title("A title").text("Why."))
 }
 
-/// The direct path: no adapter named, the caller's maker runs and its
-/// handle is the answer.
+/// The direct path: no adapter host installed, the caller's maker runs and
+/// its handle is the answer.
 #[test]
 fn no_adapter_named_runs_the_callers_maker_alone() {
     let site = FakeSite::new(&world());
     let made = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&made);
-    let home = installed();
+    let home = not_installed();
     let mut handle = operator_tickets(&lookup(&[]), Some(&home), "start", Ok(None), move || {
         counter.fetch_add(1, Ordering::Relaxed);
         site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
@@ -89,24 +95,42 @@ fn no_adapter_named_runs_the_callers_maker_alone() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The adapter named with no socket directory: not the adapter branch, the
-/// caller's maker runs.
+/// The adapter host installed and on with no socket directory in the
+/// environment, as a login shell leaves it: the start refuses by name, and
+/// the caller's maker never runs, so no gh is asked on the host the poll
+/// asks through. The line names the variable the units' drop in sets and
+/// the directory it gives there, so a person can set it and run again.
 #[test]
-fn an_adapter_without_a_socket_directory_is_direct() {
+fn an_adapter_installed_without_a_socket_directory_refuses_by_name() {
     let site = FakeSite::new(&World::new());
     let made = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&made);
     let home = installed();
     let pairs = vec![pair(tehas_core::features::TEST_VAR, "adapter")];
-    operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+    let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
         counter.fetch_add(1, Ordering::Relaxed);
         site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
             .ok()
             .map(|h| h as Box<dyn Tickets>)
             .expect("the caller's site serves the port")
-    })
-    .expect("no socket directory is the direct path");
-    assert_eq!(made.load(Ordering::Relaxed), 1);
+    });
+    let Err(why) = handle else {
+        panic!("an adapter host with no socket directory answers no handle");
+    };
+    assert!(
+        why.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the line names the variable: {why}"
+    );
+    assert!(
+        why.contains("/var/lib/tehas/<id>/sock"),
+        "the line names where the units take it: {why}"
+    );
+    assert!(why.contains("drop in"), "the line names the drop in: {why}");
+    assert_eq!(
+        made.load(Ordering::Relaxed),
+        0,
+        "the direct maker never runs on an adapter host, gh runner included"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 

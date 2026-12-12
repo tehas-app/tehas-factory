@@ -23,7 +23,7 @@ fn a_socket_directory_of_bytes_that_are_no_text_is_a_set_value() {
     let lookup = |name: &str| tehas_core::features::env_lookup(name);
     // Unset: direct.
     assert!(
-        !tehas_core::features::adapter_host_in(&lookup, Some(&home)),
+        !tehas_core::features::adapter_host_in(&lookup, Some(&home), true),
         "unset: direct"
     );
     // Set to bytes that are no text: taken, whatever its bytes.
@@ -32,7 +32,7 @@ fn a_socket_directory_of_bytes_that_are_no_text_is_a_set_value() {
         OsStr::from_bytes(b"/run/\xff"),
     );
     assert!(
-        tehas_core::features::adapter_host_in(&lookup, Some(&home)),
+        tehas_core::features::adapter_host_in(&lookup, Some(&home), true),
         "set, not UTF-8: taken"
     );
     let _ = std::fs::remove_dir_all(&home);
