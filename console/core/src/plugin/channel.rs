@@ -71,6 +71,21 @@ pub const MESSAGES_MAX: usize = 64;
 /// together: the prompt's size.
 pub const PROMPT_MAX: usize = 1 << 20;
 
+/// The prompt bytes one token stands for: the divisor of
+/// [`prompt_tokens`] below.
+const BYTES_PER_TOKEN: usize = 3;
+
+/// The tokens a prompt holds: its content bytes over three, rounded up.
+/// The one rule both core and the operator use, so the hold before a
+/// call and the figure for an answer with no usage figures are the same
+/// number.
+pub fn prompt_tokens<'a>(contents: impl IntoIterator<Item = &'a str>) -> u64 {
+    let size = contents
+        .into_iter()
+        .fold(0usize, |size, content| size.saturating_add(content.len()));
+    u64::try_from(size.div_ceil(BYTES_PER_TOKEN)).unwrap_or(u64::MAX)
+}
+
 /// The most tokens one `model.chat` may ask for its answer, the bound of
 /// the security spec. The operator keeps the same bound in `chat_rules`
 /// (its `TOKENS_MAX` in the plugin-api's `host.rs`), so an ask over it
@@ -1116,3 +1131,36 @@ mod corpus;
 
 #[cfg(test)]
 mod laws;
+
+/// The one rule that counts a prompt's tokens, as core and the operator
+/// share it.
+#[cfg(test)]
+mod prompt_tests {
+    use super::prompt_tokens;
+
+    #[test]
+    fn an_empty_prompt_holds_no_tokens() {
+        assert_eq!(prompt_tokens(Vec::<&str>::new()), 0);
+    }
+
+    #[test]
+    fn a_multibyte_two_message_prompt_counts_its_bytes() {
+        // "ééé" is six bytes and three characters, "abcd" four of each:
+        // the ten bytes together are four tokens, where characters or the
+        // last message alone would give three or two.
+        assert_eq!(prompt_tokens(["ééé", "abcd"]), 4);
+    }
+
+    #[test]
+    fn the_edges_of_a_three_byte_token_round_up() {
+        assert_eq!(prompt_tokens(["abc"]), 1);
+        assert_eq!(prompt_tokens(["abcd"]), 2);
+    }
+
+    #[test]
+    fn many_messages_sum_their_bytes_past_the_page() {
+        // A thousand messages of five bytes: five thousand bytes are
+        // 1667 tokens, rounded up.
+        assert_eq!(prompt_tokens(["xxxxx"; 1000]), 1667);
+    }
+}

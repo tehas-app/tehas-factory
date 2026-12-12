@@ -16,7 +16,9 @@
 //! operator's, spent before the request is forwarded.
 
 use crate::models::{auth_from, Curl, NoAnswer};
-use crate::plugin::channel::{Answer, Bad, Chat, ChatAnswer, ErrorName, Reply, ANSWER_MAX};
+use crate::plugin::channel::{
+    prompt_tokens, Answer, Bad, Chat, ChatAnswer, ErrorName, Reply, ANSWER_MAX,
+};
 
 /// Where the instance's model lives, as its settings name it: read from
 /// the instance's models.json and env by the wiring, never from a
@@ -40,15 +42,6 @@ const UPSTREAM_SECONDS: u64 = 300;
 /// The most bytes curl takes of the model's answer: twice the largest
 /// text one call may answer, room for the document around it.
 const UPSTREAM_MAX: usize = 2 * ANSWER_MAX;
-
-/// The prompt bytes one held token stands for. It must equal the
-/// operator's rule: `chat_rules` in the plugin-api's `host.rs` holds a
-/// request's bytes over this same number beside its token ask, and the
-/// figure core answers for an upstream with no usage figures is that
-/// whole hold. The law that ties the two rules is
-/// `a_no_usage_answer_of_a_seven_byte_prompt_keeps_the_operators_whole_hold`
-/// in the operator's `model_laws.rs`.
-const BYTES_PER_TOKEN: usize = 3;
 
 /// One request, answered: the chat's bytes in the shape of the world's
 /// `chat-answer`, or one of the seven named errors. Never a panic, and
@@ -110,18 +103,19 @@ pub fn respond(
     answer(&out, hold(request))
 }
 
-/// What one call holds: the prompt's bytes over `BYTES_PER_TOKEN`,
-/// rounded up, plus the token ask, saturating. The same figure the
-/// operator reserved before it sent the call (`chat_rules` in the
-/// plugin-api's `host.rs`): an answer with no usage figures keeps all
-/// of it, the prompt and the ask.
+/// What one call holds: `prompt_tokens` of the request's messages beside
+/// the token ask, saturating. The same figure the operator reserved
+/// before it sent the call (`chat_rules` in the plugin-api's `host.rs`
+/// counts with the same `prompt_tokens`): an answer with no usage figures
+/// keeps all of it, the prompt and the ask.
 fn hold(request: &Chat) -> u64 {
-    let size = request.messages.iter().fold(0usize, |size, message| {
-        size.saturating_add(message.content.len())
-    });
-    u64::try_from(size.div_ceil(BYTES_PER_TOKEN))
-        .unwrap_or(u64::MAX)
-        .saturating_add(u64::from(request.max_tokens))
+    prompt_tokens(
+        request
+            .messages
+            .iter()
+            .map(|message| message.content.as_str()),
+    )
+    .saturating_add(u64::from(request.max_tokens))
 }
 
 /// The upstream as a request may be sent to it, its URL without a

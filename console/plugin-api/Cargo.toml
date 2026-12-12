@@ -32,6 +32,10 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tehas-ports = { path = "../ports" }
+# The one rule that counts a prompt's tokens (src/host.rs, `chat_rules`):
+# core's `prompt_tokens`, so the hold the operator takes and the figure
+# core answers for an answer with no usage figures are one number.
+tehas-core = { path = "../core" }
 
 [dev-dependencies]
 # Compiles the WAT components the fakes are tested through

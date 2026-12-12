@@ -302,10 +302,6 @@ pub const PROMPT_MAX: usize = 1 << 20;
 /// past it is `refused` before anything is reserved.
 const TOKENS_MAX: u32 = 16384;
 
-/// The prompt bytes one reserved token stands for: the security spec
-/// holds a request's bytes divided by three beside its `max_tokens`.
-const BYTES_PER_TOKEN: usize = 3;
-
 impl<P> Host<P> {
     /// The rules of a `model.chat` call, before the model is asked: the
     /// grant of `model:<tokens>`, then the request's shape (one message
@@ -313,8 +309,10 @@ impl<P> Host<P> {
     /// of at most 16384, `refused` past it with the bound named; at most
     /// [`MESSAGES_MAX`] messages of at most [`PROMPT_MAX`] bytes in all,
     /// `too-large` past them), then the run's tokens. The whole call is
-    /// held before it is sent: the prompt's bytes over three, rounded up,
-    /// plus the token ask, and a call
+    /// held before it is sent: `prompt_tokens` of the messages beside the
+    /// token ask (core's rule,
+    /// `tehas_core::plugin::channel::prompt_tokens`: the prompt's bytes
+    /// over three, rounded up), and a call
     /// whose whole is more than the run has left answers `budget`, is
     /// never sent and reserves nothing. The ask is sent whole, never cut
     /// to what is left. Err answers the call and asks no one, and spends
@@ -346,9 +344,11 @@ impl<P> Host<P> {
                 "model.chat: a prompt is at most {MESSAGES_MAX} messages of {PROMPT_MAX} bytes"
             )));
         }
-        let held = u32::try_from(size.div_ceil(BYTES_PER_TOKEN))
-            .expect("a bounded prompt has bounded tokens")
-            .saturating_add(req.max_tokens);
+        let held = u32::try_from(tehas_core::plugin::channel::prompt_tokens(
+            req.messages.iter().map(|m| m.content.as_str()),
+        ))
+        .expect("a bounded prompt has bounded tokens")
+        .saturating_add(req.max_tokens);
         let mut spent = self.budget.spent();
         if held > spent.tokens_left {
             return Err(Error::Budget(format!(

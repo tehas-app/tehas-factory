@@ -670,7 +670,7 @@ fn an_upstream_answer_with_no_usage_figures_keeps_the_whole_hold() {
 /// hold: a prompt of seven bytes holds three tokens beside its ask, the
 /// answer is charged all of it, and a second call that a divisor of four
 /// would have let through answers `budget` with no frame sent. This is
-/// the law that ties core's `BYTES_PER_TOKEN` to the operator's.
+/// the law that ties core's divisor to the operator's.
 #[test]
 fn a_no_usage_answer_of_a_seven_byte_prompt_keeps_the_operators_whole_hold() {
     let document = "{\"choices\":[{\"message\":{\"content\":\"the text\"}}]}\n200".to_string();
@@ -695,6 +695,43 @@ fn a_no_usage_answer_of_a_seven_byte_prompt_keeps_the_operators_whole_hold() {
     });
     ended.expect("the run ends well");
     assert_eq!(budget.tokens_left(), 47, "the hold was not kept");
+    assert_eq!(seen.frames().len(), 1, "the refused call sent a frame");
+}
+
+/// Law: the one rule counts a prompt of two multibyte messages the same
+/// at both ends: "ééé" is six bytes and "abcd" four, ten bytes together,
+/// four tokens rounded up. Counting only the first or only the last or
+/// only the larger message gives two, and counting characters or UTF-16
+/// code units gives three, so each of those counts would leave the run
+/// more tokens than the byte sum does: the answer with no usage figures
+/// keeps the whole hold, and a second call those counts would let
+/// through answers `budget` with no frame sent.
+#[test]
+fn a_no_usage_answer_of_a_multibyte_two_message_prompt_keeps_the_operators_whole_hold() {
+    let document = "{\"choices\":[{\"message\":{\"content\":\"the text\"}}]}\n200".to_string();
+    let operator = Operator::new(1).expect("an operator");
+    let (channel, seen) = core_end_kept(vec![Ok(document)]);
+    let (budget, ended) = held_run(&operator, channel, 100, Duration::from_secs(60), |e| {
+        // Ten bytes over three, rounded up, are four tokens: the first
+        // call holds four beside its ask of fifty, and the run keeps 46.
+        let first = chat(e, request(&["ééé", "abcd"], 50));
+        assert_eq!(
+            first.map(|a| a.tokens),
+            Ok(54),
+            "the answer lost the prompt"
+        );
+        // The second call holds four beside its ask of forty three: the
+        // 47 tokens it needs are one past the 46 the first left, so the
+        // call answers budget and writes no frame. A count of characters
+        // or UTF-16 code units would hold three and leave 47: this call
+        // would slip through. One of the last message alone, or of the
+        // first or the larger, would hold two and leave 48: it would too.
+        let second = named(&chat(e, request(&["ééé", "abcd"], 43))).to_string();
+        assert_eq!(second, "budget", "the second call slipped through");
+        Ok(())
+    });
+    ended.expect("the run ends well");
+    assert_eq!(budget.tokens_left(), 46, "the hold was not kept");
     assert_eq!(seen.frames().len(), 1, "the refused call sent a frame");
 }
 
