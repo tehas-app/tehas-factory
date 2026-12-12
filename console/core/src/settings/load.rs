@@ -3120,8 +3120,8 @@ mod tests {
     }
 
     /// An upstream named and the App ID set together load: the pair is
-    /// accepted, and the App stays what the load reads until the factory
-    /// chooses the upstream mint.
+    /// accepted, and the id is read while it stands; with an upstream
+    /// named no ask enters the App, whose mint answers no token there.
     #[test]
     fn an_upstream_and_the_app_id_load_together() {
         let lines = upstream_instance(&[], false);
