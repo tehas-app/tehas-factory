@@ -46,8 +46,8 @@ const UPSTREAM_MAX: usize = 2 * ANSWER_MAX;
 /// request's bytes over this same number beside its token ask, and the
 /// figure core answers for an upstream with no usage figures is that
 /// whole hold. The law that ties the two rules is
-/// `a_model_call_reserves_its_ask_and_gives_back_what_it_did_not_use`
-/// in the plugin-api's `grant_laws.rs`.
+/// `a_no_usage_answer_of_a_seven_byte_prompt_keeps_the_operators_whole_hold`
+/// in the operator's `model_laws.rs`.
 const BYTES_PER_TOKEN: usize = 3;
 
 /// One request, answered: the chat's bytes in the shape of the world's
@@ -449,6 +449,21 @@ mod tests {
             tokens(&reply),
             4,
             "present figures were not used as they are"
+        );
+    }
+
+    /// Seven bytes tell the two divisors apart: three tokens rounded up
+    /// over three, two over four. The figure the operator held for the
+    /// same prompt is three beside the ask, so this is what an answer
+    /// with no usage figures must keep.
+    #[test]
+    fn a_seven_byte_prompt_with_no_usage_figures_reports_three_tokens_beside_the_ask() {
+        let sent = Sent::answering(vec![completion(said("ok", None), 200)]);
+        let reply = ask(&sent, &upstream(), &request(7, &["abcdefg"]));
+        assert_eq!(
+            tokens(&reply),
+            10,
+            "seven bytes did not keep three tokens of prompt beside the ask"
         );
     }
 

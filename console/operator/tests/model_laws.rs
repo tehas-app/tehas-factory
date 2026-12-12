@@ -666,6 +666,38 @@ fn an_upstream_answer_with_no_usage_figures_keeps_the_whole_hold() {
     }
 }
 
+/// Law: core's figure for an answer with no usage is the operator's
+/// hold: a prompt of seven bytes holds three tokens beside its ask, the
+/// answer is charged all of it, and a second call that a divisor of four
+/// would have let through answers `budget` with no frame sent. This is
+/// the law that ties core's `BYTES_PER_TOKEN` to the operator's.
+#[test]
+fn a_no_usage_answer_of_a_seven_byte_prompt_keeps_the_operators_whole_hold() {
+    let document = "{\"choices\":[{\"message\":{\"content\":\"the text\"}}]}\n200".to_string();
+    let operator = Operator::new(1).expect("an operator");
+    let (channel, seen) = core_end_kept(vec![Ok(document)]);
+    let (budget, ended) = held_run(&operator, channel, 100, Duration::from_secs(60), |e| {
+        // Seven bytes over three, rounded up, are three tokens: the
+        // first call holds three beside its ask of fifty. Over four they
+        // would be two, and the run would keep one token more.
+        let first = chat(e, request(&["abcdefg"], 50));
+        assert_eq!(
+            first.map(|a| a.tokens),
+            Ok(53),
+            "the answer lost the prompt"
+        );
+        // The second call holds three beside its ask of forty five: the
+        // 48 tokens a divisor of four would have left the run. The run
+        // has 47, so the call answers budget and writes no frame.
+        let second = named(&chat(e, request(&["abcdefg"], 45))).to_string();
+        assert_eq!(second, "budget", "the second call slipped through");
+        Ok(())
+    });
+    ended.expect("the run ends well");
+    assert_eq!(budget.tokens_left(), 47, "the hold was not kept");
+    assert_eq!(seen.frames().len(), 1, "the refused call sent a frame");
+}
+
 // The core's own end.
 
 /// A channel whose far end is core's own `modelcall::respond`, with a
