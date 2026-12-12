@@ -1607,10 +1607,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `readOnly.starts[].change`. The `pr` column of analytics.db's `runs`
   table keeps its name, the state store's history lines keep `pr` as the
   change's address, and the GitHub adapter keeps the word in its own
-  language, where it names GitHub's own fields. The `pr` fields of
-  `api/plugin-context.schema.json`, which the plugins build against, and
-  of `api/refresh.schema.json`, which `tehas refresh --pr` answers with,
-  keep GitHub's word on purpose through 2.x: they are not renamed. No
+  language, where it names GitHub's own fields. The `pr` field of
+  `api/refresh.schema.json`, which `tehas refresh --pr` answers with,
+  keeps GitHub's word on purpose through 2.x: it is not renamed. No
   old word is kept as an alias.
   Readers: MCP clients, the end-to-end suite, plugins.
   Adopter action: a program that read a session line's `pr` number reads
@@ -1902,9 +1901,8 @@ above.
   `api/plugin-check.schema.json`. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
-  `api/plugin-ctx.schema.json`, `api/plugin-test.schema.json` and
-  `api/plugin-verdict.schema.json` and
+  `api/plugin-manifest.schema.json`, `api/plugin-ctx.schema.json` and
+  `api/plugin-test.schema.json` and
   their samples stay open and are not contract until they leave the open
   list.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
