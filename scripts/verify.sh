@@ -8,7 +8,9 @@
 #                              every shell test, the tests of the cargo
 #                              workspace, its format and lints (rustfmt,
 #                              clippy), the build of tehas-core without the
-#                              mask feature and, where node is installed,
+#                              mask feature, the fuzz workspace's lock
+#                              against its manifests (metadata only)
+#                              and, where node is installed,
 #                              the tests of the front page and a plugin's
 #                              view in headless Chromium, a skip line
 #                              where no Chromium is found
@@ -370,6 +372,20 @@ elif [ "$strict" = 1 ]; then
   failed=1
 else
   echo "skip  the build of tehas-core without the mask (cargo is not installed)"
+fi
+# The fuzz workspace is its own workspace and nothing else builds it: its
+# lock is checked against its manifests here, metadata only and no build,
+# so a lock left stale by a merge fails the gate instead of a campaign.
+fuzz_lock() {
+  cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+}
+if has cargo; then
+  step "the fuzz workspace lock is current" fuzz_lock
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the fuzz workspace lock is current (cargo is not installed)"
+  failed=1
+else
+  echo "skip  the fuzz workspace lock is current (cargo is not installed)"
 fi
 logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
 log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
