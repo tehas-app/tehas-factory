@@ -184,7 +184,7 @@ impl Drop for RunDirs {
 /// the owner cannot enter or write is opened, made writable for its
 /// owner and then taken with its contents. Past a bound the walk reports
 /// what stopped it, never looping.
-fn clean(base: &Path) -> io::Result<()> {
+pub(crate) fn clean(base: &Path) -> io::Result<()> {
     let runs = rfs::openat(
         rfs::CWD,
         base.parent().ok_or(rustix::io::Errno::INVAL)?,
