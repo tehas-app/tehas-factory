@@ -564,6 +564,33 @@ fn keep_line(dir: &Path, name: &str, line: &str) -> bool {
     kept
 }
 
+/// The time written at `file`, when the file is a plain file of its own:
+/// `symlink_metadata` is read and never followed, the open carries
+/// `O_NOFOLLOW` and `O_NONBLOCK` so nothing swapped in between can be
+/// followed or can make this wait, and the read takes a few dozen bytes
+/// at most: the minute is a line of digits. A link, a pipe or a
+/// directory at the name, and anything that does not parse, give no
+/// time.
+fn failure_time(file: &Path) -> Option<i64> {
+    fs::symlink_metadata(file)
+        .ok()?
+        .file_type()
+        .is_file()
+        .then_some(())?;
+    let mut read = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)
+        .ok()?;
+    let mut buf = [0u8; 32];
+    let got = read.read(&mut buf).unwrap_or(0);
+    std::str::from_utf8(&buf[..got])
+        .ok()?
+        .trim()
+        .parse::<i64>()
+        .ok()
+}
+
 /// Keeps `login` as the app's login in `dir`, as a lookup would.
 pub fn keep_login(dir: &Path, login: &str) -> bool {
     keep_line(dir, "login", login)
@@ -982,12 +1009,13 @@ impl UpstreamMint {
     /// a time the clock has reached counts: a time ahead of it beyond
     /// [`CLOCK_SLACK`], and one that does not parse, are no recent
     /// failure, so no stored value can hold every mint off until a day
-    /// the clock may never reach. The subtraction is checked: the
-    /// greatest of all times overflows nothing.
+    /// the clock may never reach. Only a plain file at the name is read
+    /// at all, and only its first bytes: see [`failure_time`]. The
+    /// subtraction is checked: the greatest of all times overflows
+    /// nothing.
     fn recently_failed(&self, dir: &Path) -> bool {
         let now = (self.now)();
-        text(&dir.join(FAILED_FILE))
-            .and_then(|t| t.trim().parse::<i64>().ok())
+        failure_time(&dir.join(FAILED_FILE))
             .is_some_and(|at| {
                 now.checked_sub(at)
                     .is_some_and(|age| (-CLOCK_SLACK..FAILED_WAIT).contains(&age))

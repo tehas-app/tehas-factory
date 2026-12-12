@@ -1312,6 +1312,61 @@ fn a_refusal_time_behind_a_symlink_is_replaced_and_not_followed() {
     });
 }
 
+/// The minute is read as what it is and nothing else: only a regular
+/// file is a recent refusal. A symlink standing at the name, though its
+/// target holds the current time, is no recent failure: the ask follows
+/// it never and is blocked on never, and the mint is asked.
+#[test]
+fn a_minute_behind_a_symlink_is_no_recent_failure() {
+    let d = law_dir("symlink-read");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        let target = d.join("target.time");
+        fs::write(&target, (time::now() - 5).to_string()).unwrap();
+        std::os::unix::fs::symlink(&target, kept.join(FAILED_FILE)).unwrap();
+        assert_eq!(main(&words(&["--cycle"])), 0, "the ask was blocked by the link");
+        assert_eq!(rig.ask().len(), 1, "no mint was asked through the link");
+    });
+}
+
+/// A pipe planted at the name blocks no ask: the minute is never opened
+/// in a way that can wait. The ask runs in a thread of its own so a
+/// blocking read fails this law by running out its time, and the law
+/// frees the thread before it ends.
+#[test]
+fn a_fifo_at_the_minute_does_not_block_the_ask() {
+    let d = law_dir("fifo-read");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(kept.join(FAILED_FILE))
+            .status()
+            .unwrap();
+        assert!(made.success(), "the fifo could not be made");
+        let (send, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+            let _ = send.send(main(&words(&["--cycle"])));
+        });
+        let rc = match got.recv_timeout(Duration::from_secs(30)) {
+            Ok(rc) => rc,
+            Err(_) => {
+                // Free the blocked ask so the harness can end, then fail.
+                let _ = fs::OpenOptions::new().write(true).open(kept.join(FAILED_FILE));
+                panic!("the ask blocked on the fifo");
+            }
+        };
+        assert_eq!(rc, 0, "the fifo was read as a recent failure");
+        assert_eq!(rig.ask().len(), 1, "no mint was asked beside the fifo");
+    });
+}
+
 /// The cause the host sends back is held to the host's fixed
 /// vocabulary: a word of it is said whole, and an unknown one prints
 /// one fixed word, so no forged line, carriage return or escape of a
