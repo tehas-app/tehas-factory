@@ -121,10 +121,11 @@ pub const REFUSALS: [&str; 4] = [
 
 /// The reasons the door answers an ask it never took, each with its index
 /// on the wire.
-pub const DOOR_REFUSALS: [&str; 3] = [
+pub const DOOR_REFUSALS: [&str; 4] = [
     "the ask is not one the door carries",
     "the door could not read the ask",
     "the ask carried no channel for its calls",
+    "the ask's channel gift is no unix stream socket",
 ];
 
 /// Who the peer of an ask's connection must be: the instance's login
@@ -676,14 +677,16 @@ pub(crate) fn write_ask(stream: &mut UnixStream, ask: &Ask) -> io::Result<()> {
 
 /// The channel an ask gifted: the descriptor that rode with the byte.
 /// Ok(None) says the peer closed before the gift, or sent the byte and
-/// no descriptor; neither is a channel, and neither is ever a run.
+/// no descriptor; neither is a channel, and neither is ever a run. The
+/// kernel is asked to hand the descriptor close-on-exec, so a gift can
+/// never survive an exec of anything the door starts.
 fn recv_channel(stream: &UnixStream) -> io::Result<Option<OwnedFd>> {
     use rustix::net::{RecvAncillaryBuffer, RecvFlags};
     let mut data = [0u8; 1];
     let mut iov = [std::io::IoSliceMut::new(&mut data)];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
-    let msg = rustix::net::recvmsg(stream, &mut iov, &mut control, RecvFlags::empty())?;
+    let msg = rustix::net::recvmsg(stream, &mut iov, &mut control, RecvFlags::CMSG_CLOEXEC)?;
     if msg.bytes == 0 {
         return Ok(None);
     }
@@ -695,6 +698,25 @@ fn recv_channel(stream: &UnixStream) -> io::Result<Option<OwnedFd>> {
         }
     }
     Ok(None)
+}
+
+/// The gift's kind, judged as `listener_from_stdin` judges the door's own
+/// listener: a unix stream socket, nothing else. The door runs the ask's
+/// calls over it, and a pipe or a datagram answers none, so the door
+/// refuses the ask by name.
+fn channel_kind(fd: &OwnedFd) -> Result<(), &'static str> {
+    let family = rustix::net::sockopt::socket_domain(fd).map_err(|_| DOOR_REFUSALS[3])?;
+    if family != rustix::net::AddressFamily::UNIX {
+        return Err(DOOR_REFUSALS[3]);
+    }
+    let kind = rustix::net::sockopt::socket_type(fd).map_err(|_| DOOR_REFUSALS[3])?;
+    // The kernel keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` in the same
+    // word as the socket's kind; only the kind itself answers here.
+    let base = rustix::net::SocketType::from_raw(kind.as_raw() & !(0o2000000 | 0o400));
+    if base != rustix::net::SocketType::STREAM {
+        return Err(DOOR_REFUSALS[3]);
+    }
+    Ok(())
 }
 
 /// The door's whole answer out, echoing its ask's key and id.
@@ -860,8 +882,16 @@ struct Bundle {
     lines: Lines,
     // Held for its end alone: the set of directories goes when the last
     // hold of this bundle ends.
-    #[allow(dead_code)]
     dirs: Arc<RunDirs>,
+}
+
+impl Drop for Bundle {
+    fn drop(&mut self) {
+        // This drop holds the run's set of directories: the last hold of
+        // this bundle is where the set goes, and the set's own drop is
+        // what cleans it.
+        let _ = &self.dirs;
+    }
 }
 
 impl Fs for Bundle {
@@ -1216,7 +1246,14 @@ impl Service {
         };
         let (key, id) = (ask.key, ask.id);
         let channel = match recv_channel(stream) {
-            Ok(Some(fd)) => UnixStream::from(fd),
+            Ok(Some(fd)) => match channel_kind(&fd) {
+                Ok(()) => UnixStream::from(fd),
+                Err(why) => {
+                    drop(fd);
+                    let _ = write_answer(stream, key, id, &Answer::Refused(why));
+                    return;
+                }
+            },
             Ok(None) | Err(_) => {
                 let _ = write_answer(stream, key, id, &Answer::Refused(DOOR_REFUSALS[2]));
                 return;
@@ -1233,18 +1270,66 @@ impl Service {
     /// nothing of one connection passes to another. The cap holds the
     /// runs; the threads only wait.
     pub fn serve(&self, listener: &UnixListener) -> io::Result<()> {
+        let mut accept = || listener.accept().map(|(stream, _)| stream);
+        self.serve_accepts(&mut accept)
+    }
+
+    /// The accept loop apart from the listener it accepts on: `serve`
+    /// hands it the listener's own accepts, and a law hands it its own,
+    /// so a failed accept can be made to answer what a busy host answers.
+    fn serve_accepts(&self, accept: &mut dyn FnMut() -> io::Result<UnixStream>) -> io::Result<()> {
         thread::scope(|scope| -> io::Result<()> {
-            for stream in listener.incoming() {
-                let stream = stream?;
-                let service = self;
-                scope.spawn(move || {
-                    let mut stream = stream;
-                    service.handle(&mut stream);
-                });
+            loop {
+                match accept() {
+                    Ok(stream) => {
+                        let service = self;
+                        scope.spawn(move || {
+                            let mut stream = stream;
+                            service.handle(&mut stream);
+                        });
+                    }
+                    Err(e) => {
+                        let Some((name, pauses)) = accept_pass(&e) else {
+                            return Err(e);
+                        };
+                        eprintln!("the door's accept answered {name}: the door goes on listening");
+                        if pauses {
+                            thread::sleep(ACCEPT_BACKOFF);
+                        }
+                    }
+                }
             }
-            Ok(())
         })
     }
+}
+
+/// The accept errors the door passes with a word and goes on listening:
+/// a connection gone before it was taken, a wait a signal took, and the
+/// shortages of descriptors and buffers a busy host answers with. The
+/// two shortages of descriptors get a short pause, since their supply
+/// frees when other processes close, and a hot loop would only shout.
+/// Any other accept error ends the loop as it always did.
+const ACCEPT_PASSES: [(rustix::io::Errno, &str, bool); 6] = [
+    (rustix::io::Errno::CONNABORTED, "ECONNABORTED", false),
+    (rustix::io::Errno::INTR, "EINTR", false),
+    (rustix::io::Errno::MFILE, "EMFILE", true),
+    (rustix::io::Errno::NFILE, "ENFILE", true),
+    (rustix::io::Errno::NOBUFS, "ENOBUFS", false),
+    (rustix::io::Errno::NOMEM, "ENOMEM", false),
+];
+
+/// The pause after a shortage of descriptors, before the door accepts
+/// again.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// The named pass of one accept error: its name on the host's list, and
+/// whether the loop pauses before it goes on. None ends the loop.
+fn accept_pass(e: &io::Error) -> Option<(&'static str, bool)> {
+    let code = e.raw_os_error()?;
+    ACCEPT_PASSES
+        .iter()
+        .find(|(errno, _, _)| errno.raw_os_error() == code)
+        .map(|(_, name, pauses)| (*name, *pauses))
 }
 
 /// A plugin's place at the door, held while its run lasts.
@@ -1442,5 +1527,229 @@ fn stopped_of(bad: Bad) -> Stopped {
     match bad {
         Bad::Closed | Bad::Shape => Stopped::Crashed,
         Bad::Wait => Stopped::Late,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::fd::{AsFd, BorrowedFd};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    /// A door of one's own, with its operator's directory standing under
+    /// a kept temporary place at 0700 as the instance's bootstrap makes
+    /// it, and its peer this process itself.
+    fn law_service() -> (Service, tempfile::TempDir) {
+        let keep = tempfile::tempdir().expect("the door's place");
+        let op = keep.path().join("op");
+        fs::create_dir_all(&op).expect("the operator's directory");
+        fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("the door's own 0700");
+        let uid = rustix::process::getuid().as_raw();
+        let gid = rustix::process::getgid().as_raw();
+        let service = Service::new(
+            Operator::new(4).expect("an operator"),
+            Peer::new(uid, "law".to_string(), "lawgrp".to_string(), gid),
+            String::new(),
+            op,
+        );
+        (service, keep)
+    }
+
+    /// The byte and the descriptor of a gift out, the way an asker sends
+    /// its channel: one data byte with the descriptor as `SCM_RIGHTS`.
+    fn gift(stream: &UnixStream, fd: BorrowedFd<'_>) {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+        let data = [1u8];
+        let iov = [std::io::IoSlice::new(&data)];
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut cmsg = SendAncillaryBuffer::new(&mut space);
+        let fds = [fd];
+        assert!(
+            cmsg.push(SendAncillaryMessage::ScmRights(&fds)),
+            "the gift of one descriptor does not fit"
+        );
+        rustix::net::sendmsg(stream, &iov, &mut cmsg, SendFlags::empty())
+            .expect("the gift goes out");
+    }
+
+    #[test]
+    fn the_accept_pass_list_names_its_errors_and_no_other() {
+        for (errno, name, pauses) in ACCEPT_PASSES {
+            let got = accept_pass(&io::Error::from_raw_os_error(errno.raw_os_error()));
+            assert_eq!(
+                got.map(|(n, _)| n),
+                Some(name),
+                "the accept error {} is not named {name}",
+                errno.raw_os_error()
+            );
+            let (_, listed) = got.expect("the pass is on the list");
+            assert_eq!(listed, pauses, "the pause of {name} reads wrong");
+        }
+        assert!(
+            accept_pass(&io::Error::from_raw_os_error(
+                rustix::io::Errno::ACCESS.raw_os_error()
+            ))
+            .is_none(),
+            "an accept error off the list passed"
+        );
+        assert!(
+            accept_pass(&io::Error::other("no errno at all")).is_none(),
+            "an error of no errno passed"
+        );
+    }
+
+    #[test]
+    fn the_accept_loop_passes_its_named_errors_and_ends_on_no_other() {
+        let (service, _keep) = law_service();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let queue = [
+            (rustix::io::Errno::INTR, "EINTR"),
+            (rustix::io::Errno::MFILE, "EMFILE"),
+            (rustix::io::Errno::CONNABORTED, "ECONNABORTED"),
+        ];
+        let mut at = 0usize;
+        let mut took = false;
+        let mut accept = || -> io::Result<UnixStream> {
+            if at < queue.len() {
+                let (errno, name) = queue[at];
+                events.lock().unwrap().push(name.to_string());
+                at += 1;
+                return Err(io::Error::from_raw_os_error(errno.raw_os_error()));
+            }
+            if !took {
+                took = true;
+                events.lock().unwrap().push("took a connection".to_string());
+                let (asker, door_end) = UnixStream::pair().expect("a connection");
+                drop(asker);
+                return Ok(door_end);
+            }
+            events
+                .lock()
+                .unwrap()
+                .push("EACCES ends the loop".to_string());
+            Err(io::Error::from_raw_os_error(
+                rustix::io::Errno::ACCESS.raw_os_error(),
+            ))
+        };
+        let start = Instant::now();
+        let err = service
+            .serve_accepts(&mut accept)
+            .expect_err("the loop ends on the error off the list");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::ACCESS.raw_os_error()),
+            "the loop ended on something else: {err}"
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "EINTR",
+                "EMFILE",
+                "ECONNABORTED",
+                "took a connection",
+                "EACCES ends the loop"
+            ],
+            "the accept loop did not pass its named errors and take its connection"
+        );
+        let waited = start.elapsed();
+        assert!(
+            waited >= ACCEPT_BACKOFF,
+            "the shortage of descriptors took no pause: {waited:?}"
+        );
+        assert!(
+            waited < ACCEPT_BACKOFF * 20,
+            "the pause of a shortage is no short one: {waited:?}"
+        );
+    }
+
+    #[test]
+    fn an_accept_error_off_the_pass_list_ends_the_loop_at_once() {
+        let (service, _keep) = law_service();
+        let calls = Arc::new(Mutex::new(0usize));
+        let counter = calls.clone();
+        let mut accept = || -> io::Result<UnixStream> {
+            *counter.lock().unwrap() += 1;
+            Err(io::Error::from_raw_os_error(
+                rustix::io::Errno::ACCESS.raw_os_error(),
+            ))
+        };
+        let start = Instant::now();
+        let err = service
+            .serve_accepts(&mut accept)
+            .expect_err("an accept error off the list ends the loop");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::ACCESS.raw_os_error()),
+            "the loop ended on something else: {err}"
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            1,
+            "the loop asked again after an accept error off the list"
+        );
+        assert!(
+            start.elapsed() < ACCEPT_BACKOFF,
+            "an accept error that asks no pause was paused on"
+        );
+    }
+
+    #[test]
+    fn a_channel_gift_arrives_close_on_exec() {
+        let (asker, door_end) = UnixStream::pair().expect("the ask's connection");
+        let (_ours, theirs) = UnixStream::pair().expect("the run's channel");
+        gift(&asker, theirs.as_fd());
+        drop(theirs);
+        let fd = recv_channel(&door_end)
+            .expect("the gift reads")
+            .expect("a descriptor rides with the byte");
+        let flags = rustix::io::fcntl_getfd(&fd).expect("the descriptor's flags");
+        assert!(
+            flags.contains(rustix::io::FdFlags::CLOEXEC),
+            "the gifted channel is not close-on-exec"
+        );
+        assert!(
+            channel_kind(&fd).is_ok(),
+            "a unix stream gift answered as no channel"
+        );
+    }
+
+    #[test]
+    fn a_pipe_gift_is_refused_by_name() {
+        let (asker, door_end) = UnixStream::pair().expect("the ask's connection");
+        let (reader, writer) = rustix::pipe::pipe().expect("a pipe");
+        gift(&asker, reader.as_fd());
+        drop((reader, writer));
+        let fd = recv_channel(&door_end)
+            .expect("the gift reads")
+            .expect("a descriptor rides with the byte");
+        assert_eq!(
+            channel_kind(&fd),
+            Err(DOOR_REFUSALS[3]),
+            "a pipe answered as the run's channel"
+        );
+    }
+
+    #[test]
+    fn a_datagram_gift_is_refused_by_name() {
+        let (asker, door_end) = UnixStream::pair().expect("the ask's connection");
+        let (_kept, gift_end) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::DGRAM,
+            rustix::net::SocketFlags::empty(),
+            None,
+        )
+        .expect("a datagram pair");
+        gift(&asker, gift_end.as_fd());
+        drop((_kept, gift_end));
+        let fd = recv_channel(&door_end)
+            .expect("the gift reads")
+            .expect("a descriptor rides with the byte");
+        assert_eq!(
+            channel_kind(&fd),
+            Err(DOOR_REFUSALS[3]),
+            "a datagram answered as the run's channel"
+        );
     }
 }

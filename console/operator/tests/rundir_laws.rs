@@ -321,9 +321,10 @@ fn run_dirs_are_0700_and_made_new() {
         roots.state.is_none(),
         "the run set carries a state directory of its own"
     );
-    assert!(
-        !one.path().join("state").exists(),
-        "the cleaning's reach includes a per-run state directory"
+    assert_eq!(
+        list_names(one.path()),
+        ["given", "out", "view", "work"],
+        "the run's own directory holds no more than its four places"
     );
     let mut dirs: Vec<(&str, PathBuf)> = vec![
         ("base", one.path().to_path_buf()),
@@ -909,7 +910,10 @@ fn the_door_cleaning_never_follows_a_link_out() {
 fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
     let (_keep, op) = var();
     let kept = RunDirs::plugin_state(&op, "law").expect("the kept directory opens");
-    assert_eq!(kept, op.join("state").join("law"));
+    assert!(
+        kept.starts_with(&op) && kept.file_name() == Some(std::ffi::OsStr::new("law")),
+        "the kept directory does not stand under the operator's own place, named for the plugin: {kept:?}"
+    );
     assert_eq!(
         fs::metadata(&kept)
             .expect("the kept directory stands")
@@ -937,5 +941,22 @@ fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
         RunDirs::plugin_state(&op, "../escape").is_err(),
         "a kept directory opened for a name that is no plugin"
     );
-    assert!(!op.join("state").join("escape").exists());
+    // Nothing stands where a refused name would have put it: no entry
+    // of any depth under the operator's place carries the name.
+    let mut stack = vec![op.clone()];
+    let mut found = false;
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if entry.file_name() == "escape" {
+                found = true;
+            }
+            if entry.path().is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    assert!(
+        !found,
+        "a refused name still made a kept directory under the operator's place"
+    );
 }

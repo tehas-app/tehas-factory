@@ -468,7 +468,9 @@ fn a_fifo_with_a_writer_blocked_in_open_stays_blocked_and_is_refused() {
         "the writer found a reader before the port came"
     );
     let mut files = world.files();
-    let answer = answered_within(Duration::from_secs(2), move || files.read(&ask("/out/pipe")));
+    let answer = answered_within(Duration::from_secs(2), move || {
+        files.read(&ask("/out/pipe"))
+    });
     let Some(Err(Error::Refused(_))) = answer else {
         panic!("the port read a fifo with a blocked writer: {answer:?}");
     };

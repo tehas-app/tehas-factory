@@ -1303,7 +1303,11 @@ mod tests {
     fn the_walk_refuses_a_step_on_another_device() {
         assert!(stays_on_root(7, 7).is_ok(), "one device must be walked");
         let err = stays_on_root(7, 9).expect_err("a mount must not be walked into");
-        assert_eq!(err, rustix::io::Errno::XDEV, "the refusal must name the crossing");
+        assert_eq!(
+            err,
+            rustix::io::Errno::XDEV,
+            "the refusal must name the crossing"
+        );
     }
 
     /// A view with two files, one in a directory, and a link beside them.

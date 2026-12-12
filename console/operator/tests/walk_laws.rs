@@ -170,7 +170,6 @@ fn refuse_a_link_at(step: &str) {
     );
 }
 
-
 /// The same table with openat2 forced off: the walk one part at a time
 /// refuses what the open refuses.
 #[test]
