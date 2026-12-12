@@ -183,8 +183,10 @@ fi
 # the real one, which would run these tests again. Read before tehas_load,
 # which drops it from the environment.
 suite=${TEHAS_TEST_SUITE:-}
-# Read before tehas_load, which drops it from the environment.
+# Read before tehas_load, which drops them from the environment: the update's
+# lock and tehas setup's word that both of its runs are the first install.
 update_fd=${TEHAS_UPDATE_LOCK_FD:-}
+first_word=${TEHAS_FIRST_INSTALL:-}
 # The console that answers for the steps, when something names one. See section 3.
 steps_console=${TEHAS_CONSOLE:-}
 # The waits for the update lock and the dispatcher's, asked of a console before
@@ -990,7 +992,7 @@ fi
 # with 78.
 if [ "$check" != 1 ]; then
   first_run=0
-  if [ "${TEHAS_FIRST_INSTALL:-}" = 1 ] ||
+  if [ "$first_word" = 1 ] ||
     { [ ! -f "$TEHAS_HOME/env.sh" ] || [ -f "$first_owed" ]; }; then
     first_run=1
   fi

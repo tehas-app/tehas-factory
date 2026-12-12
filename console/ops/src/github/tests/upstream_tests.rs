@@ -2083,22 +2083,25 @@ impl SetupRun {
         SetupRun::built(name, Vec::new(), false, true)
     }
 
-    /// A run with the platform's install.sh beside libexec: the file is
-    /// the law's stub, which runs the real `console ids record` as the
-    /// install does and defers it the way install.sh does. No shim
+    /// A run with an install.sh beside libexec: the file is the law's
+    /// stub, which runs the real `console ids record` as the install
+    /// does, writes the record's status to `install-rcs` and goes on.
+    /// Whether the real install.sh goes on after that status is the law
+    /// of console/tests/setup_first_install.rs, which runs it. No shim
     /// stands before the first run: the install makes it, as the first
     /// install does.
     fn install_stub(name: &str, replies: Vec<Reply>) -> SetupRun {
         let run = SetupRun::built(name, replies, true, false);
         let exe = std::env::current_exe().unwrap().display().to_string();
-        // The owed file by its owner, Home, so the stub names no path.
-        let owed = Home::new(run.d.join("tehas")).state(tehas_core::home::State::FirstInstall);
-        let owed = owed.display().to_string();
         tehas_core::testing::write_exe(
             run.d.join("install.sh"),
             format!(
-                "#!/bin/sh\n                 n=$(cat \"$TEHAS_INSTANCE_DIR/install-count\" 2>/dev/null || echo 0)\n                 n=$((n+1))\n                 echo \"$n\" > \"$TEHAS_INSTANCE_DIR/install-count\"\n                 if [ \"$n\" = 1 ]; then\n                   mkdir -p \"$TEHAS_HOME/shim\"\n                   : > \"$TEHAS_HOME/env.sh\"\n                   : > \"{owed}\"\n                   printf '#!/bin/sh\\nexit 0\\n' > \"$TEHAS_HOME/shim/gh\"\n                   chmod +x \"$TEHAS_HOME/shim/gh\"\n                 fi\n                 first_run=0\n                 if [ \"${{TEHAS_FIRST_INSTALL:-}}\" = 1 ] || {{ [ ! -f \"$TEHAS_HOME/env.sh\" ] || [ -f \"{owed}\" ]; }}; then\n                   first_run=1\n                 fi\n                 TEHAS_IDS_RECORD_CHILD=1 \"{exe}\" --exact github::tests::upstream_tests::the_ids_record_child --nocapture >/dev/null 2>&1\n                 rc=$?\n                 if [ \"$rc\" != 0 ]; then\n                   if [ \"$rc\" = 75 ] && [ \"$first_run\" = 1 ]; then\n                     echo \"tehas: the ids of the accounts come with the first update, which records them\"\n                   else\n                     echo \"tehas: nothing was installed\" >&2\n                     exit 78\n                   fi\n                 fi\n                 if [ \"$n\" = 1 ]; then\n                   rm -f \"{owed}\"\n                 fi\n                 exit 0\n",
-                owed = owed,
+                "#!/bin/sh\n\
+                 mkdir -p \"$TEHAS_HOME/shim\"\n\
+                 printf '#!/bin/sh\\nexit 0\\n' > \"$TEHAS_HOME/shim/gh\"\n\
+                 chmod +x \"$TEHAS_HOME/shim/gh\"\n\
+                 TEHAS_IDS_RECORD_CHILD=1 \"{exe}\" --exact github::tests::upstream_tests::the_ids_record_child --nocapture >/dev/null 2>&1\n\
+                 echo $? >> \"$TEHAS_INSTANCE_DIR/install-rcs\"\n"
             ),
         )
         .unwrap();
@@ -2434,15 +2437,13 @@ fn the_setup_run_defers_the_pin_to_the_first_update_when_no_adapter_host_answers
 }
 
 /// The first install, on the upstream path, with an adapter host that
-/// refuses at first: install.sh runs twice. The first run copies the
-/// env.sh and owes the first-install file; the second must read the run
-/// as the first even though the first already copied env.sh and the
-/// units came up and took the owed file: its record ends 75, install.sh
-/// says the ids come with the first update, and the run goes on. The
-/// setup then forgets the refusal minute the first install left, asks
-/// the mint for the pin afresh, and records it, ending 0.
+/// refuses at first: install.sh runs twice, and each run's record ends
+/// 75, the first refused, the second held off by the refusal minute the
+/// first left. The setup then forgets that minute, asks the mint for the
+/// pin afresh, and records it, ending 0. That the real install.sh goes
+/// on after both records is the law of console/tests/setup_first_install.rs.
 #[test]
-fn the_setup_run_keeps_the_first_install_first_across_its_two_runs() {
+fn the_setup_run_forgets_the_refusal_of_its_installs_before_the_pin() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
     let run = SetupRun::install_stub(
         "setup-two-installs",
@@ -2452,25 +2453,11 @@ fn the_setup_run_keeps_the_first_install_first_across_its_two_runs() {
         ],
     );
     let (rc, all, _) = run.child(&[]);
-    assert_eq!(rc, 0, "both installs go on with the deferred ids: {all:?}");
-    let deferred = all
-        .iter()
-        .filter(|l| l.contains("the ids of the accounts come with the first update"))
-        .count();
+    assert_eq!(rc, 0, "the setup recorded the pin: {all:?}");
     assert_eq!(
-        deferred, 2,
-        "both install runs read themselves as the first: {all:?}"
-    );
-    assert!(
-        !all.iter().any(|l| l.contains("nothing was installed")),
-        "the second install did not read itself as no first install: {all:?}"
-    );
-    assert_eq!(
-        fs::read_to_string(run.d.join("install-count"))
-            .unwrap()
-            .trim(),
-        "2",
-        "install.sh ran twice"
+        fs::read_to_string(run.d.join("install-rcs")).unwrap(),
+        "75\n75\n",
+        "install.sh ran twice and each record found no token"
     );
     assert_eq!(
         run.rig.ask().len(),
