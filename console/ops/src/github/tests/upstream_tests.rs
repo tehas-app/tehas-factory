@@ -29,6 +29,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixListener;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tehas_adapter_api::caller::end_of;
@@ -175,18 +176,49 @@ impl Minter for Rig {
     }
 }
 
+/// The socket directory of a law: a short name directly in the process's
+/// temp directory, so every socket path stays under the 108-byte limit of
+/// `bind` when `TMPDIR` is long. The name holds a counter, not the pid: a
+/// seven-digit pid would push the longest path over the limit, and the
+/// exclusive create with a retry keeps two processes off one directory.
+/// Made 0700: the bind takes no directory it may not trust. The guard
+/// removes it when the law ends.
+struct SockDir {
+    path: std::path::PathBuf,
+}
+
+static SOCK_NEXT: AtomicU64 = AtomicU64::new(0);
+
+impl SockDir {
+    fn new(name: &str) -> SockDir {
+        let base = std::env::temp_dir();
+        loop {
+            let n = SOCK_NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("ad-{n}-{name}"));
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return SockDir { path },
+                // A name a live law or process holds: take the next one.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create {}: {e}", path.display()),
+            }
+        }
+    }
+}
+
+impl Drop for SockDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 /// The host of a law: the five sockets bound and served, the mint
 /// answering from the rig. The sockets go with the directory.
-fn host(rig: Arc<Rig>) -> TestDir {
-    let d = law_dir("sock");
-    // The bind takes no directory it may not trust: the sockets go in a
-    // directory of the law's own, made 0700.
-    let sock = d.join("s");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sock)
-        .expect("the socket dir");
-    for (socket, listener) in sockets::bind(&sock).expect("the sockets bind").into_bound() {
+fn host(rig: Arc<Rig>) -> SockDir {
+    let d = SockDir::new("s");
+    for (socket, listener) in sockets::bind(&d.path)
+        .expect("the sockets bind")
+        .into_bound()
+    {
         let rig = Arc::clone(&rig);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -204,11 +236,11 @@ fn host(rig: Arc<Rig>) -> TestDir {
     d
 }
 
-fn sock_of(d: &TestDir) -> std::path::PathBuf {
-    d.path().join("s")
+fn sock_of(d: &SockDir) -> std::path::PathBuf {
+    d.path.clone()
 }
 
-fn rig_with(replies: Vec<Reply>) -> (Arc<Rig>, TestDir) {
+fn rig_with(replies: Vec<Reply>) -> (Arc<Rig>, SockDir) {
     let r = Arc::new(Rig {
         asked: Mutex::new(Vec::new()),
         replies: Mutex::new(replies.into()),
@@ -312,15 +344,10 @@ impl Keys for Planted {
 /// A host that answers the mint frame by hand, ending every call with
 /// one outcome and the given cause: the words a host would not write on
 /// its own. Only the cycle socket stands; the law asks nothing else.
-fn hostile_host(cause: &str) -> TestDir {
+fn hostile_host(cause: &str) -> SockDir {
     use std::io::{Read, Write};
-    let d = law_dir("sock-hostile");
-    let sock = d.join("s");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sock)
-        .expect("the socket dir");
-    let listener = UnixListener::bind(sock.join("cycle.sock")).expect("the cycle socket binds");
+    let d = SockDir::new("h");
+    let listener = UnixListener::bind(d.path.join("cycle.sock")).expect("the cycle socket binds");
     let cause = cause.to_string();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
