@@ -1761,13 +1761,6 @@ pub fn main(given: &[String]) -> u8 {
     0
 }
 
-/// The process's settings (`TEHAS_GITHUB_API` and the rest) belong to one
-/// law at a time: every law that reads them through a running `main` or a
-/// mint holds this. The laws of [`crate::holds`] take it too, as their
-/// reading of the environment runs beside these in the same test binary.
-#[cfg(test)]
-pub(crate) static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[cfg(test)]
 mod lend_tests;
 
@@ -1776,6 +1769,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    /// The process's settings (`TEHAS_GITHUB_API` and the rest) belong to
+    /// one law at a time: every law that reads them through a running
+    /// `main` or a mint holds this. A law elsewhere that must read the
+    /// environment takes a child of the test binary instead, as the laws
+    /// of [`crate::holds`] do: nothing crosses this module for it.
+    static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[cfg(test)]
     mod upstream_tests;
