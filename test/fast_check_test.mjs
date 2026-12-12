@@ -10,8 +10,9 @@ import assert from "node:assert/strict";
 import fc, { check, PULL_REQUEST_RUNS } from "./fast_check.mjs";
 
 // The raw vendored module, for the identity proof below: the view must
-// pass every other member through unchanged. The release's law names this
-// file as the one that may import it: it is the helper's own test.
+// pass every other member through unchanged. The release's law leaves this
+// file out of its vendored-import ban, because this proof needs the raw
+// module: no other test file may hold that import.
 const { default: rawFc } = await import(
   new URL("vendor/fast-check/lib/fast-check.js", import.meta.url).href
 );
@@ -123,5 +124,49 @@ test("the view passes every other member through, identical to the raw module's"
   assert.equal(fc.property, rawFc.property);
   assert.equal(fc.asyncProperty, rawFc.asyncProperty);
   assert.equal(fc.sample, rawFc.sample);
+  assert.equal(fc.statistics, rawFc.statistics);
   assert.equal(fc.__version, rawFc.__version);
+});
+
+// The message each refused name throws, matched by the laws below.
+const REFUSED = {
+  assert: /fc\.assert is refused: run the property through check\(\) of test\/fast_check\.mjs/,
+  check: /fc\.check is refused: run the property through check\(\) of test\/fast_check\.mjs/,
+  configureGlobal:
+    /fc\.configureGlobal is refused: a property's settings belong to check\(\) of test\/fast_check\.mjs/,
+  resetConfigureGlobal:
+    /fc\.resetConfigureGlobal is refused: a property's settings belong to check\(\) of test\/fast_check\.mjs/,
+};
+
+test("the view refuses the global settings, by any name and in either mode", () => {
+  assert.throws(() => fc.configureGlobal({ interruptAfterTimeLimit: 5 }), REFUSED.configureGlobal);
+  assert.throws(() => fc["configureGlobal"]({ interruptAfterTimeLimit: 5 }), REFUSED.configureGlobal);
+  assert.throws(() => fc.resetConfigureGlobal(), REFUSED.resetConfigureGlobal);
+  const { configureGlobal: setGlobal } = fc;
+  withEnv("larger", () => {
+    assert.throws(() => setGlobal({ interruptAfterTimeLimit: 5 }), REFUSED.configureGlobal);
+  });
+});
+
+test("the view is frozen, and no descriptor or getter hands out a raw runner", () => {
+  assert.ok(Object.isFrozen(fc), "the view is frozen");
+  for (const name of ["assert", "check", "configureGlobal", "resetConfigureGlobal"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(fc, name);
+    assert.ok(descriptor, `${name} is there to refuse`);
+    assert.equal(descriptor.get, undefined, `${name} is no accessor`);
+    assert.throws(() => descriptor.value(), REFUSED[name]);
+    assert.equal(fc.__lookupGetter__(name), undefined, `${name} answers to no getter`);
+  }
+  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(fc))) {
+    assert.equal(descriptor.get, undefined, `${name} keeps no getter`);
+  }
+});
+
+test("check() sets no global settings: they are its own", () => {
+  const [property] = counting();
+  withEnv(undefined, () => check(property, 250));
+  withEnv("larger", () => check(property, 250));
+  const settings = fc.readConfigureGlobal();
+  assert.equal(settings?.numRuns, undefined);
+  assert.equal(settings?.interruptAfterTimeLimit, undefined);
 });

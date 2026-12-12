@@ -24,31 +24,50 @@ registerHooks({
 });
 
 // The raw module stays private to this file. What a test file holds is the
-// view below, so fast-check's own runners cannot be reached beside
-// check(): a property run there escapes the larger number and the line
-// the gate counts. The view is a Proxy, not a frozen copy: a Proxy covers
-// every way a member is read (property access, computed name,
-// destructuring) and every key, present or added later, and passes each
-// member through to the module's own, so an untouched member stays
-// identical (fc.integer === the raw module's integer). assert and check
-// throw from it in every mode, not only at the larger number, so the
-// pull request's tests hold it too. fast-check 4.11.0 exports no async
-// property runner beside these two, so they are all there is to refuse.
+// frozen view below: fast-check's own runners and its global settings are
+// refused there, so a property runs only through check(). A property run
+// beside it escapes the larger number and the line the gate counts, and a
+// global setting could cut a check() below both numbers. The view is a
+// frozen spread copy of the module, not a Proxy. The module defines each
+// member as a non configurable accessor, and a proxy must hand out the
+// target's own getter, so on a proxy over the module the descriptors
+// still reach the raw runners: getOwnPropertyDescriptor(fc, "assert").get,
+// fc.__lookupGetter__("check") and Object.getOwnPropertyDescriptors(fc)
+// all give the module's own function, and no trap can fix that. Spreading
+// reads each member once into a plain data property, so no accessor is
+// left to read, and every passed member stays identical to the module's
+// own (fc.integer === rawFc.integer). The refused members are assert,
+// check, configureGlobal and resetConfigureGlobal. They throw in every
+// mode, not only at the larger number, so the pull request's tests hold
+// it too. check() calls the raw module's assert and sets no global
+// settings itself, so a refused setting cannot change a run. The view
+// hands the rest through unchanged: the arbitraries, property,
+// asyncProperty, sample, statistics and the model runners. sample and
+// statistics run arbitraries, not properties, and no test of this
+// repository uses them. A person could still loop a predicate over
+// fc.sample by hand and so run cases outside check(); no law catches
+// that, and none is asked for.
 const { default: rawFc } = await import(new URL("fast-check/lib/fast-check.js", VENDOR).href);
 
 function refused(key) {
+  const why =
+    key === "configureGlobal" || key === "resetConfigureGlobal"
+      ? `a property's settings belong to check() of test/fast_check.mjs, which passes the seed and the number of cases`
+      : `run the property through check() of test/fast_check.mjs, so the release gate's larger number reaches every property`;
   return () => {
-    throw new Error(
-      `fc.${key} is refused: run the property through check() of test/fast_check.mjs, so the release gate's larger number reaches every property`,
-    );
+    throw new Error(`fc.${key} is refused: ${why}`);
   };
 }
 
-export default new Proxy(rawFc, {
-  get(target, key) {
-    if (key === "assert" || key === "check") return refused(key);
-    return Reflect.get(target, key, target);
-  },
+// The spread runs each accessor once, so every member of the copy is the
+// module's own value as a data property; the four refused names are
+// overwritten after it.
+export default Object.freeze({
+  ...rawFc,
+  assert: refused("assert"),
+  check: refused("check"),
+  configureGlobal: refused("configureGlobal"),
+  resetConfigureGlobal: refused("resetConfigureGlobal"),
 });
 
 // A pull request runs this many cases of each property, from this seed, so a
