@@ -462,15 +462,15 @@ and the cache rule as you write them.
   where its policy blocks code built from a string.
 - A plugin that builds code from a string at run time, with `Function`,
   `eval` or the like, now fails where it does so: ship that code as written
-  in the module instead. A plugin whose module calls `import()` with
-  anything but a string literal or a template literal with no
-  substitution, which the vetting already refused, now fails to load too:
-  write each specifier as a string literal. Code that never compiles a
-  string runs as before, with two changes: in strict code an assignment to
-  a function's `constructor`, or to `Function` or `eval`, now throws a
-  `TypeError`, because those slots are locked; and `toString` of the
-  function constructors and of `eval` gives the text of the function that
-  throws.
+  in the module instead. Vetting takes only a string literal as what
+  `import()` imports, as before. The engine's loader now also refuses, when
+  it loads a module, an `import()` of anything but a string literal or a
+  template literal with no substitution. Write each specifier as a string
+  literal. Code that never compiles a string runs as before, with two
+  changes: in strict code an assignment to a function's `constructor`, or
+  to `Function` or `eval`, now throws a `TypeError`, because those slots
+  are locked; and `toString` of the function constructors and of `eval`
+  gives the text of the function that throws.
 - A vendored library that compiles templates or expressions from strings
   must be given a precompiled form, or an option that compiles nothing.
 

@@ -550,9 +550,10 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   an indirect eval refused for caution. The loader refuses each of these
   reaches as well, in the module it compiles, with the parse's reason,
   and so it does a dynamic `import()` whose argument names no
-  specifier, anything but a string literal or a template literal with no
-  substitution, which the parse already refused: before, such a module
-  loaded and could call an interface of the world its list did not name.
+  specifier (anything but a string literal or a template literal with no
+  substitution; the parse already refused every argument but a string
+  literal): before, such a module loaded and could call an interface of
+  the world its list did not name.
 - The loader now takes code compiled from strings away before a plugin's
   module runs: the `Function` constructor, the async, generator and async
   generator function constructors, reached as globals or as the
@@ -926,15 +927,16 @@ vendored library among them, and the refusal names the cap. Split the
 file, or trim what it bundles, until it fits; a raise of a cap goes with
 tehas-app/tehas-factory#4537. A plugin that builds code from a string
 at run time, with `Function`, `eval` or the like, now fails where it
-does so: ship that code as written in the module instead. A plugin
-whose module calls `import()` with anything but a string literal or a
-template literal with no substitution, which the vetting already
-refused, now fails to load too: write each specifier as a string
-literal. Code that never compiles a string runs as before, with two
-changes: in strict code an assignment to a function's `constructor`,
-or to `Function` or `eval`, now throws a `TypeError`, because those
-slots are locked; and `toString` of the function constructors and of
-`eval` gives the text of the function that throws.
+does so: ship that code as written in the module instead. Vetting
+takes only a string literal as what `import()` imports, as before. The
+engine's loader now also refuses, when it loads a module, an `import()`
+of anything but a string literal or a template literal with no
+substitution. Write each specifier as a string literal. Code that
+never compiles a string runs as before, with two changes: in strict
+code an assignment to a function's `constructor`, or to `Function` or
+`eval`, now throws a `TypeError`, because those slots are locked; and
+`toString` of the function constructors and of `eval` gives the text
+of the function that throws.
 
 Plugin authors: a view page's own address, and so `location.pathname`,
 now starts `/_v/<version>/`; code that reads the path must allow for that
