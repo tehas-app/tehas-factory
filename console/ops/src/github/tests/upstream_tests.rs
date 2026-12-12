@@ -2179,7 +2179,7 @@ impl IdsRun {
         let d = law_dir(name);
         let home = d.join("tehas");
         fs::create_dir_all(home.join("state")).unwrap();
-        fs::write(home.join("state/account-ids"), "someone 7\n").unwrap();
+        fs::write(home.join(tehas_core::accounts::FILE), "someone 7\n").unwrap();
         let stubs = d.join("stubs");
         fs::create_dir_all(&stubs).unwrap();
         let gh_env = d.join("gh-env");
@@ -2321,10 +2321,10 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
         "gh got a config directory of the factory's own"
     );
     assert!(
-        run.home.join("state/account-ids").exists(),
+        run.home.join(tehas_core::accounts::FILE).exists(),
         "the ids were recorded"
     );
-    let kept = fs::read_to_string(run.home.join("state/account-ids")).unwrap();
+    let kept = fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).unwrap();
     assert!(
         kept.contains("alice 1001") && kept.contains("bob 1002"),
         "the answered ids stand on record: {kept}"
@@ -2346,7 +2346,7 @@ fn the_upstream_ids_record_ends_75_when_no_token_can_be_minted() {
         "the line says what could not be had: {said}"
     );
     assert_eq!(
-        fs::read_to_string(run.home.join("state/account-ids")).unwrap(),
+        fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).unwrap(),
         "someone 7\n",
         "the file stays as it was"
     );
