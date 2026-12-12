@@ -73,7 +73,11 @@ t_eq "$t_rc" 0
 matches "$t_out" "approved #12 from the host at $ISO: the next poll starts it when there is room and nothing holds it"
 t_eq "$(waiting)" "host host $T_WSUM"
 t_eq "$(t_row approval-current 12 -- '.current')" null
-t_eq "$(t_calls gh | wc -l)" 3
+# The read is the port's three calls, each named by its shape: the items'
+# question, the issue's REST read and the ticket's first question.
+t_eq "$(t_calls gh | grep -cF 'query Items(')" 1
+t_eq "$(t_calls gh | grep -cE 'api repos/acme/widget/issues/12([^0-9]|$)')" 1
+t_eq "$(t_calls gh | grep -cF 'query IssueFirst(')" 1
 
 t_case "--json answers with what was recorded"
 reset
@@ -110,13 +114,17 @@ reset
 t_stub gh 'echo "gh: HTTP 502: Bad Gateway" >&2; exit 1'
 t_run "$start_cmd 12"
 t_eq "$t_rc" 1
-t_contains "$t_out" "GitHub did not answer for #12"
+# The full line the real read prints for a 502, in the shared adapter's
+# words for a call that failed: it names the site's failure and the store
+# records nothing.
+t_contains "$t_out" "GitHub did not answer for #12: the site failed; it may have been sent; nothing was recorded"
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 
 t_case "--clear withdraws an approval that waits, and a second --clear has nothing to do"
 reset
 t_run "$start_cmd 12"
 t_eq "$t_rc" 0
+after_approve=$(t_calls gh | wc -l)
 t_run "$start_cmd 12 --clear"
 t_eq "$t_rc" 0
 matches "$t_out" "withdrew the host's approval of #12 of $ISO"
@@ -124,8 +132,8 @@ t_eq "$(t_row approval-current 12 -- '.approval')" null
 t_run "$start_cmd 12 --clear --json"
 t_eq "$t_rc" 0
 t_eq "$(jq -c '[.issue, .cleared, .approval]' <<<"$t_out")" "[12,false,null]"
-# --clear asks GitHub for nothing.
-t_eq "$(t_calls gh | wc -l)" 3
+# --clear asks GitHub for nothing: the count of calls does not move.
+t_eq "$(t_calls gh | wc -l)" "$after_approve"
 
 t_case "--clear leaves an approval of another kind alone"
 reset
