@@ -837,7 +837,7 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(marked, [("plugin", "plugins"), ("remote", "remote-runner")]);
+        assert_eq!(marked, [("remote", "remote-runner")]);
         let plugins = FEATURES.iter().find(|f| f.name == "plugins").unwrap();
         assert_eq!(plugins.stage, Stage::Shipped, "plugin is marked open");
         for (command, name) in marked {
@@ -849,7 +849,7 @@ mod tests {
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
     /// the objects it prints.
-    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 28] = [
+    const JSON_SCHEMAS: [(&str, Option<&str>, &[&str]); 33] = [
         ("analytics", Some("copy"), &["analytics-copy"]),
         ("answer", None, &["answer"]),
         ("api", None, &["api"]),
@@ -868,6 +868,11 @@ mod tests {
         ("order", None, &["order"]),
         ("order", Some("clear"), &["order"]),
         ("order", Some("set"), &["order"]),
+        ("plugin", None, &["plugin"]),
+        ("plugin", Some("check"), &["plugin-check"]),
+        ("plugin", Some("review"), &["plugin-review"]),
+        ("plugin", Some("skills"), &["plugin-skills"]),
+        ("plugin", Some("test"), &["plugin-test"]),
         ("preview", None, &["preview"]),
         ("question", None, &["question", "questions"]),
         ("refresh", None, &["refresh"]),
@@ -904,8 +909,8 @@ mod tests {
             assert!(fs::metadata(&file).is_ok(), "no {file}");
         }
         // Files the docs server serves or the release carries, no command's
-        // output, those of plugins, which is still being built: its
-        // commands', its manifest's, its run's context and its view's messages,
+        // output, those of plugins that no public row prints: its manifest's,
+        // its run's context, its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
         // above name by its pattern; those of the runner commands, still
         // being built too; and the vetted list and its signers.
@@ -915,13 +920,9 @@ mod tests {
             "adapter-routes",
             "host-bridge",
             "settings-rules",
-            "plugin",
             "plugin-manifest",
             "plugin-context",
             "plugin-ctx",
-            "plugin-review",
-            "plugin-skills",
-            "plugin-test",
             "plugin-verdict",
             "plugin-view-answer",
             "plugin-view-context",

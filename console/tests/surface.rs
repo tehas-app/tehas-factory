@@ -34,18 +34,11 @@ const CLOSED_LINES: usize = 1331;
 
 /// The names of a shipped feature that are not frozen yet, with the feature.
 /// They stay off the surface as a building feature's do, and a row of
-/// api/commands.txt keeps its `building=` mark for them. 2.1 freezes the
-/// word, the flag and the settings of plugins; its commands, the setup flags
-/// it marks and its schemas stay open on this list until a later change
-/// freezes them, a name at a time, by taking its line out.
+/// api/commands.txt keeps its `building=` mark for them. 2.1 froze the word,
+/// the flag, the settings, the five commands and the two setup flags of
+/// plugins; its schemas stay open on this list until a later change freezes
+/// them, a name at a time, by taking its line out.
 const OPEN: &[(&str, &str)] = &[
-    ("plugins", "command plugin"),
-    ("plugins", "command plugin check"),
-    ("plugins", "command plugin review"),
-    ("plugins", "command plugin skills"),
-    ("plugins", "command plugin test"),
-    ("plugins", "flag setup --app-client-id"),
-    ("plugins", "flag setup --app-secret-file"),
     ("plugins", "schema plugin"),
     ("plugins", "schema plugin-context"),
     ("plugins", "schema plugin-ctx"),
@@ -835,7 +828,7 @@ fn the_read_refuses_a_flag_of_no_feature() {
 fn the_reads_leave_out_what_is_not_public() {
     let mut out = BTreeSet::new();
     commands(
-        "# c\nplan --kind --out internal=--kind\nplugin --json building=plugins\nremote offers --json building=remote-runner\nsetup --repo --app-client-id:building=plugins\n",
+        "# c\nplan --kind --out internal=--kind\nremote check-in --json building=remote-runner\nremote offers --json building=remote-runner\nsetup --repo --app-client-id:building=remote-runner\n",
         &mut out,
     );
     let got: Vec<&str> = out.iter().map(String::as_str).collect();
