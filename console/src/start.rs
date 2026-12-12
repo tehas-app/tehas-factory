@@ -9,9 +9,9 @@
 //! next poll starts the issue under the rules every start passes, and nothing
 //! starts here. `--clear` takes back an approval no cycle has used.
 //!
-//! The issue is read on the tickets port, the handle the wiring in main.rs
-//! makes: the command runs no gh of its own, and where no site serves the
-//! port it refuses instead of asking GitHub some other way.
+//! The issue is read on the tickets port with the handle the command's
+//! opener hands it: the command runs no gh of its own, and where no site
+//! serves the port it refuses instead of asking GitHub some other way.
 //!
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.

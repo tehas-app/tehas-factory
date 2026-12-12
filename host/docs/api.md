@@ -689,10 +689,11 @@ Approves an open issue for a start, from the host, in place of a
 `tehas:ready` label from an allowed account. It runs as the factory's user and
 needs no GitHub login of its own: the approval is a row of the state store of
 its own kind, `host`. It reads the issue on the tickets port, the way the
-poll's reads ask, each call held to 20 seconds: to refuse a number that is no
-open issue, and to bind the title and text the approval covers. Where the
-read has no site, the command names that and records nothing; it never asks
-GitHub another way.
+poll's reads ask: a read is a few calls on the port, each held to 20 seconds,
+to refuse a number that is no open issue, and to bind the title and text the
+approval covers. On a host with the adapter host on, the read goes to the
+operator's host, as the poll's reads do. Where the read has no site, the
+command names that and records nothing; it never asks GitHub another way.
 
 Nothing starts at once and nothing passes a hold. The next poll starts the
 issue under the rules every start passes: the slots and the limit, a pause or
