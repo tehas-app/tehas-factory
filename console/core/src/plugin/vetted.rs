@@ -2244,8 +2244,9 @@ pub struct VouchedAnnex<'a> {
 /// list names no entry of the plugin, or for a blessed plugin neither the
 /// pin nor the release defaults name one.
 ///
-/// No code outside this module can write `blessed` by hand: a case built
-/// field by field does not compile, so the seam is the only way in.
+/// Every field is private, so no code outside this module can build a
+/// case field by field or name one of them: a case built by hand does
+/// not compile, so [`WhichCase::with_blessing`] is the only way in.
 ///
 /// ```compile_fail,E0451
 /// use std::collections::BTreeMap;
@@ -2267,19 +2268,76 @@ pub struct VouchedAnnex<'a> {
 ///     }
 /// }
 /// ```
+///
+/// A case cannot be changed after it is built either: a case from
+/// [`WhichCase::with_blessing`] whose `defaults` is assigned afterwards
+/// does not compile.
+///
+/// ```compile_fail,E0616
+/// use std::collections::BTreeMap;
+/// use tehas_core::plugin::vetted::{Blessing, Defaults, Pin, VettedList, WhichCase};
+///
+/// fn swap_defaults<'a>(
+///     list: &'a VettedList,
+///     defaults: &'a Defaults,
+///     other: &'a Defaults,
+///     pins: &'a BTreeMap<String, Option<Pin>>,
+///     grants_given: &'a [String],
+///     blessing: &Blessing,
+/// ) -> WhichCase<'a> {
+///     let mut case = WhichCase::with_blessing(
+///         list,
+///         defaults,
+///         "panel",
+///         None,
+///         pins,
+///         grants_given,
+///         blessing,
+///     );
+///     case.defaults = other;
+///     case
+/// }
+/// ```
+///
+/// Nor does one whose `plugin` is assigned afterwards.
+///
+/// ```compile_fail,E0616
+/// use std::collections::BTreeMap;
+/// use tehas_core::plugin::vetted::{Blessing, Defaults, Pin, VettedList, WhichCase};
+///
+/// fn swap_plugin<'a>(
+///     list: &'a VettedList,
+///     defaults: &'a Defaults,
+///     pins: &'a BTreeMap<String, Option<Pin>>,
+///     grants_given: &'a [String],
+///     blessing: &Blessing,
+/// ) -> WhichCase<'a> {
+///     let mut case = WhichCase::with_blessing(
+///         list,
+///         defaults,
+///         "panel",
+///         None,
+///         pins,
+///         grants_given,
+///         blessing,
+///     );
+///     case.plugin = "guide";
+///     case
+/// }
+/// ```
 pub struct WhichCase<'a> {
-    pub list: &'a VettedList,
-    pub defaults: &'a Defaults,
-    pub plugin: &'a str,
+    list: &'a VettedList,
+    defaults: &'a Defaults,
+    plugin: &'a str,
     /// What a [`Blessing`] answers for the plugin's repository, by the
     /// numeric id the code host gave for the repository the plugin's
     /// entries name. Private on purpose: [`WhichCase::with_blessing`]
     /// is the only thing that sets it, so the gate path's blessed
     /// answer has one source.
     blessed: bool,
-    pub pins: &'a BTreeMap<String, Option<Pin>>,
+    pins: &'a BTreeMap<String, Option<Pin>>,
     /// The grants the factory gave (part 4).
-    pub grants_given: &'a [String],
+    grants_given: &'a [String],
 }
 
 impl<'a> WhichCase<'a> {
