@@ -17,6 +17,8 @@ Group=tehas-op-@ID@
 ExecStart=@HOME@/tehas/libexec/tehas-operator service
 Restart=on-failure
 RestartPreventExitStatus=64 78
+# systemd hands the door's one listening socket as its standard input.
+StandardInput=socket
 UMask=0077
 ProtectHome=tmpfs
 @HOMETMPFS@

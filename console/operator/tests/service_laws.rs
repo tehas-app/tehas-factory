@@ -10,8 +10,10 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
@@ -406,8 +408,99 @@ fn the_socket_and_its_directory_admit_only_the_instance_group() {
         "the door is restarted past a settings failure:\n{service}"
     );
     assert!(
+        service.lines().any(|l| l.trim() == "StandardInput=socket"),
+        "the door's unit does not hand it its socket on standard input:\n{service}"
+    );
+    assert!(
         !service.lines().any(|l| l.trim().starts_with("StartLimit")),
         "the unit sets its own rate:\n{service}"
+    );
+}
+
+// The door's listener arrives on its own standard input, the way
+// `StandardInput=socket` gives it: what is no listening socket stops the
+// door before it listens, with a named reason and the exit its unit does
+// not restart on, and what is one serves.
+
+/// The door's own program, started as its unit starts it: on the given
+/// standard input, with the login user the unit gives it, its answer
+/// going to a pipe the law reads.
+fn door_on_stdin(stdin: Stdio) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_tehas-operator"))
+        .arg("service")
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .env("TEHAS_OPERATOR_LOGIN_UID", me().0.to_string())
+        .spawn()
+        .expect("the door's program starts")
+}
+
+/// The door's program on a regular file as its standard input: no
+/// socket at all, so the door stops before it listens, saying so.
+#[test]
+fn a_regular_file_on_standard_input_stops_the_door() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let file = keep.path().join("not-a-socket");
+    fs::write(&file, b"no socket here").expect("the file is there");
+    let out = door_on_stdin(Stdio::from(fs::File::open(&file).expect("the file opens")))
+        .wait_with_output()
+        .expect("the door ended");
+    assert_eq!(out.status.code(), Some(78), "the door started anyway");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("standard input"), "{why}");
+    assert!(why.contains("no socket"), "{why}");
+}
+
+/// The door's program on a connected stream: a socket, but no one
+/// listens on it, so the door stops as it does on no socket at all.
+#[test]
+fn a_connected_stream_on_standard_input_stops_the_door() {
+    let (ours, _theirs) = UnixStream::pair().expect("a connection");
+    let out = door_on_stdin(Stdio::from(OwnedFd::from(ours)))
+        .wait_with_output()
+        .expect("the door ended");
+    assert_eq!(out.status.code(), Some(78), "the door started anyway");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("standard input"), "{why}");
+    assert!(why.contains("listen"), "{why}");
+}
+
+/// The door's program on a listening socket handed on its standard
+/// input, as the unit does: the door listens on it, checks the peer and
+/// answers what is no ask of its door, keyed at zero.
+#[test]
+fn a_listening_socket_on_standard_input_serves() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("door.sock");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let mut door = door_on_stdin(Stdio::from(OwnedFd::from(
+        listener.try_clone().expect("the door keeps its own end"),
+    )));
+    let asked = (|| -> Option<(u64, u32, DoorAnswer)> {
+        let start = Instant::now();
+        loop {
+            match UnixStream::connect(&path) {
+                Ok(mut asker) => {
+                    let _ = asker.set_read_timeout(Some(Duration::from_secs(60)));
+                    let _ = asker.write_all(b"these are no door frame at all");
+                    return service::read_answer(&mut asker).ok().flatten();
+                }
+                Err(_) if start.elapsed() < Duration::from_secs(60) => {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => return None,
+            }
+        }
+    })();
+    let _ = door.kill();
+    let _ = door.wait();
+    let (key, id, answer) = asked.expect("the door answered on its own socket");
+    assert_eq!(key, 0, "the refusal carries a key");
+    assert_eq!(id, 0, "the refusal carries an id");
+    assert!(
+        matches!(answer, DoorAnswer::Peer(_) | DoorAnswer::Refused(_)),
+        "the door answered an ask it never got: {answer:?}"
     );
 }
 

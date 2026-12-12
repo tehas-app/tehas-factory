@@ -42,10 +42,10 @@ fn main() -> ExitCode {
         // `test`. USAGE names none of it, as it names no part of `test`
         // that belongs to a person.
         ["vet", dir] if !dir.is_empty() => vet(dir),
-        // `service` is the door, run only by its unit: it takes its
-        // listening socket from systemd and answers every ask of a run
-        // through `tehas_operator::service`. USAGE names none of it, as
-        // it names no part of `vet` that belongs to a person.
+        // `service` is the door, run only by its unit: it listens on the
+        // socket systemd hands it on its standard input and answers every
+        // ask of a run through `tehas_operator::service`. USAGE names none
+        // of it, as it names no part of `vet` that belongs to a person.
         ["service"] => service(),
         _ => {
             eprintln!("{USAGE}");
@@ -55,11 +55,12 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-/// `service`: the door on the socket systemd handed. Its settings are
-/// the socket and the login user the unit gives it; either one missing
-/// stops the command before it listens (exit 78, which the unit does not
-/// restart on). Once listening it serves until an accept fails: the unit
-/// starts it again on a fault, as it does for any other.
+/// `service`: the door on the socket systemd handed on its standard
+/// input. Its settings are that socket and the login user the unit gives
+/// it; either one wrong or missing stops the command before it listens
+/// (exit 78, which the unit does not restart on). Once listening it
+/// serves until an accept fails: the unit starts it again on a fault, as
+/// it does for any other.
 fn service() -> u8 {
     match tehas_operator::service::door_from_env() {
         Ok((service, listener)) => match service.serve(&listener) {

@@ -1,6 +1,7 @@
 //! The service door: every ask of a plugin run passes through it (plugin
-//! spec 10.5 and 10.10, floating part 1.2). The door listens on the socket
-//! systemd hands it, checks each peer before it reads a frame of its ask,
+//! spec 10.5 and 10.10, floating part 1.2). The door listens on the
+//! socket systemd hands it on its standard input (`StandardInput=socket`),
+//! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
 //! links the run's five ports and the standing-in rows of `wasm` and `run`,
 //! runs the plugin through the operator's own path, and answers keyed: the
@@ -25,7 +26,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -101,9 +102,6 @@ pub const ASK_WAIT: Duration = Duration::from_secs(30);
 /// unit gives the door. Without it the door cannot check a peer's uid
 /// against anything, so it does not start.
 pub const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
-
-/// The first file descriptor systemd hands a socket-activated service.
-pub const LISTEN_START: u32 = 3;
 
 /// The reasons the peer check answers, each with its index on the wire.
 /// The words are for the asker's log and the operator's own; no reason
@@ -1143,63 +1141,51 @@ fn failed(e: wasmtime::Error) -> Stopped {
     Stopped::Ended(Ended::Failed(e))
 }
 
-/// The file descriptor systemd handed the door, from its two variables:
-/// `LISTEN_PID` must name this process and `LISTEN_FDS` must promise at
-/// least one socket, which begins at [`LISTEN_START`]. Err says why
-/// there is none: the door starts on a socket it was given and on nothing
-/// else.
-pub fn listen_fd_from_env(var: impl Fn(&str) -> Option<String>) -> Result<u32, String> {
-    let pid = var("LISTEN_PID").ok_or("the door was started without LISTEN_PID")?;
-    let pid = pid
-        .parse::<u32>()
-        .map_err(|_| format!("LISTEN_PID is no process id: {pid}"))?;
-    if pid != std::process::id() {
+/// The door's listener: the socket systemd opened for the unit and hands
+/// as this process's standard input (`StandardInput=socket`). The door
+/// clones it so it owns the descriptor it accepts on, and keeps it only
+/// if the kernel says standard input is what a door listens on: a unix
+/// stream socket someone is listening on. Err names why it is not, and
+/// the door starts on nothing else.
+fn listener_from_stdin() -> Result<UnixListener, String> {
+    let given = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|e| format!("the door's standard input does not keep: {e}"))?;
+    let family = rustix::net::sockopt::socket_domain(&given)
+        .map_err(|e| format!("the door's standard input is no socket: {e}"))?;
+    if family != rustix::net::AddressFamily::UNIX {
         return Err(format!(
-            "LISTEN_PID names process {pid}, not this one ({})",
-            std::process::id()
+            "the door's standard input is a socket of no unix family: {family:?}"
         ));
     }
-    let fds = var("LISTEN_FDS").ok_or("the door was started without LISTEN_FDS")?;
-    let fds = fds
-        .parse::<u32>()
-        .map_err(|_| format!("LISTEN_FDS is no count: {fds}"))?;
-    if fds < 1 {
-        return Err("LISTEN_FDS promises no socket".to_string());
+    let kind = rustix::net::sockopt::socket_type(&given)
+        .map_err(|e| format!("the door's standard input is no socket: {e}"))?;
+    // The kernel keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` in the same word
+    // as the socket's kind; only the kind itself answers here.
+    let base = rustix::net::SocketType::from_raw(kind.as_raw() & !(0o2000000 | 0o400));
+    if base != rustix::net::SocketType::STREAM {
+        return Err(format!(
+            "the door's standard input is no stream socket: {kind:?}"
+        ));
     }
-    Ok(LISTEN_START)
-}
-
-/// The door's listener: the socket systemd opened for the unit before it
-/// exec'd the door, copied so the door owns the descriptor it accepts on.
-///
-/// This is the one place the door takes a file descriptor it did not
-/// open itself. Its safety rests on `listen_fd_from_env`: `LISTEN_PID`
-/// named this process and `LISTEN_FDS` promised at least one socket, so
-/// descriptor 3 names a socket systemd opened for the unit and keeps
-/// open for the whole life of this process. It is no file of ours,
-/// nothing here closes it, and the copy the kernel returns belongs to
-/// the door alone.
-fn listen_from_systemd(fd: u32) -> io::Result<UnixListener> {
-    // SAFETY: as the paragraph above: systemd opened this descriptor
-    // before the exec and keeps it open for as long as this process
-    // lives, and this is a borrowed read of it for one `fcntl` copy.
-    let handed = unsafe { BorrowedFd::borrow_raw(fd as i32) };
-    let given = rustix::io::fcntl_dupfd_cloexec(handed, LISTEN_START as i32)?;
+    if !rustix::net::sockopt::socket_acceptconn(&given)
+        .map_err(|e| format!("the door's standard input does not answer: {e}"))?
+    {
+        return Err("the door's standard input is a socket no one listens on".to_string());
+    }
     Ok(UnixListener::from(given))
 }
 
-/// The door as the unit starts it: the socket systemd holds, its own
-/// group as the instance's group, and the login user the unit names.
-/// Err is the door's settings failing, each word a reason the person can
-/// act on.
+/// The door as the unit starts it: the socket it is given on standard
+/// input, its own group as the instance's group, and the login user the
+/// unit names. Err is the door's settings failing, each word a reason the
+/// person can act on, and the first words are always standard input's.
 pub fn door_from_env() -> Result<(Service, UnixListener), String> {
-    let var = |key: &str| std::env::var(key).ok();
-    let fd = listen_fd_from_env(var)?;
-    // The descriptor systemd gave, borrowed for the stat and the dup:
-    // systemd holds the original open until this process ends.
-    let listener = listen_from_systemd(fd).map_err(|e| format!("the door socket: {e}"))?;
+    let listener = listener_from_stdin()?;
     let stat =
         rustix::fs::fstat(&listener).map_err(|e| format!("the door socket does not read: {e}"))?;
+    let var = |key: &str| std::env::var(key).ok();
     let login = var(LOGIN_UID_ENV).ok_or(format!("{LOGIN_UID_ENV} is not set"))?;
     let login_uid = login
         .parse::<u32>()

@@ -36,7 +36,7 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 # already holds for wasmtime 51.
 wasmparser = "0.263"
 # The door's peer check asks the kernel with `SO_PEERCRED`, the socket's
-# own group, and the listening descriptor systemd hands (spec 10.5). The
+# own group, and the socket systemd hands on standard input (spec 10.5). The
 # one version core, cycle and the adapter already use.
 rustix = { version = "1", default-features = false, features = ["fs", "net", "std"] }
 
