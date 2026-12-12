@@ -1303,9 +1303,8 @@ pub fn bad(vars: &Vars) -> Vec<(String, String)> {
     // state/github/login is the load's own answer, named once there;
     // it is no entry of the script a shell evals.
     let gave = given(vars);
-    let asked = |name: &str| {
-        name != "TEHAS_BOT_LOGIN" || (upstream_named(vars) && gave.contains(name))
-    };
+    let asked =
+        |name: &str| name != "TEHAS_BOT_LOGIN" || (upstream_named(vars) && gave.contains(name));
     TABLE
         .iter()
         .map(|s| s.name.to_string())

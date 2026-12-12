@@ -1969,13 +1969,21 @@ mod upstream_bot_tests {
             .iter()
             .filter(|l| l.contains("TEHAS_BOT_LOGIN"))
             .collect();
-        assert_eq!(said.len(), 1, "the refused file login is named once: {warned:?}");
+        assert_eq!(
+            said.len(),
+            1,
+            "the refused file login is named once: {warned:?}"
+        );
         assert!(
             said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
             "{}",
             said[0]
         );
-        assert!(!said[0].contains("a--b"), "the raw value is not echoed: {}", said[0]);
+        assert!(
+            !said[0].contains("a--b"),
+            "the raw value is not echoed: {}",
+            said[0]
+        );
         let var = |k: &str| vars.text(k);
         assert_eq!(bot_with(d.path(), &var), (String::new(), None));
         let bots = known_bots_with(d.path(), &var).unwrap();

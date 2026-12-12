@@ -1509,10 +1509,12 @@ impl Shell<'_> {
     /// tehas_load || exit 78.
     fn load(&self, vars: &mut Vars) -> Result<(), Fail> {
         let mut warned = Vec::new();
-        settings::load_keeping_warnings(vars, self.uid, self.bash, &mut warned).map_err(|line| {
-            eprintln!("tehas: {line}");
-            Stop(78)
-        })?;
+        settings::load_keeping_warnings(vars, self.uid, self.bash, &mut warned).map_err(
+            |line| {
+                eprintln!("tehas: {line}");
+                Stop(78)
+            },
+        )?;
         // The steps load twice: a word the load has said in this run is
         // not said again.
         let mut said = self.said.borrow_mut();
@@ -1640,7 +1642,11 @@ fn give_git_the_helper(upstream: bool, vars: &Vars) -> Result<(), Fail> {
     if !String::from_utf8_lossy(&words).trim().is_empty() {
         return Err(Bad(format!("could not read git's credential helper for {GIT_HOST} (git exit {rc}); fix git's config and run tehas setup again 78")));
     }
-    let who = if upstream { "the factory's gh" } else { "the app's gh" };
+    let who = if upstream {
+        "the factory's gh"
+    } else {
+        "the app's gh"
+    };
     tell(&format!(
         "git asks {who} for {GIT_HOST} credentials ({})",
         vars.text("GIT_CONFIG_VALUE_1").trim_start_matches('!')
@@ -1822,7 +1828,7 @@ fn make_the_labels(upstream: bool, vars: &Vars, home: &str) -> Result<(), Fail> 
     }
     step(
         "tehas labels",
-        &mut program(vars, format!("{home}/bin/tehas")).arg("labels"),
+        program(vars, format!("{home}/bin/tehas")).arg("labels"),
     )
 }
 
@@ -3703,8 +3709,14 @@ mod tests {
         ]);
         said_reset();
         // The steps load twice: the same load, the same run.
-        assert!(matches!(shell.load(&mut vars), Ok(())), "the instance loads");
-        assert!(matches!(shell.load(&mut vars), Ok(())), "the load runs again");
+        assert!(
+            matches!(shell.load(&mut vars), Ok(())),
+            "the instance loads"
+        );
+        assert!(
+            matches!(shell.load(&mut vars), Ok(())),
+            "the load runs again"
+        );
         let said = said_lines();
         let named: Vec<&String> = said
             .iter()
@@ -3866,10 +3878,7 @@ mod tests {
             "acme-app[bot]",
             "the load answers the kept file's login"
         );
-        let said: Vec<&String> = warned
-            .iter()
-            .filter(|l| l.contains("App era"))
-            .collect();
+        let said: Vec<&String> = warned.iter().filter(|l| l.contains("App era")).collect();
         assert_eq!(said.len(), 1, "the App era login is named once: {warned:?}");
         assert!(
             said[0].contains("acme-app[bot]")
