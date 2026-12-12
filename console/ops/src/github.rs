@@ -1712,7 +1712,7 @@ pub fn operator_tickets(
         // The instance has an adapter host: the read asks its operator,
         // and the caller's maker of a gh handle never runs.
         Some(dir) => {
-            use tehas_ports::{Actor, Caller, Scope, Site};
+            use tehas_ports::{Actor, Caller, Scope};
             let site = operator_site(lookup, home, &dir, pin)?;
             site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
