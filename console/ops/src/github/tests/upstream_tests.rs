@@ -2604,7 +2604,7 @@ impl IdsRun {
     fn answering(name: &str, replies: Vec<Reply>) -> IdsRun {
         let d = law_dir(name);
         let home = d.join("tehas");
-        fs::create_dir_all(Home::new(home.clone()).state_dir()).unwrap();
+        fs::create_dir_all(home.join("state")).unwrap();
         fs::write(home.join(tehas_core::accounts::FILE), "someone 7\n").unwrap();
         let stubs = d.join("stubs");
         fs::create_dir_all(&stubs).unwrap();
