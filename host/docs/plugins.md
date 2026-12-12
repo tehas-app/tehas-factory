@@ -450,6 +450,30 @@ release ships the feature.
 [Plugins' views](/edge#plugins-views) has the matcher, the one-level form
 and the cache rule as you write them.
 
+**A plugin's code.**
+
+- Vetting refuses `eval`, `Function` and `constructor` in a plugin's own
+  code, and in a listed library its code reaches, before anything runs
+  ([the rules](/tools-control#tehas-plugin)). What a parse cannot see, the
+  engine that runs a plugin's driver refuses at run time: there `Function`,
+  the async, generator and async generator function constructors and `eval`
+  throw `code compiled from a string at run time, which the engine
+  refuses`, and the timers take no string. A view runs in the browser,
+  where its policy blocks code built from a string.
+- A plugin that builds code from a string at run time, with `Function`,
+  `eval` or the like, now fails where it does so: ship that code as written
+  in the module instead. A plugin whose module calls `import()` with
+  anything but a string literal or a template literal with no
+  substitution, which the vetting already refused, now fails to load too:
+  write each specifier as a string literal. Code that never compiles a
+  string runs as before, with two changes: in strict code an assignment to
+  a function's `constructor`, or to `Function` or `eval`, now throws a
+  `TypeError`, because those slots are locked; and `toString` of the
+  function constructors and of `eval` gives the text of the function that
+  throws.
+- A vendored library that compiles templates or expressions from strings
+  must be given a precompiled form, or an option that compiles nothing.
+
 ### What the check reads of a manifest
 
 `tehas plugin check` reads the schedule and live-state asks of a version 2
