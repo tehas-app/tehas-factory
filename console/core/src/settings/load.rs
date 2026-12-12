@@ -943,6 +943,19 @@ fn plugin_grants(vars: &mut Vars, file: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Each origins line of the family TEHAS_PLUGIN_ORIGINS_<NAME> against
+/// its rule. An empty line is not a setting: the name goes.
+fn plugin_origins(vars: &mut Vars, file: &str) -> Result<(), String> {
+    for name in vars.prefixed(rules::PLUGIN_ORIGINS) {
+        if !has(vars, &name) {
+            vars.unset(name.as_bytes());
+            continue;
+        }
+        valid(vars, &name, file)?;
+    }
+    Ok(())
+}
+
 /// The plugin settings that mean something only together. Each line has
 /// passed its rule.
 fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
@@ -1193,6 +1206,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     defaults(vars, host, uid);
     check_values(vars, &gave, &file)?;
     plugin_grants(vars, &file)?;
+    plugin_origins(vars, &file)?;
     host_values(vars, &text, &file)?;
     switches(vars);
     host_switches(vars);
@@ -1836,6 +1850,44 @@ mod tests {
             refused(&[space]).starts_with("TEHAS_ADAPTER_EGRESS_DENY is not valid: "),
             "{space}"
         );
+    }
+
+    /// A malformed origins line is refused by its own rule before the
+    /// building feature is asked, naming the setting and never the value.
+    /// A well formed line still stops a release naming adapter-egress,
+    /// and loads when a test turns that feature on.
+    #[test]
+    fn a_malformed_origins_line_is_named_by_its_rule_before_the_feature() {
+        let malformed = "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=two words";
+        let got = refused(&[malformed]);
+        assert!(
+            got.starts_with("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is not valid: "),
+            "{got}"
+        );
+        assert!(!got.contains("two words"), "{got}");
+        assert!(!got.contains("adapter-egress"), "{got}");
+        let line = "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd";
+        assert_eq!(
+            refused(&[line]),
+            format!("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-egress is still being built in this release: take the line out (see {FILE})")
+        );
+        // With the feature on, the rule still refuses a malformed line
+        // and the well formed one loads.
+        for line in [malformed, line] {
+            let mut vars = start(&[(crate::features::TEST_VAR, "adapter-egress")]);
+            let got = load(&mut vars, &mut Fake::with(&[line]), "1000");
+            if line == malformed {
+                let Err(why) = got else {
+                    panic!("{line}: the rule takes it");
+                };
+                assert!(
+                    why.starts_with("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is not valid: "),
+                    "{why}"
+                );
+            } else {
+                assert_eq!(got, Ok(()), "{line}");
+            }
+        }
     }
 
     /// A malformed upstream or pin is refused by its rule before the
