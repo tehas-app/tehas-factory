@@ -156,10 +156,7 @@ fn issue_of(
     // held to is of that text, and where the site gives none, the reader's
     // text is the text.
     let body = issue.raw.as_deref().unwrap_or(&issue.text);
-    Ok((
-        body_sum(body),
-        title_sum(Some(issue.digest.title.as_str())),
-    ))
+    Ok((body_sum(body), title_sum(Some(issue.digest.title.as_str()))))
 }
 
 /// Why the issue could not be read, from the port's outcome: its status and
@@ -302,10 +299,7 @@ fn clear(here: &Path, a: &Asked) -> u8 {
     0
 }
 
-pub fn main(
-    given: &[String],
-    open: impl FnOnce(&str, Duration) -> Option<Box<dyn Tickets>>,
-) -> u8 {
+pub fn main(given: &[String], open: impl FnOnce(&str, Duration) -> Option<Box<dyn Tickets>>) -> u8 {
     let asked = match words(given) {
         Ok(a) => a,
         Err(rc) => return rc,
@@ -476,7 +470,10 @@ mod tests {
             },
         );
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(line, "GitHub did not answer for #12: the site could not be reached");
+        assert_eq!(
+            line,
+            "GitHub did not answer for #12: the site could not be reached"
+        );
         for why in [
             Outcome::Unread(Unread::Malformed),
             Outcome::SignedOut,
@@ -503,7 +500,11 @@ mod tests {
         assert_eq!(rc, 0);
         let calls = store::testing::calls(h.path());
         assert_eq!(calls.len(), 1, "{calls:?}");
-        assert!(calls[0].starts_with("approval-record 12 --at "), "{}", calls[0]);
+        assert!(
+            calls[0].starts_with("approval-record 12 --at "),
+            "{}",
+            calls[0]
+        );
         assert!(
             calls[0].contains(&format!("--body-sha {}", body_sum("Why."))),
             "{}",
@@ -525,11 +526,7 @@ mod tests {
     #[test]
     fn the_approval_binds_the_text_as_the_site_holds_it() {
         let held = "Why.\n\n<!-- a marker -->";
-        let world = World::new().ticket(12, |t| {
-            t.title("A title")
-                .text("Why.")
-                .raw(held)
-        });
+        let world = World::new().ticket(12, |t| t.title("A title").text("Why.").raw(held));
         let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
         let (body, title) = issue_of(tickets.as_mut(), REPO, 12).unwrap();
         assert_eq!(body, body_sum(held));
@@ -551,9 +548,7 @@ mod tests {
     #[test]
     fn a_closed_issue_starts_nothing() {
         let world = World::new().ticket(12, |t| {
-            t.title("A title")
-                .text("Why.")
-                .closed(CloseReason::Done)
+            t.title("A title").text("Why.").closed(CloseReason::Done)
         });
         let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
         assert_eq!(
@@ -585,10 +580,9 @@ mod tests {
     #[test]
     fn a_site_that_fails_the_read_is_said_as_no_answer() {
         let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
-        let mut tickets = faulty(&world, TicketsOp::WhatIs, Fault::Server { applied: false })(
-            REPO, READ_BOUND,
-        )
-        .expect("the site serves the port");
+        let mut tickets =
+            faulty(&world, TicketsOp::WhatIs, Fault::Server { applied: false })(REPO, READ_BOUND)
+                .expect("the site serves the port");
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
@@ -600,7 +594,10 @@ mod tests {
             .expect("the site serves the port");
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(line, "GitHub did not answer for #12: the answer does not read");
+        assert_eq!(
+            line,
+            "GitHub did not answer for #12: the answer does not read"
+        );
     }
 
     /// An issue that was not read records nothing: the store is asked no
@@ -687,7 +684,11 @@ mod tests {
             "the child did not pass: {out}{}",
             String::from_utf8_lossy(&ran.stderr)
         );
-        assert!(!log.exists(), "gh was run: {}", fs::read_to_string(&log).unwrap_or_default());
+        assert!(
+            !log.exists(),
+            "gh was run: {}",
+            fs::read_to_string(&log).unwrap_or_default()
+        );
     }
 
     #[test]

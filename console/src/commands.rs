@@ -519,10 +519,7 @@ fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::
 /// GitHub App shim first there, so the read asks as the factory's App.
 /// None when no site serves the tickets port; the start refuses on that,
 /// it does not ask GitHub another way.
-fn start_tickets(
-    repo: &str,
-    bound: std::time::Duration,
-) -> Option<Box<dyn tehas_ports::Tickets>> {
+fn start_tickets(repo: &str, bound: std::time::Duration) -> Option<Box<dyn tehas_ports::Tickets>> {
     Some(crate::wiring::tickets_over(
         repo,
         Box::new(tehas_core::forge::Bounded::new(
