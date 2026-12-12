@@ -295,7 +295,8 @@ fn a_serde_read_and_ctx_read_agree_on_every_login() {
 }
 
 /// The logins the reading laws walk: the shapes a read of a press meets,
-/// the length bound and the control-character bound included.
+/// the length bound and the control-character bound included, a login
+/// ending in a newline among them.
 fn login_table() -> Vec<String> {
     vec![
         String::new(),
@@ -304,6 +305,8 @@ fn login_table() -> Vec<String> {
         "octocat[bot]".into(),
         "octo cat".into(),
         "oc\ntocat".into(),
+        "octo\n".into(),
+        "\n".into(),
         "oc\u{7f}cat".into(),
         "oc\u{85}cat".into(),
         "\u{0}".into(),
@@ -315,6 +318,42 @@ fn login_table() -> Vec<String> {
     ]
 }
 
+/// The ways `value` breaks api/plugin-ctx.schema.json, as the repo's
+/// checker test/schema.jq prints them: "" when it fits. Called the way
+/// `schema_errors` in console/tests/common/mod.rs calls it.
+fn checker_errors(value: &str) -> String {
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let out = std::process::Command::new("jq")
+        .args([
+            "-r",
+            "--slurpfile",
+            "schema",
+            &format!("{root}/api/plugin-ctx.schema.json"),
+            "-f",
+            &format!("{root}/test/schema.jq"),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .expect("a stdin")
+                .write_all(value.as_bytes())?;
+            child.wait_with_output()
+        })
+        .expect("the checker runs");
+    assert!(
+        out.status.success(),
+        "the checker: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("the checker prints text")
+}
+
 /// Whether `c` is one of the characters the pattern of `viewer.login`
 /// names: the Cc ranges U+0000 to U+001F and U+007F to U+009F.
 fn named(c: char) -> bool {
@@ -322,13 +361,13 @@ fn named(c: char) -> bool {
     cp <= 0x1F || (0x7F..=0x9F).contains(&cp)
 }
 
-/// Law: the `viewer.login` rule of api/plugin-ctx.schema.json and
-/// `Ctx::read` agree on the login table: a login of the table fits the
-/// pattern and its bounds exactly when `Ctx::read` accepts it on length
-/// and control characters. The pattern text is pinned, and the two
-/// ranges it names are walked against `char::is_control` over U+0000 to
-/// U+00FF, so the law needs no regex engine: the pattern is the Cc set
-/// exactly.
+/// Law: the `viewer.login` rule of api/plugin-ctx.schema.json, the
+/// repo's checker test/schema.jq, and `Ctx::read` agree on the login
+/// table: each login, set into the press sample of api/plugin-ctx, is
+/// accepted by the checker exactly when `Ctx::read` accepts it. The
+/// pattern text is pinned, and the two ranges it names are walked
+/// against `char::is_control` over U+0000 to U+00FF: the pattern is the
+/// Cc set exactly.
 #[test]
 fn the_schema_login_pattern_and_the_reader_agree_on_the_login_table() {
     let file = format!(
@@ -350,9 +389,14 @@ fn the_schema_login_pattern_and_the_reader_agree_on_the_login_table() {
         assert_eq!(c.is_control(), named(c), "U+{cp:04X}");
     }
     for login in &login_table() {
+        let mut press = doc!(&sample("press"));
+        press["viewer"]["login"] = json!(login);
+        let text = press.to_string();
+        let read = Ctx::read(&text).is_ok();
         let fits = (1..=64).contains(&login.chars().count()) && !login.chars().any(named);
-        let text = json!({"trigger": "press", "viewer": {"login": login}}).to_string();
-        assert_eq!(Ctx::read(&text).is_ok(), fits, "{login:?}");
+        assert_eq!(read, fits, "{login:?}");
+        let errors = checker_errors(&text);
+        assert_eq!(errors.is_empty(), read, "{login:?}: checker [{errors}]");
     }
 }
 
