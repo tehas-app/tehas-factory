@@ -1950,6 +1950,27 @@ mod upstream_bot_tests {
         assert!(bots.iter().any(|b| b == "old-app[bot]"), "{bots:?}");
     }
 
+    /// One shape for the bot login: a login the app-login rule passes and
+    /// the load's shape refuses (`a--b[bot]`) is not exported by the load
+    /// with an upstream named, so the load and the readers answer alike:
+    /// no bot, and the file in no answer. The load does not stop: no line
+    /// never stops it (decision 1515).
+    #[test]
+    fn a_login_the_rule_passes_and_the_shape_refuses_answers_alike() {
+        let d = home_with(Some("a--b[bot]\n"), Some("a--b[bot] 7\n"));
+        let (vars, warned, got) = loaded(None, d.path());
+        assert_eq!(got, Ok(()), "no line, no stop");
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "", "the load exported no login");
+        assert!(
+            warned.iter().all(|l| !l.contains("TEHAS_BOT_LOGIN")),
+            "nothing is said of a login the factory does not act as: {warned:?}"
+        );
+        let var = |k: &str| vars.text(k);
+        assert_eq!(bot_with(d.path(), &var), (String::new(), None));
+        let bots = known_bots_with(d.path(), &var).unwrap();
+        assert!(!bots.iter().any(|b| b.contains("a--b")), "{bots:?}");
+    }
+
     /// An empty line or a refused one stops the load with 78, and the
     /// file never answers in its place (decision 1528 as built): the
     /// environment holds no login of the file's, and the readers get no

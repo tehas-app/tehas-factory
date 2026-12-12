@@ -607,16 +607,23 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
         // still names /state/github/login, not a path under the cwd.
         let path = format!("{}/{}", vars.text("TEHAS_HOME"), State::BotLogin.relative());
         if let Some(login) = host.read(&path).as_deref().and_then(super::login_of) {
-            if upstream_named(vars) {
-                // Decision 1515 keeps the file's answer when the line is
-                // absent; decision 1551 names it once: the factory acts
-                // as its App era login until its manager writes the line.
-                host.warn(&format!(
-                    "TEHAS_BOT_LOGIN is not set: the factory acts as its App era login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
-                ));
+            // One shape for the bot login: with an upstream named a file
+            // login of no App's shape answers no bot to the readers, so
+            // the load exports none either and the two answer alike.
+            // Without an upstream the file answers as ever.
+            if !upstream_named(vars) || bot_login_shape(&login) {
+                if upstream_named(vars) {
+                    // Decision 1515 keeps the file's answer when the line
+                    // is absent; decision 1551 names it once: the factory
+                    // acts as its App era login until its manager writes
+                    // the line.
+                    host.warn(&format!(
+                        "TEHAS_BOT_LOGIN is not set: the factory acts as its App era login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
+                    ));
+                }
+                vars.set("TEHAS_BOT_LOGIN", login.clone());
+                vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
             }
-            vars.set("TEHAS_BOT_LOGIN", login.clone());
-            vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
         }
     }
     // A second app the factory trusts as its millwright, in place of its own
@@ -629,7 +636,13 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
 }
 
 /// The shape of the bot login the upstream's manager writes: letters, digits
-/// and single hyphens, up to 39, then `[bot]`.
+/// and single hyphens, up to 39, then `[bot]`. Stricter than the app-login
+/// rule the line sits under (rules.rs): the line names the account the
+/// factory acts as through the upstream, and a GitHub App's slug is at most
+/// 39 characters, with no hyphens run together and none at the ends. The
+/// published rule is the wider login shape; this is the shape of an App.
+/// The load holds the manager's line and the file's login to this one
+/// (`app_login`), so no reader parts from the load on who the bot is.
 pub(crate) fn bot_login_shape(login: &str) -> bool {
     login.strip_suffix("[bot]").is_some_and(|slug| {
         !slug.is_empty()
