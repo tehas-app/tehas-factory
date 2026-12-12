@@ -178,18 +178,25 @@ pub(crate) fn refused(line: String, dir: &str, config: &str) -> Vec<String> {
 }
 
 /// Every row of api/renames-1.0.tsv the instance and the credential file still
-/// set, as the load words each. A file that names an upstream, by the load's
-/// one reading of the setting, does not have the bot login row listed: the
-/// line the factory's manager writes is read, not refused (load.rs
+/// set, as the load words each. The decision that an upstream is named is
+/// the instance's, taken from instance.env alone: with an upstream named
+/// the bot login line the manager writes is read, not refused (load.rs
 /// `renamed`), and telling the operator to take it out would break the
-/// factory it stands on.
+/// factory it stands on. The credential file is the host's, and the load
+/// reads no line of it, with an upstream named or not (load.rs `renamed`
+/// reads it with false): every row set there is refused, the bot login
+/// row included.
 fn renamed_lines(dir: &str, config: &str) -> Vec<String> {
-    [format!("{dir}/instance.env"), format!("{config}/env")]
-        .iter()
-        .flat_map(|file| {
-            let text = fs::read(file).unwrap_or_default();
-            let value = renamed::value_in(&text, "TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
-            renamed::found_in(&text, file, load::names_upstream(&value))
+    let instance = format!("{dir}/instance.env");
+    let value =
+        renamed::value_in(&fs::read(&instance).unwrap_or_default(), "TEHAS_ADAPTER_UPSTREAM")
+            .unwrap_or_default();
+    let upstream = load::names_upstream(&value);
+    let creds = format!("{config}/env");
+    [(instance.as_str(), upstream), (creds.as_str(), false)]
+        .into_iter()
+        .flat_map(|(file, upstream)| {
+            renamed::found_in(&fs::read(file).unwrap_or_default(), file, upstream)
         })
         .map(|line| format!("tehas: {line}"))
         .collect()
@@ -811,6 +818,38 @@ mod tests {
         assert!(
             !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
             "DIRECT names an upstream: {found:?}"
+        );
+    }
+
+    /// The credential file is the host's, not the manager's: the load
+    /// reads no line of it, with an upstream named or not (load.rs
+    /// `renamed`), so the refused list says the renames words for a bot
+    /// login line there even when that file itself names an upstream.
+    #[test]
+    fn the_credential_file_keeps_the_bot_login_row_refused_as_the_load_does() {
+        let d = tehas_core::testdir::TestDir::new("settings-refused-creds-bot-login");
+        fs::create_dir_all(d.path().join("config")).unwrap();
+        fs::write(
+            d.path().join("instance.env"),
+            "TEHAS_WORKSTREAMS=2\nTEHAS_MAX_CYCLES=2\n",
+        )
+        .unwrap();
+        fs::write(
+            d.path().join("config/env"),
+            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n\
+             TEHAS_BOT_LOGIN=acme-gateway[bot]\n",
+        )
+        .unwrap();
+        let line = "tehas: TEHAS_WORKSTREAMS (2) and TEHAS_MAX_CYCLES (2) are both above 1";
+        let found = refused(
+            line.to_string(),
+            &d.path().display().to_string(),
+            &d.path().join("config").display().to_string(),
+        );
+        let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
+        assert!(
+            found.iter().any(|l| l.starts_with(words) && l.contains("config/env")),
+            "the load stops on that row for the credential file: {found:?}"
         );
     }
 
