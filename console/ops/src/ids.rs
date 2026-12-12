@@ -234,6 +234,14 @@ fn give_gh_the_token(
                 put("TEHAS_GH_TOKEN", &token);
                 Ok(())
             }
+            // A mint that stopped on the settings is not a host that may
+            // yet answer: its 78 comes through, said and retried like
+            // every other settings stop. Only a mint that was refused or
+            // failed is the record's own 75.
+            Err(tehas_core::exit::SETTINGS) => Err((
+                tehas_core::exit::SETTINGS,
+                "the upstream mint stopped on the settings, so no user id was recorded".to_string(),
+            )),
             Err(_) => Err((
                 tehas_core::exit::ids::NO_MINT,
                 "no token minted through the upstream, so no user id was recorded".to_string(),
@@ -956,13 +964,15 @@ mod tests {
             (1, 0),
             "the direct path asks the App, not the mint"
         );
-        // A mint that cannot be had is the record's own line and its own
-        // status 75: nothing of the App's reaches gh, the words name the
-        // upstream, and the same command may pass once the host answers.
+        // A mint that was refused or failed is the record's own line and
+        // its own status 75: nothing of the App's reaches gh, the words
+        // name the upstream, and the same command may pass once the host
+        // answers. A mint that stopped on the settings is no such
+        // promise: its 78 comes through unchanged.
         let mut app_asks = 0;
         let (code, line) = give_gh_the_token(
             true,
-            &mut || Err(78),
+            &mut || Err(1),
             &mut || {
                 app_asks += 1;
                 Ok(())
@@ -974,13 +984,31 @@ mod tests {
         assert_eq!(
             code,
             tehas_core::exit::ids::NO_MINT,
-            "a mint that could not be had is the record's 75"
+            "a mint that was refused or failed is the record's 75"
         );
         assert!(
             line.contains("minted through the upstream")
                 && line.contains("no user id was recorded"),
             "{line}"
         );
+        let mut app_asks = 0;
+        let (code, line) = give_gh_the_token(
+            true,
+            &mut || Err(78),
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |_, _| panic!("a settings refusal gives gh nothing"),
+        )
+        .unwrap_err();
+        assert_eq!(app_asks, 0, "the App was entered for a refused setting");
+        assert_eq!(
+            code,
+            tehas_core::exit::SETTINGS,
+            "the mint's settings refusal is 78, not a 75 to retry later"
+        );
+        assert!(line.contains("no user id was recorded"), "{line}");
         // Every other failure keeps 78: an App that gives no token on the
         // direct path is a setting or a key that will not mend by waiting.
         let (code, _) = give_gh_the_token(
