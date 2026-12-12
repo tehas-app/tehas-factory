@@ -234,6 +234,99 @@ fn a_viewer_login_out_of_shape_is_refused() {
     }
 }
 
+/// Law: every read of a viewer login holds the read bound: 1 to 64
+/// characters and no control character. A serde read of a `Viewer`, and
+/// of a `Ctx` outside `Ctx::read`, refuses an empty login, a login that
+/// holds a control character and a login past 64 characters, as
+/// `Ctx::read` does. A login of 64 characters reads, and every sample
+/// login of api/ still reads.
+#[test]
+fn a_serde_read_of_a_viewer_holds_the_read_bound() {
+    let refused: Vec<String> = vec![
+        String::new(),
+        "a".repeat(65),
+        "\u{0}".into(),
+        "oc\u{1}to".into(),
+        "oc\nto".into(),
+        "oc\u{7f}to".into(),
+        "oc\u{9f}to".into(),
+    ];
+    for login in &refused {
+        let text = json!({"login": login}).to_string();
+        assert!(serde_json::from_str::<Viewer>(&text).is_err(), "viewer {login:?}");
+        let text = json!({"trigger": "press", "viewer": {"login": login}}).to_string();
+        assert!(serde_json::from_str::<Ctx>(&text).is_err(), "ctx {login:?}");
+    }
+    for login in ["a", &"a".repeat(64), "octocat", "Octo9"] {
+        let text = json!({"login": login}).to_string();
+        let read = serde_json::from_str::<Viewer>(&text);
+        assert_eq!(read.expect(login).login(), login, "{login:?}");
+    }
+    for name in SAMPLES {
+        let text = sample(name);
+        serde_json::from_str::<Ctx>(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let press: Ctx =
+        serde_json::from_str(&sample("press")).expect("the press sample reads through serde");
+    assert_eq!(press.viewer, Some(Viewer::new("octocat").expect("a viewer")));
+}
+
+/// Law: a serde read and `Ctx::read` agree on every login: for each
+/// login of one table, the press that carries it is read by both paths
+/// or refused by both.
+#[test]
+fn a_serde_read_and_ctx_read_agree_on_every_login() {
+    let table: Vec<String> = vec![
+        String::new(),
+        "a".into(),
+        "octocat".into(),
+        "octocat[bot]".into(),
+        "octo cat".into(),
+        "oc\ntocat".into(),
+        "oc\u{7f}cat".into(),
+        "\u{0}".into(),
+        "ä".repeat(64),
+        "ä".repeat(65),
+        "a".repeat(64),
+        "a".repeat(65),
+        "a".repeat(200),
+    ];
+    for login in &table {
+        let text = json!({"trigger": "press", "viewer": {"login": login}}).to_string();
+        let serde = serde_json::from_str::<Ctx>(&text);
+        let read = Ctx::read(&text);
+        assert_eq!(
+            serde.is_ok(),
+            read.is_ok(),
+            "{login:?}: serde {serde:?}, read {read:?}"
+        );
+    }
+}
+
+/// Law: the form a viewer writes in is unchanged: an object with its one
+/// member, and serialize then deserialize gives the same value, for a
+/// `Viewer` and for a `Ctx`.
+#[test]
+fn a_viewer_and_a_ctx_round_trip_through_serde() {
+    for login in ["octocat", "a", &"a".repeat(39), "Octo9", "a-b-c"] {
+        let viewer = Viewer::new(login).expect(login);
+        let text = serde_json::to_string(&viewer).expect("a viewer is JSON");
+        assert_eq!(doc!(&text), json!({"login": login}), "{login:?}");
+        assert_eq!(serde_json::from_str::<Viewer>(&text).expect(login), viewer);
+        let ctx = Ctx::pressed(login, true).expect(login);
+        let text = serde_json::to_string(&ctx).expect("a ctx is JSON");
+        assert_eq!(serde_json::from_str::<Ctx>(&text).expect(login), ctx);
+    }
+    // A login of 64 characters is beyond the code host's shape, so it
+    // arrives only through a read: it round trips too.
+    let login = "a".repeat(64);
+    let text = json!({"login": login}).to_string();
+    let viewer: Viewer = serde_json::from_str(&text).expect(&login);
+    let written = serde_json::to_string(&viewer).expect("a viewer is JSON");
+    assert_eq!(doc!(&written), json!({"login": login}), "{login:?}");
+    assert_eq!(serde_json::from_str::<Viewer>(&written).expect(&login), viewer);
+}
+
 /// Law: a viewer rides only on a press. The clock and hook samples, given
 /// a viewer, are refused, and the press sample still reads. The schema
 /// does not refuse this, so it is not in `what_the_schema_refuses_the_reader_refuses`.
