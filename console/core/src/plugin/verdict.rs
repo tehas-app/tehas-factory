@@ -1,7 +1,7 @@
 //! A hook's verdict, `/out/_tehas/verdict.json`
 //! (docs/specs/2026-11-21-plugins-hooks.md, "The verdict"), read after the tar
-//! reader took it: api/plugin-verdict.schema.json. A verdict that breaks it is
-//! a hook that did not finish.
+//! reader took it. Its shape laws are the checks in this module. A verdict
+//! that breaks them is a hook that did not finish.
 
 use crate::grammar::commit_id;
 use crate::text::one_line;
@@ -31,7 +31,7 @@ pub struct Finding {
     pub text: String,
 }
 
-/// As api/plugin-verdict.schema.json has it, so it serialises to the file.
+/// As this module's shape laws have it, so it serialises to the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Verdict {
     pub verdict: Word,
