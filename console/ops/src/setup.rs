@@ -1890,9 +1890,9 @@ fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
 }
 
 /// Who makes the labels on the upstream path. The one sentence the run's
-/// skip word carries: the words are the platform's to fill, and this is
-/// the one place that holds them.
-const LABELS_MAKER_WORDS: &str = "LABELS_MAKER_WORDS";
+/// skip word carries, held in this one place; install.sh's first-install
+/// line of the same words keeps its own copy, pinned by its shell test.
+const LABELS_MAKER_WORDS: &str = "industry create and upgrade make the labels";
 
 /// The label set of the repository. The direct run makes them as the App,
 /// whose installation carries issues write. With an upstream named the
@@ -1914,12 +1914,13 @@ fn make_the_labels(upstream: bool, vars: &Vars, home: &str) -> Result<(), Fail> 
 }
 
 /// The one word the upstream path owes a person: what the run writes to
-/// the repository acts with the token minted through the upstream, which
-/// no release of this factory mints yet, so the run makes no labels and
-/// says who does. Said before the steps that need it.
+/// the repository acts with the token minted through the upstream, the
+/// same mint the cycle's calls act with. Said before the steps that need
+/// it. The run makes no labels: the mint carries the cycle's table, and
+/// the skip says who makes them.
 fn say_the_mint_is_owed(upstream: bool) {
     if upstream {
-        tell("the product clone and the repository writes of this run need the token minted through the upstream, which no release of this factory mints yet");
+        tell("the product clone and the repository writes of this run act with the token minted through the upstream");
     }
 }
 
@@ -3729,8 +3730,8 @@ mod tests {
     }
 
     /// The upstream run makes no labels and says the skip in one plain
-    /// line, naming why and leaving the one placeholder sentence that
-    /// says who makes them. The direct run runs the labels command.
+    /// line, naming why and saying who makes them. The direct run runs
+    /// the labels command.
     #[test]
     fn the_upstream_run_makes_no_labels_and_says_the_skip() {
         let d = scratch("labels-skip");
@@ -3759,7 +3760,7 @@ mod tests {
             said.iter().any(|l| l.contains("no labels")
                 && l.contains("issues write")
                 && l.contains("wider than the cycle's table")
-                && l.contains("LABELS_MAKER_WORDS")),
+                && l.contains("industry create and upgrade make the labels")),
             "the skip and its reason are said in one plain line: {said:?}"
         );
         // The direct path runs the command as ever.
@@ -3809,10 +3810,9 @@ mod tests {
     }
 
     /// The upstream run says in one plain line that the product clone
-    /// acts on the token minted through the upstream, and that with no
-    /// such mint the shim holds none and the clone never runs on a token
-    /// of the person's. The labels are no part of the claim: the run
-    /// makes none. The direct path says nothing of it.
+    /// and the repository writes act on the token minted through the
+    /// upstream. The labels are no part of the claim: the run makes
+    /// none. The direct path says nothing of it.
     #[test]
     fn the_upstream_steps_say_the_mint_is_owed_through_the_upstream() {
         said_reset();

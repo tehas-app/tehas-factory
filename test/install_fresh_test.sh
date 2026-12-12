@@ -61,7 +61,7 @@ instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTR
 t_run "$install"
 t_eq "$t_rc" 0
 t_lacks "$(t_calls gh)" "label create tehas:ready"
-t_contains "$t_out" "first install: enabled tehas-dispatch.timer tehas-dispatch.path, no labels made here: the labels need issues write, wider than the cycle's table. LABELS_MAKER_WORDS"
+t_contains "$t_out" "first install: enabled tehas-dispatch.timer tehas-dispatch.path, no labels made here: the labels need issues write, wider than the cycle's table. industry create and upgrade make the labels"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
 
 t_case "another update holding the lock stops a real run before it installs anything"

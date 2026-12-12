@@ -1321,7 +1321,7 @@ first_install() {
   fi
   rm -f "$first_owed"
   if [ -n "$no_labels" ]; then
-    echo "first install: enabled ${units[*]}, no labels made here: the labels need issues write, wider than the cycle's table. LABELS_MAKER_WORDS"
+    echo "first install: enabled ${units[*]}, no labels made here: the labels need issues write, wider than the cycle's table. industry create and upgrade make the labels"
   else
     echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
   fi
