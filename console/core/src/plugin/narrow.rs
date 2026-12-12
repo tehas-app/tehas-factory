@@ -87,273 +87,67 @@ pub fn repository_rules(clone: &Path, commit: &str) -> Result<Rules, String> {
     Rules::new(&plugin_table(&text)?)
 }
 
-/// The added paths of the `[plugin]` table of a root `tehas.toml`: the
-/// entries of its one `left-out` array, whose value may span lines and
-/// end in a trailing comma. The reader reads the file line by line and
-/// reads only the `[plugin]` table and its one key: the table opens only
-/// at the header `[plugin]` written bare, spaces around its name
-/// allowed. It refuses any line that could name the plugin table another
-/// way: a quoted header, an array of tables, a subtable of `[plugin]`, a
-/// root key whose first part reads as `plugin`, dotted or inline alike.
-/// A line that starts with `[` without being a well formed header is
-/// refused too, a nested array of another table among them, so such a
-/// file fails closed. What else it cannot read for sure it refuses: any
-/// other key, a value that is no array of plain double quoted strings
-/// (no escape, no single quote), an entry that starts with `!`, a second
-/// `left-out`, an unclosed array, and a byte order mark at the start of
-/// the file. The plainness of a path belongs to [`Rules::new`], which
-/// reads what this returns.
-fn plugin_table(text: &str) -> Result<Vec<String>, String> {
+/// Why a `tehas.toml` is refused: what it holds, and the offending text
+/// quoted and cut to the house length, so nothing hostile shapes the
+/// reason.
+fn refused(what: &str, text: &str) -> String {
     const REFUSED_MAX: usize = 80;
-    let refused = |what: &str, line: &str| -> String {
-        let shown: String = line.chars().take(REFUSED_MAX).map(super::printed).collect();
-        let cut = if line.chars().count() > REFUSED_MAX {
-            "…"
-        } else {
-            ""
-        };
-        format!("{TABLE_FILE} {what}: \"{shown}{cut}\"")
+    let shown: String = text.chars().take(REFUSED_MAX).map(super::printed).collect();
+    let cut = if text.chars().count() > REFUSED_MAX {
+        "…"
+    } else {
+        ""
     };
+    format!("{TABLE_FILE} {what}: \"{shown}{cut}\"")
+}
+
+/// The root of a `tehas.toml` as the reader sees it: the plugin table
+/// alone matters, every other key of the file is accepted and ignored.
+#[derive(serde::Deserialize)]
+struct RootFile {
+    #[serde(default)]
+    plugin: Option<PluginTable>,
+}
+
+/// The `[plugin]` table: its one key, absent when the table holds none.
+/// A key other than `left-out` is no table of ours: the file is refused.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginTable {
+    #[serde(rename = "left-out")]
+    left_out: Option<Vec<String>>,
+}
+
+/// The added paths of the `[plugin]` table of a root `tehas.toml`: the
+/// entries of its one `left-out` array. The text is read as TOML by the
+/// toml crate: only the `plugin` table and its one key `left-out` are
+/// used, other tables are parsed and ignored, and the whole file is
+/// refused when the crate cannot read it. So a file that is no valid
+/// TOML is refused, as is a `plugin` that is present and no table, a
+/// `plugin` holding any key but `left-out`, a `left-out` that is no
+/// array of strings, an entry that starts with `!`, and a byte order
+/// mark at the start of the file. The plainness of a path belongs to
+/// [`Rules::new`], which reads what this returns.
+fn plugin_table(text: &str) -> Result<Vec<String>, String> {
     if text.starts_with('\u{feff}') {
         return Err(format!("{TABLE_FILE} begins with a byte order mark"));
     }
-    let mut added: Vec<String> = Vec::new();
-    let mut entries: Vec<String> = Vec::new();
-    let mut opened = false; // the [plugin] table has been seen
-    let mut inside = false; // this is a line of that table
-    let mut root = true; // no header has been seen, so a key here is of the root
-    let mut seen_key = false; // its left-out has been read
-    let mut in_array = false; // its array is open and later lines go on with it
-    let mut open_line: &str = "";
-    for raw in text.lines() {
-        let line = raw.trim();
-        let mut at = 0usize;
-        if !in_array {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if line.starts_with('[') {
-                let (body, array) =
-                    header(line).ok_or_else(|| refused("holds a table header of no shape", raw))?;
-                let parts = key_parts(body);
-                if !parts.iter().all(|p| well_written(p)) {
-                    return Err(refused("holds a table header of no shape", raw));
-                }
-                if parts.first().is_some_and(|p| unquoted(p) == "plugin") {
-                    if array {
-                        return Err(refused("holds [plugin] as an array of tables", raw));
-                    }
-                    if parts.len() != 1 || parts[0] != "plugin" {
-                        return Err(if parts.len() == 1 {
-                            refused("holds a [plugin] table written another way", raw)
-                        } else {
-                            refused("holds a subtable of [plugin]", raw)
-                        });
-                    }
-                    if opened {
-                        return Err(refused("holds the [plugin] table twice", raw));
-                    }
-                    opened = true;
-                    inside = true;
-                } else {
-                    inside = false;
-                }
-                root = false;
-                continue;
-            }
-            if !inside {
-                if root && names_plugin(line) {
-                    return Err(refused("names the plugin table at the root", raw));
-                }
-                continue; // a key of another table, or of none
-            }
-            if seen_key {
-                return Err(refused("holds left-out twice", raw));
-            }
-            let Some(rest) = line.strip_prefix("left-out") else {
-                return Err(refused("holds a key other than left-out", raw));
-            };
-            let Some(rest) = rest.trim_start().strip_prefix('=') else {
-                return Err(refused("holds a key other than left-out", raw));
-            };
-            if !rest.trim_start().starts_with('[') {
-                return Err(refused("holds a left-out value that is no array", raw));
-            }
-            seen_key = true;
-            in_array = true;
-            open_line = raw;
-            let lead = raw.len() - raw.trim_start().len();
-            at = lead + line.find('[').expect("the array opened just above") + 1;
+    let file = toml::from_str::<RootFile>(text).map_err(|e| {
+        let why = e.to_string();
+        let what = if why.contains("unknown field") {
+            "holds a key other than left-out"
+        } else {
+            "is refused"
+        };
+        refused(what, &why)
+    })?;
+    let added = file.plugin.and_then(|t| t.left_out).unwrap_or_default();
+    for entry in &added {
+        if entry.starts_with('!') {
+            return Err(refused("holds an entry that starts with !", entry));
         }
-        // The left-out array, from `at` on this line to its close.
-        let bytes = raw.as_bytes();
-        loop {
-            while at < bytes.len() && matches!(bytes[at], b' ' | b'\t' | b'\r') {
-                at += 1;
-            }
-            if at == bytes.len() {
-                break; // the array goes on below
-            }
-            match bytes[at] {
-                b'#' => break, // a comment ends the line, the array stays open
-                b',' => at += 1,
-                b']' => {
-                    at += 1;
-                    while at < bytes.len() && matches!(bytes[at], b' ' | b'\t' | b'\r') {
-                        at += 1;
-                    }
-                    if at < bytes.len() && bytes[at] != b'#' {
-                        return Err(refused("holds text after the left-out array", raw));
-                    }
-                    in_array = false;
-                    added.append(&mut entries);
-                    break;
-                }
-                b'"' => {
-                    let start = at + 1;
-                    let Some(off) = bytes[start..].iter().position(|b| *b == b'"') else {
-                        return Err(refused("leaves an entry open", raw));
-                    };
-                    let end = start + off;
-                    if bytes[start..end].contains(&b'\\') {
-                        return Err(refused("holds an escape in the left-out array", raw));
-                    }
-                    let entry = &raw[start..end];
-                    if entry.starts_with('!') {
-                        return Err(refused("holds an entry that starts with !", raw));
-                    }
-                    entries.push(entry.to_string());
-                    at = end + 1;
-                }
-                b'\'' => return Err(refused("holds an entry in single quotes", raw)),
-                _ => {
-                    return Err(refused(
-                        "holds a left-out entry that is no quoted string",
-                        raw,
-                    ));
-                }
-            }
-        }
-    }
-    if in_array {
-        return Err(refused("leaves the left-out array open", open_line));
     }
     Ok(added)
-}
-
-/// The body of a header line, its trailing comment gone and its brackets
-/// off, and whether it opens an array of tables: None when the line does
-/// not close as `[name]` or `[[name]]`.
-fn header(line: &str) -> Option<(&str, bool)> {
-    let line = strip_comment(line);
-    if let Some(rest) = line.strip_prefix("[[") {
-        return Some((rest.strip_suffix("]]")?, true));
-    }
-    let rest = line.strip_prefix('[')?;
-    Some((rest.strip_suffix(']')?, false))
-}
-
-/// The text before the first `target` of `text` that stands outside
-/// quotes, used for the `#` of a comment and the `=` of a key line.
-fn cut_outside(text: &str, target: char) -> Option<&str> {
-    let mut quote: Option<char> = None;
-    for (i, c) in text.char_indices() {
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                }
-            }
-            None => {
-                if c == target {
-                    return Some(&text[..i]);
-                }
-                if c == '"' || c == '\'' {
-                    quote = Some(c);
-                }
-            }
-        }
-    }
-    None
-}
-
-/// A line without its `#` comment, a `#` inside quotes being content.
-fn strip_comment(line: &str) -> &str {
-    match cut_outside(line, '#') {
-        Some(head) => head.trim_end(),
-        None => line,
-    }
-}
-
-/// The key parts of a header body or of a key, split at the dots that
-/// stand outside quotes, each trimmed of the spaces TOML allows around.
-fn key_parts(text: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut quote: Option<char> = None;
-    let mut start = 0usize;
-    for (i, c) in text.char_indices() {
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                }
-            }
-            None => {
-                if c == '.' {
-                    parts.push(text[start..i].trim());
-                    start = i + 1;
-                } else if c == '"' || c == '\'' {
-                    quote = Some(c);
-                }
-            }
-        }
-    }
-    parts.push(text[start..].trim());
-    parts
-}
-
-/// Whether a key part stands whole inside one pair of matching quotes.
-fn quoted(part: &str) -> bool {
-    let bytes = part.as_bytes();
-    bytes.len() >= 2
-        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
-}
-
-/// The key a part names: its text inside the quotes, or the part itself
-/// when it is bare.
-fn unquoted(part: &str) -> &str {
-    if quoted(part) {
-        &part[1..part.len() - 1]
-    } else {
-        part
-    }
-}
-
-/// Whether a header's key part is well written: a bare key of letters,
-/// digits, `-` and `_`, or a key whole inside quotes. Spaces inside a
-/// bare name are no spaces around it, so they are not well written.
-fn well_written(part: &str) -> bool {
-    quoted(part)
-        || (!part.is_empty()
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-}
-
-/// Whether a key line of the file's root could name the plugin table:
-/// its first key part, read unquoted, is `plugin`. TOML lets a root key
-/// reach the table as a dotted key or an inline table, and a pair may
-/// break before its `=`, so the line is judged whole.
-fn names_plugin(line: &str) -> bool {
-    let line = strip_comment(line);
-    let head = match cut_outside(line, '=') {
-        Some(head) => head,
-        None => line,
-    };
-    key_parts(head)
-        .first()
-        .is_some_and(|first| unquoted(first) == "plugin")
 }
 
 /// What a tracked entry is, by its mode in the tree.
@@ -1091,7 +885,7 @@ mod tests {
         let (clone, head) = clone_with_table(
             &t,
             "other-table",
-            Some("[other]\nleft-out = [\"secrets\"]\nleft-out = [\"keys\"]\n"),
+            Some("[other]\nleft-out = [\"secrets\"]\nkept = [\"keys\"]\n"),
         );
         let r = repository_rules(&clone, &head).expect("the defaults");
         assert_eq!(r.key(), plain);
@@ -1104,10 +898,7 @@ mod tests {
         let text = format!("[plugin]\nkeep = \"\u{1b}[2J{}\"\n", "x".repeat(200));
         let (clone, head) = clone_with_table(&t, "cut", Some(&text));
         let why = repository_rules(&clone, &head).expect_err("the table is refused");
-        assert!(
-            why.starts_with("tehas.toml holds a key other than left-out"),
-            "{why}"
-        );
+        assert!(why.starts_with("tehas.toml is refused"), "{why}");
         assert!(why.contains("\\u{1b}") && why.contains('…'), "{why}");
         assert!(!why.contains('\u{1b}'), "{why}");
         assert!(!why.contains(&"x".repeat(80)), "{why}");
