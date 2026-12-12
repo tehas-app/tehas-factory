@@ -1846,6 +1846,279 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
     });
 }
 
+/// The two SPKI pins of a setup law's upstream, as the setting holds them.
+const SETUP_PINS: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+                          ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+/// The whole of one setup law's run: a scratch instance whose
+/// instance.env names the upstream and carries every setting the pin of
+/// `tehas setup` needs, the mint host answering the cycle socket, and a
+/// fake GitHub behind the API base the instance names. The laws drive
+/// the real `setup::main` in a child of this test binary, so the
+/// process environment of the run holds none of the upstream or App
+/// settings: only the loaded instance.env does, as on a real host where
+/// `libexec/setup` execs the console with the shell's environment alone.
+struct SetupRun {
+    d: TestDir,
+    rig: Arc<Rig>,
+    fake: Fake,
+    sock: SockDir,
+    /// The model endpoint of the run, on the fake's own port: the
+    /// endpoint check of `files_in` asks it once.
+    endpoint: String,
+}
+
+impl SetupRun {
+    fn new(name: &str) -> SetupRun {
+        let d = law_dir(name);
+        let home = d.join("tehas");
+        fs::create_dir_all(d.join("libexec")).unwrap();
+        fs::create_dir_all(d.join("lib")).unwrap();
+        // The run's act_as_the_app sources the platform's own script.
+        fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/github-app.sh"),
+            d.join("lib/github-app.sh"),
+        )
+        .unwrap();
+        let stubs = d.join("stubs");
+        fs::create_dir_all(&stubs).unwrap();
+        // The run's git and systemctl: the pin is what the law drives, not
+        // git's clone or systemd's units.
+        tehas_core::testing::write_exe(stubs.join("git"), "#!/bin/sh\nexit 0\n").unwrap();
+        tehas_core::testing::write_exe(stubs.join("systemctl"), "#!/bin/sh\necho \"STUB-SYSTEMCTL $*\" >> \"$TEHAS_INSTANCE_DIR/calls.log\"\nexit 0\n").unwrap();
+        // The factory's shim, which the optional install would have put:
+        // the run's gh clone and helper calls answer through it.
+        fs::create_dir_all(home.join("shim")).unwrap();
+        tehas_core::testing::write_exe(home.join("shim/gh"), "#!/bin/sh\nexit 0\n").unwrap();
+        // The store of the home, as install.sh leaves it, so the pin's
+        // record is the run's own store call.
+        fs::create_dir_all(home.join("libexec")).unwrap();
+        tehas_core::testing::write_exe(crate::store::program(&home), "#!/bin/sh\nexit 1\n")
+            .unwrap();
+        let made = ::store::call(
+            &home,
+            &[
+                "init",
+                "--version",
+                "v0.0.0",
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--instance",
+                "instance",
+                "--repo",
+                "acme/widget",
+            ],
+            &mut std::io::empty(),
+        );
+        assert!(made.is_ok(), "{made:?}");
+        let (rig, sock) = rig_with(vec![yes()]);
+        let fake = fake(&[
+            (
+                "GET /installation/repositories?per_page=100&page=1",
+                200,
+                r#"{"repositories":[{"full_name":"acme/widget","id":123456}]}"#,
+            ),
+            ("GET /v1/models", 200, r#"{"data":[{"id":"m1"}]}"#),
+        ]);
+        // The upstream is named in the file alone: the process never sees
+        // it, so the pin must read it where the load put it.
+        let home_s = home.display().to_string();
+        fs::write(
+            d.join("instance.env"),
+            format!(
+                "TEHAS_REPO=acme/widget\n\
+                 TEHAS_ALLOWED_LABELERS=alice\n\
+                 PI_ENSEMBLE_SUBAGENT_MODEL=m1\n\
+                 PI_ENSEMBLE_SUBAGENT_PROVIDER=main\n\
+                 TEHAS_HOME={home_s}\n\
+                 TEHAS_WORK_REPO={home_s}/work\n\
+                 TEHAS_GITHUB_API={}\n\
+                 TEHAS_ADAPTER_UPSTREAM={UPSTREAM}\n\
+                 TEHAS_ADAPTER_UPSTREAM_SPKI=\"{SETUP_PINS}\"\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key\n\
+                 TEHAS_ADAPTER_SOCK_DIR={}\n",
+                fake.url,
+                sock_of(&sock).display(),
+            ),
+        )
+        .unwrap();
+        let endpoint = format!("{}/v1", fake.url);
+        SetupRun {
+            d,
+            rig,
+            fake,
+            sock,
+            endpoint,
+        }
+    }
+
+    /// The run in a child of this test binary: its process environment
+    /// holds no upstream and no App setting (what the person's shell of a
+    /// factory set up through an upstream holds), `extra` names what the
+    /// law adds to it. The whole of its standard output and error come
+    /// back as lines.
+    fn child(&self, extra: &[(&str, String)]) -> (i32, Vec<String>, Vec<String>) {
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        for (name, value) in extra {
+            run.env(name, value);
+        }
+        let out = run
+            .args([
+                "--exact",
+                "github::tests::upstream_tests::the_setup_run_child",
+                "--nocapture",
+            ])
+            .env(
+                "TEHAS_SETUP_RUN",
+                format!(
+                    "run {} 1000 /bin/bash --endpoint {} --no-build",
+                    self.d.join("libexec").display(),
+                    self.endpoint
+                ),
+            )
+            .env("HOME", self.d.path())
+            .env("TEHAS_INSTANCE_DIR", self.d.path())
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.d.join("stubs").display()),
+            )
+            .env_remove("TEHAS_HOME")
+            .env_remove("TEHAS_REPO")
+            .env_remove("TEHAS_GITHUB_APP_ID")
+            .env_remove("TEHAS_GITHUB_APP_KEY")
+            .env_remove("TEHAS_ADAPTER_UPSTREAM")
+            .env_remove("TEHAS_ADAPTER_SOCK_DIR")
+            .env_remove("TEHAS_READ_ONLY")
+            .env_remove("TEHAS_RELEASE_REPO")
+            .env_remove("TEHAS_GITHUB_API")
+            .env_remove("TEHAS_BOT_LOGIN")
+            .env_remove("GH_TOKEN")
+            .env_remove("TEHAS_GH_TOKEN")
+            .env_remove("GH_HOST")
+            .env_remove("GH_CONFIG_DIR")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        let lines = |out: &[u8]| -> Vec<String> {
+            String::from_utf8_lossy(out)
+                .lines()
+                .filter(|l| {
+                    !l.is_empty()
+                        && !l.starts_with("running ")
+                        && !l.starts_with("test ")
+                        && !l.starts_with("test result:")
+                })
+                .map(str::to_string)
+                .collect()
+        };
+        let said = lines(&out.stdout);
+        let told = lines(&out.stderr);
+        let mut all = said;
+        all.extend(told.iter().cloned());
+        (out.status.code().unwrap_or(-1), all, told)
+    }
+}
+
+/// One `setup::main` in a child of this test binary, so its standard
+/// output and error are the laws' to read whole and its exit status is
+/// the run's own. The parent's environment rides less what the law
+/// removes; the rig's sockets and the fake's port live outside either
+/// process. The marker holds the run's words; without it the child test
+/// is nothing.
+#[test]
+fn the_setup_run_child() {
+    let given: Vec<String> = match std::env::var("TEHAS_SETUP_RUN") {
+        Ok(w) => w.split_whitespace().map(str::to_string).collect(),
+        Err(_) => return,
+    };
+    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    let rc = crate::setup::main(&given);
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    std::process::exit(rc as i32);
+}
+
+/// The setup run's own pin, on the run's own wiring: with the upstream
+/// named in instance.env and the process environment holding no upstream
+/// and no App setting, `tehas setup` reaches the mint port the loaded
+/// settings name, does not end 78, asks its one mint there, reads
+/// GitHub behind that minted token alone, records the answered id, and
+/// says nothing of a setting the App path would ask of the process.
+#[test]
+fn the_setup_run_with_an_upstream_named_mints_the_pin_through_the_port() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = SetupRun::new("setup-pin");
+    let (rc, all, _) = run.child(&[]);
+    assert_eq!(rc, 0, "the upstream setup run does not end 78: {all:?}");
+    assert_eq!(
+        run.rig.ask().len(),
+        1,
+        "the pin asked its one mint through the port"
+    );
+    assert_eq!(
+        run.fake.count("GET /installation/repositories?per_page=100&page=1"),
+        1,
+        "GitHub was not read behind the minted token"
+    );
+    for route in [
+        "POST /app/installations/77/access_tokens",
+        "GET /app",
+        "GET /repos/acme/widget/installation",
+    ] {
+        assert_eq!(run.fake.count(route), 0, "the App was asked: {route}");
+    }
+    assert!(
+        all.iter()
+            .any(|l| l.contains("the id of acme/widget is on record: 123456")),
+        "the run recorded the answered id: {all:?}"
+    );
+    for line in &all {
+        for asked in ["TEHAS_HOME is not set", "TEHAS_GITHUB_APP_ID is not set"] {
+            assert!(!line.contains(asked), "the run asked the App path: {line}");
+        }
+    }
+}
+
+/// A kept App beside the upstream, as the App-era shell leaves it: the
+/// process environment exports TEHAS_HOME, TEHAS_REPO, the App ID and a
+/// readable key, while the upstream stands in instance.env alone. The
+/// run still asks its one mint through the port and never the App: the
+/// pin cannot fall back into an App mint because it reads what the
+/// process was handed.
+#[test]
+fn the_setup_run_never_mints_the_pin_through_a_kept_app() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = SetupRun::new("setup-pin-kept-app");
+    let app = app_of(&run.d);
+    let (rc, all, _) = run.child(&[
+        ("TEHAS_HOME", run.d.join("tehas").display().to_string()),
+        ("TEHAS_REPO", "acme/widget".to_string()),
+        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
+        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+    ]);
+    assert_eq!(rc, 0, "the kept App does not stop the run: {all:?}");
+    assert_eq!(
+        run.rig.ask().len(),
+        1,
+        "the pin asked its one mint through the port"
+    );
+    assert_eq!(
+        run.fake.count("POST /app/installations/77/access_tokens"),
+        0,
+        "the pin minted through the kept App"
+    );
+    assert_eq!(
+        run.fake.count("GET /repos/acme/widget/installation"),
+        0,
+        "the pin read the installation through the kept App"
+    );
+    assert!(
+        all.iter()
+            .any(|l| l.contains("the id of acme/widget is on record: 123456")),
+        "the run recorded the answered id: {all:?}"
+    );
+}
+
 /// An answer token outside the charset the host itself answers with
 /// (printable ASCII, no space) mints nothing: it is kept nowhere and
 /// printed nowhere, only refused.

@@ -1996,15 +1996,22 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     let tehasbot = Path::new(&home).join("bin/tehasbot");
     check_the_app_token(vars, done, &tehasbot)?;
     // The upstream's pin asks the same mint the cycle's calls ask and
-    // reads GitHub behind that token alone.
+    // reads GitHub behind that token alone. Both ask the run's loaded
+    // settings, not this process's environment: this run never exports
+    // what the load read, so a read of the process would name no upstream
+    // there and send the pin into the App branch, minting through an App
+    // this factory does not have. The lookup is a snapshot of `vars`
+    // taken here, where the loads are done.
+    let pin = vars.clone();
+    let pin_lookup = move |name: &str| Some(pin.text(name));
     let pin_repo = vars.text("TEHAS_REPO");
     the_finish(
         vars,
         done,
         &home,
         upstream,
-        &mut crate::github::token_env,
-        &mut |t| crate::github::repository_id(t, &pin_repo),
+        &mut || crate::github::token_env_with(&pin_lookup),
+        &mut |t| crate::github::repository_id_with(&pin_lookup, t, &pin_repo),
     )
 }
 

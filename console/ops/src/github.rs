@@ -110,8 +110,12 @@ pub struct App {
 }
 
 fn api() -> String {
-    env::var("TEHAS_GITHUB_API")
-        .ok()
+    api_with(&env_lookup)
+}
+
+/// The API base as the settings `lookup` gives it.
+fn api_with(lookup: &dyn Fn(&str) -> Option<String>) -> String {
+    lookup("TEHAS_GITHUB_API")
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| "https://api.github.com".to_string())
 }
@@ -848,7 +852,15 @@ fn no_route(what: &str) -> u8 {
 /// A command that chooses between the App's token and the cycle's mint
 /// asks this instead of reading the setting itself (#4421).
 pub fn names_upstream() -> bool {
-    UpstreamMint::of(&env_lookup, law_resolve()).is_some()
+    names_upstream_with(&env_lookup)
+}
+
+/// `names_upstream` over the settings `lookup` gives, for a command that
+/// holds its instance's settings in what it loaded: the path question
+/// must be asked where the run decided everything else, of the same
+/// lookup its mint and its read use (#4421).
+pub(crate) fn names_upstream_with(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
+    UpstreamMint::of(lookup, law_resolve()).is_some()
 }
 
 /// The line of a mint the upstream refused: the thing asked, the path
@@ -1287,10 +1299,20 @@ fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
 /// The pages of the installation's repositories, as far as the limit: each
 /// answered page says what it says about `repo`, a failed call nothing.
 fn pages<'a>(token: &'a str, repo: &'a str) -> impl Iterator<Item = Option<Answer>> + 'a {
+    pages_with(&env_lookup, token, repo)
+}
+
+/// The pages of one read with the API base from the settings `lookup`
+/// gives.
+fn pages_with<'a>(
+    lookup: &'a dyn Fn(&str) -> Option<String>,
+    token: &'a str,
+    repo: &'a str,
+) -> impl Iterator<Item = Option<Answer>> + 'a {
     (1..=MAX_PAGES).map(move |page| {
         let url = format!(
             "{}/installation/repositories?per_page={PER_PAGE}&page={page}",
-            api()
+            api_with(lookup)
         );
         curl(token, &[], &url).map(|body| reaches(&body, repo))
     })
@@ -1308,7 +1330,18 @@ fn reaches_any(token: &str, repo: &str) -> Option<bool> {
 /// project-pin`): Some where a page lists the repository with its id, None
 /// where no page lists it, Err's line when no page answers.
 pub fn repository_id(token: &str, repo: &str) -> Result<Option<String>, String> {
-    listed(pages(token, repo))
+    repository_id_with(&env_lookup, token, repo)
+}
+
+/// `repository_id` with the API base from the settings `lookup` gives,
+/// beside a token the same lookup minted: the read of GitHub goes to the
+/// base the run loaded, never to the one its process happens to hold.
+pub(crate) fn repository_id_with(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    token: &str,
+    repo: &str,
+) -> Result<Option<String>, String> {
+    listed(pages_with(lookup, token, repo))
         .ok_or_else(|| "the token could not list its repositories".to_string())
 }
 
@@ -1456,21 +1489,38 @@ fn home_dir(dir: &str) -> PathBuf {
 /// `--cycle` share one token. It never yields more than the cycle's
 /// table, and the App is never entered.
 pub fn token_env() -> Result<String, u8> {
-    if let Some(mint) = UpstreamMint::of(&env_lookup, law_resolve()) {
-        settings::require(&NEEDS_WITHOUT_APP)?;
-        let repo = env::var("TEHAS_REPO").unwrap_or_default();
-        if Narrowing::of(&repo, Caller::Cycle, read_only::on()).is_none() {
+    token_env_with(&env_lookup)
+}
+
+/// `token_env` over the settings `lookup` gives: the one ask of a command
+/// that holds its instance's settings in what it loaded and not in its own
+/// process environment. A setup run decides the path from what the load
+/// put into its vars, so its upstream ask must read every name it needs
+/// from the same place: a read of the process would let the shell that
+/// started the command choose the path, entering the App whenever the
+/// shell names no upstream (#4421). With no upstream named in `lookup`
+/// the ask is the App's, as ever.
+pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, u8> {
+    if let Some(mint) = UpstreamMint::of(lookup, law_resolve()) {
+        for name in NEEDS_WITHOUT_APP {
+            if lookup(name).unwrap_or_default().trim_matches(' ').is_empty() {
+                let mut dir = lookup("TEHAS_INSTANCE_DIR").unwrap_or_default();
+                if dir.is_empty() {
+                    dir = "?".to_string();
+                }
+                eprintln!("tehas: {name} is not set (see {dir}/instance.env)");
+                return Err(78);
+            }
+        }
+        let repo = lookup("TEHAS_REPO").unwrap_or_default();
+        let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
+        if Narrowing::of(&repo, Caller::Cycle, on).is_none() {
             eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
             return Err(78);
         }
-        return mint
-            .token(
-                &token_dir(TokenDir::Cycle),
-                &env_lookup,
-                read_only::on(),
-                "cycle token",
-            )
-            .ok_or(1);
+        let dir = Home::new(PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default()))
+            .token_dir(TokenDir::Cycle);
+        return mint.token(&dir, lookup, on, "cycle token").ok_or(1);
     }
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
