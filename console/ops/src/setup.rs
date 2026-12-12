@@ -3772,8 +3772,8 @@ mod tests {
     }
 
     /// The direct path keeps both steps: the run acts as the App through
-    /// the shim and git is given the App's helper. Neither skip is said
-    /// there.
+    /// the shim, git is given the App's helper and says so, and the
+    /// upstream's word of the run is not said there.
     #[test]
     fn the_direct_steps_act_as_the_app_and_give_git_the_helper() {
         let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
@@ -3798,12 +3798,13 @@ mod tests {
             "git gets the helper config"
         );
         let said = said_lines();
-        let said = said_lines();
         assert!(
-            !said
-                .iter()
-                .any(|l| l.contains("no App shim") || l.contains("no credential helper")),
-            "the direct path says no skip: {said:?}"
+            said.iter().any(|l| l.contains("the app's gh")),
+            "the direct path says git asks the app's gh: {said:?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("no App of the factory's")),
+            "the direct path does not say the upstream's word of the run: {said:?}"
         );
     }
 
@@ -3939,10 +3940,10 @@ mod tests {
         );
     }
 
-    /// The upstream's four options for the laws that keep an App of the
-    /// App era beside them: the instance.env line and the installed key
-    /// that make a run a kept-App one, and the files the token cache and
-    /// the login keep where the run meets them.
+    /// An App of the App era kept beside the upstream: its instance.env
+    /// line, its installed key, and a stale token cache and a login file
+    /// under each token dir the App filled, the dirs an upstream sweep
+    /// meets; returns the tehas home.
     fn kept_app(d: &tehas_core::testdir::TestDir) -> PathBuf {
         fs::write(d.join("instance.env"), "TEHAS_GITHUB_APP_ID=7\n").unwrap();
         let config = d.join(".config/tehas");
