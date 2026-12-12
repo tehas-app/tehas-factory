@@ -1625,8 +1625,9 @@ fn lender_with(
 ///     `TEHAS_ADAPTER_SOCK_DIR`, or that names an empty one, is refused by
 ///     name. (c) Else, with no drop in: no adapter host for this instance.
 ///     The plugin part is what serves an instance with an adapter host:
-///     every release install carries `libexec/tehas-adapter`, so that
-///     program alone is no evidence and the drop in is the one left.
+///     every release install carries the adapter's program in libexec,
+///     so that program alone is no evidence and the drop in is the one
+///     left.
 pub(crate) fn adapter_sock_dir(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {

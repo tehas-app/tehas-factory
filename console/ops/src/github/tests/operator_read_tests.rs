@@ -127,11 +127,12 @@ fn no_adapter_named_runs_the_callers_maker_alone() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A release host where the plugin part never ran: `libexec/tehas-adapter`
-/// stands there because every release install puts it there, the person's
-/// home holds no drop in and the environment names no socket directory.
-/// That program alone is no evidence of an adapter host: the start reads
-/// GitHub directly, as the poll's callers do, and the caller's maker runs.
+/// A release host where the plugin part never ran: the adapter's program
+/// stands in libexec because every release install puts it there, the
+/// person's home holds no drop in and the environment names no socket
+/// directory. That program alone is no evidence of an adapter host: the
+/// start reads GitHub directly, as the poll's callers do, and the caller's
+/// maker runs.
 #[test]
 fn a_release_host_that_left_no_drop_in_reads_directly() {
     let site = FakeSite::new(&world());
