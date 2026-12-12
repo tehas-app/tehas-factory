@@ -955,6 +955,9 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     }
     fill(&mut g.model, "PI_ENSEMBLE_SUBAGENT_MODEL")?;
     kept_upstream(&mut g, &inst)?;
+    // With an upstream named the factory's tokens come through the adapter
+    // host: the run asks no App question, makes no App and checks none.
+    let upstream_named = !g.upstream.is_empty() && g.upstream != UPSTREAM_DIRECT;
     if g.endpoint.is_empty() {
         if let Some(m) = read_json(&models) {
             g.endpoint = base_url(&m, &g.provider);
@@ -1001,7 +1004,7 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
         if g.endpoint.is_empty() {
             g.endpoint = ask("Model endpoint, with its /v1", false);
         }
-        if !given_app && !g.new_app && !configured {
+        if !given_app && !g.new_app && !configured && !upstream_named {
             let answer = ask(
                 "The factory's GitHub App: new to make one, or the ID of one you have",
                 false,
@@ -1067,62 +1070,67 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     }
 
     // Which app. A second app is never made over one the instance has.
-    let way = if !g.app_id.is_empty() {
-        Way::Given {
-            id: g.app_id.clone(),
-            key: PathBuf::from(&g.app_key_file),
-        }
-    } else if configured {
-        if g.new_app {
-            say(&format!(
+    // With an upstream named there is no app to choose: the load needs none.
+    let way = if upstream_named {
+        None
+    } else {
+        Some(if !g.app_id.is_empty() {
+            Way::Given {
+                id: g.app_id.clone(),
+                key: PathBuf::from(&g.app_key_file),
+            }
+        } else if configured {
+            if g.new_app {
+                say(&format!(
                 "instance.env names the app {kept_id} and its key is at {}: it is checked, no new app is made",
                 app_key.display()
             ));
-        }
-        Way::Configured {
-            id: kept_id.clone(),
-        }
-    } else if !kept_id.is_empty() {
-        return Err(Bad(format!(
+            }
+            Way::Configured {
+                id: kept_id.clone(),
+            }
+        } else if !kept_id.is_empty() {
+            return Err(Bad(format!(
             "instance.env names the app {kept_id}, and its key is not at {}: give --app-id {kept_id} --app-key-file <key>",
             app_key.display()
         )));
-    } else if app_key.exists() {
-        return Err(Bad(format!(
+        } else if app_key.exists() {
+            return Err(Bad(format!(
             "a key is at {} and instance.env names no app: give --app-id <id> --app-key-file {}; --new-app does not make a second app",
             app_key.display(),
             app_key.display()
         )));
-    } else if g.new_app {
-        let (repo_owner, repo_name) = g.repo.split_once('/').unwrap_or_default();
-        let owner = if g.app_owner.is_empty() {
-            repo_owner.to_string()
-        } else {
-            g.app_owner.clone()
-        };
-        let name = if g.app_name.is_empty() {
-            format!("{repo_name}-factory")
-        } else {
-            g.app_name.clone()
-        };
-        if !is_login(&owner) {
-            return Err(Bad(format!(
-                "the app's owner is a GitHub login, not: {owner}"
-            )));
-        }
-        if !is_app_name(&name) {
-            return Err(Bad(format!(
+        } else if g.new_app {
+            let (repo_owner, repo_name) = g.repo.split_once('/').unwrap_or_default();
+            let owner = if g.app_owner.is_empty() {
+                repo_owner.to_string()
+            } else {
+                g.app_owner.clone()
+            };
+            let name = if g.app_name.is_empty() {
+                format!("{repo_name}-factory")
+            } else {
+                g.app_name.clone()
+            };
+            if !is_login(&owner) {
+                return Err(Bad(format!(
+                    "the app's owner is a GitHub login, not: {owner}"
+                )));
+            }
+            if !is_app_name(&name) {
+                return Err(Bad(format!(
                 "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {name}; give --app-name"
             )));
-        }
-        Way::New { owner, name }
-    } else {
-        return Err(Bad(
-            "no GitHub App: give --new-app to make one, or --app-id <id> --app-key-file <key>"
-                .into(),
-        ));
+            }
+            Way::New { owner, name }
+        } else {
+            return Err(Bad(
+                "no GitHub App: give --new-app to make one, or --app-id <id> --app-key-file <key>"
+                    .into(),
+            ));
+        })
     };
-    if let Way::Given { id, key } = &way {
+    if let Some(Way::Given { id, key }) = &way {
         if !is_number(id) {
             return Err(Bad(format!("the app ID is a number, not: {id}")));
         }
@@ -1156,7 +1164,7 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     for (name, value, _) in upstream_writes(&g) {
         conflicts.differs(&inst, name, &value);
     }
-    if let Way::Given { id, key } = &way {
+    if let Some(Way::Given { id, key }) = &way {
         conflicts.differs(&inst, "TEHAS_GITHUB_APP_ID", id);
         if app_key.exists() && fs::read(&app_key).ok() != fs::read(key).ok() {
             conflicts
@@ -1235,35 +1243,51 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     say(&format!("the endpoint offers {}", g.model));
 
     // GitHub. A given key is checked where it is: nothing is installed yet.
-    let scratch = Scratch::new()?;
-    let (app, after) = match &way {
-        Way::Given { id, key } => (
+    // With no app to choose the run asks GitHub nothing and keeps no names.
+    let (app, login, bot_id, repo_id) = match &way {
+        None => (
             github::App {
-                id: id.clone(),
-                key: key.clone(),
+                id: String::new(),
+                key: PathBuf::new(),
             },
-            "nothing was written".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
         ),
-        Way::Configured { id } => (
-            github::App {
-                id: id.clone(),
-                key: app_key.clone(),
-            },
-            "nothing was written".to_string(),
-        ),
-        Way::New { owner, name } => (
-            make_app(
-                owner,
-                name,
-                &g.repo,
-                sign_in.as_deref(),
-                (dir, &config, &app_key),
-            )?,
-            "the app's ID and key are written; fix that and run tehas setup again".to_string(),
-        ),
+        Some(way) => {
+            let scratch = Scratch::new()?;
+            let (app, after) = match way {
+                Way::Given { id, key } => (
+                    github::App {
+                        id: id.clone(),
+                        key: key.clone(),
+                    },
+                    "nothing was written".to_string(),
+                ),
+                Way::Configured { id } => (
+                    github::App {
+                        id: id.clone(),
+                        key: app_key.clone(),
+                    },
+                    "nothing was written".to_string(),
+                ),
+                Way::New { owner, name } => (
+                    make_app(
+                        owner,
+                        name,
+                        &g.repo,
+                        sign_in.as_deref(),
+                        (dir, &config, &app_key),
+                    )?,
+                    "the app's ID and key are written; fix that and run tehas setup again"
+                        .to_string(),
+                ),
+            };
+            let (login, bot_id, _, repo_id) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
+            drop(scratch);
+            (app, login, bot_id, repo_id)
+        }
     };
-    let (login, bot_id, _, repo_id) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
-    drop(scratch);
 
     // The files.
     made_dir(dir)
@@ -1311,26 +1335,36 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
         }
     }
     let lookups = Home::new(&tehas_home).token_dir(TokenDir::App);
-    let mut stale: &[&str] = if kept_id == app.id {
-        &[]
-    } else {
-        &["token", "token.expires", "installation", "login"]
-    };
-    if let Way::Given { key, .. } = &way {
-        if fs::read(&app_key).ok() != fs::read(key).ok() {
-            install_key(key, &app_key).map_err(|_| {
-                Die(format!(
-                    "could not install the app's key at {}",
-                    app_key.display()
-                ))
-            })?;
-            say(&format!("the app's key installed at {}", app_key.display()));
-            if stale.is_empty() {
-                stale = &["token", "token.expires"];
+    if let Some(way) = &way {
+        let mut stale: &[&str] = if kept_id == app.id {
+            &[]
+        } else {
+            &["token", "token.expires", "installation", "login"]
+        };
+        if let Way::Given { key, .. } = way {
+            if fs::read(&app_key).ok() != fs::read(key).ok() {
+                install_key(key, &app_key).map_err(|_| {
+                    Die(format!(
+                        "could not install the app's key at {}",
+                        app_key.display()
+                    ))
+                })?;
+                say(&format!("the app's key installed at {}", app_key.display()));
+                if stale.is_empty() {
+                    stale = &["token", "token.expires"];
+                }
+            }
+        }
+        let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
+        // What was kept for another app, or made with the key before this one,
+        // in the app's own place and in the places of its narrowed reads.
+        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+            let kept = Home::new(&tehas_home).token_dir(dir);
+            for name in stale {
+                let _ = fs::remove_file(kept.join(name));
             }
         }
     }
-    let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
     if let Some((id, secret)) = &client {
         let same = client_files
             .iter()
@@ -1350,25 +1384,21 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
             ));
         }
     }
-    // What was kept for another app, or made with the key before this one,
-    // in the app's own place and in the places of its narrowed reads.
-    for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
-        let kept = Home::new(&tehas_home).token_dir(dir);
-        for name in stale {
-            let _ = fs::remove_file(kept.join(name));
-        }
+    if !app.id.is_empty() {
+        set(&inst, "TEHAS_GITHUB_APP_ID", &app.id, false)?;
     }
-    set(&inst, "TEHAS_GITHUB_APP_ID", &app.id, false)?;
     // The first poll knows the bot from this file.
     // check_app has asked GitHub for the login already.
-    let kept_login = fs::read(lookups.join("login")).unwrap_or_default();
-    if String::from_utf8_lossy(&kept_login).trim_end() != login
-        && !github::keep_login(&lookups, &login)
-    {
-        return Err(Die(format!(
-            "could not keep the app's login in {}",
-            lookups.display()
-        )));
+    if !login.is_empty() {
+        let kept_login = fs::read(lookups.join("login")).unwrap_or_default();
+        if String::from_utf8_lossy(&kept_login).trim_end() != login
+            && !github::keep_login(&lookups, &login)
+        {
+            return Err(Die(format!(
+                "could not keep the app's login in {}",
+                lookups.display()
+            )));
+        }
     }
     if !key.is_empty() {
         set(&env_file, &key_name, &key, false)?;
@@ -2898,12 +2928,40 @@ mod tests {
         assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM"), UP_URL);
     }
 
+    /// A loopback endpoint that offers one model: the check of the
+    /// endpoint a files run passes on its way to the writes.
+    fn models_endpoint() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let body = r#"{"data":[{"id":"m1"}]}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// With an upstream named the GitHub App step is skipped: the run
+    /// asks no app and makes none, `--new-app` among the options included.
+    /// `direct` and no upstream keep the step as it is.
     #[test]
-    fn an_upstream_with_no_app_is_still_78_naming_both_ways() {
+    fn an_upstream_named_run_skips_the_app_step_and_direct_keeps_it() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let pins = format!("{PIN_A} {PIN_B}");
-        let d = scratch("up-no-app");
-        let mut args: Vec<&str> = vec![
+        let base = [
             "--repo",
             "a/b",
             "--labelers",
@@ -2911,16 +2969,104 @@ mod tests {
             "--endpoint",
             "http://e/v1",
         ];
+        // The four upstream options with no app of the factory's: the run
+        // goes past the App step, to the endpoint that answers nothing.
+        let d = scratch("up-past-app");
+        let mut args: Vec<&str> = base.to_vec();
         args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
         match files_law(d.path(), &a(&args), d.path()) {
-            Err(Bad(m))
-                if m.contains("no GitHub App")
-                    && m.contains("--new-app")
-                    && m.contains("--app-id")
-                    && m.contains("--app-key-file") => {}
-            Err(Bad(m)) => panic!("the App step stays required with its words: {m}"),
-            _ => panic!("an upstream with no App must still stop with 78 naming both ways"),
+            Err(Die(m)) if m.contains("models") => {}
+            Err(Bad(m)) => panic!("the App step must be skipped, not asked: {m}"),
+            _ => panic!("the run must reach the endpoint, past the App step"),
         }
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "the skipped step made no app"
+        );
+        // --new-app among the options makes no app either.
+        let d = scratch("up-new-app");
+        let mut args: Vec<&str> = base.to_vec();
+        args.push("--new-app");
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        match files_law(d.path(), &a(&args), d.path()) {
+            Err(Die(m)) if m.contains("models") => {}
+            Err(Bad(m)) => panic!("--new-app must be skipped with an upstream: {m}"),
+            _ => panic!("the run must reach the endpoint, past the App step"),
+        }
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "--new-app made no app"
+        );
+        // direct and no upstream keep the step: with no app the run stops
+        // with its words.
+        for up in [vec![], vec!["--upstream", "direct"]] {
+            let d = scratch(&format!("up-keep-{}", up.len()));
+            let mut args: Vec<&str> = base.to_vec();
+            args.extend_from_slice(&up);
+            match files_law(d.path(), &a(&args), d.path()) {
+                Err(Bad(m))
+                    if m.contains("no GitHub App")
+                        && m.contains("--new-app")
+                        && m.contains("--app-id")
+                        && m.contains("--app-key-file") => {}
+                Err(Bad(m)) => panic!("the App step stays required with its words: {m}"),
+                _ => panic!("no upstream named must still stop at the App step: {up:?}"),
+            }
+        }
+    }
+
+    /// With the upstream options given and no app to make, the run writes
+    /// everything else it writes: the instance's lines, the upstream's
+    /// four and the models file. It writes no App line and no bot login,
+    /// and it makes no app.
+    #[test]
+    fn an_upstream_named_run_writes_everything_but_the_app() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let d = scratch("up-writes");
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            &endpoint,
+            "--model",
+            "m1",
+        ];
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        let done = match files_law(d.path(), &a(&args), d.path()) {
+            Ok(done) => done,
+            Err(Fail::Usage) => panic!("the upstream run is not usage"),
+            Err(Bad(m)) => panic!("the upstream run must not stop with 78: {m}"),
+            Err(Die(m)) => panic!("the upstream run must not stop with 1: {m}"),
+            Err(Stop(s)) => panic!("the upstream run must not stop at {s}"),
+        };
+        assert!(done.bot.0.is_empty(), "no bot was looked up");
+        assert!(done.repo_id.is_empty(), "no repository id was looked up");
+        let inst = d.join("instance.env");
+        assert_eq!(value_in(&inst, "TEHAS_REPO"), "a/b");
+        assert_eq!(value_in(&inst, "TEHAS_ALLOWED_LABELERS"), "alice");
+        assert_eq!(value_in(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL"), "m1");
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM"), UP_URL);
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_SPKI"), pins);
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_CERT"), UP_CERT);
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_CERT_KEY"), UP_KEY);
+        assert_eq!(value_in(&inst, "TEHAS_GITHUB_APP_ID"), "", "no App line");
+        assert_eq!(
+            value_in(&inst, "TEHAS_BOT_LOGIN"),
+            "",
+            "the bot login is the manager's line, not setup's"
+        );
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "no app was made"
+        );
+        assert!(
+            d.join("models.json").is_file(),
+            "the models file is written"
+        );
     }
 
     #[test]
