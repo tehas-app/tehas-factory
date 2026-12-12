@@ -510,11 +510,34 @@ fn github_token(console: &str, served: bool) -> i32 {
         std::env::set_var("GH_TOKEN", token);
     }
     let Some(token) = app_token(console, &["--cycle"]) else {
-        eprintln!("tehas work: no cycle token from the app, not starting a cycle");
+        eprintln!("{}", no_cycle_token(mint_path()));
         return 1;
     };
     std::env::set_var(sandbox::CYCLE_TOKEN, token);
     0
+}
+
+/// The line of a failed cycle mint: it names the path the token was
+/// asked along and never the token. The cause the command gave stands on
+/// its own lines, as the command's standard error is inherited.
+fn no_cycle_token(from: &str) -> String {
+    format!("tehas work: no cycle token from {from}, not starting a cycle")
+}
+
+/// The word for the path the cycle token is asked along: read through
+/// the one reader of the upstream setting, so nothing else decides it.
+fn mint_path() -> &'static str {
+    if tehas_adapter_api::stamp::Stamped::of(
+        tehas_adapter_api::sockets::Socket::Cycle,
+        &|name| std::env::var(name).ok(),
+        None,
+    )
+    .is_some()
+    {
+        "the upstream"
+    } else {
+        "the app"
+    }
 }
 
 /// The renewer of the cycle's token while the container reads it. The watch
@@ -1727,5 +1750,106 @@ mod tests {
         assert_eq!(caps_wait_or_refuse(), Ok(5));
         std::env::remove_var("TEHAS_CAPS_WAIT");
         assert_eq!(caps_wait_or_refuse(), Ok(120), "unset waits the default");
+    }
+
+    /// The words of a failed cycle mint name the path the token was asked
+    /// along, read through the one reader of the upstream setting, and
+    /// never the token. (#4421 G2b)
+    #[test]
+    fn the_failed_cycle_mint_words_name_the_path_and_never_the_token() {
+        let _held = tokens();
+        std::env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+        assert_eq!(mint_path(), "the app");
+        std::env::set_var("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+        assert_eq!(mint_path(), "the upstream");
+        let line = no_cycle_token(mint_path());
+        assert!(line.contains("from the upstream"), "{line}");
+        assert!(
+            !line.contains("ghs_") && !line.contains("token: "),
+            "{line}"
+        );
+        std::env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+        assert_eq!(no_cycle_token(mint_path()), no_cycle_token("the app"));
+    }
+
+    /// A cycle whose cycle-token ask fails does not start: `github_token`
+    /// says 1 and holds no cycle token, whether the upstream is named or
+    /// not. The command's own line, naming the cause, stands beside it.
+    #[test]
+    fn a_failed_cycle_mint_starts_no_cycle_on_either_path() {
+        let _held = tokens();
+        let d = tehas_core::testdir::TestDir::new("work-mint-fail");
+        let console = d.join("console");
+        tehas_core::testing::write_exe(
+            &console,
+            "#!/bin/sh\ncase \"$*\" in *--cycle*) exit 1 ;; esac\necho ghs_app\n",
+        )
+        .unwrap();
+        let console = console.to_string_lossy().into_owned();
+        for upstream in [false, true] {
+            if upstream {
+                std::env::set_var("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+            } else {
+                std::env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+            }
+            std::env::remove_var(sandbox::CYCLE_TOKEN);
+            assert_eq!(github_token(&console, true), 1, "upstream: {upstream}");
+            assert!(
+                std::env::var(sandbox::CYCLE_TOKEN).is_err(),
+                "a token stands after a failed mint (upstream: {upstream})"
+            );
+        }
+        std::env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+    }
+
+    /// A good mint starts the cycle on the upstream path too: the token
+    /// the command prints becomes the cycle's.
+    #[test]
+    fn a_minted_cycle_token_reaches_the_cycle_through_the_upstream() {
+        let _held = tokens();
+        let d = tehas_core::testdir::TestDir::new("work-mint-good");
+        let console = d.join("console");
+        tehas_core::testing::write_exe(
+            &console,
+            "#!/bin/sh\ncase \"$*\" in *--cycle*) echo ghs_up ;; esac\n",
+        )
+        .unwrap();
+        std::env::set_var("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+        std::env::remove_var(sandbox::CYCLE_TOKEN);
+        assert_eq!(github_token(&console.to_string_lossy(), true), 0);
+        assert_eq!(
+            std::env::var(sandbox::CYCLE_TOKEN).ok().as_deref(),
+            Some("ghs_up")
+        );
+        std::env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+        std::env::remove_var(sandbox::CYCLE_TOKEN);
+    }
+
+    /// The renewer renews through the same ask the start makes: the
+    /// command of the renewer is the token command with --cycle, so the
+    /// one path reader decides both.
+    #[test]
+    fn the_renewer_renews_the_cycle_token_by_the_same_ask() {
+        let _held = tokens();
+        let d = tehas_core::testdir::TestDir::new("work-renewer-ask");
+        let asked = d.join("asked");
+        fs::create_dir_all(d.join("libexec")).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("libexec/tehas-cycle"),
+            format!("#!/bin/sh\necho \"$*\" >>'{}'\nsleep 5\n", asked.display()),
+        )
+        .unwrap();
+        let mut child = renewer(&d).expect("the renewer starts");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !asked.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let asked = fs::read_to_string(&asked).expect("the renewer asked");
+        assert!(
+            asked.contains("github-token") && asked.contains("--cycle"),
+            "{asked}"
+        );
     }
 }
