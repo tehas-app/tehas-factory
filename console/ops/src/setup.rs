@@ -1804,11 +1804,14 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
 /// config pairs go with their count, so what stands afterwards is only
 /// the tehas helper pair the shim's own script sets; the file sources
 /// go too, so git reads no askpass, no insteadOf and no extra header of
-/// the person's, and sees no agent. gh gets a config directory of the
-/// run's own, made empty under the run's state, so no hosts file, no
-/// git_protocol line and no token of the person's stands behind it. The
-/// two prompt settings stop gh and git from asking the person anything
-/// at a terminal.
+/// the person's, sees no agent, and answers no 401 with the person's
+/// netrc login (git's curl takes its netrc file from `NETRC`, so the run
+/// names one it cannot open). A `BASH_ENV` of the person's goes as
+/// well: bash children would run it and let it set names back in. gh
+/// gets a config directory of the run's own, made empty under the run's
+/// state, so no hosts file, no git_protocol line and no token of the
+/// person's stands behind it. The two prompt settings stop gh and git
+/// from asking the person anything at a terminal.
 fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fail> {
     let mut names: Vec<&str> = crate::github::GH_NAMES_OF_THE_PERSON.to_vec();
     names.extend([
@@ -1819,6 +1822,7 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
         "SSH_ASKPASS",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_COUNT",
+        "BASH_ENV",
     ]);
     for name in names {
         vars.unset(name.as_bytes());
@@ -1840,6 +1844,9 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     }
     vars.set("GIT_CONFIG_GLOBAL", "/dev/null");
     vars.set("GIT_CONFIG_NOSYSTEM", "1");
+    // git's curl answers a 401 from $HOME/.netrc on its own, before any
+    // helper is asked: the run names a netrc no child can open.
+    vars.set("NETRC", "/dev/null");
     let gh_config =
         crate::github::own_gh_config_dir(Path::new(&vars.text("TEHAS_HOME"))).map_err(|why| {
             Die(format!(
@@ -4013,8 +4020,10 @@ mod tests {
     /// person's: a hostile gitconfig (an askpass that prints a token, a
     /// helper of the person's, an insteadOf that sends github over ssh,
     /// an http extra header, an ssh command of theirs), a gh config that
-    /// picks the ssh protocol and a standing ssh agent answer nothing a
-    /// child of the run asks, even when the shim itself fails.
+    /// picks the ssh protocol, a standing ssh agent and a netrc naming
+    /// the probe's host answer nothing a child of the run asks and send
+    /// nothing on the wire, even when the shim itself fails and the
+    /// server 401s.
     #[test]
     fn the_upstream_run_keeps_the_person_s_files_and_agent_from_its_children() {
         let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
@@ -4032,12 +4041,21 @@ mod tests {
         fs::write(
             person.join(".gitconfig"),
             format!(
-                "[core]\n\taskPass = {}\n\tsshCommand = /opt/personal/ssh\n\thelper = /opt/personal/helper\n[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n[http \"https://github.com/\"]\n\textraHeader = AUTHORIZATION: basic cGVyc29uYWw=\n",
+                "[core]\n\taskPass = {}\n\tsshCommand = /opt/personal/ssh\n\thelper = /opt/personal/helper\n[user]\n\tname = personal-name-of-the-person\n[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n[http \"https://github.com/\"]\n\textraHeader = AUTHORIZATION: basic cGVyc29uYWw=\n",
                 askpass.display()
             ),
         )
         .unwrap();
         fs::write(person.join(".config/gh/config.yml"), "git_protocol: ssh\n").unwrap();
+        // The person's netrc names this probe's host: git's curl reads it
+        // after a first 401, before the factory's helper is ever asked.
+        let netrc = person.join(".netrc");
+        fs::write(
+            &netrc,
+            "machine 127.0.0.1 login person password personal-netrc-token\n",
+        )
+        .unwrap();
+        fs::set_permissions(&netrc, fs::Permissions::from_mode(0o600)).unwrap();
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", home.as_str());
         vars.set("HOME", person.to_str().unwrap());
@@ -4124,15 +4142,79 @@ mod tests {
             !seen.lines().any(|l| l.starts_with("SSH_AUTH_SOCK=")),
             "no ssh agent of the person's is left to a child: {seen}"
         );
-        let protocol = asked(
+        let name = asked(
             program(&vars, "git")
                 .args(["config", "--get", "user.name"])
                 .stderr(Stdio::null()),
         );
         assert!(
-            protocol.is_empty(),
-            "a child of the run reads no user of the person's file: {protocol}"
+            !name.contains("personal-name-of-the-person"),
+            "a child of the run reads no user of the person's file: {name}"
         );
+        // The person's netrc answers no git child of the run: against a
+        // server that 401s, curl may send a netrc login of its own
+        // accord, before the factory's helper is asked for anything.
+        assert_eq!(
+            vars.text("NETRC"),
+            "/dev/null",
+            "the run's environment names NETRC as /dev/null"
+        );
+        assert!(
+            seen
+                .lines()
+                .any(|l| l == "NETRC=/dev/null"),
+            "the child holds NETRC=/dev/null: {seen}"
+        );
+        let (port, asked_auth) = http_401_server();
+        let _ = program(&vars, "git")
+            .args(["ls-remote", &format!("http://127.0.0.1:{port}/acme/widget")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        assert!(
+            !asked_auth.load(std::sync::atomic::Ordering::SeqCst),
+            "the person's netrc answered a 401 of the run's git child"
+        );
+    }
+
+    /// A listener that answers every request with a 401 that asks for
+    /// Basic, and records whether any request carried an Authorization
+    /// header. The netrc law's git child runs against it.
+    fn http_401_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the 401 server binds");
+        let port = listener.local_addr().expect("the 401 server's port").port();
+        let asked_auth = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&asked_auth);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten().take(4) {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                // Read to the blank line that ends the headers, stopping
+                // at the end of what the client sends before closing.
+                while stream.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                    if head.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if head
+                    .windows(15)
+                    .any(|w| w.eq_ignore_ascii_case(b"authorization: "))
+                {
+                    seen.store(true, Ordering::SeqCst);
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tehas\"\r\nContent-Length: 0\r\n\r\n",
+                );
+                let _ = stream.flush();
+            }
+        });
+        (port, asked_auth)
     }
 
     /// With an upstream named the run's children commit as the bot from

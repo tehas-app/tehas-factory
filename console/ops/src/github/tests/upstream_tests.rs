@@ -2506,6 +2506,7 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
         format!("GH_TOKEN={PLANTED}"),
         format!("TEHAS_GH_TOKEN={PLANTED}"),
         format!("GH_CONFIG_DIR={}/state/gh-config", run.home.display()),
+        "NETRC=/dev/null".to_string(),
     ] {
         assert!(
             seen.lines().any(|l| l == line),
