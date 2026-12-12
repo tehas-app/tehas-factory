@@ -249,8 +249,9 @@ pub fn door_serve(bytes: &[u8]) {
         },
     };
     let dir = TestDir::new("door");
-    std::fs::create_dir_all(dir.join("state")).expect("a state directory for the day book");
-    let day = crate::plugin::day::DayBook::open(&Home::new(dir.path().to_path_buf()));
+    let home = Home::new(dir.path().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).expect("a state directory for the day book");
+    let day = crate::plugin::day::DayBook::open(&home);
     let mut sink = Sink {
         input: std::io::Cursor::new(rest.to_vec()),
         output: Vec::new(),
@@ -309,8 +310,8 @@ pub fn day_book(bytes: &[u8]) {
     const GRANT: u32 = 4;
     const CAP: u64 = 50 * GRANT as u64;
     let dir = TestDir::new("daybook");
-    std::fs::create_dir_all(dir.join("state")).expect("a state directory for the day book");
     let home = Home::new(dir.path().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).expect("a state directory for the day book");
     let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_033_600);
     let mut now = start;
     let mut day = DayBook::open_at(&home, now);

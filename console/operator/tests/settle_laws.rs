@@ -97,7 +97,7 @@ fn a_core_refusal_settles_none_of_the_runs_tokens() {
         let operator = Operator::new(1).expect("an operator");
         let (budget, ended) = run(&operator, refused_by_core(error), 100, |e| {
             let answer = chat(e, 10);
-            assert!(matches!(answer, Err(_)), "{error:?}: the refusal came back");
+            assert!(answer.is_err(), "{error:?}: the refusal came back");
             Ok(())
         });
         assert!(ended.is_ok(), "{error:?}: {ended:?}");
