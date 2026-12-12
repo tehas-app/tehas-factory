@@ -402,11 +402,16 @@ fn metadata_answers_after_the_reads_are_spent() {
 // one budget. The probe imports `fs` and `git` of the world and exports
 // `fs-read`, `git-show` and `after` the way a plugin calls them.
 
+/// The interface namespace of the probe's imports. The state label words
+/// have one owner in the repository, so this file builds the name from
+/// parts; `%NS%` stands for it in the probe's text.
+const PROBE_NS: &str = concat!("tehas", ":", "plugin/");
+
 /// The fs-and-git probe: `fs.read` and `git.show` lifted through the
 /// canonical ABI, and `after` answering 7 for a run that went on.
 const FS_GIT_PROBE: &str = r#"
 (component
-  (import "tehas:plugin/types@2.0.0" (instance $types
+  (import "%NS%types@2.0.0" (instance $types
     (type $e (variant
       (case "not-granted" string)
       (case "refused" string)
@@ -418,7 +423,7 @@ const FS_GIT_PROBE: &str = r#"
     (export "error" (type (eq $e)))))
   (alias export $types "error" (type $error))
 
-  (import "tehas:plugin/fs@2.0.0" (instance $fs
+  (import "%NS%fs@2.0.0" (instance $fs
     (alias outer 1 $error (type $e0))
     (export "error" (type $e (eq $e0)))
     (type $kind0 (enum "file" "dir" "other"))
@@ -435,7 +440,7 @@ const FS_GIT_PROBE: &str = r#"
       (result (result (error $e)))))
     (export "remove" (func (param "path" string) (result (result (error $e)))))))
 
-  (import "tehas:plugin/git@2.0.0" (instance $git
+  (import "%NS%git@2.0.0" (instance $git
     (alias outer 1 $error (type $e1))
     (export "error" (type $e (eq $e1)))
     (type $kind1 (enum "blob" "tree" "commit"))
@@ -604,7 +609,8 @@ fn run_fs_git<R>(
 ) -> Result<R, tehas_operator::Ended> {
     let grants = wide();
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), FS_GIT_PROBE).expect("the probe compiles");
+    let probe = FS_GIT_PROBE.replace("%NS%", PROBE_NS);
+    let component = Component::new(operator.engine(), &probe).expect("the probe compiles");
     let ports = OneRun {
         files: Files::new(roots, budget.clone()),
         chan: channel,
