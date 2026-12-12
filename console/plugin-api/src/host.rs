@@ -289,21 +289,90 @@ impl<P: Git> git::Host for Host<P> {
     }
 }
 
+/// The most messages of one `model.chat` request.
+pub const MESSAGES_MAX: usize = 64;
+
+/// The most bytes of all the messages of one `model.chat` request
+/// together: the prompt's size. The operator's channel to core carries no
+/// more (`tehas_core::plugin::channel::PROMPT_MAX`, the same number).
+pub const PROMPT_MAX: usize = 1 << 20;
+
+/// The most tokens one `model.chat` may ask for its answer, the bound of
+/// the security spec (`max_tokens` is required, at most 16384). An ask
+/// past it is `refused` before anything is reserved.
+const TOKENS_MAX: u32 = 16384;
+
+impl<P> Host<P> {
+    /// The rules of a `model.chat` call, before the model is asked: the
+    /// grant of `model:<tokens>`, then the request's shape (one message
+    /// at least and a token at least, `refused` without, and a token ask
+    /// of at most 16384, `refused` past it with the bound named; at most
+    /// [`MESSAGES_MAX`] messages of at most [`PROMPT_MAX`] bytes in all,
+    /// `too-large` past them), then the run's tokens. The whole call is
+    /// held before it is sent: `prompt_tokens` of the messages beside the
+    /// token ask (core's rule,
+    /// `tehas_core::plugin::channel::prompt_tokens`: the prompt's bytes
+    /// over three, rounded up), and a call
+    /// whose whole is more than the run has left answers `budget`, is
+    /// never sent and reserves nothing. The ask is sent whole, never cut
+    /// to what is left. Err answers the call and asks no one, and spends
+    /// nothing. Ok is the request to ask and the tokens held for it,
+    /// taken from the budget in the same step under its lock, so calls
+    /// that run at once cannot pass the grant. The caller ends the call
+    /// with [`Budget::settle_tokens`], whose charge is then the answer's
+    /// usage, the prompt among it, replacing the hold. The operator runs
+    /// this on the run's thread, in the prepare step, and asks later,
+    /// inside the call's deadline.
+    pub fn chat_rules(&self, req: &model::ChatRequest) -> Result<(model::ChatRequest, u32), Error> {
+        let tokens = self.grants.model()?;
+        if req.messages.is_empty() || req.max_tokens == 0 {
+            return Err(refused(
+                "model.chat: a request asks one message and one token at least",
+            ));
+        }
+        if req.max_tokens > TOKENS_MAX {
+            return Err(refused(format!(
+                "model.chat: a token ask is at most {TOKENS_MAX}"
+            )));
+        }
+        let size = req
+            .messages
+            .iter()
+            .fold(0usize, |size, m| size.saturating_add(m.content.len()));
+        if req.messages.len() > MESSAGES_MAX || size > PROMPT_MAX {
+            return Err(Error::TooLarge(format!(
+                "model.chat: a prompt is at most {MESSAGES_MAX} messages of {PROMPT_MAX} bytes"
+            )));
+        }
+        let held = u32::try_from(tehas_core::plugin::channel::prompt_tokens(
+            req.messages.iter().map(|m| m.content.as_str()),
+        ))
+        .expect("a bounded prompt has bounded tokens")
+        .saturating_add(req.max_tokens);
+        let mut spent = self.budget.spent();
+        if held > spent.tokens_left {
+            return Err(Error::Budget(format!(
+                "model:{tokens}: the call holds {held} tokens of prompt and ask, and the run has {} left",
+                spent.tokens_left
+            )));
+        }
+        spent.tokens_left -= held;
+        Ok((req.clone(), held))
+    }
+}
+
 impl<P: Model> model::Host for Host<P> {
-    fn chat(&mut self, mut req: model::ChatRequest) -> Answer<model::ChatAnswer> {
-        Ok(self.grants.model().and_then(|tokens| {
-            let left = self.budget.tokens_left();
-            if left == 0 {
-                return Err(Error::Budget(format!(
-                    "model:{tokens}: the run has spent its tokens"
-                )));
-            }
-            req.max_tokens = req.max_tokens.min(left);
-            let answer = self.ports.chat(req)?;
-            let mut spent = self.budget.spent();
-            spent.tokens_left = spent.tokens_left.saturating_sub(answer.tokens);
-            Ok(answer)
-        }))
+    fn chat(&mut self, req: model::ChatRequest) -> Answer<model::ChatAnswer> {
+        let (asked, reserved) = match self.chat_rules(&req) {
+            Ok(rules) => rules,
+            Err(e) => return Ok(Err(e)),
+        };
+        let answer = self.ports.chat(asked);
+        // A call that passed the rules and did not answer Ok keeps its
+        // whole reservation spent.
+        let used = answer.as_ref().map_or(reserved, |a| a.tokens);
+        self.budget.settle_tokens(reserved, used);
+        Ok(answer)
     }
 }
 

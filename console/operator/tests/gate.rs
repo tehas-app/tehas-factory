@@ -46,15 +46,18 @@ fn imports(operator: &Operator) -> Imports<Answer> {
     imports
         .func("git.head", |answer: &mut Answer, (): ()| {
             let answer = answer.clone();
-            Ok(move || {
-                thread::sleep(answer.sleep);
-                Ok(answer.text)
-            })
+            Ok((
+                move || {
+                    thread::sleep(answer.sleep);
+                    Ok(answer.text)
+                },
+                || (),
+            ))
         })
         .expect("git.head links");
     imports
         .func("git.default-branch", |_: &mut Answer, (): ()| {
-            Ok(|| Ok(String::from("main")))
+            Ok((|| Ok(String::from("main")), || ()))
         })
         .expect("git.default-branch links");
     imports
