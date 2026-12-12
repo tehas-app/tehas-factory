@@ -86,7 +86,9 @@ export const PULL_REQUEST_RUNS = 100;
 // The basename of the test file that called check(): the first stack frame
 // that is not this file. The release gate's properties job looks for one
 // larger-number line per property test file, so a file that ran none is
-// noticed.
+// noticed. check() takes it once, at entry: on the async path the count
+// proof runs in a promise continuation, where the stack no longer holds the
+// caller and this function would answer "unknown".
 function callerFile() {
   for (const frame of String(new Error().stack ?? "").split("\n").slice(1)) {
     const m = /([^/\\/()]+\.mjs)(?::\d+)*\)?$/.exec(frame);
@@ -104,14 +106,17 @@ function callerFile() {
 // throws, so a typo in the workflow cannot quietly run 100. The seed is
 // fixed at both numbers, so the first 100 cases of a larger run are the
 // pull request's. The run is proved by this file, not by the view: see the
-// settings below and requireRun.
+// settings below and the requireRun pair.
 export function check(property, larger) {
   assert.ok(Number.isSafeInteger(larger) && larger > PULL_REQUEST_RUNS, "the larger number of cases");
+  // Taken once, here, while the stack still holds the caller, and passed
+  // to the count proof, so the async path names the file too.
+  const file = callerFile();
   const requested = process.env.TEHAS_PROPERTY_RUNS;
   let numRuns = PULL_REQUEST_RUNS;
   if (requested === "larger") {
     numRuns = larger;
-    process.stderr.write(`tehas property tests: ${callerFile()} at the larger number ${larger}\n`);
+    process.stderr.write(`tehas property tests: ${file} at the larger number ${larger}\n`);
   } else if (requested !== undefined && requested !== "") {
     throw new Error(`TEHAS_PROPERTY_RUNS holds ${JSON.stringify(requested)}: it is "larger" or unset or empty`);
   }
@@ -121,9 +126,15 @@ export function check(property, larger) {
   // QualifiedParameters constructor (about line 1466 of the vendored file)
   // asks `p.<field> !== void 0` for each, and undefined then means its own
   // default, never a global. The fields not named here are no field of
-  // that constructor, so the constructor never reads them. noGlobalPlugins
-  // is the only value that is not the default: the global plugin list is
-  // module private and survives every handle the view refuses.
+  // that constructor, so the constructor never reads them. Two fields hold
+  // a value that is not the constructor's own default: noGlobalPlugins is
+  // true (the default is false), because the global plugin list is module
+  // private and survives every handle the view refuses; markInterruptAsFailure
+  // is true (the default is false), so a run cut short by an interrupt
+  // fails instead of passing as a complete run the count would accept. All
+  // the other named fields hold the constructor's own default, and seed and
+  // numRuns hold this run's own values: the fixed seed and the asked
+  // number, which are the run, not a setting to defend.
   const settings = {
     seed: SEED,
     numRuns,
@@ -148,30 +159,51 @@ export function check(property, larger) {
     noDefaultPlugins: false,
     plugins: [],
   };
-  // The raw check, not assert: the RunDetails come back here and requireRun
-  // throws with them, so a run passes only on its own count. An async
-  // property is handled as assert handled it: the run comes back as a
-  // promise, and the proof follows its details.
+  // The raw check, not assert: the RunDetails come back here and the
+  // requireRun pair throws with them, so a run passes only on its own
+  // count. An async property is handled as assert handled it: the run
+  // comes back as a promise, and the proof follows its details.
   const out = rawFc.check(property, settings);
-  if (property.isAsync()) return out.then((details) => requireRun(details, numRuns));
-  requireRun(out, numRuns);
+  if (property.isAsync()) return out.then((details) => requireRunAsync(details, numRuns, file));
+  requireRun(out, numRuns, file);
 }
 
-// A failed run throws what assert would have thrown: fast-check's own
-// defaultReportMessage, which holds the seed and the shrunk counterexample,
-// with the run's error as the cause, as the module's buildError does when
-// includeErrorInReport is false. A run that did not fail still has to prove
-// it ran: interrupted must be false, and the numRuns of a passing run is
-// its count of successes (the vendored toRunDetails, about line 2139),
-// which must be the asked number. A skipped case of fc.pre adds a predicate
-// call to that, counted in numSkips, and no property of this repository
-// uses fc.pre; a time limit could interrupt, and none is set. Anything
-// else is a run this file will not report as a pass.
-function requireRun(details, numRuns) {
+// A failed run throws what assert would have thrown, on both paths: the
+// sync one with the module's own defaultReportMessage, as its
+// throwIfFailed does, and the async one with the awaited
+// asyncDefaultReportMessage, as its asyncThrowIfFailed does, so a
+// counterexample that is or holds a Promise, or carries
+// fc.asyncToStringMethod, prints as it prints under assert ("a resolved
+// Promise", not "a pending one"). Both build the error as the module's
+// buildError does when includeErrorInReport is false: an Error with the
+// message and the run's error as the cause. The message is fast-check's
+// own, so it holds the seed and the shrunk counterexample. The failed
+// check comes first: a run that failed on its last case reports the asked
+// number and interrupted false, and is still a failed run. A run that did
+// not fail still has to prove it ran: interrupted must be false, and the
+// numRuns of a passing run is its count of successes (the vendored
+// toRunDetails, about line 2139), which must be the asked number. A
+// skipped case of fc.pre adds a predicate call to that, counted in
+// numSkips, and no property of this repository uses fc.pre; a time limit
+// could interrupt, and none is set. Anything else is a run this file will
+// not report as a pass.
+function requireRun(details, numRuns, file) {
   if (details.failed) throw new Error(rawFc.defaultReportMessage(details), { cause: details.errorInstance });
+  requireCount(details, numRuns, file);
+}
+
+// The async arm, as the vendored asyncThrowIfFailed has it: the report
+// message is awaited before the error is built, so the async stringifier
+// sees the settled Promise values.
+async function requireRunAsync(details, numRuns, file) {
+  if (details.failed) throw new Error(await rawFc.asyncDefaultReportMessage(details), { cause: details.errorInstance });
+  requireCount(details, numRuns, file);
+}
+
+function requireCount(details, numRuns, file) {
   if (details.interrupted || details.numRuns !== numRuns) {
     throw new Error(
-      `check() of test/fast_check.mjs: ${callerFile()} asked ${numRuns} cases and the run did not prove them: numRuns ${details.numRuns}, numSkips ${details.numSkips}, interrupted ${details.interrupted}`,
+      `check() of test/fast_check.mjs: ${file} asked ${numRuns} cases and the run did not prove them: numRuns ${details.numRuns}, numSkips ${details.numSkips}, interrupted ${details.interrupted}`,
     );
   }
 }
