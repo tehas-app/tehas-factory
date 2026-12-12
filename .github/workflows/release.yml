@@ -30,7 +30,7 @@
 # The adapter's component is read by a job of its own: the job that downloads
 # the plugin's released asset, checks its hash and unpacks it holds only read
 # access to this repository and waits in no approval queue. It hands the
-# component to the release job as an artifact kept for a day; the release job
+# component to the release job as an artifact kept for a week; the release job
 # checks that file against the pin's component hash before the pack, and the
 # pack checks it again.
 #
@@ -307,5 +307,5 @@ jobs:
         with:
           name: adapter-component
           path: ${{ runner.temp }}/component/dist/wasm/adapter.wasm
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error

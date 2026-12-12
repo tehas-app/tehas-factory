@@ -356,7 +356,7 @@ The adapter's component is read by a job of its own: the job that
 downloads the github plugin's released asset, checks its hash and
 unpacks it holds only read access to the repository and waits in no
 approval queue, and hands the component to the release job as an
-artifact kept for a day. The release job checks that file against
+artifact kept for a week. The release job checks that file against
 the pin's component hash before the pack, and the pack checks it
 again.
 

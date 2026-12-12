@@ -1155,7 +1155,7 @@ fn the_component_job_uploads_the_component_alone_with_a_pinned_action_and_short_
         step.contains("path: ${{ runner.temp }}/component/dist/wasm/adapter.wasm\n"),
         "the upload takes the extracted component alone:\n{step}"
     );
-    assert!(step.contains("retention-days: 1\n"), "{step}");
+    assert!(step.contains("retention-days: 7\n"), "{step}");
     assert_eq!(
         job.matches("uses: actions/upload-artifact@").count(),
         1,
