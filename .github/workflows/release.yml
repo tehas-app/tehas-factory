@@ -27,6 +27,13 @@
 # The one signature covers them all. Everything is fetched, checked and
 # packed before the release is published, and nothing is added after.
 #
+# The adapter's component is read by a job of its own: the job that downloads
+# the plugin's released asset, checks its hash and unpacks it holds only read
+# access to this repository and waits in no approval queue. It hands the
+# component to the release job as an artifact kept for a week; the release job
+# checks that file against the pin's component hash before the pack, and the
+# pack checks it again.
+#
 # Secrets, in the environment `release` and nowhere else: MINISIGN_SECRET_KEY,
 # the whole secret key file; MINISIGN_PASSWORD, its password, only when the key
 # has one. The environment takes only tags and waits for a reviewer, so a tag
@@ -39,8 +46,7 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
-permissions:
-  contents: write
+permissions: {}
 defaults:
   run:
     shell: bash
@@ -56,6 +62,9 @@ jobs:
     # which runs before anything of the tagged tree is read.
     runs-on: ubuntu-24.04
     environment: release
+    permissions:
+      contents: write
+    needs: component
     timeout-minutes: 45
     env:
       TAG: ${{ github.ref_name }}
@@ -139,26 +148,20 @@ jobs:
           # (release-gate.yml, job build), so the gate cannot pass a tree the
           # release cannot build. It scrubs the runner's rustflags and lab marker.
           scripts/build-programs.sh "$RUNNER_TEMP/target" "$RUNNER_TEMP/programs"
-      - name: the adapter's component, as the github plugin released it
+      - name: the component, from the job that fetched it
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: adapter-component
+          path: ${{ runner.temp }}/component/dist/wasm
+      - name: the component is the one the pin names
         run: |
-          # The factory never builds the component: it ships the one the
-          # plugin released, pinned in api/adapter/component.pin. The asset is
-          # public, so the download carries no credentials, and its hash is
-          # checked before it is unpacked. Only the component is taken out;
-          # pack-release checks its hash against the pin and holds it to the
-          # adapter's world.
-          pin=api/adapter/component.pin
-          tag=$(sed -n 's/^tag=//p' "$pin")
-          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ ]] ||
-            { echo "$pin names no plugin tag and asset hash; nothing was published" >&2; exit 1; }
-          dir=$RUNNER_TEMP/component
-          mkdir -p "$dir"
-          tgz=$dir/github-$tag.plugin.tgz
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
-            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
-          echo "$asset  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          # The component job checked the asset's hash before it unpacked;
+          # the release checks the file it is handed against the pin's own
+          # component hash, and the pack checks it again before it writes.
+          want=$(sed -n 's/^component-sha256=//p' api/adapter/component.pin)
+          [[ $want =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "api/adapter/component.pin names no component hash" >&2; exit 1; }
+          echo "$want  $RUNNER_TEMP/component/dist/wasm/adapter.wasm" | sha256sum -c -
       - name: the plugin engine, as the release the pin names carries it
         run: |
           # The engine is built once and carried, never rebuilt: the release
@@ -266,3 +269,44 @@ jobs:
           done
           curl -fsS "${auth[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$latest\"}" |
             jq -r .html_url
+  component:
+    # The job that touches the github plugin's released asset, kept apart
+    # from the release job: its own clean hosted runner, read-only access to
+    # this repository's contents, no approval queue, and none of the signing.
+    # The asset is public, so nothing here needs a credential. The release
+    # job waits for this one and takes the component from its artifact.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the adapter's component, as the github plugin released it
+        run: |
+          # The factory never builds the component: it ships the one the
+          # plugin released, pinned in api/adapter/component.pin. The asset is
+          # public, so the download carries no credentials, and its hash is
+          # checked before it is unpacked. Only the component is taken out;
+          # the release job and pack-release each check its hash against the
+          # pin, and pack-release holds it to the adapter's world.
+          pin=api/adapter/component.pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "$pin names no plugin tag and asset hash; nothing was published" >&2; exit 1; }
+          dir=$RUNNER_TEMP/component
+          mkdir -p "$dir"
+          tgz=$dir/github-$tag.plugin.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
+          echo "$asset  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+      - name: the component goes to the release job as an artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adapter-component
+          path: ${{ runner.temp }}/component/dist/wasm/adapter.wasm
+          retention-days: 7
+          if-no-files-found: error

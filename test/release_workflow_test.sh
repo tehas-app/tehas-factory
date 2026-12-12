@@ -86,7 +86,7 @@ order=$(grep -E '^      - name:' "$workflow" | sed 's/^      - name: //')
 pos() { grep -nxF -- "$1" <<<"$order" | cut -d: -f1; }
 
 t_case "the release job runs on a clean GitHub-hosted runner, not on a self-hosted one"
-t_eq "$(grep -E '^    runs-on:' "$workflow")" "    runs-on: ubuntu-24.04"
+t_eq "$(awk '/^  release:$/{r=1; next} r && /^  [a-z]/{exit} r' "$workflow" | grep -E '^    runs-on:')" "    runs-on: ubuntu-24.04"
 t_lacks "$(cat "$workflow")" 'self-hosted'
 
 t_case "the signing key comes from the release environment, which waits for a reviewer"
@@ -103,7 +103,7 @@ done
 # step NAME: the run script of the step NAME, as the runner gets it.
 step() {
   awk -v n="      - name: $1" '$0 == n {s = 1; next}
-    s && /^      - (name|uses):/ {exit}
+    s && /^      - (name|uses):/ {exit} s && /^  [a-z][a-z-]*:$/ {exit}
     s == 2 {print substr($0, 11)}
     s && /^        run: \|$/ {s = 2}' "$workflow"
 }
