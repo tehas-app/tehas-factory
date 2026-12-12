@@ -190,13 +190,14 @@ GitHub and an OpenAI-compatible model endpoint. `bootstrap.sh` supports Ubuntu
 As root:
 
 ```
-curl -fsSL https://github.com/tehas-app/tehas-factory/releases/latest/download/install | sudo sh -s -- boss
+curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- boss
 ```
 
-The installer downloads the newest release and checks the tarball against its
-`.sha256` and its minisign signature, with the key written in the installer,
-not one from the download. A download that fails either check is not unpacked.
-Then it runs that release's `bootstrap.sh root boss`: it makes the user when it
+get downloads the newest release and checks the tarball against its
+`.sha256` and its minisign signature, with the key written into get, not one
+from the download. A download that fails either check is not unpacked. get
+then runs the release's own installer, which runs that release's
+`bootstrap.sh root boss`: it makes the user when it
 is missing, installs the packages and Docker, adds the user to the `docker`
 group, turns lingering on, installs the slice, and installs the pinned tools as
 the user in the same run, so no logout is needed. The release ends up in
