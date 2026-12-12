@@ -3925,10 +3925,14 @@ fn item_within(item: &WorkItem, ask: &BoardAsk) -> Got<()> {
 /// handle holds the same lists: its files to the bound of files, its
 /// siblings to the bound of siblings, the change itself counted where it
 /// is open, its activity to the window of activity. A list not asked holds
-/// none. Else it is `Unread(Cut)`.
+/// none: its closing blueprints none where the ask does not ask for them,
+/// whole where it does. Else it is `Unread(Cut)`.
 fn change_within(item: &ChangeItem, ask: &ChangeAsk) -> Got<()> {
     let files = item.files.as_ref().map_or(0, |f| f.items().len());
     at_most(files, ask.files.map_or(0, Bound::get))?;
+    if !ask.closing && !item.closing.is_empty() {
+        return Err(CUT);
+    }
     let itself = u32::from(matches!(item.change.state, ChangeState::Open));
     let siblings = ask.siblings.map_or(0, |b| b.get() - itself);
     at_most(item.siblings.len(), siblings)?;
