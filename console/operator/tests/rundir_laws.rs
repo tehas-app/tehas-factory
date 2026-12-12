@@ -922,7 +922,7 @@ fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
     // Standing again changes nothing.
     RunDirs::plugin_state(&op, "law").expect("the kept directory opens again");
     // A run of the same name comes and goes: the kept file stands.
-    fs::write(kept.join("kept.txt"), b"keep".to_vec()).expect("the kept file writes");
+    fs::write(kept.join("kept.txt"), b"keep").expect("the kept file writes");
     let dirs = RunDirs::fresh(&op, "law", 9, false).expect("a run places");
     drop(dirs);
     assert!(

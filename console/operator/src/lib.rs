@@ -18,6 +18,9 @@
 //! - `slots`: the cap on runs at once.
 //! - `run`: the operator itself, one store and one instance for each run,
 //!   and the exports a run's body calls.
+//! - `rundirs`: each run's own directories under the operator's directory,
+//!   made new at 0700 for the run and taken away by handle when the run
+//!   ends, and the kept directory one plugin's runs share between them.
 //! - `cases`: the runner of a plugin's tests on the world `plugin-test`
 //!   and the fakes, which the program's `test` (src/main.rs) runs for
 //!   `tehas plugin test`.
@@ -35,8 +38,12 @@
 //!
 //! The laws are in `tests/limits.rs`, `tests/fs_laws.rs`,
 //! `tests/log_laws.rs`, `tests/git_laws.rs` and `tests/model_laws.rs`, on
-//! WAT components, in `tests/vet_laws.rs`, and in `tests/service_laws.rs`
-//! and `tests/ask_laws.rs` for the door and the gate's reading of one ask.
+//! WAT components, in `tests/vet_laws.rs`, in `tests/nofollow_laws.rs`
+//! and `tests/walk_laws.rs` for the opens that follow no link (the
+//! fallback walk stands in a binary of its own, its switch being one of
+//! the whole process), in `tests/rundir_laws.rs` for the run directories
+//! the door places, and in `tests/service_laws.rs` and `tests/ask_laws.rs`
+//! for the door and the gate's reading of one ask.
 
 pub mod ask;
 pub mod cases;
