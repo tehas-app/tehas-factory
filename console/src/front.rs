@@ -839,7 +839,11 @@ mod tests {
         marked.dedup();
         assert_eq!(marked, [("remote", "remote-runner")]);
         let plugins = FEATURES.iter().find(|f| f.name == "plugins").unwrap();
-        assert_eq!(plugins.stage, Stage::Shipped, "plugin is marked open");
+        assert_eq!(plugins.stage, Stage::Shipped, "plugins has shipped");
+        assert!(
+            !marked.iter().any(|(_, name)| *name == "plugins"),
+            "a plugin row is still marked building=plugins"
+        );
         for (command, name) in marked {
             for r in pinned.iter().filter(|r| r.command == command) {
                 assert_eq!(r.building.as_deref(), Some(name), "{r:?}");
@@ -913,7 +917,7 @@ mod tests {
         // its run's context, its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
         // above name by its pattern; those of the runner commands, still
-        // being built too; and the vetted list and its signers.
+        // being built; and the vetted list and its signers.
         named.extend([
             "work-order",
             "adapter-operations",

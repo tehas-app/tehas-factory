@@ -33,11 +33,13 @@ const BASELINES: [&str; 2] = ["api/surface-2.0.txt", "api/surface-2.1.txt"];
 const CLOSED_LINES: usize = 1331;
 
 /// The names of a shipped feature that are not frozen yet, with the feature.
-/// They stay off the surface as a building feature's do, and a row of
-/// api/commands.txt keeps its `building=` mark for them. 2.1 froze the word,
-/// the flag, the settings, the five commands and the two setup flags of
-/// plugins; its schemas stay open on this list until a later change freezes
-/// them, a name at a time, by taking its line out.
+/// A command or a flag named here keeps its `building=` mark in
+/// api/commands.txt, and a schema named here stays off the surface as a
+/// building feature's does. The list holds the plugin schemas alone now: 2.1
+/// froze the word, the flag, the settings, the five commands and the two
+/// setup flags of plugins, and froze `api/plugin-check.schema.json` beside
+/// them, its line out of here. A later change freezes the rest, a name at a
+/// time, by taking its line out.
 const OPEN: &[(&str, &str)] = &[
     ("plugins", "schema plugin"),
     ("plugins", "schema plugin-context"),
