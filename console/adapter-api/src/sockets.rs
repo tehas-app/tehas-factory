@@ -64,6 +64,12 @@ pub enum Port {
     Identity,
     /// The joined reads.
     Board,
+    /// The cycle mint: core asks the host to mint the cycle's token
+    /// through the upstream (tehas-factory #4421 G2a). A core only port
+    /// and no handle: it is served on the two sockets a cycle works on,
+    /// never under `site`, which the MCP server and the plugin gate also
+    /// hold. No caller on a read socket can ask the host for a token.
+    Mint,
 }
 
 impl Port {
@@ -81,6 +87,7 @@ impl Port {
             "code-host-writes" => Port::CodeHostWrites,
             "identity" => Port::Identity,
             "board" => Port::Board,
+            "mint" => Port::Mint,
             _ => return None,
         })
     }
@@ -97,6 +104,7 @@ impl Port {
             Port::CodeHostWrites => "code-host-writes",
             Port::Identity => "identity",
             Port::Board => "board",
+            Port::Mint => "mint",
         }
     }
 }
@@ -135,10 +143,13 @@ impl Socket {
 /// gate holds none of).
 pub fn serves(socket: Socket, port: Port) -> bool {
     match socket {
-        Socket::Dispatch | Socket::Cycle | Socket::Console => true,
+        Socket::Cycle | Socket::Console => true,
+        // The mint is no dispatcher's port: only the two sockets a cycle
+        // works on serve it (10.5, #4421 G2a).
+        Socket::Dispatch => port != Port::Mint,
         Socket::Mcp => !matches!(
             port,
-            Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites
+            Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites | Port::Mint
         ),
         Socket::PluginGate => matches!(port, Port::Site | Port::Identity),
     }

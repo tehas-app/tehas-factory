@@ -47,6 +47,7 @@ pub mod frame;
 pub mod http;
 pub mod imports;
 pub mod lend;
+pub mod mint;
 pub mod operator;
 pub mod serve;
 pub mod shim;
