@@ -473,8 +473,9 @@ names) of this machine: the asset is `tehas-<version>-linux-<arch>.tar.gz`,
 `<arch>` the architecture `uname -m` answers. The release workflow builds for
 `x86_64` only, with `amd64` read as that. A machine whose `uname -m` says
 anything else, `aarch64` among them, stops before anything is downloaded,
-with the words it answered. It installs `minisign` with apt-get when the host
-has none, and checks the `.sha256` and the signature with the key written
+with the words it answered, and the machine is checked before `minisign` is
+installed. It installs `minisign` with apt-get when the host has none, and
+checks the `.sha256` and the signature with the key written
 into it, which `test/release_install_test.sh` keeps equal to
 `host/release/minisign.pub`. Only after both checks pass does it extract the
 release's own installer from the checked tarball, as a regular file at its
@@ -491,7 +492,8 @@ host's upstream options, `--upstream`, `--upstream-spki`, `--upstream-cert`
 and `--upstream-cert-key`, go through get unchanged to that
 `bootstrap.sh root <user>`; the installer holds them to the forms
 [the bootstrap page](/bootstrap) gives, and refuses them with
-`--no-bootstrap` (64).
+`--no-bootstrap` (64). Every download get makes, the newest-release lookup
+among them, refuses anything but https, a redirect included.
 
 A host that will not pipe a script can do the same steps by hand. Take the
 three files of a release, with `gh`:
@@ -505,14 +507,14 @@ release's download addresses. Then, in the directory holding the three:
 
 ```
 sha256sum -c tehas-<tag>-linux-x86_64.tar.gz.sha256
-minisign -Vm tehas-<tag>-linux-x86_64.tar.gz -P 'untrusted comment: minisign public key FE1F47199BDF1A8A
-RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12'
+minisign -Vm tehas-<tag>-linux-x86_64.tar.gz -P RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12
 tar -xzf tehas-<tag>-linux-x86_64.tar.gz --strip-components=3 tehas-<tag>/host/release/install
 sudo sh install --from . --version <tag> boss
 ```
 
-The key is the one in `host/release/minisign.pub`, with the key id
-`FE1F47199BDF1A8A`.
+`-P` takes the key line alone: that is the second line of
+`host/release/minisign.pub`, with the key id `FE1F47199BDF1A8A`. Passing the
+whole file, its comment line included, fails with "base64 conversion failed".
 
 ### What the gate covers, and what a person adds
 
