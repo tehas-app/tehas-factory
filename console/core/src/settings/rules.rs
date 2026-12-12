@@ -405,6 +405,11 @@ pub const TABLE: &[Setting] = &[
     given("TEHAS_ADAPTER_UPSTREAM_SPKI", Rule::Pins),
     given("TEHAS_ADAPTER_UPSTREAM_CERT", Rule::Path),
     given("TEHAS_ADAPTER_UPSTREAM_CERT_KEY", Rule::Path),
+    // The bot's login an upstream names (load.rs): the load reads the line
+    // in place of state/github/login when an upstream is named, and refuses
+    // a shape that is no App's. Without an upstream the renames row refuses
+    // the line before this rule is reached.
+    given("TEHAS_BOT_LOGIN", Rule::AppLogin),
     // The adapter's egress refusals and each plugin's origin, being built
     // as adapter-egress (core/src/features.rs): the load refuses its switch
     // on and a line that sets one of these. TEHAS_PLUGIN_ORIGINS_<NAME> is
