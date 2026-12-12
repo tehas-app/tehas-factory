@@ -217,6 +217,7 @@ fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
     for body in [
         "[Service]\n",
         "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n",
+        "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\"   \"\n",
         "[Service]\nEnvironment=TEHAS_REPO=acme/widget\n",
     ] {
         let person = person_home("badplug");

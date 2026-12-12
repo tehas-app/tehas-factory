@@ -687,6 +687,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&person);
     }
 
+    /// A `TEHAS_ADAPTER_SOCK_DIR` of spaces names no directory: a blank
+    /// value counts as unset, and with no drop in the start reads GitHub
+    /// directly over the program and bound of the direct path, instead of
+    /// asking an operator at a directory no word names.
+    #[test]
+    fn a_whitespace_only_socket_directory_in_the_environment_reads_directly() {
+        let home = adapter_home("blank");
+        let pairs = vec![
+            pair(tehas_core::features::TEST_VAR, "adapter"),
+            pair(tehas_core::features::ADAPTER_SOCK_VAR, "   "),
+        ];
+        let (answer, handed) = start_read(
+            &fixed(&pairs),
+            Some(&home),
+            Ok(None),
+            "acme/widget",
+            "gh-under-law",
+            crate::start::READ_BOUND,
+        );
+        answer.expect("a blank value names nothing and leaves the read direct");
+        assert_eq!(
+            handed,
+            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
+            "the direct path made the runner, with the start's own bound"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The plugin part left its drop in and gave no usable directory: the
     /// read refuses by name, naming the file and the setting, and the gh
     /// program of the direct path never becomes a runner.

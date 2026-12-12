@@ -1616,22 +1616,25 @@ fn lender_with(
 /// the poll's callers do, and `Err` is the line naming what stands in the
 /// way, so a person can act on it.
 ///
-/// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and not empty in `lookup`: that
-///     directory. (b) Else the drop in that `bootstrap.sh plugins` leaves
-///     for the dispatcher's unit, `HOME`/.config/systemd/user/
-///     tehas-dispatch.service.d/tehas-adapter.conf, read from the person's
-///     home as `lookup` gives it: the directory its `Environment` line
-///     names; a drop in that cannot be read, that names no
-///     `TEHAS_ADAPTER_SOCK_DIR`, or that names an empty one, is refused by
-///     name. (c) Else, with no drop in: no adapter host for this instance.
-///     The plugin part is what serves an instance with an adapter host:
-///     every release install carries the adapter's program in libexec,
-///     so that program alone is no evidence and the drop in is the one
-///     left.
+/// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and naming a directory in `lookup`:
+///     that directory. A value that is empty or only spaces names no
+///     directory and counts as unset, for the environment's value and for
+///     the value in the drop in alike. (b) Else the drop in that
+///     `bootstrap.sh plugins` leaves for the dispatcher's unit,
+///     `HOME`/.config/systemd/user/tehas-dispatch.service.d/
+///     tehas-adapter.conf, read from the person's home as `lookup` gives
+///     it: the directory its `Environment` line names; a drop in that
+///     cannot be read, that names no `TEHAS_ADAPTER_SOCK_DIR`, or that
+///     names a blank one, is refused by name. (c) Else, with no drop in:
+///     no adapter host for this instance. The plugin part is what serves
+///     an instance with an adapter host: every release install carries the
+///     adapter's program in libexec, so that program alone is no evidence
+///     and the drop in is the one left.
 pub(crate) fn adapter_sock_dir(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
-    if let Some(dir) = lookup(tehas_core::features::ADAPTER_SOCK_VAR).filter(|dir| !dir.is_empty())
+    if let Some(dir) =
+        lookup(tehas_core::features::ADAPTER_SOCK_VAR).filter(|dir| !dir.trim().is_empty())
     {
         return Ok(Some(dir));
     }
@@ -1670,7 +1673,7 @@ pub(crate) fn adapter_sock_dir(
             &drop_in,
             "names no TEHAS_ADAPTER_SOCK_DIR",
         )),
-        Some(dir) if dir.is_empty() => Err(refuse_the_drop_in(
+        Some(dir) if dir.trim().is_empty() => Err(refuse_the_drop_in(
             &drop_in,
             "names an empty TEHAS_ADAPTER_SOCK_DIR",
         )),
