@@ -214,6 +214,9 @@ enum Out {
     Raw(Make),
     /// Closes the channel without an answer.
     Close,
+    /// Writes these bytes and closes the channel: the answer is cut
+    /// short, as a core that dies mid-answer leaves it.
+    Cut(Vec<u8>),
     /// Holds the frame this long, answering nothing.
     Hang(Duration),
 }
@@ -259,6 +262,10 @@ fn scripted(outs: Vec<Out>) -> (CoreChannel, Seen) {
                     let _ = theirs.write_all(&make(&frame));
                 }
                 Some(Out::Close) => return,
+                Some(Out::Cut(bytes)) => {
+                    let _ = theirs.write_all(&bytes);
+                    return;
+                }
                 Some(Out::Hang(time)) => thread::sleep(time),
                 None => {}
             }
@@ -1548,6 +1555,49 @@ fn a_core_that_closes_before_it_answers_is_unavailable() {
     let (answer, then, went_on) = law(channel, |e| Ok((status(e), files(e, "HEAD"), after(e))));
     assert_eq!(named(&answer), "unavailable");
     assert_eq!(named(&then), "unavailable");
+    assert_eq!(went_on, 7);
+}
+
+/// The head of a frame is ten bytes: version, call, id and length. The
+/// laws cut frames at halves of it and into the body.
+const FRAME_HEAD: usize = 10;
+
+/// The whole bytes of a head answer of the first call: the bytes a core
+/// that dies mid-answer leaves half-written.
+fn head_answer() -> Vec<u8> {
+    let body = Reply::Answer(Answer::Text(
+        "0123456789abcdef0123456789abcdef01234567".to_string(),
+    ))
+    .encode(Call::Head)
+    .expect("the script's reply");
+    Frame {
+        call: Call::Head,
+        id: 1,
+        body,
+    }
+    .encode()
+    .expect("a frame")
+}
+
+/// Law: half a header from a core that dies mid-answer: no header read
+/// is no answer, the call answers `unavailable` and the run goes on.
+#[test]
+fn a_core_that_dies_halfway_through_a_header_is_unavailable() {
+    let part = head_answer()[..FRAME_HEAD / 2].to_vec();
+    let (channel, _seen) = scripted(vec![Out::Cut(part)]);
+    let (answer, went_on) = law(channel, |e| Ok((head(e), after(e))));
+    assert_eq!(named(&answer), "unavailable");
+    assert_eq!(went_on, 7);
+}
+
+/// Law: a whole header and the first bytes of an answer, then the socket
+/// is gone: the cut never reads as the answer its bytes were.
+#[test]
+fn a_core_that_dies_halfway_through_an_answer_is_unavailable() {
+    let part = head_answer()[..FRAME_HEAD + 4].to_vec();
+    let (channel, _seen) = scripted(vec![Out::Cut(part)]);
+    let (answer, went_on) = law(channel, |e| Ok((head(e), after(e))));
+    assert_eq!(named(&answer), "unavailable");
     assert_eq!(went_on, 7);
 }
 
