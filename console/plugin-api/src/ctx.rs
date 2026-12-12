@@ -20,8 +20,9 @@ const CLOCK_WORD_MAX: usize = 128;
 /// The bound for building a login (`Viewer::new`): 1 to 39 ASCII
 /// letters, digits or `-`, with single inner hyphens only, as the code
 /// host's accounts are (operator spec 10.1). A read instead holds a
-/// login to the read bound: 1 to 64 characters, as the schema does, and
-/// no control character.
+/// login to the read bound: 1 to 64 characters with no control
+/// character, and the `viewer.login` pattern of the schema says the
+/// same.
 pub const LOGIN_MAX: usize = 39;
 /// The longest issue number, as stable ids are.
 const NUMBER_MAX: usize = 256;
@@ -145,8 +146,9 @@ impl Viewer {
     /// [`LOGIN_MAX`] ASCII letters, digits or `-`, with single inner
     /// hyphens only, and no `[bot]` suffix (operator spec 10.1). A bot
     /// has no signed-in session, so a pressed run never carries one.
-    /// This is the only place the code host's shape holds; every read
-    /// of a login holds the read bound on top, here included.
+    /// The shape is narrower than the read bound of a login: every
+    /// read of a login, `Ctx::read` and serde alike, holds the read
+    /// bound, and a login built here holds it as well.
     pub fn new(login: &str) -> Result<Viewer, String> {
         let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
         let shape = !login.is_empty()
@@ -319,9 +321,10 @@ impl Ctx {
 }
 
 /// The bound every read holds a login to: 1 to `WORD_MAX` characters
-/// and no control character. The serde read of a `Viewer` and
-/// `Ctx::read` hold it through this one check, so the two paths agree
-/// on every login.
+/// and no control character, where "control character" is what
+/// `char::is_control` means (Unicode category Cc). The serde read of a
+/// `Viewer` and `Ctx::read` hold it through this one check, so the two
+/// paths agree on every login.
 fn login_bound(what: &str, text: &str) -> Result<(), String> {
     bounded(what, text, WORD_MAX)?;
     if text.chars().any(char::is_control) {
