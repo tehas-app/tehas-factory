@@ -1961,24 +1961,44 @@ mod tests {
         let other = fs::File::open(&state).expect("the state, as another run opens it");
         other.lock().expect("another run's lock");
         // Each dead call has its own run, so each starts and waits on
-        // the lock.
+        // the lock. Its thread says over a flag when it ends, so the
+        // lock lets go only when no abandoned write can still stand
+        // between its deadline check and the lock.
+        let mut dead = Vec::new();
         for (name, data) in [("late", "old"), ("x", "old")] {
             let end = Instant::now() + Duration::from_millis(200);
             let mut files = port(roots("dead"));
             let file = path(&format!("/state/{name}"));
             let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let start = started.clone();
+            let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            dead.push((name, started.clone(), ended.clone()));
             let answer = run_call(end, &slot, move || {
                 start.store(true, std::sync::atomic::Ordering::Release);
-                files.write(&file, data.into())
+                let answer = files.write(&file, data.into());
+                ended.store(true, std::sync::atomic::Ordering::Release);
+                answer
             });
             assert!(matches!(&answer, Err(Error::Timeout(_))), "{answer:?}");
+        }
+        // An abandoned call ends at its deadline on its own: the bound
+        // below is the never-hangs guard, and a loaded runner only has
+        // to catch up, never beat a raced sleep. A thread that ended
+        // had started, so one check covers both.
+        for (name, started, ended) in &dead {
+            let waited = Instant::now();
+            while !ended.load(std::sync::atomic::Ordering::Acquire) {
+                assert!(
+                    waited.elapsed() < Duration::from_secs(30),
+                    "the dead call to /state/{name} never ended"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
             assert!(
                 started.load(std::sync::atomic::Ordering::Acquire),
                 "the call to /state/{name} never started"
             );
         }
-        std::thread::sleep(Duration::from_millis(300));
         other.unlock().expect("the other run is done");
         let later = std::sync::Arc::new(slots.take().expect("a second slot"));
         let mut files = port(roots("later"));
@@ -1986,7 +2006,6 @@ mod tests {
             files.write(&path("/state/x"), b"new".to_vec())
         })
         .expect("the later run's write");
-        std::thread::sleep(Duration::from_millis(500));
         assert!(
             !state.join("late").exists(),
             "a write that answered timeout landed"
@@ -2026,71 +2045,76 @@ mod tests {
 
     #[test]
     fn a_state_another_run_holds_stays_held_after_the_call_that_made_it_times_out() {
-        // Run A makes /state for its write; run B takes the lock of that
-        // new /state before A does, so A answers timeout. /state must stay
-        // the one B holds, and run C must wait for B.
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let mut held = 0;
-        for trial in 0..200 {
-            let (keep, _top, state) = plugin_state();
-            let roots = |run: &str| Roots {
-                state: Some(state.clone()),
-                ..Roots::new(keep.path().join(format!("{run}{trial}/out")))
-            };
-            let spin = std::sync::Arc::new(AtomicBool::new(true));
-            let other = {
-                let (state, spin) = (state.clone(), spin.clone());
-                std::thread::spawn(move || {
-                    while spin.load(Ordering::Acquire) {
-                        if let Ok(open) = fs::File::open(&state) {
-                            return open.try_lock().is_ok().then_some(open);
-                        }
-                    }
-                    None
-                })
-            };
-            let slots = crate::slots::Slots::new(2);
-            let slot = std::sync::Arc::new(slots.take().expect("a slot"));
-            let mut files = port(roots("a"));
-            let a = crate::deadline::call(
-                Duration::from_millis(50),
-                &slot,
-                move || files.write(&path("/state/a"), b"a".to_vec()),
-                || (),
-            );
-            spin.store(false, Ordering::Release);
-            let Some(b) = other.join().expect("run B") else {
-                continue;
-            };
-            assert!(matches!(&a, Err(Error::Timeout(_))), "{a:?}");
-            held += 1;
-            // A's thread ends its call before C starts.
-            std::thread::sleep(Duration::from_millis(100));
-            let ours = b.metadata().expect("the /state B holds");
-            let later = std::sync::Arc::new(slots.take().expect("a second slot"));
-            let mut files = port(roots("c"));
-            let c = crate::deadline::call(
-                Duration::from_millis(300),
-                &later,
-                move || files.write(&path("/state/c"), b"c".to_vec()),
-                || (),
-            );
-            assert!(
-                matches!(&c, Err(Error::Timeout(_))),
-                "run C wrote while run B held /state: {c:?}"
-            );
-            let now = fs::symlink_metadata(&state).expect("/state stays");
-            assert_eq!(
-                (now.dev(), now.ino()),
-                (ours.dev(), ours.ino()),
-                "/state is no longer the one B holds"
-            );
-            drop(b);
-            if held == 5 {
-                break;
-            }
-        }
-        assert!(held > 0, "run B never took the lock first");
+        // Run B makes /state, takes its lock and holds it across run A's
+        // call, giving it back only after A and C have answered. /state
+        // must stay the one B holds, and run C must wait for B.
+        //
+        // The order is forced by a signal, not raced by a clock. The old
+        // test let B spin for the lock of the /state A was making under
+        // a 50 ms call and retried up to 200 trials: A could answer Ok
+        // where the test then asserted a timeout, whenever B opened the
+        // new /state before A locked it but locked it only after A let
+        // go. Here B says over the channel that it holds the lock before
+        // A's call starts, so A's call can never take the lock and must
+        // answer timeout whatever the load: the clock then only decides
+        // when A answers, not what A answers. One pass decides what the
+        // 200 raced trials decided.
+        let (keep, _top, state) = plugin_state();
+        let roots = |run: &str| Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join(format!("{run}/out")))
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<fs::File>();
+        let holder = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                fs::create_dir_all(&state).expect("run B makes /state");
+                let held = fs::File::open(&state).expect("run B opens /state");
+                held.lock().expect("run B locks /state");
+                tx.send(held).expect("run B hands the held /state over");
+            })
+        };
+        let held = rx.recv().expect("run B holds the lock of /state");
+        holder.join().expect("run B ends");
+        let ours = held.metadata().expect("the /state B holds");
+        let slots = crate::slots::Slots::new(2);
+        let slot = std::sync::Arc::new(slots.take().expect("a slot"));
+        let mut files = port(roots("a"));
+        let a = crate::deadline::call(
+            Duration::from_millis(50),
+            &slot,
+            move || files.write(&path("/state/a"), b"a".to_vec()),
+            || (),
+        );
+        assert!(matches!(&a, Err(Error::Timeout(_))), "{a:?}");
+        // A's abandoned call thread ends at its own deadline and starts
+        // no change to the disk past it, so C can start as soon as A
+        // has answered.
+        let later = std::sync::Arc::new(slots.take().expect("a second slot"));
+        let mut files = port(roots("c"));
+        let c = crate::deadline::call(
+            Duration::from_millis(300),
+            &later,
+            move || files.write(&path("/state/c"), b"c".to_vec()),
+            || (),
+        );
+        assert!(
+            matches!(&c, Err(Error::Timeout(_))),
+            "run C wrote while run B held /state: {c:?}"
+        );
+        let now = fs::symlink_metadata(&state).expect("/state stays");
+        assert_eq!(
+            (now.dev(), now.ino()),
+            (ours.dev(), ours.ino()),
+            "/state is no longer the one B holds"
+        );
+        // B lets go only now, after both calls answered; a write that
+        // follows at once proves their waits were the lock and nothing
+        // else.
+        drop(held);
+        port(roots("after"))
+            .write(&path("/state/after"), b"1".to_vec())
+            .expect("the write waits for no one once B gave the lock back");
     }
 
     #[test]
