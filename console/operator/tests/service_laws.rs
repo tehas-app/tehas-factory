@@ -79,6 +79,12 @@ fn foreign_gid() -> u32 {
 
 // The scripted core side of a run's channel.
 
+/// How one law's ask of the door came back.
+type Asked = Result<Vec<u8>, Stopped>;
+
+/// What the scripted core side of a run was sent.
+type Seen = Arc<Mutex<Vec<Frame>>>;
+
 /// What the scripted core does with the next call it is sent.
 #[derive(Clone, Copy)]
 enum Script {
@@ -189,7 +195,7 @@ fn ask_the_door(
     scripts: Vec<Script>,
     release: &Release,
     limit: Duration,
-) -> (Result<Vec<u8>, Stopped>, Arc<Mutex<Vec<Frame>>>) {
+) -> (Asked, Seen) {
     let mut stream = UnixStream::connect(path).expect("the door's socket");
     let (ours, theirs) = UnixStream::pair().expect("the run's channel");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -622,7 +628,7 @@ fn the_cap_holds_under_a_storm() {
             }
         })
     };
-    let answers: Arc<Mutex<Vec<Result<Vec<u8>, Stopped>>>> = Arc::new(Mutex::new(Vec::new()));
+    let answers: Arc<Mutex<Vec<Asked>>> = Arc::new(Mutex::new(Vec::new()));
     let mut askers = Vec::new();
     for at in 0..STORM {
         let service = service.clone();
