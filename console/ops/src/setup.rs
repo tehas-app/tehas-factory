@@ -71,9 +71,9 @@ use Fail::{Bad, Die, Stop};
 pub(crate) mod manifest;
 mod product;
 
-/// What the run said, kept for the laws that drive it: every line of say
-/// and tell, in order. A production run prints as ever and pays one push
-/// per line.
+// What the run said, kept for the laws that drive it: every line of say
+// and tell, in order. A production run prints as ever and pays one push
+// per line.
 thread_local! {
     static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
