@@ -3719,7 +3719,7 @@ mod tests {
         }
         let shim = d.join("shim");
         fs::create_dir_all(&shim).unwrap();
-        let gh = shim.join("gh");
+        let gh = d.join("shim/gh");
         fs::write(&gh, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
