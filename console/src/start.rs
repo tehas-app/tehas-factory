@@ -9,9 +9,9 @@
 //! next poll starts the issue under the rules every start passes, and nothing
 //! starts here. `--clear` takes back an approval no cycle has used.
 //!
-//! The issue is read on the tickets port with the handle the command's
-//! opener hands it: the command runs no gh of its own, and where no site
-//! serves the port it refuses instead of asking GitHub some other way.
+//! The issue is read on the tickets port, the handle the wiring in main.rs
+//! makes: the command runs no gh of its own, and where no site serves the
+//! port it refuses instead of asking GitHub some other way.
 //!
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.
@@ -34,9 +34,9 @@ use tehas_ports::{Depth, Item, Outcome, TicketState, Tickets};
 
 const USAGE: &str = "usage: tehas start <issue> [--clear] [--json]";
 
-/// The bound of one call of the issue read: the `timeout 20 gh` run this
-/// read replaced gave the one call twenty seconds, and each port call is
-/// held to the same.
+/// The bound of one call of the issue read, the poll's model: a read is a
+/// few calls, each held to twenty seconds. The `timeout 20 gh` run this
+/// read replaced gave its one call the same bound.
 const READ_BOUND: Duration = Duration::from_secs(20);
 
 /// The account and the how of the row: no GitHub login gave it.
@@ -532,6 +532,26 @@ mod tests {
         assert_eq!(title, title_sum(Some("A title")));
     }
 
+    /// The read hands its opener the bound of one call, twenty seconds:
+    /// the poll's model, a read being a few calls each held to the bound.
+    #[test]
+    fn the_opener_is_handed_the_twenty_second_bound() {
+        let seen = std::cell::Cell::new(Duration::from_secs(0));
+        let (rc, line) = read_site(Some(REPO.to_string()), |_repo, bound| {
+            seen.set(bound);
+            None
+        })
+        .err()
+        .expect("no opener answers a handle");
+        assert_eq!(rc, exit::FAILED);
+        assert!(line.contains("no site serves the tickets port"), "{line}");
+        assert_eq!(
+            seen.get(),
+            Duration::from_secs(20),
+            "the bound of one call of the read"
+        );
+    }
+
     /// The approval's read asks no history window: it binds the sums of the
     /// raw text, which the port answers whole at every depth.
     #[test]
@@ -597,7 +617,10 @@ mod tests {
     }
 
     /// A port error says the read did not answer, in our words, with the
-    /// status a start gives up on.
+    /// status a start gives up on. The fake's 5xx says the request may have
+    /// been sent; a failed read is one the site never got on the real path,
+    /// where the words are the plain "the site failed". The full line the
+    /// real adapter prints for a 502 is pinned by test/start_test.sh.
     #[test]
     fn a_site_that_fails_the_read_is_said_as_no_answer() {
         let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
@@ -606,9 +629,9 @@ mod tests {
                 .expect("the site serves the port");
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(
-            line,
-            "GitHub did not answer for #12: the site failed; it may have been sent"
+        assert!(
+            line.starts_with("GitHub did not answer for #12: ") && line.contains("the site failed"),
+            "{line}"
         );
 
         let mut tickets = faulty(&world, TicketsOp::Ticket, Fault::Malformed)(REPO, READ_BOUND)
