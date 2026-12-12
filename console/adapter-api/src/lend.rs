@@ -889,15 +889,16 @@ mod tests {
                 .expect("the frame goes out");
         }
         for _ in 0..N {
-            let frame = desk
-                .recv(Duration::from_secs(5))
-                .expect("the drop arrives");
+            let frame = desk.recv(Duration::from_secs(5)).expect("the drop arrives");
             assert_eq!(frame.kind, Kind::Call, "a drop rides the call frame");
         }
         let line = lock(&desk.inner.line);
         let line = line.as_ref().expect("the line is attached");
         for n in 0..N {
-            assert!(!line.calls.has(n), "the drop's call {n} left nothing in flight");
+            assert!(
+                !line.calls.has(n),
+                "the drop's call {n} left nothing in flight"
+            );
         }
     }
 

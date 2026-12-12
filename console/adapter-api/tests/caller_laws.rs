@@ -2226,7 +2226,10 @@ fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
             Item::Map(vec![
                 ("port".to_string(), Item::Text("tickets".to_string())),
                 ("method".to_string(), Item::Text("drop".to_string())),
-                ("handle".to_string(), Item::Int(i64::try_from(n + 1).unwrap())),
+                (
+                    "handle".to_string(),
+                    Item::Int(i64::try_from(n + 1).unwrap())
+                ),
             ]),
             "a drop carries its port, its method and its handle, and nothing else"
         );

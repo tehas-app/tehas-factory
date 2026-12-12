@@ -1799,10 +1799,13 @@ mod tests {
     fn a_drop_made_under_a_held_link_is_queued_not_lost() {
         let view = bare_view();
         let inner = view.inner.clone();
-        let gone = vec![(Port::Tickets, Opened {
-            generation: 0,
-            number: 7,
-        })];
+        let gone = vec![(
+            Port::Tickets,
+            Opened {
+                generation: 0,
+                number: 7,
+            },
+        )];
         let link = inner.link.lock().expect("the test holds the link");
         let later = inner.later.lock().expect("and the queue with it");
         let (started_tx, started_rx) = std::sync::mpsc::channel();
