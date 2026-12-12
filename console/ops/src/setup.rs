@@ -1905,6 +1905,10 @@ fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
         // The upstream path asked GitHub nothing, so no repository id was
         // answered: an empty one would pin every later write to nothing.
         tell("the repository's id is not put on record: with an upstream named setup asked GitHub nothing, and an empty id pins nothing");
+        // Decision 1551: the run says what that leaves owed. The record
+        // itself is the ops part's through the upstream.
+        tell("write handles stay unpinned until the project pin is recorded");
+
     } else {
         record_project_id(vars, Path::new(home), &done.repo_id)?;
     }
@@ -3388,6 +3392,48 @@ mod tests {
     /// and git's App helper stand off, each said in one plain line as the
     /// identity and the token check are, and nothing of the shim enters
     /// the environment.
+    /// The upstream finish says in one plain line that write handles stay
+    /// unpinned until the project pin is recorded: the record itself is
+    /// the ops part's, and this word is the run's. With an id the record
+    /// pins the handles and the word is not said.
+    #[test]
+    fn the_upstream_finish_says_the_write_handles_stay_unpinned() {
+        let home = store_home("up-unpinned");
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        said_reset();
+        assert!(
+            matches!(the_finish(&fvars, &done, home.path().to_str().unwrap()), Ok(())),
+            "the upstream finish ends the run"
+        );
+        let said = said_lines();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("unpinned") && l.contains("until the project pin is recorded")),
+            "the owed pin is said: {said:?}"
+        );
+        let done = Written {
+            build: false,
+            bot: ("acme-factory[bot]".to_string(), "42".to_string()),
+            repo_id: "123456".to_string(),
+        };
+        said_reset();
+        assert!(
+            matches!(the_finish(&fvars, &done, home.path().to_str().unwrap()), Ok(())),
+            "the direct finish records the id"
+        );
+        let said = said_lines();
+        assert!(
+            !said.iter().any(|l| l.contains("unpinned")),
+            "the direct finish pins and says nothing of it: {said:?}"
+        );
+    }
+
     #[test]
     fn the_upstream_steps_say_off_the_app_shim_and_the_git_helper() {
         let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
