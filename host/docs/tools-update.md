@@ -512,7 +512,9 @@ what changed - the next run compares again and finds those files matching.
 while any of it is left, including a step line no version of tehas here knows.
 Steps run in a fixed order - systemd, the sandbox, docs, edge, labels - whatever
 order the lines were recorded in, so a step owed from an earlier run does not jump
-ahead of this run's unit reload. A hand-run install.sh leaves the same record
+ahead of this run's unit reload. With an upstream named the labels step makes no
+labels: it says that this release leaves the labels out and that industry create
+and upgrade make them, and is done. A hand-run install.sh leaves the same record
 behind; running `tehas update` finishes it, and repeating a renewal that has
 already happened is harmless. A hand-run install.sh prints its own report only for
 what its files changed: when they all match it says `tehas is up to date` even with

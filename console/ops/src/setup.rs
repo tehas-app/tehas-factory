@@ -1911,10 +1911,12 @@ fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
     )))
 }
 
-/// Who makes the labels on the upstream path. The one sentence the run's
-/// skip word carries, held in this one place; install.sh's first-install
-/// line of the same words keeps its own copy, pinned by its shell test.
-const LABELS_MAKER_WORDS: &str = "industry create and upgrade make the labels";
+/// Why the upstream path makes no labels. The one sentence the run's skip
+/// and the update's labels step say, held in this one place; install.sh's
+/// first-install line of the same words keeps its own copy, pinned by its
+/// shell test.
+pub(crate) const LABELS_LEFT_OUT: &str =
+    "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
 
 /// The label set of the repository. The direct run makes them as the App,
 /// whose installation carries issues write. With an upstream named this
@@ -1923,9 +1925,7 @@ const LABELS_MAKER_WORDS: &str = "industry create and upgrade make the labels";
 /// law drives this same call the run makes.
 fn make_the_labels(upstream: bool, vars: &Vars, home: &str) -> Result<(), Fail> {
     if upstream {
-        tell(&format!(
-            "no labels made: with an upstream named this release leaves the labels out; {LABELS_MAKER_WORDS}"
-        ));
+        tell(&format!("no labels made: {LABELS_LEFT_OUT}"));
         return Ok(());
     }
     step(
