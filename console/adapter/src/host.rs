@@ -459,10 +459,14 @@ impl wh::Host for Data {
                     // The whole answer goes: the adapter gets the refusal
                     // and never the answer, and the line names the count
                     // alone, no id and no name of another repository. The
-                    // rule of the refusal is the answer's, not the
-                    // request's: the one the port's table of rules gives
-                    // an answer the host holds back is `secret`.
+                    // refusal takes `secret`, the port's one rule for an
+                    // answer the host holds back, though the port's own
+                    // words for it are a secret the host keeps: the host
+                    // keeps a held answer back whatever its content was,
+                    // and the gate's record says refused as the adapter
+                    // was told.
                     eprintln!("adapter[{}]: {why}", self.instance);
+                    self.gate.hold_answer(wh::Rule::Secret);
                     out = Err(wh::Error::RefusedAfterSend(wh::Rule::Secret));
                 }
             }
@@ -673,10 +677,12 @@ fn table_beside(
         return Ok(None);
     };
     let repository = repository_of(repository)?;
-    // No routes file is no table and no wire: the host serves as it did
-    // before tables, and nothing is held. With one installed, the hash
-    // is read before the file: a release that gives the host nothing to
-    // hold the file to holds the adapter itself.
+    // The routes file is read first, and its absence is the common
+    // case: no file is no table and no wire, the host serves as it did
+    // before tables, and nothing is held. A file that is present is
+    // held to the release's hash, read from the entry after it: a
+    // release that gives the host nothing to hold the file to holds the
+    // adapter itself.
     let vetted = match held {
         Held::Release => {
             Some(release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES).map_err(refused)?)

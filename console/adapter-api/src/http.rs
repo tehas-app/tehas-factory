@@ -955,6 +955,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
+    /// Marks the record of the request the gate answered as refused
+    /// after it was sent, under the host's `rule`: the host that holds
+    /// back an answer of its own hands the adapter a refusal, and the
+    /// record says refused as the adapter was told.
+    pub fn hold_answer(&mut self, rule: Rule) {
+        self.refuse_last(rule);
+    }
+
     /// The refusal of a request at its hop `hops`: `refused` while nothing
     /// has left the host, `refused-after-send` once a hop went out.
     fn refusal(

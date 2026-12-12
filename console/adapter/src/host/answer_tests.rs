@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::blobs::Given;
-use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_ports::At;
 
@@ -595,5 +595,28 @@ fn search_references_compare_by_name_apart_from_case() {
     assert!(
         refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
         "the foreign search reference passed"
+    );
+}
+
+/// After the host refuses an answer, the gate's record of the request
+/// says refused after it was sent, under the one rule the port gives an
+/// answer the host holds back: the adapter was given the refusal, and
+/// the record tells the operator so.
+#[test]
+fn after_a_refusal_the_gate_record_says_refused() {
+    let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
+    let (_seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}"
+    );
+    let records = d.gate.records();
+    let last = records.last().expect("the request is recorded");
+    assert_eq!(
+        last.decision,
+        Decision::RefusedAfterSend(wh::Rule::Secret),
+        "the record still says the answer came"
     );
 }
