@@ -608,6 +608,51 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
     assert_eq!(entry(COMMIT).policy, adapter_world());
 }
 
+/// The shipped `api/plugins-default`, as it is, runs the adapter it
+/// names on the path that picks the entry to run: no manifest compare
+/// and no auto approval check stands between the file and this call, so
+/// its pre-release version is no reason to hold.
+#[test]
+fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
+    let d = parse_defaults(api("plugins-default").to_string().as_bytes())
+        .expect("the shipped default entries parse");
+    assert_eq!(d.entries.len(), 1, "the release ships one entry");
+    let text = std::fs::read_to_string(format!(
+        "{}/../../api/plugins-blessed",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("the release carries api/plugins-blessed");
+    let blessing = Blessing::from_list(&text).expect("the blessed list parses");
+    let list: VettedList = serde_json::from_value(json!({
+        "api": 1, "serial": 1, "expires": "2027-01-01T00:00:00Z", "plugins": []
+    }))
+    .expect("an empty list");
+    let grants: Vec<String> = Vec::new();
+    let pins = pins_empty();
+    let case = WhichCase::with_blessing(
+        &list,
+        &d,
+        "github",
+        Some("1473691140"),
+        &pins,
+        &grants,
+        &blessing,
+    );
+    assert!(
+        case.blessed,
+        "the shipped entry carries the mark the release names"
+    );
+    let run = which_entry(
+        &case,
+        &no_revocations,
+        &supports_all,
+        &AcceptedRecord::initial(),
+    )
+    .expect("the shipped entry admits the adapter, it does not refuse it");
+    assert_eq!(run.source, EntrySource::ReleaseDefault);
+    assert_eq!(run.commit, d.entries[0].entry.commit);
+}
+
 fn entry_json_adapter(commit: &str) -> String {
     let mut s = entry_json(commit, &[], &adapter_world());
     s = s.replace("\"blessed\":false", "\"blessed\":true");

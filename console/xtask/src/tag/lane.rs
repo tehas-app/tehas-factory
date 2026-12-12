@@ -374,16 +374,46 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    /// The release ships one default entry, the GitHub adapter's, and it
+    /// agrees with `api/adapter/component.pin` and the blessed list.
     #[test]
-    fn the_release_carries_an_empty_default_entries_file_in_its_format() {
+    fn the_release_ships_one_default_entry_for_the_github_adapter() {
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
             .expect("the release carries api/plugins-default");
         let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
             .expect("the release's default entries parse");
         assert_eq!(d.api, 1);
+        assert_eq!(d.entries.len(), 1, "the release ships one entry");
+        let d = &d.entries[0];
+        assert_eq!(d.plugin, "github");
+        assert_eq!(d.list_serial, 1);
+        let e = &d.entry;
+        assert_eq!(e.repo, "tehas-app/tehas-plugin-github");
+        let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
+            .expect("the release carries api/adapter/component.pin");
+        let pin =
+            tehas_core::features::AdapterPin::parse(&pin_text).expect("the adapter pin parses");
+        assert_eq!(e.commit, pin.commit, "the entry names the pin's commit");
+        assert_eq!(
+            e.version,
+            pin.tag
+                .strip_prefix('v')
+                .expect("the pin's tag carries its v"),
+            "the entry's version is the pin's tag without the v"
+        );
+        assert_eq!(e.wasm.len(), 1, "the adapter carries one module");
+        assert_eq!(
+            e.wasm["dist/wasm/adapter.wasm"].sha256, pin.component,
+            "the module hash is the pin's component-sha256"
+        );
+        assert!(e.blessed, "the adapter entry is blessed");
+        let text = std::fs::read_to_string(repo_root().join("api/plugins-blessed"))
+            .expect("the release carries api/plugins-blessed");
+        let blessing = tehas_core::plugin::vetted::Blessing::from_list(&text)
+            .expect("the blessed list parses");
         assert!(
-            d.entries.is_empty(),
-            "the shipped file names no default entry"
+            blessing.names("1473691140"),
+            "the blessed list names the adapter's repository"
         );
     }
 
