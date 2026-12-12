@@ -63,6 +63,10 @@ t_eq "$t_rc" 0
 t_lacks "$(t_calls gh)" "label create tehas:ready"
 t_contains "$t_out" "first install: enabled tehas-dispatch.timer tehas-dispatch.path, no labels made here: the labels need issues write, wider than the cycle's table. industry create and upgrade make the labels"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
+# The upstream skip takes out the labels only: systemd is asked the same
+# two calls the direct case pins, or the factory gets no dispatcher.
+t_eq "$(t_calls systemctl)" "--user daemon-reload
+--user enable --now tehas-dispatch.timer tehas-dispatch.path"
 
 t_case "another update holding the lock stops a real run before it installs anything"
 fresh

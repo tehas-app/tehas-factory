@@ -1306,8 +1306,9 @@ first_index() {
 # step's, which `tehas update` runs. With an upstream named no labels are made
 # here, and none need be: the labels need issues write, wider than the cycle's
 # table, and the run holds no token that may write issues (the same reason the
-# setup run says its skip with). The units are still enabled and the owed file
-# still cleared.
+# setup run says its skip with). The units are enabled and the owed file
+# cleared on both paths: an upstream factory that lost its units would get no
+# dispatcher at all.
 first_install() {
   [ -f "$first_owed" ] || return 0
   local units=() why="" line no_labels=""
@@ -1315,12 +1316,15 @@ first_install() {
   read -ra units <<<"$line"
   if [ "${#units[@]}" = 0 ]; then
     why="the console at $loaded_console did not name the units"
-  elif [ -n "$(upstream_opts)" ]; then
-    no_labels=1
-  elif ! "$TEHAS_HOME/bin/tehas" labels >/dev/null; then
-    why="tehas labels failed"
-  elif ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
-    why="systemctl --user enable failed"
+  else
+    # The upstream skip stands on its own: the labels are skipped when it
+    # is set, and the units are enabled on both paths.
+    [ -z "$(upstream_opts)" ] || no_labels=1
+    if [ -z "$no_labels" ] && ! "$TEHAS_HOME/bin/tehas" labels >/dev/null; then
+      why="tehas labels failed"
+    elif ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
+      why="systemctl --user enable failed"
+    fi
   fi
   if [ -n "$why" ]; then
     echo "later: ./install.sh again   (the first install's labels or units are not done: $why)"
