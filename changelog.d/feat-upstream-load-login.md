@@ -40,7 +40,6 @@
   refused mint on an installed factory, whose mint host should answer.
   With no upstream, or `direct`, a login that does not resolve still
   stops the install with 78.
-
 - With an upstream named and no adapter host answering yet, `tehas setup`
   says so in one line and goes on: the project pin and the ids of the
   accounts wait for the first `tehas update`. On the upstream path the
@@ -50,12 +49,13 @@
   gets no token minted moves nothing and stops with 78 in a line naming
   the mint: no adapter host answers (bring the adapter host up, or drop
   the upstream setting), or the mint was refused (fix what the refusal
-  names, then run the update again). `bootstrap.sh plugins` writes, beside each caller's
-  drop in, `~/.config/tehas/adapter-sock.env` holding the adapter host's
-  socket directory, and the host's `env.sh` exports it, so a person's
-  commands mint through that socket too. `tehas setup` decides alone
-  whether `install.sh` runs its first install: an install already run is
-  never read as a first one again, and one left unfinished runs again.
+  names, then run the update again). `bootstrap.sh plugins` writes,
+  beside the credential file, `~/.config/tehas/adapter-sock.env` holding
+  the adapter host's socket directory (one file per login user), and the
+  host's `env.sh` exports it, so a person's commands mint through that
+  socket too. `tehas setup` sets `TEHAS_FIRST_INSTALL` for both of its
+  `install.sh` runs: a record that could not mint through the upstream
+  goes on as on a first install.
 
 ### Adopter action
 
@@ -65,4 +65,7 @@ factory's manager write the bot's login as a `TEHAS_BOT_LOGIN` line in
 instance.env, of the form `<slug>[bot]`. Without that line, a
 `state/github/login` of that same form answers, and every load says on
 stderr that the factory acts as that login until the line is written; a
-file login of another shape gives the factory no bot.
+file login of another shape gives the factory no bot. A host whose
+adapter drop ins were written before this release: run `sudo
+bootstrap.sh plugins` again, so the person's commands find the adapter
+host's socket.
