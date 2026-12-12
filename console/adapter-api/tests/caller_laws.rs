@@ -2046,12 +2046,13 @@ fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
 
 /// G1 (b), the bytes themselves: the direct path's frames are these
 /// fixed bodies, entry for entry, on every socket a connect site uses.
-/// The capture is main's own: between main (`893a3e1d`) and the head
-/// this branch opened at, `site.rs`, `frame.rs` and `caller.rs` are
-/// unchanged (the diff over the three is empty), and the one wire
-/// change is a filter the encoder never calls, so what is written here
-/// is what main sends. The request id is fixed out by taking it away
-/// (`unrequested`): it is fresh by its own law, and nothing else moves.
+/// The capture is main's own: on the direct path this change adds
+/// nothing to a frame (no bound, no resolved and no token entry
+/// without a lender), `frame.rs` and `caller.rs` are as main has them,
+/// and the one wire change is a filter the encoder never calls, so
+/// what is written here is what main sends. The request id is fixed
+/// out by taking it away (`unrequested`): it is fresh by its own law,
+/// and nothing else moves.
 /// A frame that grew an empty `resolved` or `permissions` entry, or any
 /// other byte, is red here.
 #[test]

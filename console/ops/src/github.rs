@@ -2119,7 +2119,7 @@ mod tests {
         );
     }
 
-    /// G1 fix: the gate's stamp choice and its mint choice read the one
+    /// The gate's stamp choice and its mint choice read the one
     /// `lookup`: with no upstream named the same settings make the mint,
     /// and no stamping lender answers on the direct path.
     #[test]
@@ -2163,7 +2163,7 @@ mod tests {
         );
     }
 
-    /// G1 fix round 3: the gate's real direct composition lends exactly
+    /// The gate's real direct composition lends exactly
     /// what main's lender lent it: the App's mint and nothing else. No
     /// bound, and no resolved entry, so a direct frame carries neither
     /// (the bytes themselves are held at the site, in caller_laws). A
