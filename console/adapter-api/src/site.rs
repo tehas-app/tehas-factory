@@ -187,16 +187,23 @@ impl SiteView {
         link
     }
 
-    /// Let go of the handles `gone` (#4447), never waiting: on the link
-    /// now if it is free, else when it is next taken. A link another
-    /// thread holds too long for even that is left as it is.
+    /// Let go of the handles `gone`: on the link now if it is free,
+    /// else queued for when it is next taken. The wait for the queue is
+    /// for an append alone, so no drop is lost and no call is held up.
     fn let_go(&self, gone: Vec<Gone>) {
         match self.inner.link.try_lock() {
             Ok(mut link) => self.send_drops(&mut link, gone),
             Err(TryLockError::WouldBlock) => {
-                if let Ok(mut later) = self.inner.later.try_lock() {
-                    later.extend(gone);
-                }
+                // The link is another call's for now, and its hold on
+                // `later` lasts an append alone, never across a wait:
+                // waiting on that lock queues the drop instead of
+                // letting it go lost.
+                let mut later = self
+                    .inner
+                    .later
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                later.extend(gone);
             }
             Err(TryLockError::Poisoned(_)) => {}
         }
@@ -1748,5 +1755,74 @@ impl p::Board for Remote {
     }
     fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, p::Got<p::Blocker>)> {
         self.each("as-blockers", &(numbers,), numbers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view with no connection: enough for a drop, which sends nothing
+    /// where there is no connection.
+    fn bare_view() -> SiteView {
+        SiteView {
+            inner: Arc::new(Inner {
+                socket: Socket::Dispatch,
+                sock_dir: PathBuf::from("."),
+                link: Mutex::new(Link {
+                    conn: None,
+                    generation: 0,
+                    last: Instant::now(),
+                }),
+                realms: Vec::new(),
+                pin: Ok(None),
+                keys: None,
+                book: None,
+                bot: None,
+                lent: AtomicU64::new(0),
+                later: Mutex::new(Vec::new()),
+            }),
+            until: None,
+        }
+    }
+
+    /// A drop made while another thread holds the link is not lost: it
+    /// waits for `later`, which `send_drops` holds only for an append
+    /// and never across a wait, and is queued. The law is deterministic
+    /// because the test thread holds the two locks in the order one
+    /// call in flight holds them, link first and `later` with it: a
+    /// `try_lock` on a lock another thread holds answers at once, so
+    /// the dropping thread either waits on the lock or passes it up on
+    /// the spot, and the moment below only lets it reach the lock
+    /// before the test frees it.
+    #[test]
+    fn a_drop_made_under_a_held_link_is_queued_not_lost() {
+        let view = bare_view();
+        let inner = view.inner.clone();
+        let gone = vec![(Port::Tickets, Opened {
+            generation: 0,
+            number: 7,
+        })];
+        let link = inner.link.lock().expect("the test holds the link");
+        let later = inner.later.lock().expect("and the queue with it");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let dropper = std::thread::spawn(move || {
+            started_tx.send(()).expect("the dropper starts");
+            view.let_go(gone);
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the dropper is on its way");
+        std::thread::sleep(Duration::from_millis(100));
+        drop(later);
+        dropper.join().expect("the drop is made");
+        drop(link);
+        let queued = inner.later.lock().expect("the queue reads");
+        assert_eq!(
+            queued.len(),
+            1,
+            "the drop waits in the queue, it is not thrown away"
+        );
+        assert_eq!(queued[0].1.number, 7, "the queued drop names its handle");
     }
 }
