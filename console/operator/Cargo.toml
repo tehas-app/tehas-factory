@@ -35,11 +35,13 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 # and name section before anything runs (part 3). The version the lock
 # already holds for wasmtime 51.
 wasmparser = "0.263"
-# The opens of the run's files and the walk of its directories: openat2
+# The opens of the run's files and the walk of its directories (openat2
 # with the resolve flags, openat one part at a time where the kernel
-# lacks it, and the fstat that judges every open handle. The same
-# version console/core holds.
-rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+# lacks it, the fstat that judges every open handle), and the door's peer
+# check (`SO_PEERCRED`, the socket's own group, the socket systemd hands
+# on standard input, spec 10.5). The one version core, cycle and the
+# adapter already use.
+rustix = { version = "1", default-features = false, features = ["fs", "net", "std"] }
 
 [dev-dependencies]
 # The read pool makers of the budget laws (tests/budget_laws.rs): the same
