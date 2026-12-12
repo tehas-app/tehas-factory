@@ -119,7 +119,9 @@ pub fn adapter_url(bytes: &[u8]) {
     }
 }
 
-/// What `path_ok` keeps holds the rules of 10.3, raw and decoded.
+/// What `path_ok` keeps holds the rules of 10.3, raw and decoded, and
+/// overlaps itself; and the query rule answers a lone key of one type as
+/// the type rule does.
 fn paths(text: &str) {
     if rules::path_ok(text) {
         assert!(text.starts_with('/'), "{text:?} is not a path");
@@ -141,7 +143,17 @@ fn paths(text: &str) {
                 "{p:?} holds a dot step"
             );
         }
+        assert!(rules::overlap(text, text), "{text:?} overlaps no path");
     }
+    // One query key of one type, answered the same as the type alone:
+    // the pair rule of 10.3 over the same text.
+    let keys = vec![("page".to_string(), Type::Number)];
+    let query = vec![("page".to_string(), text.to_string())];
+    assert_eq!(
+        rules::query_ok(&keys, &query),
+        rules::typed(text, Type::Number),
+        "the query rule and the type rule disagree on {text:?}",
+    );
 }
 
 /// What `segment_of` answers: None exactly for the values it refuses, and
@@ -201,7 +213,12 @@ fn tag_fill(text: &str) {
             rules::fits(TAG_TEMPLATE, &vars, path),
             "{path:?} does not fit the template that filled it"
         );
+        assert!(
+            rules::typed(text, Type::Tag),
+            "{text:?} filled a tag variable without being one",
+        );
     }
+    assert!(rules::segment_type(Type::Tag), "a tag fills no segment");
     let whole = filled
         .as_deref()
         .is_ok_and(|p| rules::path_ok(p) && rebuild_holds(p));
@@ -317,7 +334,8 @@ fn ask(template: &str, vars: Vec<(String, Var)>, args: &[(String, String)]) -> E
 /// filters keep is on its list, compared without case, with a token name
 /// and, for a sent value, a field value that holds no CR, LF or NUL; a
 /// header off the list is never kept, even one a grant names: each answer
-/// equals what the lists say, both ways.
+/// equals what the lists say, both ways, and what a grant may name as an
+/// extra is held to the same never lists.
 pub fn adapter_headers(bytes: &[u8]) {
     let mut fields = bytes.split(|b| *b == 0);
     let name = String::from_utf8_lossy(fields.next().unwrap_or_default());
@@ -352,6 +370,18 @@ pub fn adapter_headers(bytes: &[u8]) {
             "{name:?} is read as a broken name",
         );
     }
+    // The grant's own lists: what a grant may name as an extra, and no
+    // more, holds for the filter's lists too.
+    assert_eq!(
+        rules::extra_sent_ok(&name),
+        token(&name) && !listed(&name, &NEVER_SENT),
+        "a grant named {name:?} as a sent extra against the filter",
+    );
+    assert_eq!(
+        rules::extra_read_ok(&name),
+        token(&name) && !listed(&name, &NEVER_READ),
+        "a grant named {name:?} as a read extra against the filter",
+    );
 }
 
 /// The body of the `adapter_origin` target: bytes as text through the
@@ -461,12 +491,12 @@ impl Keys for NoKeys {
 
 // The path, value and header rules, compiled into this module from the
 // one file that owns them: the same source `http.rs` names as its private
-// `rules`, reached whole so the bodies above feed the gate the very
-// functions it calls. The file is not copied, only named here.
-// The whole file is compiled; not every rule of it is a body's subject,
-// and the second compilation is the point, so the two lints that read it
-// as a mistake are answered here rather than by a wider change.
-#[allow(dead_code, clippy::duplicate_mod)]
+// `rules`, named again here so the bodies above feed the gate the very
+// functions it calls. The file stays owned by `http.rs`: read again, not
+// copied, and every rule of it is a body's subject, none carried unused.
+// The second reading of one file is the point, so the one lint that reads
+// it as a mistake is answered by name.
+#[allow(clippy::duplicate_mod)]
 #[path = "http/rules.rs"]
 mod rules;
 
