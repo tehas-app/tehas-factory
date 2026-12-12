@@ -120,6 +120,25 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "GitHub did not answer for #12: the site failed; nothing was recorded"
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 
+t_case "a read that may have been sent says only that it timed out"
+reset
+# The words of a timeout whose call may have gone out: a read changes
+# nothing, so the line says only that it timed out, never that a send
+# failed or did not happen.
+t_stub gh 'echo "gh: context deadline exceeded (Client.Timeout awaiting response)" >&2; exit 1'
+t_run "$start_cmd 12"
+t_eq "$t_rc" 1
+t_contains "$t_out" "GitHub did not answer for #12: timed out; nothing was recorded"
+t_eq "$(t_row approval-current 12 -- '.approval')" null
+
+t_case "a read known not sent keeps the words of a call that never went out"
+reset
+t_stub gh 'echo "gh: dial tcp: lookup github.com: no such host" >&2; exit 1'
+t_run "$start_cmd 12"
+t_eq "$t_rc" 1
+t_contains "$t_out" "GitHub did not answer for #12: the site could not be reached; nothing was recorded"
+t_eq "$(t_row approval-current 12 -- '.approval')" null
+
 t_case "an adapter host whose shell lacks the socket directory refuses by name"
 reset
 # The units' drop in gives the socket directory and a login shell has none.

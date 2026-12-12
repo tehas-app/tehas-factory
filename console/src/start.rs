@@ -38,8 +38,9 @@ const USAGE: &str = "usage: tehas start <issue> [--clear] [--json]";
 
 /// The bound of one call of the issue read, the poll's model: a read is a
 /// few calls, each held to twenty seconds. The `timeout 20 gh` run this
-/// read replaced gave its one call the same bound.
-const READ_BOUND: Duration = Duration::from_secs(20);
+/// read replaced gave its one call the same bound. The laws of the opener
+/// name this bound; the read's own law holds its value at twenty seconds.
+pub(crate) const READ_BOUND: Duration = Duration::from_secs(20);
 
 /// The account and the how of the row: no GitHub login gave it.
 const HOST: &str = "host";
@@ -165,24 +166,32 @@ fn issue_of(
 
 /// Why the issue could not be read, from the port's outcome: its status and
 /// a line in our words, never the site's (Decided 69). A read changes
-/// nothing, so a failure of one is said as not sent: the shared adapter
-/// classifies a call that failed after it went out as maybe-sent, which is
-/// true of a write and false of this read, so the mapping to not sent
-/// happens here, at the read, and the words stay the plain site failure.
+/// nothing, so its words say no more than the caller can know: only a read
+/// known not to have gone out is said as not sent, a timeout whose call
+/// may have gone out says only that it timed out, and every other failure
+/// keeps the plain site words. The shared adapter classifies a call that
+/// failed after it went out as maybe-sent, which is true of a write and
+/// more than this read can say; the choosing happens here, at the read.
 fn not_read(repo: &str, n: u64, why: &Outcome) -> (u8, String) {
     match why {
         Outcome::NotFound => (exit::NO, format!("{repo} has no issue #{n}")),
-        Outcome::Unavailable { why, sent: _ } => (
-            exit::FAILED,
-            format!(
-                "GitHub did not answer for #{n}: {}",
+        Outcome::Unavailable { why, sent } => {
+            let said = if *why == tehas_ports::Passing::Timeout && *sent == tehas_ports::Sent::Maybe
+            {
+                "timed out".to_string()
+            } else {
                 Outcome::Unavailable {
                     why: *why,
                     sent: tehas_ports::Sent::No,
                 }
                 .line()
-            ),
-        ),
+                .to_string()
+            };
+            (
+                exit::FAILED,
+                format!("GitHub did not answer for #{n}: {said}"),
+            )
+        }
         why => (
             exit::FAILED,
             format!("GitHub did not answer for #{n}: {}", why.line()),
@@ -721,6 +730,39 @@ mod tests {
         }
     }
 
+    /// The two words of a read that ran out of time, pinned whole: a call
+    /// that may have gone out says only that it timed out, never that it
+    /// was or was not sent, for what a send could do of a read it cannot
+    /// undo and this read does not depend on; only a call known not to
+    /// have gone out is said as not sent, in the words before sending.
+    /// Both lines stand pinned here and in test/start_test.sh.
+    #[test]
+    fn a_timeout_says_only_that_it_timed_out_unless_not_sending_is_known() {
+        let (rc, line) = not_read(
+            "acme/widget",
+            12,
+            &Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            },
+        );
+        assert_eq!(rc, exit::FAILED);
+        assert_eq!(line, "GitHub did not answer for #12: timed out");
+        let (rc, line) = not_read(
+            "acme/widget",
+            12,
+            &Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+        );
+        assert_eq!(rc, exit::FAILED);
+        assert_eq!(
+            line,
+            "GitHub did not answer for #12: timed out before sending"
+        );
+    }
+
     /// The site serves the port: an open issue is approved, and the row
     /// binds the sums of its text and title as the site holds them.
     #[test]
@@ -852,9 +894,9 @@ mod tests {
 
     /// A port error says the read did not answer, in our words, with the
     /// status a start gives up on. A read changes nothing, so a failure of
-    /// it is one that was not sent: the words are the plain "the site
-    /// failed", with no may-have-been-sent, whatever the site's own
-    /// reading of the failed call. The full 502 line the command truly
+    /// it says no more than the caller can know: the words are the plain
+    /// "the site failed", with no may-have-been-sent, whatever the site's
+    /// own reading of a failed answer. The full 502 line the command truly
     /// prints stands pinned by test/start_test.sh.
     #[test]
     fn a_site_that_fails_the_read_is_said_as_no_answer() {
