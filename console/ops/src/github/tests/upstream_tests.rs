@@ -490,7 +490,8 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
 /// (c) The asks the App mints alone have no route through an upstream:
 /// each refuses with 78, mints nothing and asks the fake GitHub nothing.
 /// The no flag ask is not among them: it answers with the cycle's
-/// mint, law'd below.
+/// mint, held by the test
+/// `the_no_flag_ask_answers_the_cycle_mint_through_the_port` below.
 #[test]
 fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [

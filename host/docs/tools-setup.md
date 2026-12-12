@@ -147,8 +147,8 @@ In order, stopping at the first step that fails:
 5. It runs `install.sh` from the same tree as the command, then
    [tehas labels](#tehas-labels). With an upstream named neither the run nor
    `install.sh` makes labels, and each says the skip: the labels need issues
-   write, wider than the cycle's table. industry create and upgrade make the
-   labels
+   write, wider than the cycle's table. Industry create and upgrade make the
+   labels.
 6. Unless `--no-build`: it builds the sandbox image when there is none, when
    it is not on the commit `PI_RUKAS_FOLLOW` resolves to, when the instance's
    `sandbox.Dockerfile`, or a file it copies, is not the one the image was
