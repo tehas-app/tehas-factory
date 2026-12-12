@@ -173,10 +173,10 @@ of a manifest changes the table in the same commit.
 | tehas-ports | nothing of the workspace | |
 | tehas-wiki-render | nothing of the workspace | tehas-core |
 | tehas-adapter-api | tehas-ports | |
-| tehas-plugin-api | tehas-ports | tehas-core |
 | tehas-core | tehas-ports | attach |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
 | attach | tehas-core | tehas-core |
+| tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
 | analytics | tehas-core | tehas-core, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |

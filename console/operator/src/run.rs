@@ -84,23 +84,41 @@ impl<T> Run<T> {
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
-    /// past it the call answers `timeout` and is abandoned. The call past
-    /// the run's cap answers `budget` before the port is asked anything
-    /// (part 1.4, H3): a spent budget fails the call, not the run.
+    /// past it the call answers `timeout` and is abandoned. This thread
+    /// runs `handed` once it has received the answer inside the deadline;
+    /// an abandoned call never runs it. The call past the run's cap answers
+    /// `budget` before the port is asked anything (part 1.4, H3): a spent
+    /// budget fails the call, not the run. This thread runs
+    /// `never_started` instead, on each path where the call never starts:
+    /// no time left, no host call place free, and no thread for the call
+    /// (`crate::deadline`); the call counts against the cap there too, as
+    /// it always has. This method's own early return on the cap is reached
+    /// only before anything is reserved: the import of the call checks the
+    /// cap before it prepares.
     pub(crate) fn call<R: Send + 'static>(
         &mut self,
         own: Duration,
         call: impl FnOnce() -> Result<R, Error> + Send + 'static,
+        handed: impl FnOnce(),
+        never_started: impl FnOnce(),
     ) -> Result<R, Error> {
+        self.call_left()?;
+        self.calls += 1;
+        let limit = deadline::within_run(own, self.end, Instant::now());
+        deadline::call_never_started(limit, &self.slot, call, handed, never_started)
+    }
+
+    /// Whether a host call may still be made: `Ok` while the run has one
+    /// left, the `budget` error `call` refuses the past with once it has
+    /// made them all. It counts nothing; only `call` reaches the counter.
+    pub(crate) fn call_left(&self) -> Result<(), Error> {
         if self.calls >= self.host_calls {
             return Err(Error::Budget(format!(
                 "the run has made its {} host calls",
                 self.host_calls
             )));
         }
-        self.calls += 1;
-        let limit = deadline::within_run(own, self.end, Instant::now());
-        deadline::call(limit, &self.slot, call)
+        Ok(())
     }
 }
 
