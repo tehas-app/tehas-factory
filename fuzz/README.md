@@ -14,6 +14,8 @@ parser (behind its default-off `fuzzing` feature):
 | `door_ask` | the service door's ask reader: the keyed ask frame, its caps, and the write-back of every ask it accepts | `tehas_operator::fuzz::door_ask` |
 | `fs_open` | the run's no-follow opens: a decoded tree of files, links, a fifo, a socket and a hardlink, and one `fs` op at a decoded path | `tehas_operator::fuzz::fs_open` |
 | `run_clean` | the cleaning of a run's directories: a decoded tree, links out, shut and closed directories, and the walk's bounds | `tehas_operator::fuzz::run_clean` |
+| `door_serve` | the core's served end of a run's socket: the first byte choosing the run's grants, the rest the frame stream | `tehas_core::fuzz::door_serve` |
+| `day_book` | the core's day of model tokens: reserve, settle, clock step and reopen, two bytes per operation | `tehas_core::fuzz::day_book` |
 
 This workspace is separate from the console workspace on purpose: the
 console build, the release binaries and the gate never compile it.
@@ -46,6 +48,8 @@ cargo +stable fuzz run gate_paths --corpus corpora/gate_paths -max_total_time 36
 cargo +stable fuzz run door_ask --corpus corpora/door_ask -max_total_time 3600
 cargo +stable fuzz run fs_open --corpus corpora/fs_open -max_total_time 3600
 cargo +stable fuzz run run_clean --corpus corpora/run_clean -max_total_time 3600
+cargo +stable fuzz run door_serve --corpus corpora/door_serve -max_total_time 3600
+cargo +stable fuzz run day_book --corpus corpora/day_book -max_total_time 3600
 ```
 
 `-max_total_time 3600` caps one run at an hour: that is the nightly

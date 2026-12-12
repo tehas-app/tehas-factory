@@ -78,3 +78,15 @@ name = "run_clean"
 path = "fuzz_targets/run_clean.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "door_serve"
+path = "fuzz_targets/door_serve.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "day_book"
+path = "fuzz_targets/day_book.rs"
+test = false
+doc = false
