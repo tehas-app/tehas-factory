@@ -1102,7 +1102,10 @@ fn board_an_unreadable_change_past_the_ask_is_cut_before_malformed() {
         // no files, so it goes past the ask through its activity.
         let unreadable_first = Lie::Two(
             Box::new(Lie::Broken(Item::Change(cn(ch)), None)),
-            Box::new(Lie::Item(Item::Change(cn(ch + 1)), Over::More(List::Activity))),
+            Box::new(Lie::Item(
+                Item::Change(cn(ch + 1)),
+                Over::More(List::Activity),
+            )),
         );
         assert_eq!(
             changes_of(&w, &exact, unreadable_first),
