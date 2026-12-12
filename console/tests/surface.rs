@@ -471,6 +471,34 @@ fn surface_2_1_lists_the_plugin_commands_and_setup_flags() {
     }
 }
 
+/// The 1.x run's context and the 1.x hook's verdict are ruled out of 2.1:
+/// nothing writes the context, and the 2.1 run path has no hook and no tar
+/// reader. No line of the open baseline names them, and api/ holds no
+/// schema or sample of theirs.
+#[test]
+fn surface_2_1_holds_nothing_of_the_plugin_context_or_verdict() {
+    let text = read("api/surface-2.1.txt");
+    for line in rows(&text) {
+        for word in ["plugin-context", "plugin-verdict"] {
+            assert!(!line.contains(word), "api/surface-2.1.txt: {line}");
+        }
+    }
+    for file in [
+        "plugin-context.schema.json",
+        "plugin-context.call.json",
+        "plugin-context.hook.json",
+        "plugin-context.refresh.json",
+        "plugin-verdict.schema.json",
+        "plugin-verdict.note.json",
+        "plugin-verdict.pass.json",
+    ] {
+        assert!(
+            !repo(&format!("api/{file}")).exists(),
+            "api/{file} is still there"
+        );
+    }
+}
+
 /// What the gate says of public names no baseline lists.
 fn append_message(new: &[String]) -> String {
     format!(
