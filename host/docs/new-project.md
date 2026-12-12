@@ -206,12 +206,19 @@ has what the machine needs.
 
 To install from files you downloaded yourself, for example on a host that
 cannot reach GitHub, pass their directory. The newest release's tag comes from
-`gh release view -R tehas-app/tehas-factory --json tagName`:
+`gh release view -R tehas-app/tehas-factory --json tagName`. Check the tarball
+with minisign and `host/release/minisign.pub` from the repository, then take
+the installer out of it:
 
 ```
-gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*' --pattern install -D /tmp/tehas-release
-sudo sh /tmp/tehas-release/install --version <tag> --from /tmp/tehas-release boss
+gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*' -D /tmp/tehas-release
+minisign -Vm /tmp/tehas-release/tehas-<tag>-linux-x86_64.tar.gz -p host/release/minisign.pub
+tar -xzf /tmp/tehas-release/tehas-<tag>-linux-x86_64.tar.gz -C /tmp --strip-components=3 tehas-<tag>/host/release/install
+sudo sh /tmp/install --version <tag> --from /tmp/tehas-release boss
 ```
+
+The installer checks the `.sha256` and the signature again before it unpacks
+anything.
 
 The tehas user ends up in the `docker` group, which makes it root-equivalent on
 the host. The boundary that matters is the sandbox: agents never get the Docker

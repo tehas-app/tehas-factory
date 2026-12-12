@@ -174,26 +174,36 @@ fn merge(entries: &[Entry], want: &[(String, String)], what: &str, out: &mut Vec
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for e in entries {
         if !seen.insert(e.file.as_str()) {
-            out.push(format!("{}: {what}: the answer names it twice", e.file));
+            out.push(format!(
+                "{}: {what}: the answer names it twice",
+                super::quoted(&e.file)
+            ));
             continue;
         }
         match want.iter().find(|(p, _)| p == &e.file) {
             None => out.push(format!(
                 "{}: {what} answers for it, and vetting read no such file of dist/",
-                e.file
+                super::quoted(&e.file)
             )),
             Some((_, sha)) if &e.sha256 != sha => {
                 out.push(format!(
                     "{}: {what} read other bytes than vetting did",
-                    e.file
+                    super::quoted(&e.file)
                 ));
             }
             Some(_) if !e.ok => {
                 for why in &e.whys {
-                    out.push(format!("{}: {what}: {why}", e.file));
+                    out.push(format!(
+                        "{}: {what}: {}",
+                        super::quoted(&e.file),
+                        super::quoted(why)
+                    ));
                 }
                 if e.whys.is_empty() {
-                    out.push(format!("{}: {what} refused it with no why", e.file));
+                    out.push(format!(
+                        "{}: {what} refused it with no why",
+                        super::quoted(&e.file)
+                    ));
                 }
             }
             Some(_) => {}
@@ -201,7 +211,10 @@ fn merge(entries: &[Entry], want: &[(String, String)], what: &str, out: &mut Vec
     }
     for (path, _) in want {
         if !seen.contains(path.as_str()) {
-            out.push(format!("{path}: {what} answered nothing for it"));
+            out.push(format!(
+                "{}: {what} answered nothing for it",
+                super::quoted(path)
+            ));
         }
     }
 }
@@ -375,7 +388,7 @@ mod tests {
         let s = said(&answer, 0);
         assert_eq!(
             s.refusals,
-            ["dist/wasm/score.wasm: part 1.1 answered nothing for it"],
+            ["\"dist/wasm/score.wasm\": part 1.1 answered nothing for it"],
             "an answer silent on a listed module is vetting that did not check it"
         );
         // The same answer with its why named is refused as what it says.
@@ -393,7 +406,7 @@ mod tests {
         let s = said(&answer, 1);
         assert_eq!(
             s.refusals,
-            ["dist/wasm/score.wasm: part 1.1: has no name section: a stripped module is refused"]
+            ["\"dist/wasm/score.wasm\": part 1.1: \"has no name section: a stripped module is refus…\""]
         );
     }
 
@@ -415,7 +428,7 @@ mod tests {
         let s = said(&answer, 0);
         assert_eq!(
             s.refusals,
-            ["dist/driver/main.js: the engine read other bytes than vetting did"]
+            ["\"dist/driver/main.js\": the engine read other bytes than vetting did"]
         );
 
         let answer = json!({
@@ -427,7 +440,7 @@ mod tests {
         let s = said(&answer, 0);
         assert_eq!(
             s.refusals,
-            ["dist/driver/main.js: the engine answered nothing for it"]
+            ["\"dist/driver/main.js\": the engine answered nothing for it"]
         );
     }
 
@@ -447,7 +460,7 @@ mod tests {
         let s = said(&answer, 0);
         assert_eq!(
             s.refusals,
-            ["dist/driver/main.js: the engine: the answer names it twice"]
+            ["\"dist/driver/main.js\": the engine: the answer names it twice"]
         );
 
         let answer = json!({
@@ -462,7 +475,7 @@ mod tests {
         let s = said(&answer, 0);
         assert_eq!(
             s.refusals,
-            ["dist/other.js: the engine answers for it, and vetting read no such file of dist/"]
+            ["\"dist/other.js\": the engine answers for it, and vetting read no such file of dist/"]
         );
     }
 
@@ -484,7 +497,7 @@ mod tests {
         let s = said(&answer, 1);
         assert_eq!(
             s.refusals,
-            ["dist/driver/main.js: the engine refused it with no why"]
+            ["\"dist/driver/main.js\": the engine refused it with no why"]
         );
     }
 
@@ -553,5 +566,33 @@ mod tests {
             s.refusals,
             ["dist/: the answer holds parsed files and no engine"]
         );
+    }
+
+    /// A path and a why the operator answers show quoted, escaped and cut.
+    #[test]
+    fn what_the_operator_answers_is_shown_cut() {
+        let long = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+        let want = vec![
+            (
+                "dist/driver/main.js".to_string(),
+                sha256_hex(MAIN.as_bytes()),
+            ),
+            (format!("dist/{long}.js"), sha256_hex(b"1")),
+        ];
+        let mut out = Vec::new();
+        merge(
+            &[
+                entry(&format!("dist/a{long}.js"), b"1", true, &[]),
+                entry("dist/driver/main.js", MAIN.as_bytes(), false, &[&long]),
+            ],
+            &want,
+            "the engine",
+            &mut out,
+        );
+        let mut got: Vec<String> = out.iter().filter_map(|w| super::super::unruly(w)).collect();
+        if out.len() != 3 {
+            got.push(format!("{out:?}"));
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

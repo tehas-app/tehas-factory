@@ -637,6 +637,7 @@ flags=$(env | grep -E "^([A-Z0-9_]*RUSTFLAGS|CARGO_PROFILE_RELEASE_[A-Z0-9_]*)=.
 [ -z "${CARGO_CONFIG_FLAGS:-}" ] || [ -n "${CARGO_ENCODED_RUSTFLAGS+set}${RUSTFLAGS+set}" ] ||
   with="$with with configured $CARGO_CONFIG_FLAGS"
 echo "$art $pkg built from ${CONSOLE_BUILD:-source}$with" >"$CARGO_TARGET_DIR/${triple}release/$pkg"'
+  t_stub musl-gcc # install.sh asks for the static build's C compiler first
   # The store is run by install.sh, so what the stub builds for it is a program:
   # it records each call in t_calls store and says what the store says, or
   # fails with the store's own word when STORE_RC is set. STORE_BIN names a real
@@ -1220,7 +1221,7 @@ t_run() {
   mkdir -p "$T/tmp"
   t_out=$(env -i "${jail[@]}" PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" TEHAS_HOME="$T/home/tehas" \
     T="$T" T_ROOT="$T_ROOT" CARGO_TARGET_DIR="$T/target" TEHAS_SETTINGS_CMD="$TEHAS_SETTINGS_CMD" \
-    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
+    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TEHAS_TEST_GH_STUB=1 TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
     bash -c "$1" 2>&1)
   t_rc=$?
 }

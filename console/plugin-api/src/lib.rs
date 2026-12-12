@@ -19,6 +19,14 @@
 pub mod bindings;
 pub mod budget;
 pub mod ctx;
+
+// The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
+// fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
+// build for shipping leaves them out.
+#[cfg(any(feature = "fuzzing", test))]
+#[doc(hidden)]
+pub mod fuzz;
+
 pub mod fake;
 pub mod grant;
 pub mod host;

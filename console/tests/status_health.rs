@@ -606,12 +606,12 @@ fn health_a_dispatch_json_of_bad_does_not_break_the_health_write() {
 fn summary_the_slice_line_says_the_room_what_is_promised_the_reserve_and_its_age() {
     let w = World::new("slice-line");
     // No checkout on this host, so the platform line stays out and the slice
-    // line is the last of the four.
+    // line is the last of the five, after the adapter's.
     let _ = fs::remove_dir_all(w.home.join("platform"));
     poll(&w, "", "", 40);
     let r = and_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(r.out.lines().count(), 4, "{}", r.out);
+    assert_eq!(r.out.lines().count(), 5, "{}", r.out);
     has(
         &r.out,
         "slice     room for 8 cycles (4 GiB of 20 GiB promised, reserve 2g, 4",
@@ -1057,5 +1057,48 @@ fn test_features_the_variable_set_is_a_warning_a_line_and_a_field_and_unset_is_n
     assert_eq!(
         json!([v["state"], v["testFeatures"]]),
         json!(["pass", null])
+    );
+}
+
+#[test]
+fn adapter_install_health_and_status_say_the_one_reason_byte_for_byte() {
+    let reason = tehas_core::features::ADAPTER_LEFT_OUT;
+    let w = World::new("adapter-reason");
+    // A checkout: a tree with no adapter component.
+    let tree = w.home.join("checkout");
+    fs::create_dir_all(tree.join("libexec")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_console"))
+        .args(["update", "featured"])
+        .arg(&tree)
+        .env_remove("TEHAS_ADAPTER")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let featured = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        featured
+            .lines()
+            .any(|l| l == format!("refused adapter {reason}")),
+        "{featured}"
+    );
+    let r = and_summary(&w);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(
+        r.out.lines().any(|l| l == format!("adapter   {reason}")),
+        "{}",
+        r.out
+    );
+    assert_eq!(
+        health_file(&w)["checks"]["adapter"],
+        json!({"on": true, "installed": false, "reason": reason})
+    );
+    // Installed, both say it is on.
+    w.home_file("libexec/tehas-adapter", "");
+    let r = and_summary(&w);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(r.out.lines().any(|l| l == "adapter   on"), "{}", r.out);
+    assert_eq!(
+        health_file(&w)["checks"]["adapter"],
+        json!({"on": true, "installed": true})
     );
 }

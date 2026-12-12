@@ -394,8 +394,26 @@ pub struct EventUsage {
 }
 
 impl Line {
-    /// The line, when it is a JSON object with v 1.
+    /// The line, when it is a JSON object with v 1. A `log` line whose
+    /// `message` is itself such an object is read as that inner line, one
+    /// level deep: pi-rukas 1.0 work-classic writes each event inside a log
+    /// line. A wrapped log line stays a log line.
     pub fn parse(l: &str) -> Option<Line> {
+        let line = Self::bare(l)?;
+        if !line.is("log") {
+            return Some(line);
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Logged {
+            message: Loose<String>,
+        }
+        let logged = serde_json::from_str::<Logged>(l).unwrap_or_default();
+        let m = logged.message.str();
+        Some(Self::bare(m.strip_suffix('\n').unwrap_or(m)).unwrap_or(line))
+    }
+
+    fn bare(l: &str) -> Option<Line> {
         let line = serde_json::from_str::<Node<Line>>(l).ok()?.into_object()?;
         (line.v.get() == Some(&1.0)).then_some(line)
     }
@@ -980,6 +998,51 @@ mod tests {
         assert_eq!(run(&before, 7).branch, "");
         let both = l("commit-pr") + &l("feature/issue-7-b") + &said("feature/issue-7-a");
         assert_eq!(run(&both, 7).branch, "feature/issue-7-b");
+    }
+
+    #[test]
+    fn a_line_wrapped_in_a_log_line_is_read_as_the_inner_line() {
+        let kind = |l: &str| Line::parse(l).map(|v| v.kind.str().to_string());
+        let wrap =
+            |inner: &str| serde_json::json!({"v": 1, "kind": "log", "message": inner}).to_string();
+        let inner = started("explore");
+        let v = Line::parse(&wrap(&inner)).unwrap();
+        assert!(v.is("step-started"));
+        assert_eq!(v.event.object().unwrap().step.str(), "explore");
+        assert_eq!(
+            kind(&wrap(inner.trim_end())).as_deref(),
+            Some("step-started")
+        );
+        let deep = serde_json::json!({"v": 1, "kind": "log", "key": "inner", "message": inner});
+        let log = Line::parse(&wrap(&deep.to_string())).unwrap();
+        assert!(log.is("log"));
+        assert_eq!(log.key.str(), Some("inner"));
+        for message in [
+            "plain words",
+            "{\"v\":2,\"kind\":\"step-started\"}",
+            "[1]",
+            "1",
+        ] {
+            assert_eq!(kind(&wrap(message)).as_deref(), Some("log"), "{message}");
+        }
+        let no_message = "{\"v\":1,\"kind\":\"log\",\"message\":7}";
+        assert_eq!(kind(no_message).as_deref(), Some("log"));
+        assert_eq!(kind(inner.trim_end()).as_deref(), Some("step-started"));
+        assert_eq!(kind("{\"v\":2,\"kind\":\"log\"}"), None);
+        let cap =
+            "{\"v\":1,\"kind\":\"cap-hit\",\"message\":\"{\\\"v\\\":1,\\\"kind\\\":\\\"x\\\"}\"}";
+        assert_eq!(kind(cap).as_deref(), Some("cap-hit"));
+    }
+
+    #[test]
+    fn a_run_log_of_a_1_0_runner_names_its_steps() {
+        let d = TestDir::new("runner-log-1.0");
+        let p = d.join("work-1-261209-225748.jsonl");
+        let stream = include_str!("../../../test/fixtures/run-1.0-stream.txt");
+        fs::write(&p, stream).unwrap();
+        let r = run_log(&p, "1").unwrap();
+        assert_eq!(r.step, "handoff");
+        assert_eq!(run(stream.lines().next().unwrap(), 1).step, "explore");
     }
 
     #[test]

@@ -5,9 +5,11 @@
 //! refused is skipped, never the update; the caller exits 1 at the end.
 //! A view not made at the pin goes, with the head its last refresh began at,
 //! so the next tick refreshes the plugin at the pin.
-//! Then the menu: each plugin ready with a view granted is listed in
-//! live/plugins.json, v1's `view` as a view that opens in the dock. With the
-//! feature off it runs nothing, and only takes the file away.
+//! Then the menu: each plugin ready with `menu` or the bare v1 word
+//! `view` granted is listed in live/plugins.json with each view it is
+//! granted, v1's `view` as a view that opens in the dock. A `view:<id>`
+//! granted without `menu` is served but not listed. With the feature off
+//! it runs nothing, and only takes the file away.
 
 use super::exec::{Cmd, Exec};
 use super::prepare::{self, prepare_view, Shown};
@@ -99,13 +101,26 @@ fn second_weighing<'a>(
 /// only when it runs, so a changed setting applies and nothing starts it.
 pub const GATE: &str = "tehas-plugin-gate.service";
 
-pub fn step(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String) -> Said {
+/// With the feature on, the step also reads industry's vouched set from
+/// the instance folder `instance` (2.2, "The embedded standing"), and the
+/// annex folders industry pushes beside it, `annexes/<annex>/`: each
+/// vouched plugin's standing is said, embedded or none with the reason,
+/// and a refused file or folder is a finding with its reason. None of it
+/// refuses a plugin of TEHAS_PLUGINS, so the update's exit is unchanged;
+/// each of those is installed on its own and stands none. With the
+/// feature off nothing of it is read.
+pub fn step(x: &mut dyn Exec, home: &Path, instance: &Path, get: &dyn Fn(&str) -> String) -> Said {
     let mut said = Said::default();
     if !tehas_core::features::on_in("plugins", get) {
         menued(home, &[], &mut said);
         return said;
     }
     plugins(x, home, get, &mut said);
+    let (uid, gid) = (crate::account::uid(), crate::account::gid());
+    let (blessing, finding) = super::vouched::held(instance, &super::named(), uid);
+    said.lines.extend(finding);
+    said.lines
+        .extend(super::annexes::read(instance, &blessing, uid, gid).lines);
     let args = ["--user", "try-restart", GATE];
     let d = x.run(&Cmd::new(
         "systemctl",
@@ -262,16 +277,23 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
 }
 
 /// The menu's entry of a ready plugin: its name and label, and each view
-/// granted, v1's `view` as the view `view` at its folder `/`. None when
-/// no view is granted.
+/// granted, v1's `view` as the view `view` at its folder `/`. A plugin is
+/// considered only when granted `menu` or the bare v1 word `view`; the
+/// bare word brings v1's view only, in place of a panel, and a
+/// `view:<id>` is listed only when `menu` is granted, so no entry comes
+/// of a plugin with neither, `menu` included, when no view is granted.
 fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_json::Value> {
     use tehas_core::plugin::manifest::Open;
+    if !(caps.contains(&Cap::Menu) || caps.contains(&Cap::View)) {
+        return None;
+    }
+    let menu = caps.contains(&Cap::Menu);
     let mut views = Vec::new();
     if let (Some(label), true) = (&shown.panel, caps.contains(&Cap::View)) {
         views.push(serde_json::json!({"id": "view", "label": label, "url": base, "open": "dock"}));
     }
     for v in &shown.views {
-        if caps.contains(&Cap::ViewOf(v.id.clone())) {
+        if menu && caps.contains(&Cap::ViewOf(v.id.clone())) {
             let open = match v.open {
                 Open::Dock => "dock",
                 // A menu opens a view in the dock or a new tab only, so a
@@ -290,9 +312,11 @@ fn listed(name: &str, shown: &Shown, caps: &[Cap], base: &str) -> Option<serde_j
         .then(|| serde_json::json!({"name": name, "label": shown.label, "views": views}))
 }
 
-/// `live/plugins.json`: each ready plugin with a view granted, and its views, or
-/// no file when there are none. Written whole through a new file and a
-/// rename, so the front pages never read half of it.
+/// `live/plugins.json`: each ready plugin granted `menu` or the bare v1
+/// word `view`, with the views the menu lists, or no file when there are
+/// none.
+/// Written whole through a new file and a rename, so the front pages
+/// never read half of it.
 fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
     let file = Home::new(home).live(Live::Plugins);
     let written = if menu.is_empty() {
@@ -323,6 +347,7 @@ mod tests {
     use super::super::prepare::tests::{commit_files, good, manifest, C, URL};
     use super::*;
     use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
     use tehas_core::testdir::TestDir;
     use tehas_core::testing::SYSTEMCTL_BIN;
 
@@ -343,12 +368,76 @@ mod tests {
         vars(&all)
     }
 
+    /// A refused vouched set is a finding of the step, with its reason,
+    /// and refuses nothing: the update's exit stays as it was. With the
+    /// feature off the file is not read at all.
+    #[test]
+    fn a_refused_vouched_set_is_a_finding_and_no_refusal() {
+        let home = TestDir::new("plugin-update-vouched");
+        let instance = TestDir::new("plugin-update-vouched-instance");
+        fs::write(instance.join("vouched.json"), "{\"Obeya\":{}}").unwrap();
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let said = step(&mut x, &home, &instance, &on(&[]));
+        assert!(!said.refused);
+        assert!(
+            said.lines
+                .iter()
+                .any(|l| l.starts_with("plugins: the vouched set is refused")),
+            "{:?}",
+            said.lines
+        );
+        let mut x = Fake::new();
+        assert_eq!(step(&mut x, &home, &instance, &vars(&[])), Said::default());
+    }
+
+    /// The annex folders industry pushes: each vouched plugin's standing
+    /// said, a refused annex a finding with its reason, and neither a
+    /// refusal of the update. With the feature off nothing is read.
+    #[test]
+    fn the_step_says_each_delivered_plugins_standing_and_refuses_nothing() {
+        let home = TestDir::new("plugin-update-annexes");
+        let instance = super::super::annexes_tests::world("plugin-update-annexes-instance");
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let said = step(&mut x, &home, &instance, &on(&[]));
+        assert!(!said.refused);
+        for line in [
+            "plugin board of the annex obeya: stands embedded",
+            "plugin panel of the annex obeya: stands embedded",
+            "plugin cards of the annex kanban: stands embedded",
+        ] {
+            assert!(
+                said.lines.iter().any(|l| l == line),
+                "{line}: {:?}",
+                said.lines
+            );
+        }
+        let key = instance.join("annexes/obeya/key.pub");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o666)).unwrap();
+        let said = step(&mut x, &home, &instance, &on(&[]));
+        assert!(!said.refused);
+        assert!(
+            said.lines.iter().any(|l| l
+                == "plugins: the annex obeya is refused, so none of its plugins stands \
+                    embedded: annexes/obeya/key.pub is writable by group or others"),
+            "{:?}",
+            said.lines
+        );
+        assert!(said
+            .lines
+            .iter()
+            .any(|l| l == "plugin cards of the annex kanban: stands embedded"));
+        let mut x = Fake::new();
+        assert_eq!(step(&mut x, &home, &instance, &vars(&[])), Said::default());
+    }
+
     #[test]
     fn with_the_feature_off_nothing_is_run() {
         let home = TestDir::new("plugin-update-off");
         let mut x = Fake::new();
         let get = vars(&[("TEHAS_PLUGINS", format!("floorplan={URL}@{C}"))]);
-        assert_eq!(step(&mut x, &home, &get), Said::default());
+        assert_eq!(step(&mut x, &home, &home, &get), Said::default());
         assert!(x.ran.is_empty());
     }
 
@@ -370,7 +459,7 @@ mod tests {
                 format!("{C} product needs:specs"),
             ),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert!(said.refused);
         assert!(
             said.lines[0].contains("needs:specs: is not a grant 2.0 knows"),
@@ -397,7 +486,7 @@ mod tests {
         x.on("update-ref -d", ok(""));
         x.on("gc --prune=now", ok(""));
         assert_eq!(
-            step(&mut x, &home, &get),
+            step(&mut x, &home, &home, &get),
             Said {
                 lines: vec!["plugin floorplan: ready".to_string()],
                 refused: false
@@ -406,7 +495,7 @@ mod tests {
         assert!(x.ran_any(&format!("update-ref -d refs/tehas/{}", "f".repeat(40))));
         assert!(x.ran_any("gc --prune=now --quiet"));
         let get = on(&[("TEHAS_PLUGINS", format!("floorplan={URL}@{C}"))]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert!(said.refused);
         assert_eq!(
             said.lines,
@@ -420,7 +509,7 @@ mod tests {
         x.on("systemctl", ok(""));
         fs::create_dir_all(prepare::root(&home).join("not-a-name")).unwrap();
         let get = on(&[]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             ["plugin floorplan: removed, as TEHAS_PLUGINS no longer names it"]
@@ -435,18 +524,18 @@ mod tests {
         let (home, mut x) = good("plugin-update-gate", &[]);
         x.on("systemctl", ok(""));
         let get = on(&[]);
-        step(&mut x, &home, &get);
+        step(&mut x, &home, &home, &get);
         assert!(x.ran_any("systemctl --user try-restart tehas-plugin-gate.service"));
         let mut x = Fake::new();
         x.on("systemctl", fails("unit failed"));
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             ["plugins: systemctl could not restart tehas-plugin-gate.service: unit failed"]
         );
         assert!(!said.refused);
         let mut x = Fake::new();
-        step(&mut x, &home, &vars(&[]));
+        step(&mut x, &home, &home, &vars(&[]));
         assert!(!x.ran_any("systemctl"));
     }
 
@@ -486,7 +575,12 @@ mod tests {
             ])
         };
         // The manifest asks for debts too; a grant without it refuses the plugin.
-        let said = step(&mut x, &home, &set("menu view:map view:health view:debts"));
+        let said = step(
+            &mut x,
+            &home,
+            &home,
+            &set("menu view:map view:health view:debts"),
+        );
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         let base = "https://plugin-floorplan-demo.example.org";
         assert_eq!(
@@ -504,13 +598,18 @@ mod tests {
             0o644
         );
         // Refused at the pin, or the feature off: the file goes.
-        let said = step(&mut x, &home, &set("menu view:map"));
+        let said = step(&mut x, &home, &home, &set("menu view:map"));
         assert!(said.refused);
         assert_eq!(menu_file(&home), None);
-        step(&mut x, &home, &set("menu view:map view:health view:debts"));
+        step(
+            &mut x,
+            &home,
+            &home,
+            &set("menu view:map view:health view:debts"),
+        );
         assert!(menu_file(&home).is_some());
         let off = on(&[("TEHAS_PLUGIN", "off".to_string())]);
-        step(&mut x, &home, &off);
+        step(&mut x, &home, &home, &off);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -519,7 +618,7 @@ mod tests {
     #[test]
     fn a_granted_dock_view_is_listed_and_goes_when_the_plugin_is_refused() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
-            "asks": ["view:map"],
+            "asks": ["menu", "view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
         let (home, mut x) = good(
             "plugin-update-view",
@@ -534,11 +633,14 @@ mod tests {
         let domain = ("TEHAS_DOMAIN", "demo.example.org".to_string());
         let get = on(&[
             ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
-            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
+            (
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
+                format!("{C} menu view:map"),
+            ),
             domain.clone(),
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(
             menu_file(&home).unwrap(),
@@ -550,7 +652,192 @@ mod tests {
             ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
             domain.clone(),
         ]);
-        assert!(step(&mut x, &home, &get).refused);
+        assert!(step(&mut x, &home, &home, &get).refused);
+        assert_eq!(menu_file(&home), None);
+    }
+
+    /// A `view:<id>` granted without `menu` keeps the plugin ready and its
+    /// view served behind the sign-in; only the menu entry is withheld.
+    /// The bare v1 word `view` is the one grant that lists without `menu`
+    /// (tehas-app/tehas-factory#4429, ruling A2).
+    #[test]
+    fn a_view_granted_without_menu_is_ready_and_not_listed() {
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "asks": ["view:map"],
+            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+        let (home, mut x) = good(
+            "plugin-update-view-no-menu",
+            &[
+                ("tehas-plugin.json", m),
+                ("dist/view/map.js", "export const v = 1;\n"),
+            ],
+        );
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
+        x.on("gc --prune=now", ok(""));
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
+            ("TEHAS_DOMAIN", "demo.example.org".to_string()),
+            ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
+        ]);
+        let said = step(&mut x, &home, &home, &get);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(menu_file(&home), None);
+    }
+
+    /// `listed` takes a plugin with `menu` or the bare v1 word `view`
+    /// among its caps (tehas-app/tehas-factory#4429, ruling A2): a
+    /// `view:<id>` alone gives None, `menu` alone gives None, the two
+    /// together give the entry with the granted view, and the bare `view`
+    /// alone gives v1's view, in the dock, in place of a panel.
+    #[test]
+    fn listed_takes_menu_or_the_bare_v1_view() {
+        use tehas_core::plugin::manifest::{Open, View};
+        let shown = Shown {
+            label: "Floorplan".to_string(),
+            panel: None,
+            views: vec![View {
+                id: "map".to_string(),
+                entry: "dist/view/map.js".to_string(),
+                open: Open::Dock,
+                area: None,
+                group: None,
+                order: None,
+            }],
+        };
+        let base = "https://plugin-floorplan-demo.example.org";
+        let map = Cap::ViewOf("map".to_string());
+        assert_eq!(
+            listed("floorplan", &shown, std::slice::from_ref(&map), base),
+            None
+        );
+        assert_eq!(listed("floorplan", &shown, &[Cap::Menu], base), None);
+        assert_eq!(
+            listed("floorplan", &shown, &[Cap::Menu, map], base),
+            Some(serde_json::json!({
+                "name": "floorplan",
+                "label": "Floorplan",
+                "views": [{"id": "map", "label": "map", "url": format!("{base}/map"), "open": "dock"}]
+            }))
+        );
+        let v1 = Shown {
+            panel: Some("Floorplan map".to_string()),
+            ..shown.clone()
+        };
+        assert_eq!(
+            listed("floorplan", &v1, &[Cap::View], base),
+            Some(serde_json::json!({
+                "name": "floorplan",
+                "label": "Floorplan",
+                "views": [{"id": "view", "label": "Floorplan map", "url": base, "open": "dock"}]
+            }))
+        );
+    }
+
+    /// The same rule read from its other side: the bare v1 word `view`
+    /// lists v1's view only, and a `view:<id>` enters the entry only when
+    /// `menu` is granted with it (tehas-app/tehas-factory#4429, ruling
+    /// A2, round two).
+    #[test]
+    fn listed_lists_a_view_of_id_only_when_menu_is_granted() {
+        use tehas_core::plugin::manifest::{Open, View};
+        let shown = Shown {
+            label: "Floorplan".to_string(),
+            panel: None,
+            views: vec![View {
+                id: "map".to_string(),
+                entry: "dist/view/map.js".to_string(),
+                open: Open::Dock,
+                area: None,
+                group: None,
+                order: None,
+            }],
+        };
+        let base = "https://plugin-floorplan-demo.example.org";
+        let map = Cap::ViewOf("map".to_string());
+        // The bare word with a granted view of an id and no menu: the
+        // word lists v1's view only, and there is none, so nothing lists.
+        assert_eq!(
+            listed("floorplan", &shown, &[Cap::View, map.clone()], base),
+            None
+        );
+        // With a v1 panel: that view alone, not the view of an id.
+        let v1 = Shown {
+            panel: Some("Floorplan map".to_string()),
+            ..shown.clone()
+        };
+        assert_eq!(
+            listed("floorplan", &v1, &[Cap::View, map.clone()], base),
+            Some(serde_json::json!({
+                "name": "floorplan",
+                "label": "Floorplan",
+                "views": [{"id": "view", "label": "Floorplan map", "url": base, "open": "dock"}]
+            }))
+        );
+        // Menu with the granted view of an id: that view is listed.
+        assert_eq!(
+            listed("floorplan", &shown, &[Cap::Menu, map], base),
+            Some(serde_json::json!({
+                "name": "floorplan",
+                "label": "Floorplan",
+                "views": [{"id": "map", "label": "map", "url": format!("{base}/map"), "open": "dock"}]
+            }))
+        );
+    }
+
+    /// The same rule through the real step: with the grants "view
+    /// view:map" and no `menu`, and a manifest whose only view is the one
+    /// of an id, the plugin is ready and its view served, but no entry
+    /// reaches `live/plugins.json` (tehas-app/tehas-factory#4429, ruling
+    /// A2, round two).
+    #[test]
+    fn a_bare_view_with_a_view_of_id_and_no_menu_writes_no_entry() {
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "asks": ["view", "view:map"],
+            "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
+        let (home, mut x) = good(
+            "plugin-update-bare-view-no-menu",
+            &[
+                ("tehas-plugin.json", m),
+                ("dist/view/map.js", "export const v = 1;\n"),
+            ],
+        );
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
+        x.on("gc --prune=now", ok(""));
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+            (
+                "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
+                format!("{C} view view:map"),
+            ),
+            ("TEHAS_DOMAIN", "demo.example.org".to_string()),
+            ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
+        ]);
+        let said = step(&mut x, &home, &home, &get);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(menu_file(&home), None);
+    }
+
+    /// `menu` with no view granted leaves the plugin ready but out of the
+    /// menu: the entry names views, and there is none to name (ruling A2
+    /// on tehas-app/tehas-factory#4429).
+    #[test]
+    fn a_plugin_granted_only_menu_is_ready_and_not_listed() {
+        let m = manifest(r#""menu""#);
+        let (home, mut x) = good("plugin-update-menu-no-view", &[("tehas-plugin.json", &m)]);
+        x.on(SYSTEMCTL_BIN, ok(""));
+        x.on("for-each-ref", ok(&format!("refs/tehas/{C}\n")));
+        x.on("gc --prune=now", ok(""));
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@{C}")),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} menu")),
+            ("TEHAS_DOMAIN", "demo.example.org".to_string()),
+            ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
+        ]);
+        let said = step(&mut x, &home, &home, &get);
+        assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -588,7 +875,7 @@ mod tests {
         )
         .unwrap();
         made(&old);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             [
@@ -599,12 +886,12 @@ mod tests {
         assert!(!runs::view(&home, "floorplan").exists());
         // A view made at the pin stays.
         made(C);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(said.lines, ["plugin floorplan: ready"]);
         assert_eq!(runs::view_made_at(&home, "floorplan").as_deref(), Some(C));
         // A view that says no commit, from before the record, goes too.
         fs::remove_file(runs::view_commit(&runs::view(&home, "floorplan"))).unwrap();
-        step(&mut x, &home, &get);
+        step(&mut x, &home, &home, &get);
         assert!(!runs::view(&home, "floorplan").exists());
     }
 
@@ -616,10 +903,10 @@ mod tests {
     fn the_off_list_records_off_builds_nothing_and_the_other_name_stays_on() {
         let c2 = "1".repeat(40);
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
-            "asks": ["view:map"],
+            "asks": ["menu", "view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
         let gm = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "github", "label": "Github",
-            "asks": ["view:map"],
+            "asks": ["menu", "view:map"],
             "views": [{"id": "map", "entry": "dist/view/map.js", "open": "dock"}]}"#;
         let view = "export const v = 1;\n";
         let (home, mut x) = good(
@@ -643,8 +930,11 @@ mod tests {
         let pins = |off: bool| {
             let mut more = vec![
                 ("TEHAS_PLUGINS", both.clone()),
-                ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
-                ("TEHAS_PLUGIN_GRANTS_GITHUB", format!("{c2} view:map")),
+                (
+                    "TEHAS_PLUGIN_GRANTS_FLOORPLAN",
+                    format!("{C} menu view:map"),
+                ),
+                ("TEHAS_PLUGIN_GRANTS_GITHUB", format!("{c2} menu view:map")),
                 ("TEHAS_DOMAIN", "demo.example.org".to_string()),
                 ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
             ];
@@ -661,7 +951,7 @@ mod tests {
                 .map(|p| p["name"].as_str().unwrap().to_string())
                 .collect()
         };
-        let said = step(&mut x, &home, &pins(true));
+        let said = step(&mut x, &home, &home, &pins(true));
         assert_eq!(
             said.lines,
             [
@@ -697,7 +987,7 @@ mod tests {
         assert_eq!(menu_names(&home), ["floorplan"]);
         // Out of the off list: the record flips to on, it builds, and its
         // entry joins the menu.
-        let said = step(&mut x, &home, &pins(false));
+        let said = step(&mut x, &home, &home, &pins(false));
         assert_eq!(
             said.lines,
             ["plugin github: ready", "plugin floorplan: ready"]
@@ -737,7 +1027,7 @@ mod tests {
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", format!("{C} view:map")),
             ("TEHAS_PLUGINS_OFF", "floorplan".to_string()),
         ]);
-        let said = step(&mut x, &home, &get);
+        let said = step(&mut x, &home, &home, &get);
         assert_eq!(
             said.lines,
             ["plugin floorplan: off: named in TEHAS_PLUGINS_OFF"]

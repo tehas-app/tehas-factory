@@ -253,6 +253,7 @@ impl Host {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", env!("CARGO_BIN_EXE_console"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
+            .env("TEHAS_TEST_GH_STUB", "1")
             .env("TMPDIR", self.t.join("tmp"));
         if *self.instance_on.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));

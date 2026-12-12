@@ -37,6 +37,9 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 wasmparser = "0.263"
 
 [dev-dependencies]
+# The read pool makers of the budget laws (tests/budget_laws.rs): the same
+# plugin-api as the dependency above, with its test hooks.
+tehas-plugin-api = { path = "../plugin-api", features = ["testing"] }
 # The scratch folders of a plugin the test runner reads (tests/cases.rs).
 tehas-core = { path = "../core", features = ["testing"] }
 # The WAT components the limits are tested on (tests/limits.rs).

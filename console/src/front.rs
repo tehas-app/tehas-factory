@@ -813,6 +813,9 @@ mod tests {
     #[test]
     fn a_command_of_a_building_feature_is_marked_and_only_while_it_builds() {
         use tehas_core::features::{Stage, FEATURES};
+        // A shipped feature's command stays marked while it is on the open
+        // list of console/tests/surface.rs, which owns that list.
+        let open = include_str!("../tests/surface.rs");
         let pinned = pinned();
         let mut marked: Vec<(&str, &str)> = Vec::new();
         for r in &pinned {
@@ -821,16 +824,22 @@ mod tests {
             };
             let feature = FEATURES.iter().find(|f| f.name == name);
             let feature = feature.unwrap_or_else(|| panic!("{}: no feature {name}", r.command));
-            assert_eq!(
-                feature.stage,
-                Stage::Building,
-                "{}: {name} has shipped",
+            let row = match &r.sub {
+                Some(sub) => format!("command {} {sub}", r.command),
+                None => format!("command {}", r.command),
+            };
+            assert!(
+                feature.stage == Stage::Building
+                    || open.contains(&format!("(\"{name}\", \"{row}\")")),
+                "{}: {name} has shipped and {row} is not open",
                 r.command
             );
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
         assert_eq!(marked, [("plugin", "plugins"), ("remote", "remote-runner")]);
+        let plugins = FEATURES.iter().find(|f| f.name == "plugins").unwrap();
+        assert_eq!(plugins.stage, Stage::Shipped, "plugin is marked open");
         for (command, name) in marked {
             for r in pinned.iter().filter(|r| r.command == command) {
                 assert_eq!(r.building.as_deref(), Some(name), "{r:?}");
@@ -898,8 +907,8 @@ mod tests {
         // output, those of plugins, which is still being built: its
         // commands', its manifest's, its run's context and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
-        // above name by its pattern; and those of the runner commands, still
-        // being built too.
+        // above name by its pattern; those of the runner commands, still
+        // being built too; and the vetted list and its signers.
         named.extend([
             "work-order",
             "adapter-operations",
@@ -915,10 +924,16 @@ mod tests {
             "plugin-test",
             "plugin-verdict",
             "plugin-view-answer",
+            "plugin-view-context",
+            "plugin-view-end",
             "plugin-view-error",
+            "plugin-view-event",
             "plugin-view-output",
             "plugin-view-press",
             "plugin-view-ready",
+            "plugin-view-request",
+            "plugin-view-response",
+            "plugin-view-subscribe",
             "remote-attempt",
             "remote-check-in",
             "remote-hold",
@@ -926,6 +941,8 @@ mod tests {
             "remote-result",
             "remote-state",
             "remote-token",
+            "vetted-list",
+            "plugins-signers",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {

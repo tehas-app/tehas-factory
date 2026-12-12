@@ -429,8 +429,9 @@ In Cloudflare, add a cache rule that bypasses the cache for both names: **Cachin
 ```
 
 (`"plugins-"` for the one-level form) and **Bypass cache**. The gate's answers
-say `Cache-Control: private, no-store`, and a page behind a sign-in must never
-be kept by a cache that is shared.
+say `Cache-Control: private, no-store`, or `private, max-age=31536000,
+immutable` for a view's or the kit's file under its version's path, and a
+file behind a sign-in must never be kept by a cache that is shared.
 
 Not seen on a host: the router's routes were run in its pinned Caddy with a
 stand-in gate on a development machine, and the gate itself has not served a

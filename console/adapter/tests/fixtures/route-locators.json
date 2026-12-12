@@ -1,0 +1,353 @@
+{
+  "repository": "acme/widgets",
+  "cases": [
+    {
+      "case": "a rest route's owner and repo from the argument",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "login", "source": "argument"}, {"name": "repo", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a rest route's repo alone from the argument",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a rest route's name of the repository from the argument",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{name}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a rest route's variable of another name in the repository's place",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{which}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "which", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a literal path under another repository",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/victim/secret/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a literal path under another owner of the instance's name",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/victim/widgets/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a literal path under another repository, its first segment in capitals",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/REPOS/victim/secret/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a literal path under another repository, its first segment percent encoded",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/%72epos/victim/secret/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a sink's owner from the argument",
+      "loads": false,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{owner}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "owner", "ty": "login", "source": "argument"}]}
+    },
+    {
+      "case": "a sink's nameWithOwner from the argument",
+      "loads": false,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{name_with_owner}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "name_with_owner", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a label's name under the instance's own repository",
+      "loads": true,
+      "route": {"operation": "labels.update", "kind": "rest", "origin": "api", "method": "PATCH", "path": "/repos/{owner}/{repo}/labels/{name}", "pools": ["writes"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a literal path under the instance's own repository",
+      "loads": true,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a sink's name of an object",
+      "loads": true,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{name}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "name", "ty": "text(255)", "source": "argument"}]}
+    },
+    {
+      "case": "a rest path of a repository by its id from the argument",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repositories/{id}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number", "source": "argument"}]}
+    },
+    {
+      "case": "a rest path of a repository by a literal id",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repositories/1296269/issues", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest path of a repository by a literal id, its first segment in capitals",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/Repositories/1296269", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a sink's path of a repository by its id from the argument",
+      "loads": false,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/repositories/{id}/tarball", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "id", "ty": "number", "source": "argument"}]}
+    },
+    {
+      "case": "a rest path of an account by its id from the argument",
+      "loads": false,
+      "route": {"operation": "accounts.get", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number", "source": "argument"}]}
+    },
+    {
+      "case": "a rest path of an account by a literal id",
+      "loads": false,
+      "route": {"operation": "accounts.get", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/583231", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest path of a user from the argument",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{username}/repos", "pools": ["calls"], "credential": "none", "variables": [{"name": "username", "ty": "login", "source": "argument"}]}
+    },
+    {
+      "case": "a rest path of an organization from the argument",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/orgs/{org}/repos", "pools": ["calls"], "credential": "none", "variables": [{"name": "org", "ty": "login", "source": "argument"}]}
+    },
+    {
+      "case": "a rest path of an organization by its id from the argument",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/organizations/{id}/repos", "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number", "source": "argument"}]}
+    },
+    {
+      "case": "a literal path of another user",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/victim/repos", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest query key of a repository's id",
+      "loads": false,
+      "route": {"operation": "issues.search", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["repository_id", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest query key of a repo",
+      "loads": false,
+      "route": {"operation": "issues.search", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["repo", "label"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest query key of an owner",
+      "loads": false,
+      "route": {"operation": "issues.search", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["owner", "login"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest query key of an organization",
+      "loads": false,
+      "route": {"operation": "issues.search", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["organization", "login"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest query key of a user",
+      "loads": false,
+      "route": {"operation": "issues.search", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["user", "login"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest query key of a login",
+      "loads": false,
+      "route": {"operation": "issues.search", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["login", "login"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest query key of a nameWithOwner",
+      "loads": false,
+      "route": {"operation": "issues.search", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["nameWithOwner", "label"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a sink's query key of a repository",
+      "loads": false,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/objects/{name}", "keys": [["Repository", "label"]], "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "name", "ty": "text(255)", "source": "argument"}]}
+    },
+    {
+      "case": "a path of the instance's own owner as a user, under no /repos/ of the instance's repository",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/acme/repos", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a path of the instance's owner from the instance as an organization, under no /repos/ of the instance's repository",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/orgs/{owner}/repos", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the token's own repositories, under no /repos/ of the instance's repository",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/repos", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a rest route's query keys of a page",
+      "loads": true,
+      "route": {"operation": "releases.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/releases", "keys": [["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's repo in the owner's place and its owner in the repo's",
+      "law": "place",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{repo}/{owner}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "repo", "ty": "text(100)", "source": "instance"}, {"name": "owner", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's repo in both places",
+      "law": "place",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{repo}/{repo}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "repo", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's owner in both places",
+      "law": "place",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{owner}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's name in the owner's place and its owner in the repo's",
+      "law": "place",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{name}/{owner}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "name", "ty": "text(100)", "source": "instance"}, {"name": "owner", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's repo as a user",
+      "law": "place",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{repo}/repos", "pools": ["calls"], "credential": "none", "variables": [{"name": "repo", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's name as an organization",
+      "law": "place",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/orgs/{name}/repos", "pools": ["calls"], "credential": "none", "variables": [{"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's repo as an organization by its id",
+      "law": "place",
+      "loads": false,
+      "route": {"operation": "repos.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/organizations/{repo}/repos", "pools": ["calls"], "credential": "none", "variables": [{"name": "repo", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a first segment, then the owner and the repo, each from the argument",
+      "law": "first",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/{a}/{b}/{c}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "a", "ty": "label", "source": "argument"}, {"name": "b", "ty": "label", "source": "argument"}, {"name": "c", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a first segment from the argument before the instance's own owner and repo",
+      "law": "first",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/{a}/{owner}/{repo}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "a", "ty": "label", "source": "argument"}, {"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's owner as the first segment",
+      "law": "first",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/{owner}/{x}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "x", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "the instance's owner's literal as the first segment",
+      "law": "first",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/acme/{name}/archive", "pools": ["calls"], "credential": "none", "variables": [{"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "the instance's name as the first segment",
+      "law": "first",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/{name}/{x}/issues", "pools": ["calls"], "credential": "none", "variables": [{"name": "name", "ty": "text(100)", "source": "instance"}, {"name": "x", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a sink's first segment from the argument",
+      "law": "first",
+      "loads": false,
+      "route": {"operation": "code_host.download", "kind": "sink", "origin": "api", "method": "GET", "path": "/{a}/{name}", "pools": ["calls"], "credential": "none", "accept": "application/octet-stream", "expect_size": "1024", "limit": "1024", "variables": [{"name": "a", "ty": "label", "source": "argument"}, {"name": "name", "ty": "text(255)", "source": "argument"}]}
+    },
+    {
+      "case": "a graphql path's segment from the argument",
+      "law": "first",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "POST", "path": "/api/{a}", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "a", "ty": "label", "source": "argument"}, {"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a repository named after an organization's team",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "teams.add_repo", "kind": "rest", "origin": "api", "method": "PUT", "path": "/orgs/acme/teams/core/repos/victim/secret", "pools": ["writes"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a repository named after a team by its id",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "teams.add_repo", "kind": "rest", "origin": "api", "method": "PUT", "path": "/teams/1/repos/victim/secret", "pools": ["writes"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a literal repository's network",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "events.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/networks/victim/secret/events", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a repository's network from the argument",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "events.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/networks/{a}/{b}/events", "pools": ["calls"], "credential": "none", "variables": [{"name": "a", "ty": "label", "source": "argument"}, {"name": "b", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a repository starred from the argument",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "stars.add", "kind": "rest", "origin": "api", "method": "PUT", "path": "/user/starred/{a}/{b}", "pools": ["writes"], "credential": "none", "variables": [{"name": "a", "ty": "label", "source": "argument"}, {"name": "b", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "a repository named after the instance's own repository",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/repos/victim/secret", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a repository's network named after the instance's own repository",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/networks/victim/secret", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a repository named past the instance's own repository, its repos word percent encoded",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/%72epos/victim/secret", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a repository's network named past the instance's own repository, its networks word percent encoded",
+      "law": "past",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/%6eetworks/victim/secret", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a path of an account by a percent encoded id",
+      "loads": false,
+      "route": {"operation": "accounts.get", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/%35%38%33", "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a query key named name under the instance's own repository",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/issues", "keys": [["name", "label"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a query key that starts account under the instance's own repository",
+      "loads": false,
+      "route": {"operation": "issues.list", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/widgets/issues", "keys": [["account_id", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a graphql route as a POST to a repository's path, not the endpoint",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "POST", "path": "/repos/victim/secret/forks", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a graphql route as a GET to the endpoint",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "GET", "path": "/graphql", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a graphql route as a POST to the endpoint under another first segment",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "POST", "path": "/api/graphql", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    },
+    {
+      "case": "a graphql route as a POST to the endpoint in another case",
+      "loads": false,
+      "route": {"operation": "Repository", "kind": "graphql", "method": "POST", "path": "/Graphql", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "name", "ty": "text(100)", "source": "instance"}]}
+    }
+  ]
+}

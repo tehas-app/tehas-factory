@@ -323,7 +323,8 @@ impl Rel {
 }
 
 /// A path in the product's tree, for `git.*`: relative, with no empty part,
-/// no `.` and no `..`. `""` is the root, where a call takes one.
+/// no `.` and no `..`, and never a pathspec magic (a leading `:`), so git
+/// reads it as the path it is. `""` is the root, where a call takes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoPath(Rel);
 
@@ -334,6 +335,9 @@ impl RepoPath {
         }
         if text.starts_with('/') {
             return Err(refused(format!("{text} is not a path in the product")));
+        }
+        if text.starts_with(':') {
+            return Err(refused(format!("{text:?} is a pathspec magic, not a path")));
         }
         Ok(RepoPath(Rel(owned(&parts(text, text)?))))
     }

@@ -28,6 +28,9 @@ tehas-core = { path = "../core", features = ["mask"] }
 tehas-cycle = { path = "../cycle" }
 # The dispatcher of the events `tehas stop` raises (src/stop.rs).
 tehas-ports = { path = "../ports" }
+# The seam a program lends the adapter host its tokens through
+# (src/github.rs, `lender`).
+tehas-adapter-api = { path = "../adapter-api" }
 
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.

@@ -1,20 +1,24 @@
-//! The `fs` and `log` host functions (spec part 1 and part 5), each
-//! linked through `Imports` under the deadline of its row of `HOST_CALLS`
-//! and none of its own choosing. Every rule of `tehas_plugin_api::grant`
-//! passes on the run's thread, in the prepare step, before the call is
-//! made: a call the grants do not cover, or a path that is not one,
-//! answers its named error and spends no call. The port work, which can
-//! block, runs inside the call, on a thread of its own and under the
-//! deadline: the checks that ask the port (no link on the way, the issue
-//! spent) share `tehas_plugin_api::host`, written once, and then the port
-//! answers.
+//! The `fs`, `log` and `git` host functions (spec part 1 and part 5),
+//! each linked through `Imports` under the deadline of its row of
+//! `HOST_CALLS` and none of its own choosing. Every rule of
+//! `tehas_plugin_api::grant` passes on the run's thread, in the prepare
+//! step, before the call is made: a call the grants do not cover, or a
+//! path that is not one, answers its named error and spends no call. The
+//! port work, which can block, runs inside the call, on a thread of its
+//! own and under the deadline: the checks that ask the port (no link on
+//! the way, the issue spent) share `tehas_plugin_api::host`, written
+//! once, and then the port answers. The `git` port of a real run is the
+//! run's channel to core (`crate::channel::CoreChannel`): what passes the
+//! rules is forwarded there inside the call, and what does not is never
+//! written to it.
 
+use tehas_core::plugin::channel::LOG_MAX;
 use tehas_plugin_api::bindings::tehas::plugin::fs::Entry;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
-use tehas_plugin_api::grant::{Access, Grants, RunPath};
+use tehas_plugin_api::grant::{Access, Grants, RepoPath, Rev, RunPath, Sha};
 use tehas_plugin_api::host::{granted_entries, open_path, Host};
-use tehas_plugin_api::port::{Fs, Log};
+use tehas_plugin_api::port::{Fs, Git, Log};
 
 use crate::imports::Imports;
 
@@ -95,6 +99,91 @@ pub fn add_fs<P: Fs + Clone + Send + Sync + 'static>(
     imports.func("fs.remove", |host: &mut Host<P>, (text,): (String,)| {
         let call = rules(host, &text, Access::Write)?;
         Ok(move || call.run(|ports, path| ports.remove(path)))
+    })?;
+    Ok(())
+}
+
+/// The rules of every `git.*` call, on the run's thread: the grant (a
+/// `git.*` call needs `product` or `history`), then the run's `git` port
+/// to call. The arguments are parsed by the caller after it, each with
+/// the parser of `tehas_plugin_api::grant`, so a revision is never an
+/// option and a path is never one that leaves the tree or a pathspec
+/// magic. Err answers the call and nothing is sent.
+fn git_port<P: Git + Clone>(host: &mut Host<P>) -> Result<P, Error> {
+    host.grants().git()?;
+    Ok(host.ports().clone())
+}
+
+/// Links all ten `git.*` functions of the world, each forwarded inside its
+/// call to the run's `git` port (a real run's is its channel to core,
+/// `crate::channel::CoreChannel`) once its rules have passed. A
+/// `git.log` asks at most `LOG_MAX` commits, whatever it names.
+pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
+    imports: &mut Imports<Host<P>>,
+) -> wasmtime::Result<()> {
+    imports.func("git.head", |host: &mut Host<P>, (): ()| {
+        let mut git = git_port(host)?;
+        Ok(move || git.head())
+    })?;
+    imports.func("git.default-branch", |host: &mut Host<P>, (): ()| {
+        let mut git = git_port(host)?;
+        Ok(move || git.default_branch())
+    })?;
+    imports.func(
+        "git.diff",
+        |host: &mut Host<P>, (base, head): (String, String)| {
+            let mut git = git_port(host)?;
+            let (base, head) = (Rev::parse(&base)?, Rev::parse(&head)?);
+            Ok(move || git.diff(&base, &head))
+        },
+    )?;
+    imports.func(
+        "git.show",
+        |host: &mut Host<P>, (rev, path): (String, String)| {
+            let mut git = git_port(host)?;
+            let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
+            Ok(move || git.show(&rev, &path))
+        },
+    )?;
+    imports.func(
+        "git.tree",
+        |host: &mut Host<P>, (rev, path): (String, String)| {
+            let mut git = git_port(host)?;
+            let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
+            Ok(move || git.tree(&rev, &path))
+        },
+    )?;
+    imports.func("git.blob", |host: &mut Host<P>, (sha,): (String,)| {
+        let mut git = git_port(host)?;
+        let sha = Sha::parse(&sha)?;
+        Ok(move || git.blob(&sha))
+    })?;
+    imports.func(
+        "git.is-ancestor",
+        |host: &mut Host<P>, (ancestor, rev): (String, String)| {
+            let mut git = git_port(host)?;
+            let (ancestor, rev) = (Rev::parse(&ancestor)?, Rev::parse(&rev)?);
+            Ok(move || git.is_ancestor(&ancestor, &rev))
+        },
+    )?;
+    imports.func("git.status", |host: &mut Host<P>, (): ()| {
+        let mut git = git_port(host)?;
+        Ok(move || git.status())
+    })?;
+    imports.func(
+        "git.log",
+        |host: &mut Host<P>, (rev, path, max): (String, Option<String>, u32)| {
+            let mut git = git_port(host)?;
+            let rev = Rev::parse(&rev)?;
+            let path = path.as_deref().map(RepoPath::parse).transpose()?;
+            let max = max.min(LOG_MAX);
+            Ok(move || git.log(&rev, path.as_ref(), max))
+        },
+    )?;
+    imports.func("git.files", |host: &mut Host<P>, (rev,): (String,)| {
+        let mut git = git_port(host)?;
+        let rev = Rev::parse(&rev)?;
+        Ok(move || git.files(&rev))
     })?;
     Ok(())
 }

@@ -11,6 +11,16 @@ edition = "2021"
 rust-version = "1.97"
 publish = false
 
+[features]
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It needs no dependency of its own: the
+# parsers are the crate's own. A production build gains no new surface.
+fuzzing = []
+# The test hooks of the budgets (src/budget.rs): a maker of a small read
+# pool, for the operator's laws. A build for shipping leaves it out.
+testing = []
+
 [dependencies]
 # The component bindings of api/wit (src/bindings.rs). Only what bindgen!
 # needs: no compiler, no cache, no WASI. The operator turns on the rest.

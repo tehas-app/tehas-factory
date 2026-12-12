@@ -564,8 +564,9 @@ alone, because the dashboard's console reads them with Range requests whose
 offsets count the file's own bytes, and an encoded body holds none of those.
 
 One file is written, not copied: `version.txt`, beside the pages in
-`~/tehas/docs` and `~/tehas/fun`. It holds the newest tag of the checkout and
-the commit it was at when `install.sh` last ran, as `v0.1.1+11b669d`, and the
+`~/tehas/docs` and `~/tehas/fun`. It holds the newest version tag of the
+checkout (a `v` and a digit, as `v0.1.1`; other tags are passed over) and the
+commit it was at when `install.sh` last ran, as `v0.1.1+11b669d`, and the
 footer of every manual page shows it. `--check` does not look at it. The
 foot of the dashboard reads its versions from the factory's health
 instead (`/live/health.json`, by `fun/versions.js`): tehas from
@@ -1692,7 +1693,7 @@ build made, or onto the instance's layer above it, the build smoke-runs that
 image: one `work-classic` turn started inside it, in a container with no network
 (`--network none`), no token and no model, small memory and pids bounds of its
 own, and at most 40 seconds. A good image prints a `step-started` line within a
-few seconds, the run ends there, and the tag moves; an image that prints no
+few seconds, bare or, from pi-rukas 1.0, inside a `log` line, the run ends there, and the tag moves; an image that prints no
 such line, or a result that says its runner crashed, is refused and the build
 exits 1. A refused platform image leaves the uid tag where it was. A refused
 instance layer, like a layer that does not build, leaves it on this build's

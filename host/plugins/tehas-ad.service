@@ -15,6 +15,11 @@ User=tehas-ad-@ID@
 Group=tehas-ad-@ID@
 ExecStart=@HOME@/tehas/libexec/tehas-adapter
 Restart=on-failure
+# 78 is the host's stop for a setting or a record it cannot use, and 243
+# systemd's when it cannot load a credential the unit names: a restart would
+# meet the same fault, so the unit stays stopped until the operator fixes it
+# and starts it again.
+RestartPreventExitStatus=78 243
 UMask=0007
 # The login user's home is empty here: the programs come back read-only, and
 # the settings, the state store and the instance directory are hidden in case
@@ -46,6 +51,10 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 # The host works out its callers from this uid and the passwd, and asks the
 # instance directory nothing: the home above hides exactly that directory.
 Environment=TEHAS_ADAPTER_LOGIN_UID=@UID@
+# The instance's repository, which the route table's calls name: bootstrap.sh
+# renders it from its --repo, held to owner/name.
+Environment=TEHAS_REPO=@REPO@
+@UPSTREAM@
 # A token in its memory never reaches a core file or swap (spec 10.10).
 LimitCORE=0
 MemorySwapMax=0

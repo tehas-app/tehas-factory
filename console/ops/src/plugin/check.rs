@@ -104,9 +104,10 @@ struct Answer<'a> {
 /// A file of the folder by its path in the repository: a regular file,
 /// reached through no link, of at most `max` bytes.
 fn file_of(dir: &Path, path: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+    let at_path = super::quoted(path);
     let rel = Path::new(path);
     if rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(format!("{path}: not a path in the repository"));
+        return Err(format!("{at_path}: not a path in the repository"));
     }
     // Each folder on the way, and the file, must be what it says, not a link.
     let mut at = dir.to_path_buf();
@@ -115,7 +116,7 @@ fn file_of(dir: &Path, path: &str, max: u64) -> Result<Option<Vec<u8>>, String> 
         match fs::symlink_metadata(&at) {
             Err(_) => return Ok(None),
             Ok(m) if m.file_type().is_symlink() => {
-                return Err(format!("{path}: a link, which a commit's file is not"))
+                return Err(format!("{at_path}: a link, which a commit's file is not"))
             }
             Ok(_) => {}
         }
@@ -124,21 +125,21 @@ fn file_of(dir: &Path, path: &str, max: u64) -> Result<Option<Vec<u8>>, String> 
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&at)
-        .map_err(|e| format!("{path}: {e}"))?;
-    let meta = f.metadata().map_err(|e| format!("{path}: {e}"))?;
+        .map_err(|e| format!("{at_path}: {e}"))?;
+    let meta = f.metadata().map_err(|e| format!("{at_path}: {e}"))?;
     if !meta.is_file() {
-        return Err(format!("{path} is not a file"));
+        return Err(format!("{at_path} is not a file"));
     }
     if meta.len() > max {
-        return Err(format!("{path} is over {max} bytes"));
+        return Err(format!("{at_path} is over {max} bytes"));
     }
     let mut bytes = Vec::new();
     f.by_ref()
         .take(max + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("{path}: {e}"))?;
+        .map_err(|e| format!("{at_path}: {e}"))?;
     if bytes.len() as u64 > max {
-        return Err(format!("{path} is over {max} bytes"));
+        return Err(format!("{at_path} is over {max} bytes"));
     }
     Ok(Some(bytes))
 }
@@ -417,7 +418,7 @@ mod tests {
             assert_eq!(
                 check(&d, None).unwrap().refusals(),
                 [format!(
-                    "{at}: a .gitattributes file, which would change the files the build is given"
+                    "\"{at}\": a .gitattributes file, which would change the files the build is given"
                 )]
             );
         }
@@ -498,7 +499,7 @@ mod tests {
         assert_eq!(
             check(&d, None).unwrap().refusals(),
             [
-                "dist/driver/linked.js: a link, which a commit's file is not",
+                "\"dist/driver/linked.js\": a link, which a commit's file is not",
                 "dist/driver/main.js: uses git.head, which needs product or history",
             ]
         );
@@ -543,6 +544,26 @@ mod tests {
         assert!(file_of(&d, "/etc/passwd", 10).is_err());
         assert_eq!(file_of(&d, "missing.md", 10), Ok(None));
         fs::write(d.join("big"), "0123456789x").unwrap();
-        assert_eq!(file_of(&d, "big", 10).unwrap_err(), "big is over 10 bytes");
+        assert_eq!(
+            file_of(&d, "big", 10).unwrap_err(),
+            "\"big\" is over 10 bytes"
+        );
+    }
+
+    /// A path of the folder shows quoted, escaped and cut in a refusal.
+    #[test]
+    fn a_path_of_the_folder_is_shown_cut() {
+        let long = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+        let d = folder("long", &[]);
+        fs::write(d.join(&long), "0123456789ab").unwrap();
+        symlink(d.join(&long), d.join(format!("l{long}"))).unwrap();
+        let mut got = Vec::new();
+        for path in [format!("/{long}"), long.clone(), format!("l{long}")] {
+            match file_of(&d, &path, 4) {
+                Err(why) => got.extend(super::super::unruly(&why)),
+                Ok(_) => got.push(format!("read: {path:?}")),
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

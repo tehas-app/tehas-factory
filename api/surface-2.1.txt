@@ -1,0 +1,78 @@
+# The public names tehas 2.1 adds to the surface of 2.x, one name per line,
+# of the kinds api/surface-2.0.txt lists and read from the same files.
+# api/surface-2.0.txt is closed: a name a later release brings goes at the
+# end of this file. A feature still being built is not here, nor is what
+# console/tests/surface.rs lists as open of a shipped feature, nor are the
+# flags api/commands.txt marks internal or the fields under those
+# host/docs/contract.md says may change.
+#
+# Lines are only added, at the end, in the release that brings the name.
+# From v2.1.0-beta.1 none is taken out or changed within 2.x.
+# A name the host stops honouring keeps its line until 3.0 takes the name
+# out, and api/frozen-2.x.txt keeps such names, each with its why and when.
+# console/tests/surface.rs fails when the surface loses a name of either
+# file, when a name is in both, and when the surface has one neither lists
+# yet.
+
+field api.flags.adapter
+field api.flags.plugins
+setting TEHAS_ADAPTER
+setting TEHAS_PLUGIN
+setting TEHAS_PLUGINS
+setting TEHAS_PLUGINS_MAX
+setting TEHAS_PLUGINS_OFF
+setting TEHAS_PLUGIN_ACCESS
+setting TEHAS_PLUGIN_GATE_ADDR
+setting TEHAS_PLUGIN_GRANTS_<NAME>
+field plugins-signers.api
+field plugins-signers.signers
+field plugins-signers.signers[].issuer
+field plugins-signers.signers[].repository
+field plugins-signers.signers[].repository.id
+field plugins-signers.signers[].repository.name
+field plugins-signers.signers[].source_ref
+field plugins-signers.signers[].triggers
+field plugins-signers.signers[].workflow
+field vetted-list.about
+field vetted-list.api
+field vetted-list.expires
+field vetted-list.plugins
+field vetted-list.plugins[].about
+field vetted-list.plugins[].asks
+field vetted-list.plugins[].model
+field vetted-list.plugins[].name
+field vetted-list.plugins[].needs
+field vetted-list.plugins[].needs.tehas
+field vetted-list.plugins[].repo
+field vetted-list.plugins[].state
+field vetted-list.plugins[].vetted
+field vetted-list.plugins[].vetted.at
+field vetted-list.plugins[].vetted.blessed
+field vetted-list.plugins[].vetted.by
+field vetted-list.plugins[].vetted.commit
+field vetted-list.plugins[].vetted.dist_sha256
+field vetted-list.plugins[].vetted.grants
+field vetted-list.plugins[].vetted.manifest_sha256
+field vetted-list.plugins[].vetted.origins
+field vetted-list.plugins[].vetted.origins[].credential
+field vetted-list.plugins[].vetted.origins[].host
+field vetted-list.plugins[].vetted.origins[].id
+field vetted-list.plugins[].vetted.policy
+field vetted-list.plugins[].vetted.refusal
+field vetted-list.plugins[].vetted.repo
+field vetted-list.plugins[].vetted.routes_sha256
+field vetted-list.plugins[].vetted.state
+field vetted-list.plugins[].vetted.tests
+field vetted-list.plugins[].vetted.vendor
+field vetted-list.plugins[].vetted.version
+field vetted-list.plugins[].vetted.wasm
+field vetted-list.serial
+field api.flags.adapter-upstream
+setting TEHAS_ADAPTER_UPSTREAM
+setting TEHAS_ADAPTER_UPSTREAM_CERT
+setting TEHAS_ADAPTER_UPSTREAM_CERT_KEY
+setting TEHAS_ADAPTER_UPSTREAM_SPKI
+flag setup --upstream
+flag setup --upstream-cert
+flag setup --upstream-cert-key
+flag setup --upstream-spki

@@ -1,7 +1,7 @@
-# Reads the repository's branch and tag rules, the environment `engine` and
-# CODEOWNERS back and fails when one is off (scripts/check-repo-settings.py). Daily too, to catch a rule turned
-# off between pull requests. Its token cannot read the bypass lists or the
-# environment's secrets: the owner checks those with --bypass before a release
+# Reads the repository's branch rules and CODEOWNERS back and fails when one
+# is off (scripts/check-repo-settings.py). Daily too, to catch a rule turned
+# off between pull requests. Its token cannot read the branch rulesets'
+# bypass actor lists: the owner checks those with --bypass before a release
 # (README).
 # Written by a person, not a work cycle: CI files are protected.
 name: repo-settings
@@ -14,8 +14,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  # To read the environment `engine` and its tag policies, read only.
-  actions: read
 concurrency:
   group: repo-settings-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

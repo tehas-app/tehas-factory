@@ -1341,6 +1341,8 @@ pub struct Snapshot {
     /// The repository's name as GitHub's REST answer gives it (full_name),
     /// None when that read failed or gave no name.
     pub repo: Option<String>,
+    /// The name was the code host's: the site is the operator's.
+    pub repo_on_code_host: bool,
     /// tehas pause's flag: None when there is none.
     pub pause_flag: Option<PauseFlag>,
     /// With TEHAS_ISSUE_TYPES mapping improvement: the issue types of the
@@ -1915,6 +1917,7 @@ impl Snapshot {
         };
         Snapshot {
             repo: v.get("repo").and_then(Value::as_str).map(str::to_string),
+            repo_on_code_host: v.get("repo_on_code_host") == Some(&Value::Bool(true)),
             pause_flag: v.get("pause_flag").filter(|f| !f.is_null()).map(|f| {
                 let text = |k: &str| f.get(k).and_then(Value::as_str);
                 match (text("at"), text("reason")) {

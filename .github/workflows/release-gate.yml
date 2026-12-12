@@ -19,6 +19,10 @@
 # The runner holds what verify.yml's holds, and Docker. The build moves the
 # runner account's own tehas/pi-rukas tags: the lane's account is not a tehas
 # host's account.
+#
+# The job build makes the programs as release.yml makes them, with the same
+# script on the same kind of hosted runner, so a green run is a tree the
+# release can build.
 name: release-gate
 run-name: release-gate ${{ inputs.commit }}${{ !inputs.proofs && ' without proofs' || '' }}
 on:
@@ -175,6 +179,50 @@ jobs:
             jq --version
             codebase-memory-mcp --version
           '
+  build:
+    # The build release.yml makes, on a runner like its own: the gate job
+    # above never builds the musl target, and a tree it passed once could
+    # not be released. The static MCP server reaches wasmtime, whose build
+    # compiles C, so musl's C compiler is installed as release.yml installs
+    # it, and the build is the same script.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: the commit is a full commit id
+        run: |
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id: $COMMIT" >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: the checkout is the commit
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
+      - name: rust at the pinned version
+        run: |
+          # As release.yml: rustup at its pinned version and hash, in homes of
+          # the job's own, so the image's toolchain is not the one that builds.
+          . host/versions.env
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal \
+            --default-toolchain "$RUST_VERSION" --target x86_64-unknown-linux-musl
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          version=$("$CARGO_HOME/bin/cargo" --version)
+          [[ $version == "cargo $RUST_VERSION "* ]] || { echo "not cargo $RUST_VERSION: $version" >&2; exit 1; }
+      - name: musl's C compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-tools
+      - name: build the programs
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: scripts/build-programs.sh "$RUNNER_TEMP/target" "$RUNNER_TEMP/programs"
   names:
     # The private list of names, on a hosted runner, as in verify.yml: the
     # lane runs pull requests' code, so the list is never written there.

@@ -75,7 +75,7 @@ pub fn main(given: &[String], anon: &AnonHost) -> u8 {
         }
     }
     let Some(root) = root else { return usage() };
-    let world = Curl { anon };
+    let world = Curl { anon, curl: "curl" };
     let result = if cmd == "check" {
         check(&root, &world).map(|lines| lines.into_iter().for_each(|l| outln!("{l}")))
     } else {
@@ -302,16 +302,33 @@ fn relock(
 /// The world through curl, tar, npm and the code host's anonymous reads.
 struct Curl<'a> {
     anon: &'a AnonHost,
+    /// The curl it runs: `curl` on PATH, or a test's stub by its path, so
+    /// no test changes the PATH every other test spawns by.
+    curl: &'a str,
 }
 
-/// One code host read that did not answer, in our words.
+/// One code host read that did not answer, in our words. The handle reads
+/// without a credential, so a limit is GitHub's on this address, said with
+/// the time the handle holds it out to. That time is GitHub's reset only
+/// for a spent budget that gave one; for a secondary limit it is its
+/// `retry-after`, for a limit that named no time the adapter's floor of a
+/// minute, and a far reset is held to the hour. The outcome does not carry
+/// which, so the words hold for each: never a budget spent, never a reset
+/// (tehas-app/tehas-factory#4427).
 fn cannot(repo: &str, o: &Outcome) -> String {
-    format!("cannot read {repo}: {}", o.line())
+    let why = match o {
+        Outcome::Spent { until, .. } => format!(
+            "GitHub limits reads from this address with no credential; try again after {}",
+            tehas_core::time::iso(until.secs())
+        ),
+        _ => o.line().to_string(),
+    };
+    format!("cannot read {repo}: {why}")
 }
 
 impl World for Curl<'_> {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-        let out = Command::new("curl")
+        let out = Command::new(self.curl)
             .args([
                 "-fsSL",
                 "--max-time",

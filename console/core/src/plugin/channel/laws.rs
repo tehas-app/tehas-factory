@@ -1,0 +1,719 @@
+//! The laws of the channel between the operator and core (the module
+//! above): one version, every length, count and depth bounded, and every
+//! frame, request or answer that is cut short, holds bytes past its
+//! shape, claims more than a cap or is not of its call's shape refused
+//! with its named `Bad`, never a panic. They sit inside the module, so
+//! the caps and the readers only they reach stay private to it. The
+//! hostile corpus that walks the same decoders is the module's `corpus`.
+
+use std::io::{self, Cursor, Read, Write};
+
+use super::{
+    read_frame, serve, Answer, Bad, Broken, Call, Change, ChangeKind, Chat, ChatAnswer, Commit,
+    Entry, ErrorName, Frame, Kind, Message, Reply, Request, Role, ANSWER_MAX, BODY_MAX, HEADER_LEN,
+    LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX, REASON_MAX, TEXT_MAX, VERSION,
+};
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A request of each call, of the shapes it takes.
+fn requests() -> Vec<Request> {
+    vec![
+        Request::Head,
+        Request::Diff {
+            base: "main".into(),
+            head: "v1.2.3~2^".into(),
+        },
+        Request::Show {
+            rev: "HEAD".into(),
+            path: "docs/a b.md".into(),
+        },
+        Request::Tree {
+            rev: "HEAD".into(),
+            path: String::new(),
+        },
+        Request::Blob { sha: SHA.into() },
+        Request::IsAncestor {
+            ancestor: SHA.into(),
+            rev: "HEAD".into(),
+        },
+        Request::DefaultBranch,
+        Request::Status,
+        Request::Log {
+            rev: "HEAD".into(),
+            path: Some("src/main.rs".into()),
+            max: 10,
+        },
+        Request::Files { rev: "HEAD".into() },
+        Request::Chat(chat(2, "hello")),
+    ]
+}
+
+fn chat(messages: usize, content: &str) -> Chat {
+    Chat {
+        messages: (0..messages)
+            .map(|at| Message {
+                role: [Role::System, Role::User, Role::Assistant][at % 3],
+                content: content.to_string(),
+            })
+            .collect(),
+        max_tokens: 100,
+    }
+}
+
+/// An answer of each call's shape.
+fn answer(call: Call) -> Answer {
+    match call {
+        Call::Head => Answer::Text(SHA.into()),
+        Call::DefaultBranch => Answer::Text("main".into()),
+        Call::Diff => Answer::Text("diff --git a/x b/x\n".into()),
+        Call::Show | Call::Blob => Answer::Bytes(vec![0, 1, 2, 255]),
+        Call::IsAncestor => Answer::Yes(true),
+        Call::Tree => Answer::Tree(vec![
+            Entry {
+                path: "README.md".into(),
+                kind: Kind::Blob,
+                sha: SHA.into(),
+            },
+            Entry {
+                path: "src".into(),
+                kind: Kind::Tree,
+                sha: "b".repeat(64),
+            },
+            Entry {
+                path: "vendor/lib".into(),
+                kind: Kind::Commit,
+                sha: SHA.into(),
+            },
+        ]),
+        Call::Status => Answer::Changes(vec![
+            Change {
+                path: "a".into(),
+                kind: ChangeKind::Added,
+            },
+            Change {
+                path: "b c".into(),
+                kind: ChangeKind::Other,
+            },
+        ]),
+        Call::Log => Answer::Commits(vec![Commit {
+            sha: SHA.into(),
+            subject: "The subject".into(),
+            author: "A B".into(),
+            time: 1_765_000_000,
+            paths: vec!["a".into(), "d/e".into()],
+        }]),
+        Call::Files => Answer::Paths(vec!["a".into(), "d/e".into()]),
+        Call::Chat => Answer::Chat(ChatAnswer {
+            text: "the text".into(),
+            tokens: 7,
+        }),
+    }
+}
+
+/// Every whole frame the laws start from: a request and an answer of each
+/// call, and one failure of each named error.
+fn frames() -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    for request in requests() {
+        let call = request.call();
+        let body = request.encode().expect("a request of its shapes");
+        frames.push(frame(call, body));
+        let body = Reply::Answer(answer(call))
+            .encode(call)
+            .expect("an answer of its shape");
+        frames.push(frame(call, body));
+    }
+    for error in ErrorName::ALL {
+        let body = Reply::Failure(error, "why".into())
+            .encode(Call::Head)
+            .expect("a failure");
+        frames.push(frame(Call::Head, body));
+    }
+    frames
+}
+
+fn frame(call: Call, body: Vec<u8>) -> Vec<u8> {
+    Frame { call, id: 9, body }.encode().expect("a frame")
+}
+
+/// A head written by hand: version, call tag, id, body length.
+fn head(version: u8, tag: u8, len: u32) -> Vec<u8> {
+    let mut bytes = vec![version, tag];
+    bytes.extend_from_slice(&7u32.to_le_bytes());
+    bytes.extend_from_slice(&len.to_le_bytes());
+    bytes
+}
+
+fn text(s: &[u8]) -> Vec<u8> {
+    let mut bytes = (s.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(s);
+    bytes
+}
+
+/// Law: each call's request and answer, and each named error, read back
+/// as written, through the frame and its body.
+#[test]
+fn every_call_round_trips_its_request_its_answer_and_each_error() {
+    for request in requests() {
+        let call = request.call();
+        let bytes = frame(call, request.encode().expect("encodes"));
+        let read = Frame::decode(&bytes).expect("the frame reads");
+        assert_eq!((read.call, read.id), (call, 9));
+        assert_eq!(Request::decode(call, &read.body), Ok(request.clone()));
+        let reply = Reply::Answer(answer(call));
+        let body = reply.encode(call).expect("encodes");
+        assert_eq!(Reply::decode(call, &body), Ok(reply));
+        for error in ErrorName::ALL {
+            let failure = Reply::Failure(error, format!("{} failed", call.name()));
+            let body = failure.encode(call).expect("encodes");
+            assert_eq!(Reply::decode(call, &body), Ok(failure));
+        }
+    }
+}
+
+/// Law: the channel has one version. A frame of any other is refused,
+/// and nothing older is read.
+#[test]
+fn the_one_version_is_read_and_every_other_is_refused() {
+    assert_eq!(VERSION, 1);
+    let good = frame(Call::Head, Vec::new());
+    assert!(Frame::decode(&good).is_ok());
+    for version in (0..=u8::MAX).filter(|v| *v != VERSION) {
+        let mut odd = good.clone();
+        odd[0] = version;
+        assert_eq!(Frame::decode(&odd), Err(Bad::Version), "version {version}");
+        assert!(matches!(
+            read_frame(&mut Cursor::new(odd)),
+            Err(Broken::Bad(Bad::Version))
+        ));
+    }
+}
+
+/// Law: a call the channel does not carry is refused by its tag.
+#[test]
+fn a_call_the_channel_does_not_carry_is_refused() {
+    for tag in Call::ALL.len() as u8..=u8::MAX {
+        assert_eq!(
+            Frame::decode(&head(VERSION, tag, 0)),
+            Err(Bad::Call),
+            "tag {tag}"
+        );
+    }
+}
+
+/// Law: every prefix of a whole frame is refused as truncated, by the
+/// buffer's decoder and by the stream's reader; an empty stream is a
+/// closed one.
+#[test]
+fn a_frame_cut_short_is_refused_at_every_length() {
+    for whole in frames() {
+        for cut in 0..whole.len() {
+            assert_eq!(
+                Frame::decode(&whole[..cut]),
+                Err(Bad::Truncated),
+                "cut at {cut} of {whole:?}"
+            );
+            let read = read_frame(&mut Cursor::new(whole[..cut].to_vec()));
+            match (cut, read) {
+                (0, Err(Broken::Closed)) => {}
+                (_, Err(Broken::Bad(Bad::Truncated))) => {}
+                (_, other) => panic!("cut at {cut}: {other:?}"),
+            }
+        }
+        assert!(read_frame(&mut Cursor::new(whole.clone())).is_ok());
+    }
+}
+
+/// Law: a byte past the shape of a frame, a request or an answer is
+/// refused as trailing.
+#[test]
+fn bytes_past_the_shape_are_refused_as_trailing() {
+    for whole in frames() {
+        let mut long = whole.clone();
+        long.push(0);
+        assert_eq!(Frame::decode(&long), Err(Bad::Trailing));
+    }
+    for request in requests() {
+        let call = request.call();
+        let mut body = request.encode().expect("encodes");
+        body.push(0);
+        assert_eq!(Request::decode(call, &body), Err(Bad::Trailing), "{call:?}");
+        let mut body = Reply::Answer(answer(call)).encode(call).expect("encodes");
+        body.push(0);
+        assert_eq!(Reply::decode(call, &body), Err(Bad::Trailing), "{call:?}");
+    }
+}
+
+/// Law: a body length over the cap is refused from the head alone, and
+/// the stream's reader reads not a byte of the body for it.
+#[test]
+fn a_body_over_the_cap_is_refused_before_a_byte_of_it() {
+    let over = head(VERSION, 0, BODY_MAX as u32 + 1);
+    assert_eq!(Frame::decode(&over), Err(Bad::TooLarge));
+    let mut stream = Cursor::new(over.clone());
+    assert!(matches!(
+        read_frame(&mut stream),
+        Err(Broken::Bad(Bad::TooLarge))
+    ));
+    assert_eq!(stream.position() as usize, HEADER_LEN);
+    let huge = head(VERSION, 0, u32::MAX);
+    assert_eq!(Frame::decode(&huge), Err(Bad::TooLarge));
+    assert_eq!(
+        Frame {
+            call: Call::Show,
+            id: 1,
+            body: vec![0; BODY_MAX + 1],
+        }
+        .encode(),
+        Err(Bad::TooLarge)
+    );
+}
+
+/// A stream that answers a head claiming a large body and then a few
+/// bytes, and counts what is read of it.
+struct Trickle {
+    bytes: Cursor<Vec<u8>>,
+}
+
+impl Read for Trickle {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let n = to.len().min(3);
+        self.bytes.read(&mut to[..n])
+    }
+}
+
+/// Law: the stream's reader takes a body as it comes, never holding a
+/// buffer of the size its head claims: a head of the largest body with
+/// three bytes behind it is truncated, not an allocation of the cap.
+#[test]
+fn a_stream_that_claims_the_cap_and_sends_little_is_truncated() {
+    let mut bytes = head(VERSION, 2, BODY_MAX as u32);
+    bytes.extend_from_slice(b"abc");
+    let mut stream = Trickle {
+        bytes: Cursor::new(bytes),
+    };
+    assert!(matches!(
+        read_frame(&mut stream),
+        Err(Broken::Bad(Bad::Truncated))
+    ));
+}
+
+/// Law: a count or a length is checked against its cap and against the
+/// bytes left before anything is taken or made for it.
+#[test]
+fn a_count_or_a_length_past_its_cap_or_the_bytes_left_is_refused() {
+    // A tree of LIST_MAX entries in four bytes: more than the bytes hold.
+    let mut body = vec![0u8];
+    body.extend_from_slice(&(LIST_MAX as u32).to_le_bytes());
+    assert_eq!(Reply::decode(Call::Tree, &body), Err(Bad::Truncated));
+    // One past the cap of a listing, of the log, of the messages.
+    for (call, count) in [
+        (Call::Tree, LIST_MAX + 1),
+        (Call::Status, LIST_MAX + 1),
+        (Call::Files, LIST_MAX + 1),
+        (Call::Log, LOG_MAX as usize + 1),
+    ] {
+        let mut body = vec![0u8];
+        body.extend_from_slice(&(count as u32).to_le_bytes());
+        assert_eq!(Reply::decode(call, &body), Err(Bad::TooLarge), "{call:?}");
+    }
+    let mut body = 100u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&(MESSAGES_MAX as u32 + 1).to_le_bytes());
+    assert_eq!(Request::decode(Call::Chat, &body), Err(Bad::TooLarge));
+    // A text over its cap, by its length alone.
+    let mut body = vec![0u8];
+    body.extend_from_slice(&(ANSWER_MAX as u32 + 1).to_le_bytes());
+    assert_eq!(Reply::decode(Call::Show, &body), Err(Bad::TooLarge));
+    let mut body = vec![0u8];
+    body.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(Reply::decode(Call::Diff, &body), Err(Bad::TooLarge));
+    assert_eq!(
+        Request::decode(Call::Show, &(4097u32).to_le_bytes()),
+        Err(Bad::TooLarge)
+    );
+    // A length within its cap and past the bytes left.
+    let mut body = vec![0u8];
+    body.extend_from_slice(&1000u32.to_le_bytes());
+    body.extend_from_slice(b"short");
+    assert_eq!(Reply::decode(Call::Blob, &body), Err(Bad::Truncated));
+    // A log entry's own list, past the bytes left.
+    let mut body = vec![0u8];
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&text(SHA.as_bytes()));
+    body.extend_from_slice(&0u64.to_le_bytes());
+    body.extend_from_slice(&text(b"a"));
+    body.extend_from_slice(&text(b"s"));
+    body.extend_from_slice(&(LIST_MAX as u32).to_le_bytes());
+    body.extend_from_slice(&[0; 64]);
+    assert_eq!(Reply::decode(Call::Log, &body), Err(Bad::Truncated));
+}
+
+/// Law: an argument a call does not take is refused at both ends: the
+/// encoder will not write it, and a body written by hand that holds it
+/// never reads. Options, ranges, reflogs, paths that leave the tree,
+/// pathspec magic, control characters and hashes that are not hex.
+#[test]
+fn an_argument_of_no_shape_is_refused_at_both_ends() {
+    let bad_revs = [
+        "",
+        "-x",
+        "--output=/tmp/pwn",
+        "a..b",
+        "a...b",
+        "HEAD@{1}",
+        "HEAD:path",
+        "a//b",
+        "a b",
+        "a\nb",
+    ];
+    for rev in bad_revs {
+        let request = Request::Files { rev: rev.into() };
+        assert_eq!(request.encode(), Err(Bad::Shape), "{rev:?}");
+        assert_eq!(
+            Request::decode(Call::Files, &text(rev.as_bytes())),
+            Err(Bad::Shape),
+            "{rev:?}"
+        );
+    }
+    let long_rev = "a".repeat(256);
+    assert_eq!(
+        Request::Files { rev: long_rev }.encode(),
+        Err(Bad::TooLarge)
+    );
+    let bad_paths = [
+        "/etc/passwd",
+        "../secret",
+        "a/../b",
+        "a/./b",
+        "a//b",
+        "a/",
+        ":(exclude)src",
+        ":(glob)**",
+        ":!x",
+        ":/x",
+        "a\nb",
+        "a\u{7f}b",
+    ];
+    for path in bad_paths {
+        let request = Request::Show {
+            rev: "HEAD".into(),
+            path: path.into(),
+        };
+        assert_eq!(request.encode(), Err(Bad::Shape), "{path:?}");
+        let mut body = text(b"HEAD");
+        body.extend_from_slice(&text(path.as_bytes()));
+        assert_eq!(
+            Request::decode(Call::Show, &body),
+            Err(Bad::Shape),
+            "{path:?}"
+        );
+        let log = Request::Log {
+            rev: "HEAD".into(),
+            path: Some(path.into()),
+            max: 1,
+        };
+        assert_eq!(log.encode(), Err(Bad::Shape), "{path:?}");
+    }
+    for sha in [
+        "",
+        "HEAD",
+        &"A".repeat(40),
+        &"a".repeat(39),
+        &"a".repeat(41),
+        &"g".repeat(40),
+    ] {
+        assert_eq!(
+            Request::Blob { sha: sha.into() }.encode(),
+            Err(Bad::Shape),
+            "{sha:?}"
+        );
+        assert_eq!(
+            Request::decode(Call::Blob, &text(sha.as_bytes())),
+            Err(Bad::Shape)
+        );
+    }
+    // A path that is not text, and a flag of the log's path that is
+    // neither absent nor present.
+    let mut body = text(b"HEAD");
+    body.extend_from_slice(&text(&[0xff, 0xfe]));
+    assert_eq!(Request::decode(Call::Show, &body), Err(Bad::Malformed));
+    let mut body = text(b"HEAD");
+    body.push(2);
+    body.extend_from_slice(&1u32.to_le_bytes());
+    assert_eq!(Request::decode(Call::Log, &body), Err(Bad::Malformed));
+}
+
+/// Law: `git.log` asks at most `LOG_MAX` commits: one more is refused at
+/// both ends.
+#[test]
+fn a_log_over_its_cap_is_refused() {
+    let at_cap = Request::Log {
+        rev: "HEAD".into(),
+        path: None,
+        max: LOG_MAX,
+    };
+    assert!(at_cap.encode().is_ok());
+    let over = Request::Log {
+        rev: "HEAD".into(),
+        path: None,
+        max: LOG_MAX + 1,
+    };
+    assert_eq!(over.encode(), Err(Bad::TooLarge));
+    let mut body = text(b"HEAD");
+    body.push(0);
+    body.extend_from_slice(&(LOG_MAX + 1).to_le_bytes());
+    assert_eq!(Request::decode(Call::Log, &body), Err(Bad::TooLarge));
+}
+
+/// Law: the prompt is bounded: at most `MESSAGES_MAX` messages of at most
+/// `PROMPT_MAX` bytes together, at least one message and one token.
+#[test]
+fn a_prompt_past_its_bounds_is_refused() {
+    assert!(chat(MESSAGES_MAX, "x").check().is_ok());
+    assert_eq!(chat(MESSAGES_MAX + 1, "x").check(), Err(Bad::TooLarge));
+    assert_eq!(chat(0, "x").check(), Err(Bad::Shape));
+    let mut none = chat(1, "x");
+    none.max_tokens = 0;
+    assert_eq!(none.check(), Err(Bad::Shape));
+    // Each message under the cap, all of them over it.
+    let half = "y".repeat(PROMPT_MAX / 2 + 1);
+    let split = chat(2, &half);
+    assert_eq!(split.check(), Err(Bad::TooLarge));
+    assert_eq!(Request::Chat(split.clone()).encode(), Err(Bad::TooLarge));
+    // The same, written by hand, never reads.
+    let mut body = 10u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&2u32.to_le_bytes());
+    for message in &split.messages {
+        body.push(1);
+        body.extend_from_slice(&text(message.content.as_bytes()));
+    }
+    assert_eq!(Request::decode(Call::Chat, &body), Err(Bad::TooLarge));
+    let at_cap = chat(1, &"z".repeat(PROMPT_MAX));
+    assert!(Request::Chat(at_cap).encode().is_ok());
+    // A role the world does not name.
+    let mut body = 10u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.push(3);
+    body.extend_from_slice(&text(b"hi"));
+    assert_eq!(Request::decode(Call::Chat, &body), Err(Bad::Malformed));
+}
+
+/// Law: an answer not of its call's shape is refused: the writer will not
+/// write it, and bytes that hold it never read.
+#[test]
+fn an_answer_of_no_shape_is_refused() {
+    assert_eq!(
+        Reply::Answer(Answer::Bytes(vec![1])).encode(Call::Head),
+        Err(Bad::Malformed)
+    );
+    assert_eq!(
+        Reply::Answer(Answer::Text("not a hash".into())).encode(Call::Head),
+        Err(Bad::Shape)
+    );
+    assert_eq!(
+        Reply::Answer(Answer::Text("--orphan".into())).encode(Call::DefaultBranch),
+        Err(Bad::Shape)
+    );
+    assert_eq!(
+        Reply::Answer(Answer::Bytes(vec![0; ANSWER_MAX + 1])).encode(Call::Blob),
+        Err(Bad::TooLarge)
+    );
+    for path in ["", "/abs", "../up", ":(top)x", "a\nb"] {
+        let tree = Answer::Tree(vec![Entry {
+            path: path.into(),
+            kind: Kind::Blob,
+            sha: SHA.into(),
+        }]);
+        assert_eq!(
+            Reply::Answer(tree).encode(Call::Tree),
+            Err(Bad::Shape),
+            "{path:?}"
+        );
+        if !path.is_empty() {
+            let mut body = vec![0u8];
+            body.extend_from_slice(&1u32.to_le_bytes());
+            body.extend_from_slice(&text(path.as_bytes()));
+            assert_eq!(
+                Reply::decode(Call::Files, &body),
+                Err(Bad::Shape),
+                "{path:?}"
+            );
+        }
+    }
+    let path = "p".repeat(TEXT_MAX + 1);
+    assert_eq!(
+        Reply::Answer(Answer::Paths(vec![path])).encode(Call::Files),
+        Err(Bad::TooLarge)
+    );
+    // A yes that is neither, a kind past the three, an error tag past the
+    // seven.
+    assert_eq!(
+        Reply::decode(Call::IsAncestor, &[0, 2]),
+        Err(Bad::Malformed)
+    );
+    let mut body = vec![0u8];
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.push(3);
+    body.extend_from_slice(&text(SHA.as_bytes()));
+    body.extend_from_slice(&text(b"a"));
+    assert_eq!(Reply::decode(Call::Tree, &body), Err(Bad::Malformed));
+    let mut body = vec![8u8];
+    body.extend_from_slice(&text(b"why"));
+    assert_eq!(Reply::decode(Call::Head, &body), Err(Bad::Malformed));
+    assert_eq!(Reply::decode(Call::Head, &[]), Err(Bad::Truncated));
+}
+
+/// Law: a reason over its cap is cut when it is written, on a character's
+/// edge, and refused when bytes claim more.
+#[test]
+fn a_reason_over_its_cap_is_cut_when_written_and_refused_when_read() {
+    let long = "é".repeat(REASON_MAX);
+    let body = Reply::Failure(ErrorName::Refused, long)
+        .encode(Call::Head)
+        .expect("a cut reason encodes");
+    match Reply::decode(Call::Head, &body) {
+        Ok(Reply::Failure(ErrorName::Refused, reason)) => {
+            assert!(reason.len() <= REASON_MAX && reason.len() > REASON_MAX - 2)
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut body = vec![2u8];
+    body.extend_from_slice(&(REASON_MAX as u32 + 1).to_le_bytes());
+    assert_eq!(Reply::decode(Call::Head, &body), Err(Bad::TooLarge));
+}
+
+/// The two ends of a served stream: the requests to read, and what was
+/// written back.
+struct Duplex {
+    input: Cursor<Vec<u8>>,
+    output: Vec<u8>,
+}
+
+impl Read for Duplex {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        self.input.read(to)
+    }
+}
+
+impl Write for Duplex {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.output.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn served(
+    input: Vec<u8>,
+    respond: impl FnMut(&Request) -> Reply,
+) -> (Result<(), Broken>, Vec<Frame>) {
+    let mut duplex = Duplex {
+        input: Cursor::new(input),
+        output: Vec::new(),
+    };
+    let ended = serve(&mut duplex, respond);
+    let mut answers = Vec::new();
+    let mut out = Cursor::new(duplex.output);
+    while let Ok(frame) = read_frame(&mut out) {
+        answers.push(frame);
+    }
+    (ended, answers)
+}
+
+/// Law: core's end answers each request with its id, in order. A request
+/// of no shape is answered `refused` and its responder never runs; an
+/// answer over a cap is answered `too-large`, one not of the call's
+/// shape `unavailable`; a frame that is not one ends the stream with
+/// nothing written for it.
+#[test]
+fn the_core_end_answers_each_request_and_refuses_one_of_no_shape_unrun() {
+    let mut input = Vec::new();
+    input.extend(frame(Call::Head, Vec::new()));
+    let mut planted = text(b"HEAD");
+    planted.extend_from_slice(&text(b":(exclude)x"));
+    input.extend(frame(Call::Show, planted));
+    input.extend(frame(
+        Call::Blob,
+        Request::Blob { sha: SHA.into() }.encode().unwrap(),
+    ));
+    input.extend(frame(
+        Call::Files,
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
+    ));
+    input.extend(head(VERSION + 1, 0, 0));
+    input.extend(frame(Call::Head, Vec::new()));
+    let mut ran = Vec::new();
+    let (ended, answers) = served(input, |request| {
+        ran.push(request.call());
+        match request {
+            Request::Head => Reply::Answer(Answer::Text(SHA.into())),
+            Request::Blob { .. } => Reply::Answer(Answer::Bytes(vec![0; ANSWER_MAX + 1])),
+            _ => Reply::Answer(Answer::Yes(true)),
+        }
+    });
+    assert!(matches!(ended, Err(Broken::Bad(Bad::Version))), "{ended:?}");
+    assert_eq!(
+        ran,
+        [Call::Head, Call::Blob, Call::Files],
+        "the planted path ran"
+    );
+    let replies: Vec<Reply> = answers
+        .iter()
+        .map(|f| Reply::decode(f.call, &f.body).expect("an answer of the channel"))
+        .collect();
+    assert_eq!(answers.len(), 4, "a frame past the bad one was answered");
+    assert!(answers.iter().all(|f| f.id == 9));
+    assert_eq!(replies[0], Reply::Answer(Answer::Text(SHA.into())));
+    let names: Vec<Option<ErrorName>> = replies
+        .iter()
+        .map(|r| match r {
+            Reply::Failure(error, _) => Some(*error),
+            Reply::Answer(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            None,
+            Some(ErrorName::Refused),
+            Some(ErrorName::TooLarge),
+            Some(ErrorName::Unavailable)
+        ]
+    );
+}
+
+/// Law: the calls are the world's `git.*` and `model.chat` rows, and the
+/// named errors are the world's seven, in its order
+/// (`api/wit/functions.txt`, `api/wit/plugin.wit`).
+#[test]
+fn the_calls_and_the_errors_are_the_worlds() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/wit/");
+    let functions = std::fs::read_to_string(format!("{root}functions.txt")).expect("the list");
+    let rows: Vec<&str> = functions
+        .lines()
+        .filter(|l| l.starts_with("git.") || l.starts_with("model."))
+        .collect();
+    let names: Vec<&str> = Call::ALL.iter().map(|c| c.name()).collect();
+    assert_eq!(names, rows);
+    for row in rows {
+        assert_eq!(Call::from_name(row).map(|c| c.name()), Some(row));
+    }
+    assert_eq!(Call::from_name("fs.read"), None);
+    let wit = std::fs::read_to_string(format!("{root}plugin.wit")).expect("the world");
+    let variant = wit
+        .split("variant error {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("the error variant");
+    let cases: Vec<&str> = variant
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("///") && l.contains('('))
+        .filter_map(|l| l.split('(').next())
+        .collect();
+    let errors: Vec<&str> = ErrorName::ALL.iter().map(|e| e.name()).collect();
+    assert_eq!(errors, cases);
+}

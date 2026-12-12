@@ -160,7 +160,8 @@ impl Host {
             .env("TEHAS_WORK_DIR", self.dir.join("work/widget"))
             .env("TEHAS_CYCLE_RETRY_WAIT", "0")
             .env("TEHAS_CYCLE_STOP_GH_WAIT", "1")
-            .env("TEHAS_ANALYTICS", "off");
+            .env("TEHAS_ANALYTICS", "off")
+            .env("TEHAS_TEST_GH_STUB", "1");
         c
     }
 

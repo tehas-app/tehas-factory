@@ -1,6 +1,7 @@
 // Tests the page half of host/fun/dock.js with the host bridge: an item of
 // the bridge's menu is drawn in the front pages' menu and a press opens its
-// page in the dock, sandboxed, not in this tab. An item that asks
+// page in the dock, in the outside page's sandbox, not in this tab. A
+// plugin's view is test/dock_view_test.mjs. An item that asks
 // for a page of its own is a plain link to a new tab, with no dock or frame. A
 // stub document stands for the page; see "The host bridge" in
 // host/docs/api.md.
@@ -77,8 +78,11 @@ test("a press opens the item's page in the dock, sandboxed, and not in this tab"
   const frames = made.filter((n) => n.tag === "iframe");
   assert.equal(frames.length, 1);
   assert.equal(frames[0].src, item.url);
-  assert.ok(frames[0].attrs.sandbox.includes("allow-scripts"));
+  // An outside page keeps its own sandbox, as console/core/src/outside.rs
+  // holds it: never the plugin view's, and never one that moves this page.
+  assert.equal(frames[0].attrs.sandbox, "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox");
   assert.ok(!frames[0].attrs.sandbox.includes("allow-top-navigation"));
+  assert.equal(made.filter((n) => n.tag === "tehas-plugin-view").length, 0);
   assert.equal(link.attrs["aria-expanded"], "true");
   assert.equal(press(link), true);
   assert.equal(dock().hidden, true);

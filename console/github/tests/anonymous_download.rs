@@ -522,9 +522,10 @@ fn archive_stays_unsupported_with_no_request() {
     assert!(stub.asked().is_empty());
 }
 
-/// A download's time limit is at most 600 s; the reads keep their 30 s.
+/// A download's time limit is at most 600 s, the whole call's; a GET of
+/// the API in it, the release read first, has at most 120 s of them.
 #[test]
-fn the_download_is_bound_at_600_seconds_and_the_reads_at_30() {
+fn the_download_is_bound_at_600_seconds_and_the_reads_at_120() {
     let curl = Curl::new();
     let argv = curl
         .fetch_argv(OBJECT, Duration::from_secs(3_600), 1 << 20)
@@ -560,9 +561,9 @@ fn the_download_is_bound_at_600_seconds_and_the_reads_at_30() {
             Duration::from_secs(3_600),
         )
         .unwrap();
-    assert!(read.windows(2).any(|w| w == ["--max-time", "30"]));
+    assert!(read.windows(2).any(|w| w == ["--max-time", "120"]));
 
-    // Through a handle: the release read at 30 s, each fetch at 600 s.
+    // Through a handle: the release read at 120 s, each fetch at 600 s.
     let stub = Stub::new("github-anon-dl-bound");
     stub.redirect(ASSET, OBJECT);
     stub.answer(OBJECT, 200, &[], &install());
@@ -571,7 +572,7 @@ fn the_download_is_bound_at_600_seconds_and_the_reads_at_30() {
     // The 600 s are the whole call's: each hop is given what is left, in
     // whole seconds.
     let times = stub.max_times();
-    assert_eq!(times[0], "30");
+    assert_eq!(times[0], "120");
     assert_eq!(times.len(), 3);
     for t in &times[1..] {
         let secs: u64 = t.parse().unwrap();

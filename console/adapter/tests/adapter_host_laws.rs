@@ -7,6 +7,8 @@
 //! the frame past the profile's bound is refused unsent in the api's
 //! `tests/caller_laws.rs`.
 
+pub mod common;
+
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -19,7 +21,9 @@ use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, LOGIN_UID,
 use tehas_adapter::fetch;
 use tehas_adapter::host::{self, MAX_LIVE};
 use tehas_adapter::peer::{self, Cred, Peer};
+use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::operator;
+use tehas_adapter_api::site::{AdapterSite, LinkBook};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, Actor, Caller, Depth, Outcome, Scope, Site};
@@ -105,6 +109,8 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
                 .gid(),
         },
         group_text: String::new(),
+        repo: None,
+        upstream: None,
     }
 }
 
@@ -267,6 +273,25 @@ fn the_load_takes_the_layout_the_bootstrap_makes() {
     );
 }
 
+/// The instance's repository is the existing setting `TEHAS_REPO`, as
+/// the host's environment gives it, trimmed: none where it is not given.
+#[test]
+fn the_load_takes_the_instances_repository_from_tehas_repo() {
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let run = temp();
+    let cfg =
+        config::load(&happy(&run, "0a1b2c3d"), own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo, None);
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| match name {
+        "TEHAS_REPO" => Some(" acme/widgets ".to_string()),
+        _ => inner(name),
+    };
+    let cfg = config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo.as_deref(), Some("acme/widgets"));
+}
+
 #[test]
 fn the_load_never_reads_the_login_users_home() {
     let run = temp();
@@ -278,7 +303,21 @@ fn the_load_never_reads_the_login_users_home() {
     };
     let passwd = system("tehas-ad-0a1b2c3d");
     config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
-    let allowed = [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT, LOGIN_UID];
+    // `TEHAS_REPO` is the instance's repository, and the upstream and its
+    // pinned keys are the instance's settings of the upstream path, each
+    // from the environment its unit gives it; the credentials' directory
+    // is where systemd puts the client certificate and its key.
+    let allowed = [
+        SOCK_DIR,
+        INSTANCE_RECORD,
+        RUN,
+        COMPONENT,
+        LOGIN_UID,
+        "TEHAS_REPO",
+        "TEHAS_ADAPTER_UPSTREAM",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "CREDENTIALS_DIRECTORY",
+    ];
     let asked = asked.borrow();
     for name in asked.iter() {
         assert!(
@@ -638,6 +677,106 @@ fn use_tree(
     }
 }
 
+/// The real program over the happy layout and `upstream`, the settings
+/// of the upstream path: its exit status and what it told stderr, with
+/// the socket directory, which must stay empty. A program still running
+/// after twenty seconds is killed and answers None.
+fn run_host(upstream: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, Vec<PathBuf>) {
+    use std::process::{Command, Stdio};
+    let run = temp();
+    let layout = happy(&run, "id-one");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tehas-adapter"));
+    cmd.env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for name in [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT, LOGIN_UID] {
+        cmd.env(name, layout(name).expect("the layout names it"));
+    }
+    for (name, value) in upstream {
+        cmd.env(name, value);
+    }
+    let mut child = cmd.spawn().expect("the host starts");
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the host is asked") {
+            break status.code();
+        }
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut told = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut told);
+    }
+    let sock = PathBuf::from(layout(SOCK_DIR).expect("the layout names it"));
+    let bound = fs::read_dir(&sock)
+        .expect("the socket directory reads")
+        .map(|e| e.expect("an entry").path())
+        .collect();
+    (status, told, bound)
+}
+
+/// 5.3: a host told to send through an upstream whose client key the unit
+/// did not load stops with 78 before it binds a socket, and names the
+/// credential it lacks.
+#[test]
+fn the_host_with_an_upstream_and_no_client_key_stops_78() {
+    let creds = temp();
+    let pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (status, told, bound) = run_host(&[
+        ("TEHAS_ADAPTER_UPSTREAM", "https://upstream.test".as_ref()),
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", pin.as_ref()),
+        ("CREDENTIALS_DIRECTORY", creds.as_os_str()),
+    ]);
+    assert_eq!(status, Some(78), "{told}");
+    assert!(told.contains("upstream-key"), "{told}");
+    assert!(bound.is_empty(), "no socket is bound: {bound:?}");
+}
+
+/// An upstream setting that is no UTF-8 stops the host with 78: it is
+/// never read as unset, which would be the direct path.
+#[test]
+fn an_upstream_setting_that_is_no_utf8_stops_78() {
+    use std::os::unix::ffi::OsStrExt;
+    for name in ["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"] {
+        let value = std::ffi::OsStr::from_bytes(b"https://up\xffstream.test");
+        let (status, told, bound) = run_host(&[(name, value)]);
+        assert_eq!(status, Some(78), "{name}: {told}");
+        assert!(told.contains(name), "{name}: {told}");
+        assert!(bound.is_empty(), "{name}: no socket is bound: {bound:?}");
+    }
+}
+
+/// The credentials' directory is read on the upstream path alone: one
+/// that is no UTF-8 leaves a direct host to start and serve as before,
+/// and stops a host with an upstream with 78, naming it.
+#[test]
+fn a_credentials_directory_that_is_no_utf8_stops_only_the_upstream_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::OsStr::from_bytes(b"/run/credentials/up\xffstream");
+    let (status, told, bound) = run_host(&[("CREDENTIALS_DIRECTORY", dir)]);
+    assert!(!told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert_eq!(status, None, "the direct host still serves: {told}");
+    assert!(
+        !bound.is_empty(),
+        "the direct host bound its sockets: {told}"
+    );
+    let pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (status, told, bound) = run_host(&[
+        ("TEHAS_ADAPTER_UPSTREAM", "https://upstream.test".as_ref()),
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", pin.as_ref()),
+        ("CREDENTIALS_DIRECTORY", dir),
+    ]);
+    assert_eq!(status, Some(78), "{told}");
+    assert!(told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert!(bound.is_empty(), "no socket is bound: {bound:?}");
+}
+
 #[test]
 fn a_host_without_a_rendered_login_uid_stops() {
     let run = temp();
@@ -733,7 +872,8 @@ fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
 
 fn runtime(cfg: &Config) -> Arc<host::Runtime> {
     Arc::new(
-        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[]).expect("the engine starts"),
+        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
+            .expect("the engine starts"),
     )
 }
 
@@ -779,6 +919,53 @@ fn a_host_without_a_component_answers_as_one_that_cannot_be_reached() {
     assert!(site.realms().is_empty() && site.meter().is_empty());
 }
 
+/// A book that gives the same links at every call.
+struct Gives(Book);
+
+impl LinkBook for Gives {
+    fn book(&self) -> Result<Book, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The host makes the adapter of each connection with the links the
+/// connection's calls carry, not a stand in of its own
+/// (tehas-app/tehas-factory#4494). The component leaves the board to the
+/// host and answers ticket #7; a blueprint read of it traps. The caller's
+/// rows link blueprint 7 to no ticket, so the join reads none, where a
+/// join by number would read blueprint 7 and fail.
+#[test]
+fn the_host_builds_the_adapter_with_the_connections_links() {
+    let sock = temp();
+    fs::write(
+        sock.join("adapter.wasm"),
+        common::component(common::Kind::LeftBoard),
+    )
+    .expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    let other = p::TicketKey::Key(p::KeyText::new("PROJ-1").expect("a key"));
+    let rows = Book::Rows(vec![(other, p::BlueprintNo::new(9).expect("a number"))]);
+    let site = AdapterSite::connect_linked(
+        &sock,
+        Socket::Dispatch,
+        Ok(None),
+        None,
+        Arc::new(Gives(rows)),
+    )
+    .expect("the host answers");
+    let mut board = site
+        .board(&full(), C)
+        .expect("the board is left to the host");
+    let seven = p::TicketKey::Number(std::num::NonZeroU64::new(7).expect("a number"));
+    let item = board
+        .work_item(&seven, &p::BoardAsk::new(Depth::Cut { notes: 0 }))
+        .expect("the join reads the ticket and, by the links, no blueprint");
+    assert_eq!(item.ticket.digest.key, seven);
+    assert_eq!(item.ticket.digest.link.as_str(), common::LEFT_LINK);
+    assert!(item.blueprints.is_empty(), "{:?}", item.blueprints);
+}
+
 #[test]
 fn a_component_that_will_not_compile_holds_the_adapter() {
     let sock = temp();
@@ -805,7 +992,7 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
-        move || fake.clone() as Arc<dyn p::Site>
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
     let caller = operator::site_at(&sock, Socket::Dispatch, Ok(None));
@@ -842,7 +1029,7 @@ fn past_its_bound_the_host_closes_a_further_connection_unread() {
     let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
     let make = {
         let fake = fake.clone();
-        move || fake.clone() as Arc<dyn p::Site>
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
     let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
@@ -879,6 +1066,8 @@ fn run_config(run: &Path) -> Config {
         run: run.to_path_buf(),
         peer: want(),
         group_text: String::new(),
+        repo: None,
+        upstream: None,
     }
 }
 

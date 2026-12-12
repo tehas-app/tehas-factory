@@ -16,15 +16,16 @@
 //! summed bound let through, the place not freed, the remote check let
 //! through) each law fails at its own assertion.
 
-mod common;
+pub mod common;
 
 use std::fs;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Kind, Seen,
-    ShimData, ASKED, C, TIMEOUT, TIMEOUT_MAYBE,
+    bound, component, full, rig, runtime, runtime_hosts, secs, shim, temp, test_config, Entered,
+    Kind, Seen, ShimData, ASKED, C, TIMEOUT, TIMEOUT_MAYBE,
 };
 use tehas_adapter::host;
 use tehas_adapter_api::bindings::tehas::adapter::{
@@ -100,6 +101,25 @@ fn a_looping_export_is_cut_at_its_deadline_and_answered_as_timeout() {
         next.tickets(&full(), C).is_ok(),
         "a further connection is served after the cut"
     );
+}
+
+#[test]
+fn a_paging_component_with_nothing_granted_is_cut_at_its_deadline_unsent() {
+    // The host's own gate begins each entry with its deadline and grants
+    // no origin yet: a component that pages asks and asks, nothing leaves,
+    // and the epoch cuts it at its deadline with the timeout, sent no.
+    let sock = temp();
+    fs::write(sock.join("adapter.wasm"), component(Kind::Pages)).expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let rt = runtime(&cfg);
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+    let view = site.until(At::new(secs() + 2));
+    let mut h = view.tickets(&full(), C).expect("the handle opens");
+    let at = Instant::now();
+    let got = h.list(&p::Filter::default(), bound(4));
+    assert_eq!(got.err(), Some(TIMEOUT), "nothing left, so sent no");
+    assert!(at.elapsed() < Duration::from_secs(5), "cut at its deadline");
 }
 
 #[test]
@@ -248,6 +268,55 @@ fn every_entry_that_lets_guest_code_run_is_armed() {
     }
 }
 
+/// The shim names the port method each call enters, and the call's typed
+/// values, to the store's data, which begins the gate with that method's
+/// call: `what_is` is `tickets.what_is` with the number it was given, and
+/// `count` is `tickets.count`, its filter giving no value; the making of
+/// the instance and of a handle are no port method's call.
+#[test]
+fn the_shim_names_each_port_method_it_enters() {
+    let data = ShimData::new();
+    let named = Arc::clone(&data.named);
+    let (_engine, adapter) = shim(data, Kind::Persisted("BoardOnePull"));
+    let mut h = adapter.tickets(&full(), C).expect("the handle opens");
+    let _ = h.what_is(NonZeroU64::new(7).expect("a number"));
+    let _ = h.count(&p::Filter::default());
+    let what_is = ("tickets.what_is".to_string(), Some(vec!["7".to_string()]));
+    let count = ("tickets.count".to_string(), None);
+    assert_eq!(
+        *named.lock().unwrap_or_else(|p| p.into_inner()),
+        vec![None, None, Some(what_is), Some(count)]
+    );
+}
+
+/// The shim names the words a composite argument fills
+/// (tehas-app/tehas-factory#4569): a
+/// ticket's history names its key as the route's `number`, and a call
+/// whose argument the route grammar cannot carry, eleven numbers of ten
+/// aliases, is held: it enters as no port method's call, so its every
+/// request is refused.
+#[test]
+fn the_shim_names_a_historys_number_and_holds_what_no_word_carries() {
+    let data = ShimData::new();
+    let named = Arc::clone(&data.named);
+    let (_engine, adapter) = shim(data, Kind::Graphql("IssueEvents"));
+    let mut t = adapter.tickets(&full(), C).expect("the handle opens");
+    let seven = p::TicketKey::Number(NonZeroU64::new(7).expect("a number"));
+    let _ = t.history(&seven, p::Window::Whole(bound(100)), None);
+    let mut c = adapter.code_host(&full(), C).expect("the handle opens");
+    let numbers = (1..=11).filter_map(p::ChangeNo::new).collect();
+    let eleven = p::ChangeFilter {
+        numbers,
+        ..p::ChangeFilter::default()
+    };
+    let _ = c.changes(&eleven, bound(100));
+    let history = ("tickets.history".to_string(), Some(vec!["7".to_string()]));
+    assert_eq!(
+        *named.lock().unwrap_or_else(|p| p.into_inner()),
+        vec![None, None, Some(history), None, None]
+    );
+}
+
 #[test]
 fn the_making_of_an_instance_is_armed() {
     // The making asks the adapter's `realms` once, and that export
@@ -263,6 +332,7 @@ fn the_making_of_an_instance_is_armed() {
         &linker,
         std::sync::Arc::new(p::SameItem),
         None,
+        std::sync::Arc::new(None),
     );
     let took = at.elapsed();
     assert!(got.is_err(), "the instance was never made");
@@ -595,7 +665,7 @@ impl Given for AskData {
     }
 
     /// The count is the call's own: it begins clean at every entry.
-    fn bounded(&mut self, end: At) {
+    fn bounded(&mut self, end: At, _call: Entered<'_>) {
         self.asked = false;
         self.end = Some(end);
     }

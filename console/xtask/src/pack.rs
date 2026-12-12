@@ -18,6 +18,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use tehas_core::features::AdapterPin;
 
 /// A refusal: the exit status and what is said after "pack-release: ".
 #[derive(Debug, PartialEq)]
@@ -42,6 +43,7 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("--dispatch", "tehas-dispatch"),
     ("--cycle", "tehas-cycle"),
     ("--plugin-gate", "tehas-plugin-gate"),
+    ("--adapter", "tehas-adapter"),
 ];
 
 #[derive(Debug, Default, PartialEq)]
@@ -51,6 +53,13 @@ pub struct Args {
     pub console: String,
     /// The path of each of PROGRAMS, empty when it was not given.
     pub programs: [String; 10],
+    /// The adapter's component, empty when it was not given.
+    pub component: String,
+    /// The front, empty when it was not given.
+    front: String,
+    /// The plugin engine and its WIT listing, empty when not given.
+    engine: String,
+    engine_wit: String,
     pub arch: String,
     pub commit: String,
     pub rukas_commit: String,
@@ -79,6 +88,10 @@ pub fn parse(args: &[String]) -> Result<Parsed, Fail> {
         };
         match arg {
             "--console" => a.console = value("a path")?,
+            "--component" => a.component = value("a path")?,
+            "--front" => a.front = value("a path")?,
+            "--engine" => a.engine = value("a path")?,
+            "--engine-wit" => a.engine_wit = value("a path")?,
             "--arch" => a.arch = value("x86_64 or aarch64")?,
             "--commit" => a.commit = value("a commit")?,
             "--rukas-commit" => a.rukas_commit = value("a commit")?,
@@ -180,6 +193,72 @@ pub fn pin_env(text: &str, key: &str, value: &str) -> Option<String> {
     }
     out.push_str(&format!("{key}={value}\n"));
     Some(out)
+}
+
+/// Where the front and the plugin engine go, under libexec/. The engine's
+/// sha256 is in api/engine/pin alone, so its names are fixed.
+const FRONT: &str = "front/tehas-front";
+const ENGINE: &str = "engine/engine.wasm";
+const ENGINE_WIT: &str = "engine/engine.wasm.wit";
+
+/// The pin of the adapter's component, in the tree.
+const PIN: &str = "api/adapter/component.pin";
+
+/// The pin of the plugin engine, in the tree.
+const ENGINE_PIN: &str = "api/engine/pin";
+
+/// The engine pin's keys, each once, in this order.
+const ENGINE_PIN_KEYS: [&str; 4] = ["tag", "commit", "sha256", "wit_sha256"];
+
+/// What the engine pin names: the release of tehas that carries the engine,
+/// and the sha256 of the engine and of its WIT listing.
+#[derive(Debug, PartialEq)]
+struct EnginePin<'a> {
+    tag: &'a str,
+    sha256: &'a str,
+    wit_sha256: &'a str,
+}
+
+/// The engine pin's text, or why it is no pin. Comment lines (`#`) and empty
+/// lines may come anywhere; the keys come once each, in their order.
+fn engine_pin(text: &str) -> Result<EnginePin<'_>, String> {
+    // lines() hides a CR before an LF, so a CR has to be refused whole:
+    // the pin on disk holds LF endings and no CR anywhere.
+    if text.contains('\r') {
+        return Err("a carriage return in the pin".to_string());
+    }
+    let mut values = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or(format!("not a key line: {line:?}"))?;
+        let want = ENGINE_PIN_KEYS
+            .get(values.len())
+            .ok_or(format!("a line after the keys: {line:?}"))?;
+        if key != *want {
+            return Err(format!("{key:?} where {want:?} goes"));
+        }
+        let good = match key {
+            "tag" => is_tag(value),
+            "commit" => tehas_core::grammar::commit_id(value),
+            _ => tehas_core::grammar::is_hex(value, 64, 64),
+        };
+        if !good {
+            return Err(format!("{key} is malformed: {value:?}"));
+        }
+        values.push(value);
+    }
+    let [tag, _commit, sha256, wit_sha256] = values[..] else {
+        return Err(format!("{} is missing", ENGINE_PIN_KEYS[values.len()]));
+    };
+    Ok(EnginePin {
+        tag,
+        sha256,
+        wit_sha256,
+    })
 }
 
 /// `[ -f ]`: a regular file, after links.
@@ -356,10 +435,41 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     if !is_exec(&here(&a.console)) {
         return fail(64, format!("the console is not executable: {}", a.console));
     }
-    for p in a.programs.iter().filter(|p| !p.is_empty()) {
+    for p in a
+        .programs
+        .iter()
+        .chain([&a.front])
+        .filter(|p| !p.is_empty())
+    {
         if !is_file(&here(p)) || !is_exec(&here(p)) {
             return fail(64, format!("not a program the pack can run: {p}"));
         }
+    }
+    // The host reads its component beside it: neither goes without the other.
+    let adapter = PROGRAMS
+        .iter()
+        .zip(&a.programs)
+        .find_map(|((_, name), p)| (*name == "tehas-adapter").then_some(p.as_str()))
+        .unwrap_or_default();
+    match (adapter.is_empty(), a.component.is_empty()) {
+        (false, true) => return fail(64, "--adapter needs --component"),
+        (true, false) => return fail(64, "--component needs --adapter"),
+        _ => {}
+    }
+    if !a.component.is_empty() && !is_file(&here(&a.component)) {
+        return fail(64, format!("no component at: {}", a.component));
+    }
+    // The engine is checked by both of its pin's sums: neither goes alone.
+    match (a.engine.is_empty(), a.engine_wit.is_empty()) {
+        (false, true) => return fail(64, "--engine needs --engine-wit"),
+        (true, false) => return fail(64, "--engine-wit needs --engine"),
+        _ => {}
+    }
+    if !a.engine.is_empty() && !is_file(&here(&a.engine)) {
+        return fail(64, format!("no engine at: {}", a.engine));
+    }
+    if !a.engine_wit.is_empty() && !is_file(&here(&a.engine_wit)) {
+        return fail(64, format!("no engine WIT listing at: {}", a.engine_wit));
     }
     // Git and a registry answer in either case; versions.env holds one shape.
     let commit = a.commit.to_lowercase();
@@ -427,6 +537,58 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
             return fail(1, format!("{missing} is missing from {rd}"));
         }
     }
+    // The component is the one the pin names, held to the adapter's world.
+    if !a.component.is_empty() {
+        let Ok(text) = fs::read_to_string(at(PIN)) else {
+            return fail(1, format!("{PIN} is missing from {rd}"));
+        };
+        let pin = AdapterPin::parse(&text).or_else(|why| fail(1, format!("{rd}/{PIN}: {why}")))?;
+        let Ok(bytes) = fs::read(at(&a.component)) else {
+            return fail(1, format!("cannot read {}", a.component));
+        };
+        let hash = tehas_core::sum::sha256_hex(&bytes);
+        if hash != pin.component {
+            return fail(
+                1,
+                format!(
+                    "{}: sha256 {hash} is not the component {PIN} pins, {} of the github plugin's {}",
+                    a.component, pin.component, pin.tag
+                ),
+            );
+        }
+        if let Err(why) = crate::adapter_component::held(&root, &bytes) {
+            return fail(
+                1,
+                format!("{} is not of the adapter's world: {why}", a.component),
+            );
+        }
+    }
+    // The engine and its listing are the ones the engine pin names.
+    if !a.engine.is_empty() {
+        let pin_path = ENGINE_PIN;
+        let Ok(text) = fs::read_to_string(at(pin_path)) else {
+            return fail(1, format!("{pin_path} is missing from {rd}"));
+        };
+        let pin = engine_pin(&text).or_else(|why| fail(1, format!("{rd}/{pin_path}: {why}")))?;
+        for (file, what, want) in [
+            (&a.engine, "the engine", pin.sha256),
+            (&a.engine_wit, "the engine's WIT listing", pin.wit_sha256),
+        ] {
+            let Ok(bytes) = fs::read(at(file)) else {
+                return fail(1, format!("cannot read {file}"));
+            };
+            let hash = tehas_core::sum::sha256_hex(&bytes);
+            if hash != want {
+                return fail(
+                    1,
+                    format!(
+                        "{file}: sha256 {hash} is not {what} {pin_path} pins, {want} of {}",
+                        pin.tag
+                    ),
+                );
+            }
+        }
+    }
     // What is packed is the --console build, never one a run of install.sh or
     // the gate left in the tree.
     let cached = at("libexec/console");
@@ -445,7 +607,8 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     let name = format!("tehas-{}", a.tag);
     let tarball = format!("{name}-linux-{}.tar.gz", a.arch);
     // The architecture the tarball's name promises is read from the programs.
-    let given_programs: Vec<&String> = std::iter::once(&a.console)
+    let given_programs: Vec<&String> = [&a.console, &a.front]
+        .into_iter()
         .chain(a.programs.iter())
         .filter(|p| !p.is_empty())
         .collect();
@@ -533,6 +696,26 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         let to = libexec.join(dest);
         if fs::copy(at(p), &to).is_err() || !chmod_755(&to) {
             return fail(1, format!("cannot copy {p}"));
+        }
+    }
+    // Each a copy of its own, never a link: a tarball holds files and
+    // directories alone.
+    for (from, to, mode) in [
+        (&a.component, tehas_core::features::ADAPTER_COMPONENT, 0o644),
+        (&a.front, FRONT, 0o755),
+        (&a.engine, ENGINE, 0o644),
+        (&a.engine_wit, ENGINE_WIT, 0o644),
+    ] {
+        use std::os::unix::fs::PermissionsExt;
+        if from.is_empty() {
+            continue;
+        }
+        let to = libexec.join(to);
+        let copied = to.parent().is_some_and(|d| fs::create_dir_all(d).is_ok())
+            && fs::copy(at(from), &to).is_ok()
+            && fs::set_permissions(&to, fs::Permissions::from_mode(mode)).is_ok();
+        if !copied {
+            return fail(1, format!("cannot copy {from}"));
         }
     }
 
