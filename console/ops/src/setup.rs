@@ -3748,12 +3748,15 @@ mod tests {
             home.path().to_str().unwrap(),
             true,
             &mut || Ok("ghs_minted_upstream".to_string()),
-            &mut |_| Err(": HTTP 502".to_string()),
+            &mut |_| Err(": curl: (7) failed to connect".to_string()),
         ) {
             Err(Bad(words)) => words,
             _ => panic!("a failed read must stop the run at 78, and it did not"),
         };
-        assert!(words.contains("HTTP 502"), "the reason is kept: {words}");
+        assert!(
+            words.contains("failed to connect"),
+            "the reason is kept: {words}"
+        );
         assert_eq!(shown_id(home.path()), None, "nothing was recorded");
     }
 
