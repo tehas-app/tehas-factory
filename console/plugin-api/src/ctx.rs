@@ -109,18 +109,21 @@ pub struct Clock {
     pub missed: u32,
 }
 
-/// Who pressed.
+/// Who pressed. The login field is private, so a viewer is built only
+/// through [`Viewer::new`] or read from a ctx.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Viewer {
-    pub login: String,
+    login: String,
 }
 
 impl Viewer {
     /// A viewer of `login`, held to the code host's own shape: 1 to
     /// [`LOGIN_MAX`] ASCII letters, digits or `-`, with single inner
     /// hyphens only, and no `[bot]` suffix (operator spec 10.1). A bot
-    /// has no signed-in session, so a pressed run never carries one.
+    /// has no signed-in session, so a pressed run never carries one. The
+    /// login field is private, so a viewer is built only through this or
+    /// read from a ctx.
     pub fn new(login: &str) -> Result<Viewer, String> {
         let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
         let shape = !login.is_empty()
@@ -138,6 +141,11 @@ impl Viewer {
                 "{login:?} is not a login: 1 to {LOGIN_MAX} ASCII letters, digits or `-` with single inner hyphens, and no `[bot]` suffix (operator spec 10.1)"
             ))
         }
+    }
+
+    /// The login, as `Viewer::new` held it or as a ctx read it.
+    pub fn login(&self) -> &str {
+        &self.login
     }
 }
 
@@ -280,7 +288,7 @@ impl Ctx {
             }
             // The schema lets a login of 64 characters through, so a read
             // holds that bound; a host builds one of 39 (`Viewer::new`).
-            bounded("viewer.login", &v.login, WORD_MAX)?;
+            bounded("viewer.login", v.login(), WORD_MAX)?;
         }
         if let Some(i) = &self.item {
             bounded("item.number", &i.number, NUMBER_MAX)?;

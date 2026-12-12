@@ -176,12 +176,7 @@ fn a_clock_out_of_its_bounds_is_refused() {
 fn a_pressed_ctx_carries_the_session_login_only_with_the_grant() {
     let ctx = Ctx::pressed("octocat", true).expect("a pressed ctx");
     assert_eq!(ctx.trigger, Trigger::Press);
-    assert_eq!(
-        ctx.viewer,
-        Some(Viewer {
-            login: "octocat".into()
-        })
-    );
+    assert_eq!(ctx.viewer, Some(Viewer::new("octocat").expect("a viewer")));
     assert_eq!(
         doc!(&ctx.text()),
         json!({"trigger": "press", "viewer": {"login": "octocat"}})
@@ -233,13 +228,9 @@ fn a_viewer_login_out_of_shape_is_refused() {
         "Octo9".into(),
         "a-b-c".into(),
     ] {
-        assert_eq!(
-            Viewer::new(&login),
-            Ok(Viewer {
-                login: login.clone()
-            }),
-            "{login:?}"
-        );
+        let built = Viewer::new(&login);
+        assert!(built.is_ok(), "{login:?}");
+        assert_eq!(built.expect("the login is in shape").login(), login);
     }
 }
 
@@ -280,9 +271,7 @@ fn a_press_result_is_never_shared_output() {
     // A viewer on another trigger, which the reader refuses, is not
     // shared either: the rule holds on the ctx, not only on what reads.
     let mut odd = Ctx::new(Trigger::Clock);
-    odd.viewer = Some(Viewer {
-        login: "octocat".into(),
-    });
+    odd.viewer = Some(Viewer::new("octocat").expect("a viewer"));
     assert!(!odd.output_is_shared());
 
     for name in ["clock", "hook"] {
