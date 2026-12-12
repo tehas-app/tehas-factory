@@ -1,8 +1,10 @@
 //! The user ids of the accounts that may authorise work (tehas_core::accounts).
 //!
 //!   console ids record [--accept-id <login>]...
-//!     asks GitHub for the user id of each login of TEHAS_ALLOWED_LABELERS and
-//!     TEHAS_MILLWRIGHT_LOGIN (`GET /users/<login>`) and records the pairs in
+//!     asks GitHub for the user id of each login of TEHAS_ALLOWED_LABELERS,
+//!     TEHAS_BOT_LOGIN and TEHAS_MILLWRIGHT_LOGIN (`GET /users/<login>`;
+//!     the bot's whole login is listed always, also when
+//!     TEHAS_MILLWRIGHT_APP names another millwright) and records the pairs in
 //!     $TEHAS_HOME/state/account-ids. The pair of a login no longer listed
 //!     stays, so a login listed again later must still be the same account.
 //!     install.sh runs it, and `tehas update` with the --accept-id it was given.
@@ -29,10 +31,14 @@
 //! read with certainty stops with 78 before GitHub is asked, names the line,
 //! and is left as it is.
 //!
-//! With an app named and no GH_TOKEN, gh is given the app's token, made from
-//! its key as `tehasbot github-token` makes it (console/ops/src/github.rs). A first
-//! install runs this before the shim is in place, so gh has no other token. A
-//! token that cannot be had stops with 78.
+//! With an upstream named, gh is given the token minted through the
+//! upstream, asked the way the cycle's calls ask it (console/ops/src/github.rs):
+//! neither the App's credential nor the person's is used, and a GH_TOKEN
+//! of the person's is replaced. On the direct path, with an app named and
+//! no GH_TOKEN, gh is given the app's token, made from its key as
+//! `tehasbot github-token` makes it. A first install runs this before the
+//! shim is in place, so gh has no other token. A token that cannot be had
+//! stops with 78.
 //!
 //! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 78 as
 //! above or TEHAS_HOME unset or the file cannot be read or written.
@@ -168,14 +174,65 @@ fn unlisted<'a>(accept: &'a [String], logins: &[String]) -> Option<&'a String> {
         .find(|a| !logins.iter().any(|l| folded(&key(l)) == folded(&key(a))))
 }
 
+/// The settings' logins as written, the allowed ones first, each login
+/// read through `look`: the allowed ones, then the bot's own login and
+/// the millwright's, each listed once. The bot is listed always, under
+/// its whole login: with `TEHAS_MILLWRIGHT_APP` set the millwright
+/// answers as the app's account, and the bot's line of the settings
+/// stands beside it rather than being lost.
+fn logins_of(look: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |login: String| {
+        if !login.is_empty() && !out.iter().any(|l| l.eq_ignore_ascii_case(&login)) {
+            out.push(login);
+        }
+    };
+    for login in look("TEHAS_ALLOWED_LABELERS")
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        add(login.to_string());
+    }
+    for name in ["TEHAS_BOT_LOGIN", "TEHAS_MILLWRIGHT_LOGIN"] {
+        if let Some(login) = look(name) {
+            add(login.trim().to_string());
+        }
+    }
+    out
+}
+
 /// The settings' logins as written, the allowed ones first.
 fn logins() -> Vec<String> {
-    let var = |k: &str| env::var(k).unwrap_or_default();
-    var("TEHAS_ALLOWED_LABELERS")
-        .split_whitespace()
-        .map(str::to_string)
-        .chain(Some(var("TEHAS_MILLWRIGHT_LOGIN")).filter(|m| !m.is_empty()))
-        .collect()
+    logins_of(&|k| env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+/// Give gh the token this record acts with, set through `put` under the
+/// two names gh and the factory's shim read. With an upstream named the
+/// token is the one minted through the upstream, asked the way the
+/// cycle's calls ask it: neither the App's credential nor the person's
+/// is used, and a token the person left in the environment is replaced,
+/// so every ask answers as the factory's own. On the direct path the
+/// App's credential is given, and a token of the person's own stands.
+/// The error is the one line saying what could not be had.
+fn give_gh_the_token(
+    upstream: bool,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    app: &mut dyn FnMut() -> Result<(), u8>,
+    put: &mut dyn FnMut(&str, &str),
+) -> Result<(), String> {
+    if upstream {
+        return match mint() {
+            Ok(token) => {
+                put("GH_TOKEN", &token);
+                put("TEHAS_GH_TOKEN", &token);
+                Ok(())
+            }
+            Err(_) => Err(
+                "no token minted through the upstream, so no user id was recorded".to_string(),
+            ),
+        };
+    }
+    app().map_err(|_| "no GitHub token for the app, so no user id was recorded".to_string())
 }
 
 /// A login of the shape GitHub allows, with `[bot]` for an app: nothing that
@@ -283,8 +340,13 @@ pub fn record_here(accept: &[String]) -> u8 {
     if let Err(code) = loaded(Path::new(&home)) {
         return code;
     }
-    if crate::github::give_gh_the_app().is_err() {
-        eprintln!("tehas: ids record: no GitHub token for the app, so no user id was recorded");
+    if let Err(why) = give_gh_the_token(
+        crate::github::names_upstream(),
+        &mut crate::github::token_env,
+        &mut crate::github::give_gh_the_app,
+        &mut |k, v| env::set_var(k, v),
+    ) {
+        eprintln!("tehas: ids record: {why}");
         return 78;
     }
     // gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
@@ -806,6 +868,115 @@ mod tests {
         assert!(carry(&h, "acme-old[bot]", "acme-new[bot]").is_err());
         assert_eq!(fs::read_to_string(h.join(accounts::FILE)).unwrap(), text);
         fs::remove_dir_all(&h).unwrap();
+    }
+
+    /// With an upstream named the record acts with the token minted
+    /// through the upstream: the mint is asked once, its token is what
+    /// gh is given under both names, and the App is never entered. On
+    /// the direct path the App's credential is given and no mint is
+    /// asked. A mint that cannot be had stops the record with its own
+    /// line and gives gh nothing.
+    #[test]
+    fn the_upstream_record_asks_the_mint_and_not_the_app() {
+        let mut minted = 0;
+        let mut app_asks = 0;
+        let mut given: Vec<(String, String)> = Vec::new();
+        let got = give_gh_the_token(
+            true,
+            &mut || {
+                minted += 1;
+                Ok("ghs_up".to_string())
+            },
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |k, v| given.push((k.to_string(), v.to_string())),
+        );
+        assert!(got.is_ok(), "the minted token is had");
+        assert_eq!(minted, 1, "the upstream mint was not asked");
+        assert_eq!(app_asks, 0, "the App was entered");
+        assert_eq!(
+            given,
+            vec![
+                ("GH_TOKEN".to_string(), "ghs_up".to_string()),
+                ("TEHAS_GH_TOKEN".to_string(), "ghs_up".to_string()),
+            ],
+            "gh is given the minted token under both names"
+        );
+        // The direct path: the App's credential, no mint, no puts.
+        let mut minted = 0;
+        let mut app_asks = 0;
+        let got = give_gh_the_token(
+            false,
+            &mut || {
+                minted += 1;
+                Ok("no".to_string())
+            },
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |_, _| panic!("the direct path puts nothing of its own"),
+        );
+        assert!(got.is_ok(), "the App's token is had");
+        assert_eq!(
+            (app_asks, minted),
+            (1, 0),
+            "the direct path asks the App, not the mint"
+        );
+        // A mint that cannot be had is the record's own line: nothing of
+        // the App's reaches gh, and the words name the upstream.
+        let mut app_asks = 0;
+        let line = give_gh_the_token(
+            true,
+            &mut || Err(78),
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |_, _| panic!("a refused mint gives gh nothing"),
+        )
+        .unwrap_err();
+        assert_eq!(app_asks, 0, "the App was entered for a mint refused");
+        assert!(
+            line.contains("minted through the upstream")
+                && line.contains("no user id was recorded"),
+            "{line}"
+        );
+    }
+
+    /// The bot's login is listed always, the whole login: with the
+    /// millwright's App set the millwright answers as the app's account
+    /// and the bot's own line stands beside it, and without it the bot
+    /// is listed once. Its id is recorded under the whole login.
+    #[test]
+    fn the_bot_login_is_listed_also_when_the_millwright_is_an_app() {
+        let with_app = |k: &str| match k {
+            "TEHAS_ALLOWED_LABELERS" => Some("alice bob".to_string()),
+            "TEHAS_BOT_LOGIN" => Some("acme-factory[bot]".to_string()),
+            "TEHAS_MILLWRIGHT_LOGIN" => Some("app/acme-factory".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            logins_of(&with_app),
+            vec!["alice", "bob", "acme-factory[bot]", "app/acme-factory"],
+            "the bot is listed also with the millwright's App"
+        );
+        // Without the app setting the millwright is the bot: listed once.
+        let plain = |k: &str| match k {
+            "TEHAS_ALLOWED_LABELERS" => Some("alice".to_string()),
+            "TEHAS_BOT_LOGIN" => Some("mill[bot]".to_string()),
+            "TEHAS_MILLWRIGHT_LOGIN" => Some("mill[bot]".to_string()),
+            _ => None,
+        };
+        assert_eq!(logins_of(&plain), vec!["alice", "mill[bot]"]);
+        // And its id is recorded under its whole login.
+        let (ids, _) = record(&logins_of(&plain), &BTreeMap::new(), &[], &mut github).unwrap();
+        assert_eq!(
+            accounts::text(&ids, &BTreeMap::new()),
+            "code-host alice 1001\ncode-host mill[bot] 3001\n"
+        );
     }
 
     #[test]
