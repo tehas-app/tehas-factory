@@ -485,6 +485,78 @@ fn a_listening_socket_on_standard_input_serves() {
     );
 }
 
+// The instance's group is the group of the socket FILE: on a socket
+// descriptor `fstat` answers the creating process's group, and the door
+// must take the one the file was given. A socket with no path of its own
+// is no door's socket at all.
+
+/// The door's group read, on a listener whose file stands in a group the
+/// process itself does not answer with: the door takes the file's group,
+/// never the descriptor's.
+#[test]
+fn the_door_takes_the_group_of_the_socket_file_not_of_the_descriptor() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("op.sock");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    // A group this process holds other than its own primary one: the
+    // file can stand in it and the descriptor cannot follow.
+    let (_, own) = me();
+    let other = rustix::process::getgroups()
+        .expect("the live groups")
+        .into_iter()
+        .find(|g| g.as_raw() != own);
+    let Some(file_gid) = other.map(|g| g.as_raw()) else {
+        // With no second group held there is no group to stand the file
+        // in, and the two reads cannot be shown to differ: the law says
+        // so rather than pass without reading anything.
+        eprintln!(
+            "the law gives its reason: this process holds no group besides \
+             its own to stand the socket file in"
+        );
+        return;
+    };
+    rustix::fs::chown(
+        &path,
+        None,
+        Some(rustix::process::Gid::from_raw(file_gid)),
+    )
+    .expect("the file takes the group");
+    let fd_gid = rustix::fs::fstat(&listener).expect("the socket reads").st_gid;
+    assert_ne!(
+        file_gid, fd_gid,
+        "the file and the descriptor answer the same group: the law shows nothing"
+    );
+    let taken = service::instance_group(&listener).expect("the door reads the socket file's group");
+    assert_eq!(
+        taken, file_gid,
+        "the door took {taken}, not the socket file's {file_gid} (the descriptor answers {fd_gid})"
+    );
+}
+
+/// A listener on an abstract address binds no file, so it is no door's
+/// socket: the door refuses it with a named reason.
+#[test]
+fn a_listener_on_an_abstract_address_is_refused() {
+    let name = format!("tehas-door-law-{}", std::process::id());
+    let addr =
+        rustix::net::SocketAddrUnix::new_abstract_name(name.as_bytes()).expect("an abstract name");
+    let sock = rustix::net::socket_with(
+        rustix::net::AddressFamily::UNIX,
+        rustix::net::SocketType::STREAM,
+        rustix::net::SocketFlags::CLOEXEC,
+        None,
+    )
+    .expect("a socket");
+    rustix::net::bind(&sock, &addr).expect("the abstract bind");
+    rustix::net::listen(&sock, 128).expect("the listener listens");
+    let listener = UnixListener::from(sock);
+    let why = service::instance_group(&listener).expect_err("an abstract address stands no file");
+    assert!(
+        why.contains("path") || why.contains("abstract"),
+        "the refusal names nothing: {why}"
+    );
+}
+
 // The door's own refusals, and the endings of a run, are no answer.
 
 /// One answer of the door written whole on a connection of its own and

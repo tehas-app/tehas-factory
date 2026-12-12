@@ -1227,14 +1227,40 @@ fn listener_from_stdin() -> Result<UnixListener, String> {
     Ok(UnixListener::from(given))
 }
 
+/// The instance's group: the group of the socket FILE the door listens
+/// on. On a socket descriptor `fstat` answers the creating process's
+/// group, not the one the host's socket settings gave the file, so the
+/// door reads its own bound path and judges that file with the link not
+/// followed: it must be a socket, and its group is the instance's. An
+/// abstract or unnamed address is a refusal: a door stands on a path.
+pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
+    let any = rustix::net::getsockname(listener)
+        .map_err(|e| format!("the door's socket does not name itself: {e}"))?;
+    let addr = rustix::net::SocketAddrUnix::try_from(any)
+        .map_err(|_| "the door's socket is no unix socket".to_string())?;
+    let Some(path) = addr.path() else {
+        return Err(
+            "the door's socket answers no path: an abstract or unnamed address is no socket file"
+                .to_string(),
+        );
+    };
+    let shown = String::from_utf8_lossy(path.to_bytes()).into_owned();
+    let stat = rustix::fs::statat(rustix::fs::CWD, &*path, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|e| format!("the door's socket file {shown} does not read: {e}"))?;
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Socket {
+        return Err(format!("the door's socket path {shown} is no socket file"));
+    }
+    Ok(stat.st_gid)
+}
+
 /// The door as its command starts it: the socket it is given on standard
-/// input, its group as the instance's group, and the login user named to
-/// it. Err is the door's settings failing, each word a reason the person
-/// can act on, and the first words are always standard input's.
+/// input, the group of that socket's file as the instance's group, and
+/// the login user named to it. Err is the door's settings failing, each
+/// word a reason the person can act on, and the first words are always
+/// standard input's.
 pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     let listener = listener_from_stdin()?;
-    let stat =
-        rustix::fs::fstat(&listener).map_err(|e| format!("the door socket does not read: {e}"))?;
+    let group_gid = instance_group(&listener)?;
     let var = |key: &str| std::env::var(key).ok();
     let login = var(LOGIN_UID_ENV).ok_or(format!("{LOGIN_UID_ENV} is not set"))?;
     let login_uid = login
@@ -1249,17 +1275,17 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
         std::fs::read_to_string("/etc/group").map_err(|e| format!("the group file: {e}"))?;
     let login_name = user_of(&passwd, login_uid)
         .ok_or_else(|| format!("{LOGIN_UID_ENV} names no account in the passwd"))?;
-    let group = group_of(&group_text, stat.st_gid).ok_or_else(|| {
+    let group = group_of(&group_text, group_gid).ok_or_else(|| {
         format!(
             "the door socket's group {} is no one row in the group file",
-            stat.st_gid
+            group_gid
         )
     })?;
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
     Ok((
         Service::new(
             operator,
-            Peer::new(login_uid, login_name, group, stat.st_gid),
+            Peer::new(login_uid, login_name, group, group_gid),
             group_text,
         ),
         listener,
