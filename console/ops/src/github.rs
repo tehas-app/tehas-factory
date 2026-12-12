@@ -1625,8 +1625,11 @@ fn lender_with(
 ///     tehas-adapter.conf, read from the person's home as `lookup` gives
 ///     it: the directory its `Environment` line names; a drop in that
 ///     cannot be read, that names no `TEHAS_ADAPTER_SOCK_DIR`, or that
-///     names a blank one, is refused by name. (c) Else, with no drop in:
-///     no adapter host for this instance. The plugin part is what serves
+///     names a blank one, is refused by name. Only the one form that
+///     `bootstrap.sh` writes is read, `Environment=TEHAS_ADAPTER_SOCK_DIR=
+///     <dir>`: any other form of the line is refused by name. (c) Else,
+///     with no drop in: no adapter host for this instance. The plugin
+///     part is what serves
 ///     an instance with an adapter host: every release install carries the
 ///     adapter's program in libexec, so that program alone is no evidence
 ///     and the drop in is the one left.
