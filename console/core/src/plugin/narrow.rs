@@ -107,10 +107,14 @@ fn plugin_table(text: &str) -> Result<Vec<String>, String> {
         };
         format!("{TABLE_FILE} {what}: \"{shown}{cut}\"")
     };
+    if text.starts_with('\u{feff}') {
+        return Err(format!("{TABLE_FILE} begins with a byte order mark"));
+    }
     let mut added: Vec<String> = Vec::new();
     let mut entries: Vec<String> = Vec::new();
     let mut opened = false; // the [plugin] table has been seen
     let mut inside = false; // this is a line of that table
+    let mut root = true; // no header has been seen, so a key here is of the root
     let mut seen_key = false; // its left-out has been read
     let mut in_array = false; // its array is open and later lines go on with it
     let mut open_line: &str = "";
@@ -121,28 +125,39 @@ fn plugin_table(text: &str) -> Result<Vec<String>, String> {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if let Some(rest) = line.strip_prefix('[') {
-                let Some(name) = rest.strip_suffix(']') else {
+            if line.starts_with('[') {
+                let (body, array) =
+                    header(line).ok_or_else(|| refused("holds a table header of no shape", raw))?;
+                let parts = key_parts(body);
+                if !parts.iter().all(|p| well_written(p)) {
                     return Err(refused("holds a table header of no shape", raw));
-                };
-                let flat = name.trim().replace([' ', '\t'], "");
-                let quoted = flat.trim_matches('"');
-                if flat == "plugin" {
+                }
+                if parts.first().is_some_and(|p| unquoted(p) == "plugin") {
+                    if array {
+                        return Err(refused("holds [plugin] as an array of tables", raw));
+                    }
+                    if parts.len() != 1 || parts[0] != "plugin" {
+                        return Err(if parts.len() == 1 {
+                            refused("holds a [plugin] table written another way", raw)
+                        } else {
+                            refused("holds a subtable of [plugin]", raw)
+                        });
+                    }
                     if opened {
                         return Err(refused("holds the [plugin] table twice", raw));
                     }
                     opened = true;
                     inside = true;
-                } else if quoted == "plugin" {
-                    return Err(refused("holds a [plugin] table written another way", raw));
-                } else if flat.starts_with("plugin.") || quoted.starts_with("plugin.") {
-                    return Err(refused("holds a subtable of [plugin]", raw));
                 } else {
                     inside = false;
                 }
+                root = false;
                 continue;
             }
             if !inside {
+                if root && names_plugin(line) {
+                    return Err(refused("names the plugin table at the root", raw));
+                }
                 continue; // a key of another table, or of none
             }
             if seen_key {
@@ -217,6 +232,121 @@ fn plugin_table(text: &str) -> Result<Vec<String>, String> {
         return Err(refused("leaves the left-out array open", open_line));
     }
     Ok(added)
+}
+
+/// The body of a header line, its trailing comment gone and its brackets
+/// off, and whether it opens an array of tables: None when the line does
+/// not close as `[name]` or `[[name]]`.
+fn header(line: &str) -> Option<(&str, bool)> {
+    let line = strip_comment(line);
+    if let Some(rest) = line.strip_prefix("[[") {
+        return Some((rest.strip_suffix("]]")?, true));
+    }
+    let rest = line.strip_prefix('[')?;
+    Some((rest.strip_suffix(']')?, false))
+}
+
+/// The text before the first `target` of `text` that stands outside
+/// quotes, used for the `#` of a comment and the `=` of a key line.
+fn cut_outside(text: &str, target: char) -> Option<&str> {
+    let mut quote: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if c == target {
+                    return Some(&text[..i]);
+                }
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A line without its `#` comment, a `#` inside quotes being content.
+fn strip_comment(line: &str) -> &str {
+    match cut_outside(line, '#') {
+        Some(head) => head.trim_end(),
+        None => line,
+    }
+}
+
+/// The key parts of a header body or of a key, split at the dots that
+/// stand outside quotes, each trimmed of the spaces TOML allows around.
+fn key_parts(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut start = 0usize;
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if c == '.' {
+                    parts.push(text[start..i].trim());
+                    start = i + 1;
+                } else if c == '"' || c == '\'' {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    parts.push(text[start..].trim());
+    parts
+}
+
+/// Whether a key part stands whole inside one pair of matching quotes.
+fn quoted(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+}
+
+/// The key a part names: its text inside the quotes, or the part itself
+/// when it is bare.
+fn unquoted(part: &str) -> &str {
+    if quoted(part) {
+        &part[1..part.len() - 1]
+    } else {
+        part
+    }
+}
+
+/// Whether a header's key part is well written: a bare key of letters,
+/// digits, `-` and `_`, or a key whole inside quotes. Spaces inside a
+/// bare name are no spaces around it, so they are not well written.
+fn well_written(part: &str) -> bool {
+    quoted(part)
+        || (!part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+}
+
+/// Whether a key line of the file's root could name the plugin table:
+/// its first key part, read unquoted, is `plugin`. TOML lets a root key
+/// reach the table as a dotted key or an inline table, and a pair may
+/// break before its `=`, so the line is judged whole.
+fn names_plugin(line: &str) -> bool {
+    let line = strip_comment(line);
+    let head = match cut_outside(line, '=') {
+        Some(head) => head,
+        None => line,
+    };
+    key_parts(head)
+        .first()
+        .is_some_and(|first| unquoted(first) == "plugin")
 }
 
 /// What a tracked entry is, by its mode in the tree.
