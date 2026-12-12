@@ -27,6 +27,9 @@ tehas-core = { path = "../console/core", features = ["fuzzing"] }
 tehas-plugin-api = { path = "../console/plugin-api", features = ["fuzzing"] }
 # The plugins' gate request path, same rule.
 tehas-plugin = { path = "../console/plugin", features = ["fuzzing"] }
+# The adapter's request gate: the URL and path builder, the header
+# filters, and the origin and name rules of the grants, same rule.
+tehas-adapter-api = { path = "../console/adapter-api", features = ["fuzzing"] }
 
 [[bin]]
 name = "origins"
@@ -55,5 +58,23 @@ doc = false
 [[bin]]
 name = "gate_paths"
 path = "fuzz_targets/gate_paths.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "adapter_url"
+path = "fuzz_targets/adapter_url.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "adapter_headers"
+path = "fuzz_targets/adapter_headers.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "adapter_origin"
+path = "fuzz_targets/adapter_origin.rs"
 test = false
 doc = false

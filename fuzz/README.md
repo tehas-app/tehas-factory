@@ -11,6 +11,9 @@ parser (behind its default-off `fuzzing` feature):
 | `gate_answer` | the reader of a gate answer: never an allow but an allow | `tehas_core::fuzz::gate_answer` |
 | `page_js` | the page reader of vetting and the JavaScript reader of `dist/` | `tehas_core::fuzz::page_js` |
 | `gate_paths` | the request path of the plugins' gate: `normalise`, `route`, `back` and `query` | `tehas_plugin::fuzz::gate_paths` |
+| `adapter_url` | the request gate's URL and path builder: `path_ok`, `segment_of`, the fill of a template and the rebuild of one through the gate, the first byte choosing the mode | `tehas_adapter_api::fuzz::adapter_url` |
+| `adapter_headers` | the request and answer header filters: name, value and grant extras through `sent` and `read` | `tehas_adapter_api::fuzz::adapter_headers` |
+| `adapter_origin` | the grants' origin reader `Origin::new` and the host name check `dns_name` | `tehas_adapter_api::fuzz::adapter_origin` |
 
 This workspace is separate from the console workspace on purpose: the
 console build, the release binaries and the gate never compile it.

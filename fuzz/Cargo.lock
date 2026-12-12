@@ -1747,6 +1747,7 @@ name = "tehas-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-plugin",
  "tehas-plugin-api",
@@ -1796,6 +1797,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tehas-core",
  "tehas-ports",
  "wasmtime",
 ]
