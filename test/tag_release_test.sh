@@ -234,7 +234,7 @@ t_eq "$(git -C "$work" tag --list 'v*' --sort=-v:refname | head -n 1)" v0.1.0
 # looks follow each other at once, and the bound is what --gate-wait says.
 # gate_run <id> <commit> <status> <conclusion>: one run, as gh gives it.
 gate_run() {
-  printf '{"databaseId":%s,"displayTitle":"release-gate %s","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "$2" "$3" "$4" "$1"
+  printf '{"databaseId":%s,"displayTitle":"release-gate %s with proofs and property tests","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "$2" "$3" "$4" "$1"
 }
 lane() {
   fresh
