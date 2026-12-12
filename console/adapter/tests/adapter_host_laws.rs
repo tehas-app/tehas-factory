@@ -1,0 +1,1103 @@
+//! The laws of the adapter host (plugin spec 10.5, tehas-factory #3339):
+//! the peer check of a served connection (#4346), the fail-closed load of
+//! what the host must be, the accept loop against the served side of the
+//! api, the bound of what one host may hold at once, and the fetch-only
+//! one-shot of 10.8. The ports' laws over the socket itself, the quiet
+//! limits and the handle bound are in the api's `tests/served_laws.rs`;
+//! the frame past the profile's bound is refused unsent in the api's
+//! `tests/caller_laws.rs`.
+
+pub mod common;
+
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, LOGIN_UID, RUN, SOCK_DIR};
+use tehas_adapter::fetch;
+use tehas_adapter::host::{self, MAX_LIVE};
+use tehas_adapter::peer::{self, Cred, Peer};
+use tehas_adapter_api::lend::Book;
+use tehas_adapter_api::operator;
+use tehas_adapter_api::site::{AdapterSite, LinkBook};
+use tehas_adapter_api::sockets::Socket;
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{self as p, Actor, Caller, Depth, Outcome, Scope, Site};
+
+const C: Caller = Caller::new("test.adapter");
+
+static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A temporary directory of a case, removed when the case lets go of it:
+/// the gate runs the workspace's tests in a TMPDIR that must be left empty.
+/// The name stays as short as the counter and the pid allow: a case that
+/// binds sockets puts them directly in it, and the kernel gives a socket
+/// path at most 107 bytes, however long the gate's TMPDIR is.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for Temp {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// The root a socket directory may sit under: the kernel gives a socket
+/// path at most 107 bytes, and the name of the directory and of the
+/// longest socket (fifteen bytes) leave room only under a short root. The
+/// gate's TMPDIR can be longer than that, so where it is, the cases bind
+/// under `/tmp`: a short fixed name, removed by the case as ever.
+fn socket_root() -> PathBuf {
+    let dir = std::env::temp_dir();
+    if dir.as_os_str().len() + 40 < 107 {
+        dir
+    } else {
+        PathBuf::from("/tmp")
+    }
+}
+
+fn temp() -> Temp {
+    let dir = socket_root().join(format!(
+        "ah-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .expect("a temporary directory");
+    Temp(dir)
+}
+
+fn full() -> Actor {
+    Actor::Ours(Scope::Full)
+}
+
+fn own_uid() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+fn passwd() -> String {
+    fs::read_to_string("/etc/passwd").expect("the system's passwd reads")
+}
+
+/// The config of a host serving in `sock_dir`, with this very process
+/// standing for the login user and the socket directory's own group
+/// standing for the instance's.
+fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
+    Config {
+        id: id.to_string(),
+        sock_dir: sock_dir.to_path_buf(),
+        component,
+        run: sock_dir.to_path_buf(),
+        peer: Peer {
+            login_uid: own_uid(),
+            login_name: "tehas-user".to_string(),
+            group: format!("tehas-{id}"),
+            group_gid: fs::metadata(sock_dir)
+                .expect("the socket directory answers")
+                .gid(),
+        },
+        group_text: String::new(),
+        repo: None,
+        upstream: None,
+    }
+}
+
+// The peer check of 10.5 and #4346.
+
+#[test]
+fn a_group_row_holds_only_its_named_members() {
+    let text = "root:x:0:\ntehas-0a1b2c3d:x:4200:tehas-user,other\n";
+    assert!(peer::holds(text, "tehas-0a1b2c3d", 4200, "tehas-user"));
+    assert!(peer::holds(text, "tehas-0a1b2c3d", 4200, "other"));
+    assert!(
+        !peer::holds(text, "tehas-0a1b2c3d", 4200, "alice"),
+        "a name outside the row's members holds nothing"
+    );
+    assert!(
+        !peer::holds(text, "tehas-0a1b2c3d", 4201, "tehas-user"),
+        "a row of another id holds nobody for this instance"
+    );
+    assert!(!peer::holds(text, "tehas-deadbe", 4200, "tehas-user"));
+    let doubled = "tehas-0a1b2c3d:x:4200:tehas-user\ntehas-0a1b2c3d:x:4200:tehas-user\n";
+    assert!(
+        !peer::holds(doubled, "tehas-0a1b2c3d", 4200, "tehas-user"),
+        "two rows of one name read as nothing, not as either"
+    );
+    let gids = "tehas-0a1b2c3d:x:not-a-number:tehas-user\n";
+    assert!(!peer::holds(gids, "tehas-0a1b2c3d", 4200, "tehas-user"));
+}
+
+fn want() -> Peer {
+    Peer {
+        login_uid: 1000,
+        login_name: "tehas-user".to_string(),
+        group: "tehas-0a1b2c3d".to_string(),
+        group_gid: 4200,
+    }
+}
+
+#[test]
+fn the_login_user_of_the_group_is_accepted() {
+    let text = "tehas-0a1b2c3d:x:4200:tehas-user\n";
+    let as_group = Cred {
+        uid: 1000,
+        gid: 4200,
+    };
+    assert_eq!(peer::accepts(&as_group, &want(), ""), Ok(()));
+    let as_member = Cred {
+        uid: 1000,
+        gid: 1000,
+    };
+    assert_eq!(peer::accepts(&as_member, &want(), text), Ok(()));
+}
+
+#[test]
+fn another_user_or_a_peer_outside_the_group_is_refused() {
+    let text = "tehas-0a1b2c3d:x:4200:tehas-user\n";
+    let other = Cred {
+        uid: 1001,
+        gid: 4200,
+    };
+    assert!(peer::accepts(&other, &want(), text).is_err());
+    let outsider = Cred {
+        uid: 1000,
+        gid: 1000,
+    };
+    assert!(peer::accepts(&outsider, &want(), "").is_err());
+    // Nothing about a peer the kernel will not name is ever read as allow.
+    let cred = UnixStream::pair().expect("a pair");
+    let wrong_login = Peer {
+        login_uid: own_uid() + 1,
+        ..want_for_self()
+    };
+    assert!(peer::check(&cred.0, &wrong_login, "").is_err());
+}
+
+fn want_for_self() -> Peer {
+    Peer {
+        login_uid: own_uid(),
+        login_name: config::user_of(&passwd(), own_uid()).expect("the test user is an account"),
+        group: format!("tehas-{}", own_uid()),
+        group_gid: rustix::process::getgid().as_raw(),
+    }
+}
+
+#[test]
+fn the_kernel_names_the_peer_of_a_real_connection() {
+    let (a, b) = UnixStream::pair().expect("a pair");
+    let want = want_for_self();
+    let cred = peer::cred_of(&a).expect("the peer reads");
+    assert_eq!(cred.uid, own_uid());
+    assert_eq!(peer::check(&a, &want, ""), Ok(()));
+    drop(b);
+}
+
+// The load of what the host must be: fail closed, and never under the
+// login user's home.
+
+fn system(id: &str) -> String {
+    format!(
+        "{id}:x:{}:{}::/nowhere:/usr/sbin/nologin\n",
+        own_uid(),
+        own_uid()
+    )
+}
+
+/// The four internal names standing in for the bootstrap layout, and the
+/// login uid the unit renders: the record names the instance directory,
+/// the socket directory answers, the process is the adapter host's user,
+/// and this very process stands for the login user.
+fn happy(run: &Path, id: &str) -> impl Fn(&str) -> Option<String> + 'static {
+    let sock = run.join(id).join("sock");
+    fs::create_dir(run.join(id)).expect("the instance run directory");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket directory");
+    let instance = run.join("instance");
+    fs::create_dir(&instance).expect("the instance directory");
+    let record = run.join("record");
+    fs::write(&record, format!(" {} \n", instance.display())).expect("the record");
+    let (sock, record, run_dir, component, login) = (
+        sock.display().to_string(),
+        record.display().to_string(),
+        run.join(id).display().to_string(),
+        run.join("adapter.wasm").display().to_string(),
+        own_uid().to_string(),
+    );
+    move |name| match name {
+        SOCK_DIR => Some(sock.clone()),
+        INSTANCE_RECORD => Some(record.clone()),
+        RUN => Some(run_dir.clone()),
+        COMPONENT => Some(component.clone()),
+        LOGIN_UID => Some(login.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_load_takes_the_layout_the_bootstrap_makes() {
+    let run = temp();
+    let lookup = happy(&run, "0a1b2c3d");
+    let login = format!(
+        "tehas-user:x:{}:{}::/nowhere:/bin/sh\n",
+        own_uid(),
+        own_uid()
+    );
+    let passwd = format!("{}{}", login, system("tehas-ad-0a1b2c3d"));
+    let cfg = config::load(&lookup, own_uid(), &passwd, "group:x:1:").expect("the host loads");
+    assert_eq!(cfg.id, "0a1b2c3d");
+    assert_eq!(cfg.sock_dir, run.join("0a1b2c3d").join("sock"));
+    assert_eq!(cfg.run, run.join("0a1b2c3d"));
+    assert_eq!(cfg.component, run.join("adapter.wasm"));
+    assert_eq!(cfg.peer.login_uid, own_uid());
+    assert_eq!(cfg.peer.login_name, "tehas-user");
+    assert_eq!(cfg.peer.group, "tehas-0a1b2c3d");
+    assert_eq!(
+        cfg.peer.group_gid,
+        fs::metadata(cfg.sock_dir)
+            .expect("the socket directory")
+            .gid()
+    );
+}
+
+/// The instance's repository is the existing setting `TEHAS_REPO`, as
+/// the host's environment gives it, trimmed: none where it is not given.
+#[test]
+fn the_load_takes_the_instances_repository_from_tehas_repo() {
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let run = temp();
+    let cfg =
+        config::load(&happy(&run, "0a1b2c3d"), own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo, None);
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| match name {
+        "TEHAS_REPO" => Some(" acme/widgets ".to_string()),
+        _ => inner(name),
+    };
+    let cfg = config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
+    assert_eq!(cfg.repo.as_deref(), Some("acme/widgets"));
+}
+
+#[test]
+fn the_load_never_reads_the_login_users_home() {
+    let run = temp();
+    let asked: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| {
+        asked.borrow_mut().push(name.to_string());
+        inner(name)
+    };
+    let passwd = system("tehas-ad-0a1b2c3d");
+    config::load(&lookup, own_uid(), &passwd, "").expect("the host loads");
+    // `TEHAS_REPO` is the instance's repository, and the upstream and its
+    // pinned keys are the instance's settings of the upstream path, each
+    // from the environment its unit gives it; the credentials' directory
+    // is where systemd puts the client certificate and its key.
+    let allowed = [
+        SOCK_DIR,
+        INSTANCE_RECORD,
+        RUN,
+        COMPONENT,
+        LOGIN_UID,
+        "TEHAS_REPO",
+        "TEHAS_ADAPTER_UPSTREAM",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "CREDENTIALS_DIRECTORY",
+    ];
+    let asked = asked.borrow();
+    for name in asked.iter() {
+        assert!(
+            allowed.contains(&name.as_str()),
+            "the load asked for {name}, which no host unit sets"
+        );
+    }
+    assert!(
+        !asked.iter().any(|n| n == "HOME"),
+        "the load asked for the home, which the unit hides"
+    );
+    drop(asked);
+    // And no file the host is made of names the settings' place, the
+    // store's file, or the environment's home paths. Every file under
+    // `src`, however deep, since a folder would else hide one.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![root.join("src")];
+    let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            for entry in fs::read_dir(&path).expect("the sources read") {
+                files.push(entry.expect("an entry").path());
+            }
+        } else {
+            let text = fs::read_to_string(&path).expect("a source reads");
+            texts.push((path, text));
+        }
+    }
+    // The one `#[path]` the host holds: its test module takes the runtime
+    // laws' fixture. That attribute alone is let through, and the file it
+    // names is read with the rest.
+    let fixture = "#[path = \"../../tests/common/mod.rs\"]";
+    for (path, text) in &mut texts {
+        if path.ends_with("src/host/sent_tests.rs") && text.contains(fixture) {
+            *text = text.replacen(fixture, "", 1);
+        }
+    }
+    let common = root.join("tests/common/mod.rs");
+    let text = fs::read_to_string(&common).expect("the fixture reads");
+    texts.push((common, text));
+    // The state word is put together here so that this file, too,
+    // holds no place of the home layout (R1, the home-layout count).
+    let state = ["sta", "te/"].concat();
+    // The same rule against the other ways in: no read of the home
+    // from the environment at all (the whole of it, or one named by a
+    // constant), and no use of the core module that knows
+    // the home's layout or of the state store's module (10.5).
+    let home_var = ["env::var(\"HO", "ME\")"].concat();
+    let home_var_os = ["env::var_os(\"HO", "ME\")"].concat();
+    let home_vars = ["env::var", "s"].concat();
+    let home_word = ["\"", "HOME", "\""].concat();
+    let home_dir = ["home_", "dir"].concat();
+    let store_mod = ["::sto", "re::"].concat();
+    for (path, text) in &texts {
+        for forbidden in [
+            ".config",
+            "tehas.db",
+            "/home/",
+            "TEHAS_HOME",
+            state.as_str(),
+            home_var.as_str(),
+            home_var_os.as_str(),
+            home_vars.as_str(),
+            home_word.as_str(),
+            home_dir.as_str(),
+            store_mod.as_str(),
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{} names {forbidden}, which belongs to the login user's home",
+                path.display()
+            );
+        }
+        if let Err(why) = home_modules(text) {
+            panic!("{} {why}", path.display());
+        }
+    }
+}
+
+/// Whether a source reaches the two core modules that know the login
+/// user's home, read as written and through every `use` of the crate:
+/// each item of a grouped `use`, nested groups too, so
+/// `tehas_core::{mark, home}` hides nothing, a comment or a raw name
+/// inside a path hides nothing, no glob of the crate, and no alias of it,
+/// which would let a later path name them unseen (10.5). A name a macro
+/// fills in after `tehas_core::` and a `#[path]` attribute, which reads a
+/// module from any file, are refused whatever they name.
+fn home_modules(text: &str) -> Result<(), String> {
+    let settings = ["tehas_core::set", "tings"].concat();
+    let home_mod = ["tehas_core::ho", "me"].concat();
+    if path_attribute(&use_tokens(text)) {
+        return Err("reads a module through a path attribute, which the scan cannot follow".into());
+    }
+    let (uses, aliased) = core_uses(text);
+    if aliased {
+        return Err("names tehas_core by another name, which would hide its modules".into());
+    }
+    if uses.iter().any(|p| p.contains('$')) {
+        return Err(
+            "names a module of tehas_core a macro fills in, which the scan cannot read".into(),
+        );
+    }
+    for forbidden in [settings.as_str(), home_mod.as_str()] {
+        // A glob of the crate brings both modules in by their own
+        // names, so it reaches them too.
+        let reached = uses.iter().any(|p| {
+            *p == forbidden || p.starts_with(&format!("{forbidden}::")) || *p == "tehas_core::*"
+        });
+        if text.contains(forbidden) || reached {
+            return Err(format!(
+                "reaches {forbidden}, which belongs to the login user's home"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_scan_of_the_home_modules_refuses_each_form_planted_here() {
+    // Each form compiles, and each reaches a home module: the scan that
+    // keeps them out of the host must see every one.
+    let (home, settings) = (["ho", "me"].concat(), ["set", "tings"].concat());
+    let reaching = [
+        format!("use tehas_core::{{mark, {home}}};"),
+        format!("use tehas_core::{{mark, {settings}::Thing}};"),
+        format!("use tehas_core::{{mark, {{x, {home}::Y}}}};"),
+        format!("use tehas_core::{{mark, r#{settings}::Thing}};"),
+        "use tehas_core::*;".to_string(),
+        "use tehas_core::{*};".to_string(),
+        "use tehas_core as c;".to_string(),
+        "extern crate tehas_core as c;".to_string(),
+        "use tehas_core::{self as c};".to_string(),
+        "use {tehas_core as c};".to_string(),
+        format!("use tehas_core::r#{home};"),
+        format!("use tehas_core::/* gap */{settings};"),
+        format!("use tehas_core:: // gap\n    {home} as h2;"),
+        format!("use tehas_core::/* a /* nested */ gap */{home};"),
+        format!("use r#tehas_core::{home};"),
+        format!("let s = \"//\"; use tehas_core::r#{home};"),
+        format!("let c = '\"'; use tehas_core::r#{home};"),
+        format!("let s = r#\"//\"#; use tehas_core::r#{home};"),
+        format!("fn f<'a>(x: &'a str) {{}} use tehas_core::r#{home};"),
+        format!("macro_rules! m {{ ($x:ident) => {{ use tehas_core::$x; }} }} m!({home});"),
+        format!(
+            "macro_rules! m {{ ($x:ident) => {{ use tehas_core::{{mark, $x}}; }} }} m!({home});"
+        ),
+        format!("#[path = \"../../core/src/{home}.rs\"] mod h;"),
+        format!("#![path = \"../../core/src/{home}.rs\"]"),
+        format!("#[cfg_attr(all(), path = \"../../core/src/{home}.rs\")] mod h;"),
+    ];
+    for text in &reaching {
+        assert!(home_modules(text).is_err(), "the scan missed: {text}");
+    }
+    for text in [
+        "use tehas_core::mark;",
+        "use tehas_core::{mark, grant::Origin};",
+        "let s = \"tehas_core::{mark}\"; // tehas_core as c",
+        "#[derive(Debug)] struct S { path: u8 }",
+        "macro_rules! m { ($x:ident) => { let $x = 1; } }",
+    ] {
+        assert!(home_modules(text).is_ok(), "the scan refused: {text}");
+    }
+}
+
+/// The words of a source that a `use` tree or an attribute is made of:
+/// names, `::`, the braces, brackets, commas, `*`, `#`, `!` and `$`. Comments are dropped, a raw name `r#x` is read
+/// as `x`, and a string or a character is one token that ends a tree, as
+/// is everything else.
+fn use_tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        if c == '/' && at(i + 1) == Some('/') {
+            while at(i).is_some_and(|c| c != '\n') {
+                i += 1;
+            }
+        } else if c == '/' && at(i + 1) == Some('*') {
+            // Block comments nest.
+            let mut depth = 0;
+            while i < chars.len() {
+                if at(i) == Some('/') && at(i + 1) == Some('*') {
+                    depth += 1;
+                    i += 2;
+                } else if at(i) == Some('*') && at(i + 1) == Some('/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if c == '"' {
+            i += 1;
+            while let Some(c) = at(i) {
+                i += if c == '\\' { 2 } else { 1 };
+                if c == '"' {
+                    break;
+                }
+            }
+            tokens.push(String::new());
+        } else if c == '\'' {
+            // A character, or else a lifetime or a label, whose name
+            // reads on as a word.
+            if at(i + 1) == Some('\\') {
+                i += 3;
+                while at(i).is_some_and(|c| c != '\'') {
+                    i += 1;
+                }
+                i += 1;
+            } else if at(i + 2) == Some('\'') {
+                i += 3;
+            } else {
+                i += 1;
+            }
+            tokens.push(String::new());
+        } else if word_char(c) {
+            let start = i;
+            while at(i).is_some_and(word_char) {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let raw = matches!(word.as_str(), "r" | "br" | "cr");
+            let hashes = chars[i..].iter().take_while(|&&c| c == '#').count();
+            if raw && at(i + hashes) == Some('"') {
+                // A raw string: it ends at a quote and as many hashes.
+                let close: Vec<char> = std::iter::once('"')
+                    .chain(std::iter::repeat_n('#', hashes))
+                    .collect();
+                i += hashes + 1;
+                while i < chars.len() && !chars[i..].starts_with(&close) {
+                    i += 1;
+                }
+                i += close.len();
+                tokens.push(String::new());
+            } else if word == "r" && hashes == 1 && at(i + 1).is_some_and(word_char) {
+                // A raw name: the name alone.
+                i += 1;
+                let start = i;
+                while at(i).is_some_and(word_char) {
+                    i += 1;
+                }
+                tokens.push(chars[start..i].iter().collect());
+            } else {
+                tokens.push(word);
+            }
+        } else if c == ':' && at(i + 1) == Some(':') {
+            i += 2;
+            tokens.push("::".to_string());
+        } else {
+            if matches!(c, '{' | '}' | ',' | '*' | ';' | '#' | '!' | '[' | ']' | '$') {
+                tokens.push(c.to_string());
+            } else if !c.is_whitespace() {
+                tokens.push(String::new());
+            }
+            i += 1;
+        }
+    }
+    tokens
+}
+
+/// Whether an attribute, outer or inner, names `path` anywhere in it, as
+/// `#[path = ..]` and `#[cfg_attr(.., path = ..)]` do.
+fn path_attribute(tokens: &[String]) -> bool {
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate() {
+        let opens = t == "["
+            && match i.checked_sub(1).map(|j| tokens[j].as_str()) {
+                Some("#") => true,
+                Some("!") => i >= 2 && tokens[i - 2] == "#",
+                _ => false,
+            };
+        match t.as_str() {
+            "[" if opens || depth > 0 => depth += 1,
+            "]" if depth > 0 => depth -= 1,
+            "path" if depth > 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Every path a source reaches through `tehas_core`, each item of a
+/// grouped `use` (nested groups too) spelled out whole, and whether the
+/// crate is ever named by an alias (`use tehas_core as c`, `extern crate
+/// tehas_core as c`, `use tehas_core::{self as c}`).
+fn core_uses(text: &str) -> (Vec<String>, bool) {
+    let tokens = use_tokens(text);
+    let mut uses = Vec::new();
+    let mut aliased = false;
+    for (i, t) in tokens.iter().enumerate() {
+        if t != "tehas_core" {
+            continue;
+        }
+        match tokens.get(i + 1).map(String::as_str) {
+            Some("as") => aliased = true,
+            Some("::") => {
+                use_tree(&tokens, i + 2, "tehas_core", &mut uses, &mut aliased);
+            }
+            _ => {}
+        }
+    }
+    (uses, aliased)
+}
+
+/// Reads the `use` tree at `tokens[at]` under `prefix`, adding each path
+/// it names to `uses`; answers where the tree ends.
+fn use_tree(
+    tokens: &[String],
+    at: usize,
+    prefix: &str,
+    uses: &mut Vec<String>,
+    aliased: &mut bool,
+) -> usize {
+    match tokens.get(at).map(String::as_str) {
+        Some("{") => {
+            let mut at = at + 1;
+            loop {
+                match tokens.get(at).map(String::as_str) {
+                    Some("}") => return at + 1,
+                    Some(",") => at += 1,
+                    None => return at,
+                    Some(_) => {
+                        let next = use_tree(tokens, at, prefix, uses, aliased);
+                        // A tree that read nothing would loop: step past it.
+                        at = next.max(at + 1);
+                    }
+                }
+            }
+        }
+        Some(word) if !word.is_empty() && word != "::" && word != "}" && word != "," => {
+            let path = if word == "self" {
+                prefix.to_string()
+            } else {
+                format!("{prefix}::{word}")
+            };
+            match tokens.get(at + 1).map(String::as_str) {
+                Some("::") => use_tree(tokens, at + 2, &path, uses, aliased),
+                Some("as") => {
+                    if path == "tehas_core" {
+                        *aliased = true;
+                    }
+                    uses.push(path);
+                    at + 3
+                }
+                _ => {
+                    uses.push(path);
+                    at + 1
+                }
+            }
+        }
+        _ => at + 1,
+    }
+}
+
+/// The real program over the happy layout and `upstream`, the settings
+/// of the upstream path: its exit status and what it told stderr, with
+/// the socket directory, which must stay empty. A program still running
+/// after twenty seconds is killed and answers None.
+fn run_host(upstream: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, Vec<PathBuf>) {
+    use std::process::{Command, Stdio};
+    let run = temp();
+    let layout = happy(&run, "id-one");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tehas-adapter"));
+    cmd.env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for name in [SOCK_DIR, INSTANCE_RECORD, RUN, COMPONENT, LOGIN_UID] {
+        cmd.env(name, layout(name).expect("the layout names it"));
+    }
+    for (name, value) in upstream {
+        cmd.env(name, value);
+    }
+    let mut child = cmd.spawn().expect("the host starts");
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the host is asked") {
+            break status.code();
+        }
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut told = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut told);
+    }
+    let sock = PathBuf::from(layout(SOCK_DIR).expect("the layout names it"));
+    let bound = fs::read_dir(&sock)
+        .expect("the socket directory reads")
+        .map(|e| e.expect("an entry").path())
+        .collect();
+    (status, told, bound)
+}
+
+/// 5.3: a host told to send through an upstream whose client key the unit
+/// did not load stops with 78 before it binds a socket, and names the
+/// credential it lacks.
+#[test]
+fn the_host_with_an_upstream_and_no_client_key_stops_78() {
+    let creds = temp();
+    let pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (status, told, bound) = run_host(&[
+        ("TEHAS_ADAPTER_UPSTREAM", "https://upstream.test".as_ref()),
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", pin.as_ref()),
+        ("CREDENTIALS_DIRECTORY", creds.as_os_str()),
+    ]);
+    assert_eq!(status, Some(78), "{told}");
+    assert!(told.contains("upstream-key"), "{told}");
+    assert!(bound.is_empty(), "no socket is bound: {bound:?}");
+}
+
+/// An upstream setting that is no UTF-8 stops the host with 78: it is
+/// never read as unset, which would be the direct path.
+#[test]
+fn an_upstream_setting_that_is_no_utf8_stops_78() {
+    use std::os::unix::ffi::OsStrExt;
+    for name in ["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"] {
+        let value = std::ffi::OsStr::from_bytes(b"https://up\xffstream.test");
+        let (status, told, bound) = run_host(&[(name, value)]);
+        assert_eq!(status, Some(78), "{name}: {told}");
+        assert!(told.contains(name), "{name}: {told}");
+        assert!(bound.is_empty(), "{name}: no socket is bound: {bound:?}");
+    }
+}
+
+/// The credentials' directory is read on the upstream path alone: one
+/// that is no UTF-8 leaves a direct host to start and serve as before,
+/// and stops a host with an upstream with 78, naming it.
+#[test]
+fn a_credentials_directory_that_is_no_utf8_stops_only_the_upstream_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::OsStr::from_bytes(b"/run/credentials/up\xffstream");
+    let (status, told, bound) = run_host(&[("CREDENTIALS_DIRECTORY", dir)]);
+    assert!(!told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert_eq!(status, None, "the direct host still serves: {told}");
+    assert!(
+        !bound.is_empty(),
+        "the direct host bound its sockets: {told}"
+    );
+    let pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let (status, told, bound) = run_host(&[
+        ("TEHAS_ADAPTER_UPSTREAM", "https://upstream.test".as_ref()),
+        ("TEHAS_ADAPTER_UPSTREAM_SPKI", pin.as_ref()),
+        ("CREDENTIALS_DIRECTORY", dir),
+    ]);
+    assert_eq!(status, Some(78), "{told}");
+    assert!(told.contains("CREDENTIALS_DIRECTORY"), "{told}");
+    assert!(bound.is_empty(), "no socket is bound: {bound:?}");
+}
+
+#[test]
+fn a_host_without_a_rendered_login_uid_stops() {
+    let run = temp();
+    let lookup = happy(&run, "0a1b2c3d");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let no_uid = |n: &str| (n != LOGIN_UID).then(|| lookup(n)).flatten();
+    let why = config::load(&no_uid, own_uid(), &passwd, "")
+        .expect_err("the unit renders the login uid; without it the host has no callers");
+    assert!(why.contains(LOGIN_UID), "the word names the way in: {why}");
+    let not_a_uid = |n: &str| {
+        if n == LOGIN_UID {
+            Some("tehas-user".to_string())
+        } else {
+            lookup(n)
+        }
+    };
+    let why = config::load(&not_a_uid, own_uid(), &passwd, "")
+        .expect_err("a name where the unit renders a uid stops the host");
+    assert!(why.contains(LOGIN_UID), "the word names the way in: {why}");
+    assert!(
+        why.contains("tehas-user"),
+        "the word quotes what came: {why}"
+    );
+}
+
+#[test]
+fn the_host_never_asks_the_instance_directory() {
+    // The host's own unit hides the instance directory (ProtectHome and
+    // InaccessiblePaths), and the rendered login uid stands where a stat
+    // of it stood: the host loads whole with the directory gone, so the
+    // record is read and its directory is not.
+    let run = temp();
+    let lookup = happy(&run, "0a1b2c3d");
+    fs::remove_dir_all(run.join("instance")).expect("the instance goes");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let cfg = config::load(&lookup, own_uid(), &passwd, "")
+        .expect("the host loads with the instance hidden");
+    assert_eq!(cfg.peer.login_uid, own_uid());
+    assert_eq!(cfg.peer.login_name, "tehas-ad-0a1b2c3d");
+}
+
+#[test]
+fn an_account_that_is_no_adapter_host_without_a_socket_directory_stops() {
+    let lookup: fn(&str) -> Option<String> = |_| None;
+    let passwd = system("alice");
+    let why = config::load(&lookup, own_uid(), &passwd, "").expect_err("alice is no adapter host");
+    assert!(why.contains("tehas-ad-"), "the word names the rule: {why}");
+    assert!(why.contains(SOCK_DIR), "the word names the way in: {why}");
+}
+
+#[test]
+fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    let no_record = |n: &str| (n != INSTANCE_RECORD).then(|| inner(n)).flatten();
+    let no_sock = |n: &str| (n != SOCK_DIR).then(|| inner(n)).flatten();
+    assert!(config::load(&no_record, own_uid(), &passwd, "").is_err());
+    assert!(config::load(&no_sock, own_uid(), &passwd, "").is_err());
+    let relative = run.join("relative-record");
+    fs::write(&relative, "work/instance\n").expect("the record");
+    let lookup = |n: &str| {
+        if n == INSTANCE_RECORD {
+            Some(relative.display().to_string())
+        } else {
+            inner(n)
+        }
+    };
+    assert!(config::load(&lookup, own_uid(), &passwd, "").is_err());
+    assert_eq!(
+        config::instance_dir("  /srv/i \n").as_deref(),
+        Some("/srv/i")
+    );
+    assert!(config::instance_dir("work/i").is_none());
+    assert!(config::instance_dir("").is_none());
+    assert!(config::instance_dir("/srv/i/").is_none());
+    assert!(config::instance_dir("/srv//i").is_none());
+}
+
+// The accept loop: the peer before a frame, the bound of what one host
+// holds, and the served side answering whole.
+
+#[test]
+fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
+    let sock = temp();
+    let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    cfg.peer.login_uid = own_uid() + 1;
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    let stream = UnixStream::connect(sock.join(tehas_adapter_api::sockets::NAMES[0]))
+        .expect("the connect goes through the file's group");
+    closed(&stream);
+}
+
+fn runtime(cfg: &Config) -> Arc<host::Runtime> {
+    Arc::new(
+        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
+            .expect("the engine starts"),
+    )
+}
+
+/// The host closed this end without an answer: nothing was read, and a
+/// caller reads the close as a host that is not there, never as an answer.
+fn closed(mut stream: &UnixStream) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    let mut byte = [0u8; 1];
+    let got = stream.read(&mut byte);
+    assert!(
+        matches!(got, Ok(0)),
+        "the host closed the connection unread: {got:?}"
+    );
+}
+
+#[test]
+fn a_host_without_a_component_answers_as_one_that_cannot_be_reached() {
+    let sock = temp();
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    let rt = runtime(&cfg);
+    assert!(rt.held().is_some(), "a missing component holds the adapter");
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Mcp, Ok(None));
+    for got in [
+        site.tickets(&full(), C).err(),
+        site.identity(&full(), C).err(),
+        site.board(&full(), C).err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert_eq!(
+            got,
+            Outcome::Unavailable {
+                why: tehas_ports::Passing::Unreachable,
+                sent: tehas_ports::Sent::No,
+            },
+            "no handle of a held adapter answers, and nothing is sent"
+        );
+    }
+    assert!(site.realms().is_empty() && site.meter().is_empty());
+}
+
+/// A book that gives the same links at every call.
+struct Gives(Book);
+
+impl LinkBook for Gives {
+    fn book(&self) -> Result<Book, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The host makes the adapter of each connection with the links the
+/// connection's calls carry, not a stand in of its own
+/// (tehas-app/tehas-factory#4494). The component leaves the board to the
+/// host and answers ticket #7; a blueprint read of it traps. The caller's
+/// rows link blueprint 7 to no ticket, so the join reads none, where a
+/// join by number would read blueprint 7 and fail.
+#[test]
+fn the_host_builds_the_adapter_with_the_connections_links() {
+    let sock = temp();
+    fs::write(
+        sock.join("adapter.wasm"),
+        common::component(common::Kind::LeftBoard),
+    )
+    .expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    let other = p::TicketKey::Key(p::KeyText::new("PROJ-1").expect("a key"));
+    let rows = Book::Rows(vec![(other, p::BlueprintNo::new(9).expect("a number"))]);
+    let site = AdapterSite::connect_linked(
+        &sock,
+        Socket::Dispatch,
+        Ok(None),
+        None,
+        Arc::new(Gives(rows)),
+    )
+    .expect("the host answers");
+    let mut board = site
+        .board(&full(), C)
+        .expect("the board is left to the host");
+    let seven = p::TicketKey::Number(std::num::NonZeroU64::new(7).expect("a number"));
+    let item = board
+        .work_item(&seven, &p::BoardAsk::new(Depth::Cut { notes: 0 }))
+        .expect("the join reads the ticket and, by the links, no blueprint");
+    assert_eq!(item.ticket.digest.key, seven);
+    assert_eq!(item.ticket.digest.link.as_str(), common::LEFT_LINK);
+    assert!(item.blueprints.is_empty(), "{:?}", item.blueprints);
+}
+
+#[test]
+fn a_component_that_will_not_compile_holds_the_adapter() {
+    let sock = temp();
+    fs::write(sock.join("absent.wasm"), b"not a component").expect("the bytes go");
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    let rt = runtime(&cfg);
+    assert!(rt.held().expect("the why is kept").contains("does not"));
+    let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
+    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+    assert_eq!(
+        site.tickets(&full(), C).err(),
+        Some(Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        })
+    );
+}
+
+#[test]
+fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
+    let sock = temp();
+    let world = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let fake = Arc::new(FakeSite::new(&world));
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    let make = {
+        let fake = fake.clone();
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
+    };
+    let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
+    let caller = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+    assert_eq!(caller.realms(), fake.realms());
+    let want = fake
+        .tickets(&full(), C)
+        .expect("the fake opens")
+        .ticket(&world.key(1), Depth::Cut { notes: 0 }, None)
+        .expect("the fake answers");
+    let got = caller
+        .tickets(&full(), C)
+        .expect("the socket opens")
+        .ticket(&world.key(1), Depth::Cut { notes: 0 }, None)
+        .expect("the socket answers");
+    assert_eq!(got.digest.key, want.digest.key);
+    assert_eq!(
+        got.digest.title, want.digest.title,
+        "the title crossed whole"
+    );
+    // The socket decides the port set, never the frame: mcp is reads only.
+    let mcp = operator::site_at(&sock, Socket::Mcp, Ok(None));
+    assert_eq!(
+        mcp.ticket_writes(&full(), C).err(),
+        Some(Outcome::Forbidden)
+    );
+    assert_eq!(mcp.realms(), fake.realms());
+}
+
+#[test]
+fn past_its_bound_the_host_closes_a_further_connection_unread() {
+    let sock = temp();
+    let world = World::same_item();
+    let fake = Arc::new(FakeSite::new(&world));
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    let make = {
+        let fake = fake.clone();
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
+    };
+    let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
+    let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
+    let mut held = Vec::new();
+    for _ in 0..MAX_LIVE {
+        let stream = UnixStream::connect(&path).expect("a caller connects");
+        held.push(stream);
+        // The accept loop registers a connection before the next connect
+        // arrives: the delay is the loop's own work, generously timed.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let extra = UnixStream::connect(&path).expect("the file admits the connect");
+    closed(&extra);
+    // Freeing a place lets the next caller through.
+    drop(held);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut next = UnixStream::connect(&path).expect("a caller connects");
+    let mut byte = [0u8; 1];
+    next.set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a read timeout");
+    assert!(
+        next.read(&mut byte).is_err(),
+        "a freed place holds an open connection, not a closed one"
+    );
+}
+
+// The fetch-only one-shot of 10.8.
+
+fn run_config(run: &Path) -> Config {
+    Config {
+        id: "0a1b2c3d".to_string(),
+        sock_dir: run.join("sock"),
+        component: run.join("adapter.wasm"),
+        run: run.to_path_buf(),
+        peer: want(),
+        group_text: String::new(),
+        repo: None,
+        upstream: None,
+    }
+}
+
+#[test]
+fn an_empty_spool_is_the_run_going_well() {
+    let run = temp();
+    fs::create_dir(run.join("fetch")).expect("the spool");
+    assert_eq!(fetch::run(&run_config(&run)), Ok(()));
+}
+
+#[test]
+fn a_job_of_no_known_format_is_refused_not_fetched() {
+    let run = temp();
+    fs::create_dir(run.join("fetch")).expect("the spool");
+    fs::write(run.join("fetch").join("zebra.job"), "x").expect("a job");
+    fs::write(run.join("fetch").join("alpha.job"), "x").expect("another job");
+    let why = fetch::run(&run_config(&run)).expect_err("no format is known yet");
+    assert!(
+        why.contains("alpha.job") && why.contains("zebra.job"),
+        "{why}"
+    );
+    assert!(
+        why.contains("refused"),
+        "the word says nothing was fetched: {why}"
+    );
+}
+
+#[test]
+fn a_spool_that_will_not_open_stops_the_run() {
+    let run = temp();
+    let why = fetch::run(&run_config(&run)).expect_err("with no spool nothing is fetched");
+    assert!(why.contains("fetch"), "the word names the spool: {why}");
+}

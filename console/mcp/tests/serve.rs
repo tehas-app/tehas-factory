@@ -62,6 +62,7 @@ fn the_outsource_flag_is_an_unknown_argument() {
 fn run_once_with(keys: Option<&str>, dashboard: Option<&str>, args: &[&str]) -> (i32, String) {
     let mut c = Command::new(BIN);
     c.args(args)
+        .env("TEHAS_TEST_GH_STUB", "1")
         .env_remove("TEHAS_MCP_KEYS")
         .env_remove("TEHAS_MCP_DASHBOARD_KEYS");
     if let Some(k) = keys {
@@ -139,6 +140,7 @@ impl Server {
             ])
             .args(extra)
             .env("TEHAS_MCP_KEYS", keys)
+            .env("TEHAS_TEST_GH_STUB", "1")
             .stderr(Stdio::piped());
         // The second list, when the test has one. Both settings are named to
         // the child every time, so a server of one list never inherits the
@@ -1097,15 +1099,27 @@ fn served_text(name: &str, text: &str, extra: &[&str], set: Option<(&str, &str)>
         None,
         set,
     );
+    let arguments = serde_json::json!({"id": id, "file": "transcript"}).to_string();
+    let v: Value = serde_json::from_str(&served_call(s, "factory_log", &arguments)).unwrap();
+    v["result"]["structuredContent"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text: {v}"))
+        .to_string()
+}
+
+/// One call of a tool on a started server, which it stops: the answer's
+/// body. The arguments are JSON text.
+fn served_call(s: Server, tool: &str, arguments: &str) -> String {
+    let arguments: Value = serde_json::from_str(arguments).unwrap();
     let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "factory_log", "arguments": {"id": id, "file": "transcript"},
+        "name": tool, "arguments": arguments,
         "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}})
     .to_string();
     let auth = format!("Bearer {K1}");
     let h = [
         ("MCP-Protocol-Version", "2026-07-28"),
         ("Mcp-Method", "tools/call"),
-        ("Mcp-Name", "factory_log"),
+        ("Mcp-Name", tool),
         ("Connection", "close"),
     ];
     let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
@@ -1118,11 +1132,24 @@ fn served_text(name: &str, text: &str, extra: &[&str], set: Option<(&str, &str)>
     s.stop();
     assert_eq!(status, "200", "{out}");
     let (_, body) = out.split_once("\r\n\r\n").unwrap();
-    let v: serde_json::Value = serde_json::from_str(body).unwrap();
-    v["result"]["structuredContent"]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no text: {v}"))
-        .to_string()
+    body.to_string()
+}
+
+/// The events a server answers of a dispatch log, `set` in its environment.
+fn served_events(name: &str, log: &str, set: Option<(&str, &str)>) -> String {
+    let root = TestDir::new(&format!("mcp-events-{name}"));
+    let (live, snap, logs) = (
+        Home::new(&*root).live_dir(),
+        root.join("mcp"),
+        root.join("logs"),
+    );
+    for d in [&live, &snap, &logs] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(logs.join("dispatch.log"), log).unwrap();
+    let path = |p: &Path| p.display().to_string();
+    let s = Server::start_full(&path(&live), &path(&snap), &path(&logs), &[], K1, None, set);
+    served_call(s, "factory_events", "{}")
 }
 
 #[test]
@@ -1182,6 +1209,44 @@ fn a_served_log_masks_a_key_across_its_lines() {
     );
 }
 
+// The events answer reads a log line by line as the line mask reads a
+// window: a marker reads as the mask reads it.
+#[test]
+fn the_events_answer_reads_a_marker_as_the_mask_reads_it() {
+    let t = 1_800_000_000;
+    let body = [
+        "QyNTUxOQAAACDzQ7xWn3Hd7Fs1Gc5Jv8TLm2PT8rN5vM2cL9kQw4Er6Ty1AAAAJhXs4Kd7",
+        "AAAEDzQ7xWn3Hd7Fs1Gc5Jv8TLm2PT8rN5vM2cL9kQw4Er6Ty1==",
+    ];
+    let log = format!(
+        "{} key -----BE\u{200b}GIN OPENSSH PRIVATE KEY-----\n{}\n{}\n",
+        iso(t),
+        body[0],
+        body[1]
+    );
+    let out = served_events("format", &log, None);
+    for line in body {
+        assert!(!out.contains(line), "{out}");
+    }
+}
+
+// The events answer hides each line of a secret value, as the line mask does.
+#[test]
+fn the_events_answer_hides_each_line_of_a_secret_value() {
+    let t = 1_800_000_000;
+    let value = "Zq9xLm2Pw8RtYb4K\nWn3Hd7Fs1Gc5Jv8T";
+    let line = tehas_core::mask::sums_line_of(&[value.to_string()], &[3; 16]);
+    let log = format!(
+        "{} wait #7: Zq9xLm2Pw8RtYb4K\n{} wait #8: Wn3Hd7Fs1Gc5Jv8T\n",
+        iso(t),
+        iso(t + 1)
+    );
+    let out = served_events("lines", &log, Some(("TEHAS_MCP_MASK", &line)));
+    assert!(out.contains("wait #8"), "{out}");
+    assert!(!out.contains("Zq9xLm2Pw8RtYb4K"), "{out}");
+    assert!(!out.contains("Wn3Hd7Fs1Gc5Jv8T"), "{out}");
+}
+
 #[test]
 fn a_bad_line_of_sums_is_78_and_not_printed() {
     let out = Command::new(BIN)
@@ -1199,6 +1264,7 @@ fn a_bad_line_of_sums_is_78_and_not_printed() {
         ])
         .env("TEHAS_MCP_KEYS", K1)
         .env("TEHAS_MCP_MASK", "secretword 9:zz")
+        .env("TEHAS_TEST_GH_STUB", "1")
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);

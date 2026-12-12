@@ -112,9 +112,9 @@ pub mod from {
         out.body = v.body;
         out.raw = v.raw;
         out.open = v.open;
-        out.author = v.author.map(account);
+        out.author = v.author.map(account).transpose()?;
         out.author_relation = v.author_relation.map(relation).transpose()?;
-        out.editor = v.editor.map(account);
+        out.editor = v.editor.map(account).transpose()?;
         out.edited = v.edited.map(p::At::new);
         out.markers = list(v.markers, marker)?;
         out.comments = took_comment(v.comments)?;

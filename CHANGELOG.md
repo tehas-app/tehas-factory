@@ -244,6 +244,617 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   release gate of a release candidate (#4357), the proofs run last and
   no option of the tag task skips them (#4358), and Kani proofs for the
   decisions with weight (#4359). The review questions take std4's two new ones.
+- `tehas plugin check` and `tehas plugin review` now stand each answer beside what it did not check: that the engine parses each JavaScript file, that each WebAssembly module keeps its audit of part 1.1, that each vendor library holds the bytes its upstream holds, and that the plugin's tests pass, each with the command that checks it. The operator reads the modules and says which its engine could not parse, and a check or a review that gets no answer says so rather than keeping the file (#3301).
+- `tehas plugin review` now holds each vendor library to its upstream: it fetches each file the manifest lists, with no credentials, from the single address its `npm:` or `git:` form builds, and refuses the plugin when the bytes are not the ones the manifest's vendor names (#3301).
+- Plugins are managed on the host, with the settings they need:
+  `TEHAS_PLUGINS_MAX` bounds how many plugins `TEHAS_PLUGINS` may name
+  (default 42, where it was a hard 4), and `TEHAS_PLUGINS_OFF` names the
+  plugins the host keeps and does not build or serve. A plugin of that
+  list keeps its files and its state and lends nothing, to the gate or to
+  a chat's skills. Each plugin now also carries its own `enablement.json`
+  beside the fetch's `state.json`: only a record that reads as enabled
+  serves the plugin, so a record of off, a file dropped to nothing
+  readable, and no file at all each hold it (#3313).
+- The adapter host exists: `tehas-adapter`, the program of 10.5, runs the
+  adapter's world over its wasm instance and serves the five caller
+  sockets, checking each peer before it reads a frame. Nothing uses it
+  yet: the units of 10.5 skip it until it is installed, and it reaches a
+  host when the adapter ships (#3339).
+
+- Every call the adapter host enters is bounded: a component that loops
+  is cut at the bound of its call (the bound of the poll that caused it,
+  at most), whichever entry let it run, and a late call says whether the
+  gate had already sent its request, so a caller never retries a call
+  that may have sent one. The instance's memories are bounded together,
+  not one by one. A code host remote is read only when its URL is a plain
+  `https://host/path`, `ssh://user@host/path` or `user@host:path` that
+  names a host the site names: any other form, a percent escape or a
+  second `@` among them, is refused with nothing sent. A remote on a port
+  other than the default is not supported: it is refused, and the adapter
+  host says so on its error output.
+- An adapter's route table, `api/adapter-routes.schema.json`, gains a graphql route's `type`, `query` or `mutation`, and `methods`, each port method's credential kind, its most writes, the route operations it may send and for a write method its typed intent, each field by its name with its type; a route's operation may be a GraphQL document's own name; a variable's `ty` gains `bool`, `id`, `list(ty)` and a `?` for a value that may be null, and its `source` gains `intent`, a field of the call's typed intent. `tehas plugin check`, `tehas plugin review` and `tehas update` keep an adapter's persisted GraphQL operations at `dist/operations.json`, read as the new `api/adapter-operations.schema.json` describes them, every object closed, and refuse them at any other path or from a plugin that is not an adapter (#3341).
+- `tehas plugin --json` shows, beside each plugin's commit and state, `package_sha256`, the sha256 of the checksum file `tehas-package.sha256` an adapter's package carries of its own and the value a release pins, and `vetted_serial`, the serial of the vetted list the host accepted. Both are null while the factory reads no release package and has accepted no vetted list (#3345).
+- `tehas setup` records the repository's id in the state store; a run
+  again keeps an id that stands. The adapter's writes are now checked
+  against the id on record before anything is sent: the writes of a
+  site's ticket, blueprint and code host handles, the remote the code
+  host gives for a push, the console's ticket writes, and the writes and
+  the push remote a program makes through the adapter host. A name that
+  has moved to another repository writes nothing; a write whose check
+  GitHub cannot answer is refused too, and so is every write while the
+  state store cannot say what the id on record is, so the check fails
+  closed on its own read as it does on GitHub's. The tidy's own label
+  edits are not held to the id yet. An instance set up before this
+  release has no id on record, so its writes go by unpinned until an
+  operator runs `tehas setup` again (#3437).
+- `tehas update` holds what a version 2 plugin `requires` of `tehas` to the release the home runs, as `docs/version.txt` names it: a need `<major>.<minor>` is met by the same major at that minor or a later one, a pre-release included. An unmet need, or a home that names no release, leaves the plugin refused with the reason said. The `industry` and `obeya` needs stay industry's to check (#4145).
+- The plugins menu lists a ready plugin granted `menu` or the bare v1
+  word `view`: `tehas update` writes a plugin into `live/plugins.json`
+  when the plugin is ready and granted `menu` or `view`. A plugin
+  granted only v1's `view` is listed with that view, in place of a
+  panel, as 2.0 promised. A `view:<id>` is listed only when the plugin
+  is granted `menu`: granted without it, the view is still served
+  behind the sign-in but stays out of the menu (#4429).
+- A plugin named on `TEHAS_PLUGINS_OFF` now says so where a person reads:
+  `tehas plugin` lists it as `off` with the reason its enablement record
+  keeps, or the words that the setting is not applied until `tehas update`
+  when the record still reads as enabled, instead of `ready` from the
+  state the last update left, and
+  `tehas update` prints one line per off plugin, `plugin <name>: off:
+  <reason>`, instead of nothing at all. The off line is no refusal: the
+  update is not held by a plugin kept off on purpose (#4438).
+- The plugins' gate can read its ports from the operator's adapter: with
+  TEHAS_ADAPTER on (the adapter is still being built, and a release refuses
+  the setting), the gate asks its access questions over its own caller
+  socket instead of running them through the instance's gh shim, keeps the
+  sign-in's code exchange as its own over the App's client, and an adapter
+  that is down or broken stops the gate with 78 before it listens (#4440).
+- tehas now follows pi-rukas's 1.0 line (`PI_RUKAS_FOLLOW=release:1.0` in `versions.env`): an install from a checkout takes every 1.0.Z, and a 1.1 waits for a tehas change (#4445).
+- The classic driver runs as `pi-rukas-headless work-classic`. From pi-rukas 0.17 on, the bare `work` verb is the lean engine. The capabilities check before a cycle, the sandbox build's check of its base and the build's smoke run all ask for `work-classic`. Classic stays the default driver, and lean still runs as `work-lean` (#4445).
+- The plugin world's `budget` and `timeout` errors now say which one a
+  host call gets when the call's deadline is the run's remaining time:
+  the run's time answers `timeout`, whether it ran out during the call
+  or before it started, and `budget` names only the read, token and
+  module budgets a run can spend (#3297).
+- The plugin engine now answers the parse the vetting of a `dist/` asks
+  for: the engine component exports `tehas:engine/parse`, which reads one
+  file's JavaScript and answers the imports its source names, or names the
+  dynamic `import` it cannot name with its position, or answers its syntax
+  error with its position, running none of the source. A parse refuses
+  once any script has been loaded on the engine, so the operator
+  instantiates a fresh engine per vetting. The engine is built for the
+  `engine` world of `api/engine/`, which keeps what the plugin world gives
+  a plugin and adds this parse; a plugin cannot call it. `cargo xtask
+  engine-check` requires the export and its shape, so an engine whose
+  parse is missing or built differently is never published (#3301).
+- Each release now publishes two files beside the archives and their
+  signatures: `plugins-default`, the release's default vetted entries
+  (`api/plugins-default`), and `plugins-blessed`, its blessed list of
+  immutable repository ids (`api/plugins-blessed`), each with a `.minisig`
+  signed with the release key. A chain run of another repository can read
+  the adapter's default entry and the blessed list from a release alone.
+  The tag step now refuses a head that does not carry both files, or
+  carries one that does not parse, so no release is made without both
+  (tehas-app/tehas-factory#3345).
+- The adapter world's docs say what a component answers, not what the
+  Rust ports provide (#4378, #4382).
+- The second weighing of needs now holds a plugin the host keeps off by its
+  enablement record, weighed off, instead of leaving it out of the weighing.
+  Where needs are read, a dependant of such a plugin is refused as off:
+  "needs `x`, which is off", not as missing: "needs `x`, which is not in
+  TEHAS_PLUGINS". A manifest read today refuses the needs key, so no host
+  reaches that wording through `tehas update` yet; the change is the
+  groundwork its next reader will use, proved by a test that puts the need
+  on the weighing by hand. The resolver alone words the refusal (#4439).
+- The cycle supervisor can read its ports from the operator's adapter:
+  with TEHAS_ADAPTER on (the adapter is still being built, and a release
+  refuses the setting), its work, cycle, report and finish verbs take their
+  handles over the cycle caller's own socket instead of building a GitHub
+  site of their own, and an adapter that is down or broken stops the
+  command with 78 before any write (#4440).
+- The dispatcher can read its ports from the operator's adapter: with
+  TEHAS_ADAPTER on (the adapter is still being built, and a release refuses
+  the setting), the poll takes its handles, its board and its mark word map
+  over its own caller socket instead of building a GitHub site of its own,
+  and an adapter that is down or broken stops the poll with 78 before its
+  lock and before any write (#4440).
+- The MCP server can read its ports from the operator's adapter: with
+  TEHAS_ADAPTER on (the adapter is still being built, and a release refuses
+  the setting), the server takes the links of a repository over its own
+  caller socket instead of building a GitHub site of its own, and an adapter
+  that is down or broken stops the server with 78 before it listens
+  (#4440).
+- Only the accept rule merges a verified list into the accepted record, and a stored record is read only inside the vetted module, where an unknown or a missing key makes it corrupt (#4467).
+- A plugin's `requires` no longer names one annex: the parts are `tehas`,
+  `industry` and any annex by its name, held to the plugin standard's
+  annex name grammar. The word `annex` is reserved and names no part
+  (#4479).
+- A skill's `chats` may name an annex's chat by the annex's name, and
+  `tehas plugin skills --chat` takes an annex name the same way (#4479).
+- The vetted module answers whether a plugin's repository is blessed
+  through one source, the reader of the release's blessed list of
+  immutable repository ids. A vetted entry's blessed mark counts only
+  for a repository that list names by its immutable id; an absent or
+  empty list blesses nobody, and a list with a malformed line is
+  refused whole, blessing nobody. The plugin gate calls it when the
+  plugin switch opens (tehas-app/tehas-factory#4497) (#4479).
+- The contract now states the embedded annex plugin, the plugin an annex
+  carries in its own `plugin/` folder, signed and installed with the
+  annex and blessed with it: the operator spec says so, the manifest
+  schema gains the fields the annex's release workflow writes
+  (`requires.annex`, `repo_id` and `commit`), and the manifest reader
+  reads those fields only under the annex, refusing a manifest that names
+  them outside one. A manifest under an annex must carry the claim: the
+  read there refuses a manifest with no `requires.annex`, a claim value or
+  a given release that is not `<major>.<minor>`, and a fixed part named as
+  the annex. They are a claim: a plugin's standing comes from what the
+  industry vouches for, never from its own manifest (#4479).
+- The `requires` object of a manifest is bounded by a count again: at
+  most four keys, the parts it needs, one need of an annex by name, and
+  the annex claim (#4495).
+- The skills command says in its own help which chats `--chat` accepts:
+  the wizard, the assistant, the plugin chat, or an annex by its name, on
+  the plugin standard's grammar (#4495).
+- The manual no longer says an unknown chat refuses a skill: a chat name
+  is refused only when it is off that grammar, and a name on it is
+  accepted for an annex the host does not have, which industry answers
+  (#4495).
+- An embedded UI plugin's view may call its own annex through the host.
+  The view sends `request` and `subscribe` on its port, and the host
+  relays them to that plugin's own annex alone, answering with `response`,
+  one `event` per stream event and one `end` when a stream stops. A path
+  is relative to the annex's own API, the view never holds the annex key
+  or the person's credential, and no message names another site. This
+  release's element answers these calls `unknown` until the relay ships
+  (#4485).
+- A release carries the adapter host, `libexec/tehas-adapter`, and its
+  component, `libexec/adapter/adapter.wasm`. The component is the one the
+  github plugin released, never built by the factory: its tag and hashes
+  are pinned in `api/adapter/component.pin`, and the pack refuses a
+  component whose hash is not the pin's or that is not of the adapter's
+  world. `install.sh` installs both only while the adapter feature is on,
+  which a release still refuses.
+- The sandbox build reads the smoke run of an image built from pi-rukas
+  1.0. Its `work-classic` writes each event inside a `log` line, so the
+  build stopped with `failed its smoke run (silent)`. The smoke run now
+  stops at the first `step-started` line in either form, and a cycle's
+  log reads the steps, the branch and the progress a 1.0 runner writes
+  inside log lines.
+- The adapter host can take the factory's token from a caller with each
+  port call, as a handle with its expiry, and uses it only while that
+  call runs. With less than nine minutes left it asks the same caller
+  for a new one, inside the call, on that caller's socket alone, and no
+  longer than the request has left. When the call ends the host stops
+  using the token, and a later call cannot use it. Until a token expires
+  the host still remembers its secret, only to refuse an answer that
+  carries it. It remembers at most 64 of one caller's connection at a
+  time: with that many still valid it lends a call no token until one of
+  them expires. A caller that lends no token, or refuses the renewal, gets
+  its requests refused with nothing sent. The plugin gate lends a token
+  minted for the adapter's reads alone: the instance's repository, its
+  contents, issues and pull requests read. It is held in memory and
+  minted again once it has less than ten minutes left. After a mint
+  fails and no fresh token is kept, the plugin gate lends none for a
+  minute, and its requests that need the factory's token are refused in
+  that minute. The dispatcher, the cycle supervisor and the MCP server
+  lend none yet, so their requests that need the factory's token are
+  refused (#3338).
+- The adapter host's request gate now starts each call with the call's
+  own deadline. A call started with one second or less left sends
+  nothing and answers a timeout, and a call that pages past that point
+  sends nothing more (#4493).
+- An adapter plugin now gives no GraphQL variable: its `http.request`
+  body names the persisted operation and gives `variables` as an empty
+  object, and a body that leaves `variables` out or puts anything in it
+  is refused before anything is sent. The host fills every variable of
+  the operation, the repository from the instance and the others from
+  the port call's own arguments, each checked against its type first.
+  A search is held to the instance's repository, and an adapter host
+  that knows no repository starts no call that can search. The body an
+  adapter sends there is at most 256 bytes (#3338).
+- An adapter plugin sends GraphQL only by a persisted operation's name: its `http.request` body names an operation of the port call in flight, and the host sends the text it holds with the repository filled in. A name the call does not send, a batch, a document, a mutation in a read call, a subscription, a document of two operations, a variable that names a repository, a search whose string is not one of its variables, and a search string that does not name the repository once with `repo:` are refused before anything is sent. Beside `repo:` a search string may hold plain words, quoted phrases of printable ASCII other than the backslash and of letters and digits beyond it, and the qualifiers `is`, `label`, `sort`, `closed`, `created`, `updated`, `in`, `state` and `no`; anything else is refused. A route that sends no persisted operation never reaches the GraphQL endpoint, a persisted operation's route and any route at the endpoint take no query key, and a REST search an adapter sends is held to the same rule against its call's repository. The GitHub adapter built into tehas refuses a GraphQL request whose owner, name or search string is not its repository's, holds its REST issue search to the same rule, and sends gh no command but `api`, and `release download` and `label create` of its own repository. Its `api` refuses an endpoint that names the GraphQL endpoint under another name, such as `graphql.md`, `graphql.json` or `graphql;x`, and a flag that takes a value refuses, as that value, a next word that starts with a dash; tehas gives a value joined to its flag as one word, as in `--description=text` (#3341).
+- `tehas plugin check`, `tehas plugin review` and `tehas update` refuse an adapter's route table with a route of no persisted operation at the GraphQL endpoint, with a route of kind GraphQL that declares a query key, with a REST search route that takes free text besides one `q`, `q` in another case, or a key given twice, or with a route of any kind whose path climbs above its root with `..`, so such an adapter is refused at load and not only when it calls (#3341).
+- `TEHAS_ADAPTER` is the adapter's selector, not a switch: unset or empty
+  selects the adapter the release names as its default, and this release
+  takes no other value. Any value, `on`, `off`, `1`
+  and `0` among them, stops every command with 78 that names the setting and
+  says why. Its row in `api/settings-rules.json` has the new rule
+  `selector` and no default. Values are only added within 2.x, and a value
+  once taken never changes its meaning (#3327).
+- The upstream settings of the adapter (`TEHAS_ADAPTER_UPSTREAM`,
+  `TEHAS_ADAPTER_UPSTREAM_SPKI`, `TEHAS_ADAPTER_UPSTREAM_CERT` and
+  `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`) belong to a feature of their own,
+  `adapter-upstream`, which has shipped: each line is checked by its rule
+  and does nothing else yet. `TEHAS_ADAPTER_EGRESS_DENY` and
+  `TEHAS_PLUGIN_ORIGINS_<NAME>` belong to the building feature
+  `adapter-egress`: a line of one stops every command with 78 that names
+  it (#3327).
+- The dispatcher, the cycle supervisor, the MCP server and the plugins' gate
+  take their ports from the adapter host only where it is installed and the
+  host's own units give them its socket directory; this release's units
+  give none, so they read GitHub directly, as in 2.0. A release installs
+  the adapter host; a checkout installs none. A later release's units name
+  that directory; once it is given, a directory that is empty or not
+  readable as text, or an adapter host there that cannot be reached, stops
+  them with 78 and says why (#3327).
+- `tehas github check` and `tehas github writes` keep their names and exit
+  statuses; status 1 also says the adapter cannot run now. From 2.1
+  `tehas github writes` refuses with 1 and a reason in plain words, and its
+  name goes in 3.0 (`api/frozen-2.x.txt`) (#3327).
+- The release builds the static programs, the MCP server and the front, with
+  musl's C compiler: the MCP server reaches wasmtime, whose build compiles C,
+  and the release of v2.1.0-alpha.4 stopped there. The release gate now builds
+  what the release builds, with the same script on the same kind of runner, so
+  it can no longer pass a commit the release cannot build.
+- The dashboard's dock shows a plugin's view through the kit's `<tehas-plugin-view>`, in a frame that allows scripts and nothing else, so the view runs with an opaque origin and now gets its port. A view that failed to load loads again the next time it is opened. An outside page of the host bridge keeps its own frame (#4619).
+- A plugin view's page is served with `connect-src 'none'` and `sandbox allow-scripts`, so its scripts can use no fetch, XMLHttpRequest, WebSocket, EventSource or beacon, to any origin, its own among them. Its own images, scripts and imports still load, with no cookie. It runs opaque in the dock and in a tab of its own (`open: "page"`) (#4619).
+- A view's files under its version's path, `/_v/<version>/`, and the kit's under `/_kit/_v/<version>/` need no sign-in and carry `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`, so the view's modules and the kit's Solid load in its opaque frame. The gate reads no cookie for them. A view with no version, which every view is until a refresh writes one, is served at its plain paths, and its files there, though not its pages, are read the same way, `private, no-store`. A path that reads as one only once it is normalised, a page, and every other path still need a sign-in (#4619).
+- When a view in the dock needs a sign-in, its frame asks the person to open the view in a new tab and sign in there, until the view's wait for it runs out. Then the dock says to sign in in a new tab and press the view again, and that press loads it again. The sign-in no longer polls from inside the frame (#4619).
+- The mask no longer dies on an environment variable whose bytes are no text: a host that holds such a variable beside its settings now runs the dispatcher, the cycle supervisor and the MCP server as usual, where all three stopped with a panic.
+- `plugins` and `adapter` have shipped: both words are in `features` of `tehas api --json`, `flags.adapter` is `true` with `TEHAS_ADAPTER` unset or empty, and `install.sh` from a release installs `tehas-adapter` beside the console. A checkout carries no adapter component: `install.sh` from one leaves the adapter out, says why on one line and goes on, and `tehas status` says the adapter is on but not installed, with that reason, as `checks.adapter` of the health file does. A release holds plugins off, and the plugin settings are checked by their rules and do nothing (tehas-app/tehas-factory#3307).
+- `tehas update`, with plugins on, reads the annex folders industry
+  pushes beside `vouched.json`, `annexes/<annex>/` with the release's
+  `key.pub` and each embedded plugin root, and says each vouched
+  plugin's standing. It reads only the folders the set names and never
+  follows a link, judging owner, group, mode, type and link count on
+  the handle it reads. A folder or file of another owner or another
+  group or writable by group or others, a link, a hard linked file, a
+  device, fifo or socket, a name holding a control or hidden character,
+  anything the layout does not name, a root with no record, a
+  missing key, over 1024 files or 64 MiB, an index that differs from
+  the files, and a key, repository id, commit or package digest that
+  differs from the set each leave the plugin or its annex standing
+  `none`, said as a line of the update with its reason; the exit of
+  `tehas update` does not change (#4479).
+- `tehas plugin` lists each plugin of industry's vouched set after those
+  of `TEHAS_PLUGINS`, with its `annex`, no `url`, and its standing:
+  `ready` and `embedded`, or `refused` and `none` with the reason. The
+  schema of `tehas plugin --json` gains `annex` and a `url` that may be
+  null (#4479).
+- `tehas update` refuses `vouched.json` when its group may write it,
+  whatever the group, and when it is hard linked, so no other account
+  can write the vouched set.
+- A refusal of `vouched.json` or of an annex package shows the text it
+  copies from the file quoted, with every character that does not print
+  escaped, as the manifest reader does.
+- An annex package is refused when a path in it holds a control or
+  hidden character, or when two of its paths are equal once case folded.
+- The blessing source takes a second feeder, industry's vouched set of an
+  annex's embedded plugins, and the host can read an annex package's
+  plugin roots on the package path: each root's index is checked against
+  its files, a root's prototype is never read, and the package digest is
+  the sha256 of the index. A plugin read so stands embedded, blessed with
+  every grant its manifest asks, only while the plugin feature is on and
+  industry's set names its annex at the same release tag and key with a
+  record equal in name, repository id, commit and package digest. A
+  vouched set with any fault is refused whole, and a vouch never blesses
+  a plugin installed on its own. No annex package reaches a factory yet,
+  so every plugin stands `none` (#4479).
+- `tehas update`, with plugins on, reads industry's vouched set from
+  `vouched.json` in the instance folder, which industry pushes as the
+  factory's account. A file of another owner, one writable by everyone or
+  by a group other than the account's own, a link in its place, or a set
+  off the format is refused with its reason as a finding, leaves no
+  plugin standing embedded, and does not change the update's exit.
+  `tehas plugin --json` gains `standing` and `standing_why` for each
+  plugin; a plugin of `TEHAS_PLUGINS` stands `none`, installed on its own
+  (#4479).
+- The engine's parse of a plugin file now answers the `unnamed-import`
+  error for a module that can reach the loader's own bindings: one that
+  references `$import`, `$exports`, `$exportAll` or `$namespaces`, uses
+  `arguments` outside a function, or calls `eval` directly. Such a
+  source could call the host with the loader's import, or read a binding
+  of the loader where it reads a global, so its imports are no longer
+  named in a list; the answer is the error at the position of the reach.
+  The optional call `eval?.()` is refused too, and the answer says it is
+  an indirect eval refused for caution. The loader refuses each of these
+  reaches as well, in the module it compiles, with the parse's reason,
+  and so it does a dynamic `import()` whose argument names no
+  specifier, anything but a string literal or a template literal with no
+  substitution, which the parse already refused: before, such a module
+  loaded and could call an interface of the world its list did not name.
+- The loader now takes code compiled from strings away before a plugin's
+  module runs: the `Function` constructor, the async, generator and async
+  generator function constructors, reached as globals or as the
+  `constructor` of any function, and `eval` each throw "code compiled
+  from a string at run time, which the engine refuses", and a plugin
+  cannot put them back. Each is replaced by a function of its own with
+  the name and the length of the one it replaces, and the prototype of
+  the constructor it replaces, so `instanceof` each kind of function, a
+  function's `constructor.name`, and `Function.prototype` with its
+  `call`, `apply`, `bind` and `toString` answer as before. Two things
+  change for code that compiles no string: the slots take no write, so
+  in strict code an assignment to a function's `constructor`, or to
+  `Function` or `eval`, throws a `TypeError`; and `toString` of those
+  constructors and of `eval` gives the text of the function that throws.
+  Before, a plugin could build a string that the
+  engine's own `import()` compiled into a reach of any interface of the
+  world, which the parse's list did not name. The host's check of each
+  call against the plugin's grants stood behind it then and still does.
+- The parse and the loader now read a plugin module one way. The loader
+  writes the code that imports the module's interfaces and binds its
+  exports from the parser's own tree of the module, with every name
+  checked as a plain identifier or a plain string and written escaped,
+  never from a textual rewrite of the source, and binds the exports
+  itself. Both refuse a module the loader's reading of it as a function
+  body could read otherwise: an HTML comment between tokens, `<!--`
+  anywhere or `-->` with no token before it on its line, an import or
+  export name that is not plain, or a text whose tokens, comments or
+  syntax differ between the two readings; the parse answers the
+  `unnamed-import` error at the place. `<!--` or `-->` inside a string,
+  a template, a regular expression literal or a comment is text, and
+  `b-->0` is `b-- > 0`: these are read. A module that is not its
+  imports, then its code, then at most one export list does not load.
+  The loader reads the module's body strictly, as a module is read.
+- The loader loads one module per instance: a second call of `load`,
+  even after an `unload`, is refused before anything runs, so a script
+  that replaced the builtins the loader writes a body with can never
+  change how a second module is compiled.
+- Both faces read at most 1048576 UTF-16 code units of a source and
+  65536 of its tokens and comments, the end of the source counted as
+  one; a source past either cap is refused, by the parse with the
+  `unnamed-import` error. Both faces refuse a regular expression literal
+  that names a group twice, names one with anything but a plain
+  identifier, or holds more than 64 named groups, before the parser
+  checks its pattern, in the same way; every `(?<` that no `=` or `!`
+  follows counts as a named group, inside a class or after an escape
+  too, so a pattern can be refused for a group it does not name.
+  JavaScript lets two alternatives of one expression name the same
+  group; the engine refuses that too, so such a plugin is refused, never
+  read. The comparison of the two readings and the search for HTML
+  comments now take one pass each.
+- A plugin file is refused, in the same way, when it holds:
+  - a regular expression literal with both the flags `i` and `v` (`i`
+    with `u` is read);
+  - more than 131072 UTF-16 code units of regular expression literal
+    text in all, each literal counted whole with its slashes and flags,
+    every literal, the same one as often as it stands;
+  - more than 64 property escapes, `\p{...}` or `\P{...}`, in the
+    regular expression literals with the flag `u` or `v`;
+  - statements nested more than 64 deep, nested blocks and labels among
+    them, or classes nested more than 32 deep, through computed keys too;
+  - expressions nested more than 256 levels deep, the statements and
+    classes around them counted: parentheses, brackets, braces and
+    templates, calls, `import()` and the parameters of functions, chains
+    of members, optional links and calls, conditionals, unary and binary
+    operators, arrows, functions and binding patterns each count,
+    weighted by what each costs the compile in StarlingMonkey, which
+    failed on 80 nested parentheses after the parse read them. Every
+    nesting the load in StarlingMonkey was measured to fail on, by
+    running out of stack, a trap, memory or time, counts at least 342,
+    over the cap of 256, save arrows nested in the parameters of arrows,
+    which the next cap holds, and a run of one operator, which the parse
+    refuses where it runs out of its own stack;
+  - arrow functions nested more than 2 deep through the parameters of
+    arrow functions, their defaults and patterns among them.
+    StarlingMonkey reads an arrow's parameters twice, so each level
+    doubled what the load cost: 19 levels of `(a=`, 160 bytes, trapped
+    the instance, and 18 left 114 MiB of the 128 MiB a run is given; at
+    2 levels, within every cap, the shapes measured highest left up to
+    125 MiB;
+  - a number literal of more than 1024 UTF-16 code units, in any base, a
+    BigInt or not;
+  - in module form, a hashbang line at its start, which the loader's
+    body does not hold.
+  The largest regular expression text measured in real plugin and
+  library code is about 84000 code units in one file, the deepest real
+  expression counts 194, and real arrows nest at most 2 deep through the
+  parameters of arrows. A source nested past the cap of expression
+  depth, or one that runs the parser out of stack all the same, is the
+  `unnamed-import` error, never the `syntax` error. The loader also
+  refuses a body it writes longer than 32 times the module plus 64 code
+  units, with "a body of the loader longer than 32 times the module plus
+  64 code units", which no source within these caps reaches: the widest
+  a module grows is an import of names of one character, about 15.5
+  times. A `let` of many names no longer takes the parser a time that
+  grows with the square of the names.
+- A plugin file is also refused, in the same way, when it holds more
+  than 8192 declared names, more than 18432 identifier tokens, more
+  than 8192 statements or more than 2048 elements. Declared names are
+  every name a scope declares,
+  each name of a function or class expression and each specifier of an
+  export list, in every scope; a `var` counts once in each scope from its
+  block out to its function or the module, so names times depth is
+  bounded too. Identifier tokens are the tokens the
+  parser reads as a name or a private name, keywords used as property
+  names, as in `.catch` or `.default`, among them. Statements are every
+  statement and declaration, in every scope. Elements are each class,
+  each element of a class (a field, a method, an accessor, a static
+  block), each element of an array pattern, holes among them, and each
+  spread or rest element. Without these caps the load
+  of a module of about a MiB of declared names, or of uses of them, went
+  past the 128 MiB the operator gives a run, and so did a `var` of 8191
+  names 62 blocks deep, 127 classes of 256 numeric fields in the default
+  of one arrow (140 MiB) and an array pattern of 65517 holes (183 MiB).
+  The largest admitted real files measured hold 3858 names, 17776
+  identifier tokens, 5241 statements and 871 elements, so the cap on
+  identifier tokens sits close over the
+  largest real file. A refused file, a vendored library among them, is
+  the `unnamed-import` error whose message names the cap it passed. A
+  raise of a cap goes with tehas-app/tehas-factory#4537.
+- The loader writes each distinct specifier of a module once, as an
+  entry of `$namespaces`, and each imported name as a reference to that
+  entry, no longer as the whole specifier again for each name.
+- The build of the engine answers the laws of `tools/engine/laws.mjs` in
+  V8 and in StarlingMonkey, the engine that ships, and a failed law
+  builds no wasm. For each source the laws name, loaded on an engine of
+  its own, or after the one first module a law of a second load loads on
+  that engine, the module gets no binding of the loader and no interface
+  of the world beyond its own imports. The sources are the inputs that
+  reached the loader's import before this change, and walks to a caller,
+  indirect eval forms, `with`, computed access to the global object,
+  `Reflect` and `import()` of a data URL: the sources named, not every
+  source there is. Each of them that should load is pinned to load and
+  run to its end, each that compiles a string is pinned to be refused by
+  the loader there, and each whose two readings part is pinned to be
+  refused by the loader, for its reason. A module that compiles an
+  `import()` of a world interface from a string, by each constructor and
+  indirect eval, and calls into it is refused before any call of the
+  world: in StarlingMonkey the laws log every call of the world's
+  functions, by any route, and know the engine's own module namespaces.
+  A second load after a script replaced `JSON.stringify` or methods of
+  strings and arrays is refused with nothing reached, and a script that
+  writes `Function` is refused. After a load, functions are instances
+  of `Function` and the methods of `Function.prototype` work, a
+  module that compiles no string leaves what it leaves where nothing is
+  sealed, `instanceof` each of the four function constructors, the
+  constructor's name and co's `isGeneratorFunction` answer for each kind
+  of function as where nothing is sealed, and in strict code an
+  assignment to a function's `constructor` throws a `TypeError`. An
+  `import()` of a world interface through a concatenation, a join, a
+  template with a substitution or a variable is refused by both faces
+  with one reason, before any call of the world. Both
+  faces answer within a fixed
+  bound a module of about a MiB with 8191 import declarations, a regular
+  expression of 130001 alternatives that each name one group, refused,
+  one of 64 named groups and fifty thousand alternatives, read, the same
+  with a hundred thousand, past the cap of regular expression text,
+  refused, and a module that imports two thousand names from one
+  specifier of 900000 characters. Each cap above is timed at the full
+  size it admits and one past it, and so is one module that holds both
+  the regular expression text at its cap and a `let` of names to the cap
+  of names. In StarlingMonkey the laws hold the engine's memory after
+  each face to the 128 MiB the operator gives a run, and load the five
+  modules of names and their uses measured highest, one of them filled
+  to the cap of identifier tokens and one a `var` 62 blocks deep at the
+  caps, and five modules at the cap of elements, filled with literals
+  to the cap of tokens, at the top, in arrows and in arrows the module
+  calls, three times each,
+  each time on an engine of its own; the highest a law measured is
+  113 MiB, and the highest any measured source within the caps left is
+  125 MiB, under the limit of 128 MiB. 16300 class expressions in the
+  defaults of two nested arrows are now refused at the 2049th class.
+  The build holds a table of every node type the pinned parser makes,
+  with the cap that counts it or the most memory measured for as many
+  of it as the caps admit, and fails where the parser makes a type the
+  table does not list. In StarlingMonkey the loader refuses every
+  property escape today, where the parse reads them. A failed law no
+  longer leaves its temporary copy of the engine behind (#4481).
+- The adapter host loads the route table and persisted operations installed beside the adapter's component, `libexec/adapter/dist/routes.json` and `dist/operations.json`, when it starts, through the same read as vetting: each file is read as vetting reads it, never through a link and to vetting's cap. Each persisted operation must be one the factory's own corpus of the GitHub adapter's documents names, and its text must be of the sha256 that corpus gives it; the sha256 the plugin writes beside its text is never taken. The host does not yet hold the table to the routes hash of a vetted entry, which it does not have (tehas-app/tehas-factory#4610). A table that names another operation, a text one byte off, a route variable with no source or a source of no variable, a route of any kind (rest, graphql or sink) that takes a repository's owner, repo or name from the port call or the adapter, a route whose first segment is not a plain literal, a rest route anywhere but under `/repos/` of the instance's repository with each place holding the instance's own word, the owner's place its owner and the repo's place its repo, or one that names `repos` or `networks` past them, a graphql route anywhere but as a POST to the GraphQL endpoint, a query key named for a repository or an account, such as `repo`, `repository_id`, `owner`, `org`, `user`, `login` or `nameWithOwner`, or any other route the request gate refuses holds the adapter with the reason, and every call then answers as a host that cannot be reached. A sink route is no request the request gate begins, so the host leaves it out of the gate's plan and the blobs serve it. The gate of each call is granted the table's origins and the instance's repository, and a persisted GraphQL read sends the operation's text with the repository's owner and name from the instance and the rest from the call's typed arguments, with a body of up to 20480 bytes. Each port call now tells the host which port method it is, with the values it was given, so the request gate begins that method's call from the table: a persisted read of a routed method passes the gate for the repository `TEHAS_REPO` names, with the call's own values filled in. The host reads `TEHAS_REPO` from its environment; where a table is installed and `TEHAS_REPO` is not set, or is not `owner/name`, the host holds the adapter with that reason and sends nothing. A method the table routes nothing of is refused as before, and a table that names no port method, as the GitHub adapter's own table does today, loads and routes nothing, so every call is refused as off its routes. The host fills the arguments of a persisted read from the port call that the GitHub adapter's own replay fills: a ticket's history gives its number and the item types asked, a branch or a tag its ref, a list of changes its states, order, direction and head branch, or its numbers in the ten aliases the document asks, and a board's ask of changes its states and head branch. Where no word can carry what a call asks, the call is held and nothing is sent: a change filter with a mark or with more than ten numbers, a ticket filter that narrows the list, the recent tickets, the count or the tickets closed since a time, a board's ask whose ticket filter narrows its open work, a work item or its closed work, a board's ask of changes narrowed past its states and head branch, and a history of no kind or of a kind no item type gives. A held call answers as an unrouted one does: the request gate refuses its request as off the call's routes. A value the route's type does not take, such as a ticket key that is no number, a number past ten digits or a branch whose ref is longer than 255 bytes, is refused by the request gate, and nothing is sent. Some routed methods are still refused at every call, because the GitHub adapter's replay defines no words for what their routes ask yet: the search text `q` of `tickets.count`, `tickets.search`, `blueprints.search` and `tickets.find_marked`, the `label` of `ticket-writes.ensure_mark`, the `ref` and `check` of `code-host.branch_checks`, and the ten number aliases of `tickets.what_are`; so is any route that needs a window, a depth, a mark, an intent, a rev or a ticket's text. No release carries a table yet, so with no table installed the host serves no persisted read and every routed call is refused as off its routes; once a table is installed, a host whose unit gives it no `TEHAS_REPO` holds the adapter, and the unit gives the host no `TEHAS_REPO` before 2.1.0-rc.1 (tehas-app/tehas-factory#4286). The host has no connection out until the adapter's upstream settings arrive, so no request leaves a host yet (tehas-app/tehas-factory#4569).
+- A release ships the adapter component of the github plugin's
+  `v1.0.0-rc.4` in place of `v1.0.0-rc.3`.
+- A release ships the adapter component of the github plugin's
+  `v1.0.0-rc.5` in place of `v1.0.0-rc.4`.
+- The plugin gate serves a view's files also under `/_v/<version>/`, and
+  the kit under `/_kit/_v/<version>/`. A view's version is a digest of the
+  view's contents, 16 lower-case hex digits, made when a refresh puts a new
+  view in place, so a refresh that changes any file changes it. The kit's
+  version is the start of the sha256 of the kit's manifest. A file there
+  is sent with a `Cache-Control` of `private`, `immutable` and a `max-age`
+  of one year, and no `Vary: Cookie`, since the gate reads no cookie for
+  it; a browser loads it in a view's opaque frame, as a check in
+  headless Chromium shows. Pages and plain paths stay `private,
+  no-store`, and so does a kit file whose bytes do not match its
+  manifest line. A navigation to a view's plain path, or to a version
+  that is not installed, is sent on to the installed version's path; a
+  fetch of a version that is not installed is 404. A view's relative
+  address of the kit, `_kit/island.js`, is sent on to the kit at its
+  version. A view put in place by an earlier tehas has no version and is
+  served at its plain paths until its next refresh; its files there,
+  though not its pages, are read with no session, `private, no-store`.
+- `tehas plugin check`, `tehas plugin review` and `tehas update` refuse an adapter whose route of kind `graphql` names an operation its `dist/operations.json` does not hold, or holds as another type, a query when the route leaves its type out (#4569).
+- They also refuse an adapter whose `dist/operations.json` names an operation twice, or whose `dist/routes.json` gives a port method or an intent field twice, or declares a variable twice in one route. Before, a repeated name was read one way or the other without a word (#4569).
+- The mask of the console and the other programs now hides every secret value of its settings, however large or many. A value is matched as the mask reads the text, without invisible format characters. When it cannot, it hides the whole text, and the MCP server refuses to start rather than leave a value out.
+- The vetted list of our own plugins has its shape, still being built: `api/vetted-list.schema.json` and the signers file's `api/plugins-signers.schema.json` ship from 2.1.0-beta.3, both frozen at 2.1 and only added to after it. A vetted entry names its `version` beside its `commit`. The list's reader holds the release rules of tehas-app/tehas-factory#4145: it remembers every release it has seen vetted, refused ones too, and refuses a tag moved to another commit, a plugin from another repository, a release asking more than it did and a new grant without a minor bump, and it approves a pin only when the entry's version is the manifest's at the pin. The signers file names a repository by its numeric repository id only, and the blessed list `api/plugins-blessed` does too, digits with no leading zero; a node id is refused. Nothing fetches, stores or applies a vetted list yet (tehas-app/tehas-factory#3302).
+- `<tehas-plugin-view>` answers a view's `ready` with the host's context first: the factory it shows (or none), the view's id, the theme, the locale, the channel's version and the version the frame was loaded from. It carries nothing of the person. The page gives the first four in the attributes `part`, `view`, `theme` and `locale`. A `part` outside its grammar loads no view (#4620).
+- `<tehas-plugin-view>` relays a view's `request` and `subscribe` through the relay the page sets on it, and returns `response`, `event` and `end` to the view. It makes no network call of its own. A request is answered with `response`, or with `end` when there is none to give: `no-relay` when the page set no relay, `failed` when the relay failed, or the relay's own word, such as `reload`; a call the element refuses gets `error`. A well formed call may be up to 16 MiB, counts toward the view's rate but not its load limit, and a stream's events count toward neither. The element holds at most 8 calls in flight for each relay across its loads, and 4 open streams a load. It and the request and subscribe schemas refuse a path that holds, before the query, `//`; `%2E`, `%2F`, `%5C` or `%25`; `%3B` or `%3F` right after a dot or dot dot segment; `%C0` or `%C1`; or U+FF0E, U+FF0F, U+FF3C, U+2215, U+2024, U+2025, U+FE52, U+FE68 or U+FEFF, raw or percent-encoded (#4621).
+- When a relayed call ends `reload`, the element shows "A newer version is ready" with a Reload button outside the view's frame, and the button, which takes only a person's click after a quiet half second, loads the frame again. The first `src` the page sets after the press, on the same origin, keeps the view's relay; a page that sets it after an await calls `preventDefault()` on the `tehas-plugin-view:reload` event. A change of `part`, from none to a factory too, drops the relay (#4621).
+- The view's error texts for `too-large` and `busy` now name the relay: "The message is over 65536 bytes, or a call over 16777216." and "A press is in flight, or 8 calls or 4 streams are open." (#4621).
+- `sudo ./bootstrap.sh plugins <user>` gives the dispatcher, the cycle supervisor, the MCP server and the plugins' gate of `<user>` the adapter host's socket directory: for each of `tehas-dispatch.service`, `tehas-cycle@.service`, `tehas-mcp.service` and `tehas-plugin-gate.service` it writes the drop in `~/.config/systemd/user/<unit>.d/tehas-adapter.conf` with `Environment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`, the directory the adapter host's unit binds in. Root reads and writes the drop ins as `<user>`, never as root, so a link `<user>` planted reaches nothing `<user>` could not write. A drop in there that bootstrap did not write, or one `<user>` cannot write, stops the run before any change. When the instance moves to another login user, every former member leaves the group first; bootstrap then removes, as each of them, the drop ins it wrote for that instance, leaves one it wrote for another instance without a word, and names each other one it leaves. When that removal fails or does not end within 10 seconds, it names that user's drop ins for removal by hand and goes on with the move. Without the plugin part no unit names the directory (tehas-app/tehas-factory#4669).
+- `sudo ./bootstrap.sh plugins <user>` and `root` take the adapter host's upstream, the values of the instance's `TEHAS_ADAPTER_UPSTREAM`, `_SPKI`, `_CERT` and `_CERT_KEY`: `--upstream <https url> --upstream-spki "<pin>[ <pin>]" --upstream-cert <path> --upstream-cert-key <path>`, or `--upstream direct` for none. The unit `tehas-ad-<id>.service` then carries the upstream and its pins and loads the certificate and its key as systemd credentials; a run without the options keeps what the unit has. Keep the two files root's in `/etc/tehas/upstream/<user>/`: a source root cannot read, one another account could change, or a key its group or others may use, stops the run with 78, and a value out of its form with 64, before any change. The release installer takes the four options and hands them to bootstrap (tehas-app/tehas-factory#4677).
+- `install.sh` stops with 78, before it changes anything, when the adapter host's unit and the instance's settings differ on the upstream, and names the `plugins` run that writes the instance's values (tehas-app/tehas-factory#4677).
+- The adapter host's unit is not restarted after systemd stops it with 243, its exit when it cannot load a credential the unit names (tehas-app/tehas-factory#4677).
+- The plugin engine is pinned in `api/engine/pin`: the release of tehas
+  that carries it, from v2.1.0-beta.2 on, the commit it was built from,
+  the sha256 of its component and of its `.wit`. A law holds the pin's form and that
+  the `.wit` the engine check is tested on is the pinned engine's. Nothing
+  runs the engine yet (tehas-app/tehas-factory#3301).
+- `tehas plugin` and its `--json` form now answer while a release holds
+  plugins: each plugin is shown off, with the reason, and the adapter is
+  shown in its own row with its tag, commit and digests (#3307).
+- `sudo ./bootstrap.sh plugins <user>` refuses a recorded instance whose view under `/var/lib/tehas/<id>` is gone when its sudo rule does not name that user, even when the user has made the instance directory again: such a directory is no proof the instance is theirs. It says so, and names what to clear when that instance is gone for good, in the order `host/docs/bootstrap.md` gives: its rule first, its units, `/var/lib/tehas/<id>`, every member of its group `tehas-<id>` (`gpasswd -M ''`), its users `tehas-ad-<id>` and `tehas-op-<id>`, every program that still holds the group (`loginctl terminate-user <user>` and the cron and at jobs of each user that was in it, or a reboot) and each set group ID file of the group, keeping the group itself with no members, since a freed group id is handed to the next group made, and last its record `/etc/tehas/instances/<id>`; with the group kept, bootstrap refuses a new instance at the same path: to use that path again, root renames the group (`groupmod -n tehas-<id>-gone tehas-<id>`), which keeps its id taken, then runs bootstrap, or the instance is made at another path; with the instance directory gone as well, it points there. The group `tehas-<id>` holds the login user alone: bootstrap takes every other member out of it, such as the user the instance was made for before it moved. That user leaves the group at once in `/etc/group`, and bootstrap says so: its programs that run now keep the group `tehas-<id>` until they end, and until then they still reach the instance's `fetch` and `staged` directories under `/var/lib/tehas/<id>`; bootstrap ends none of them. `loginctl terminate-user <user>` ends its user manager and its sessions, not its cron or at jobs, which a reboot ends. A set group ID file of the group `tehas-<id>` that it made while it was a member keeps the group past both: root finds those with `find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print` and removes them. They do not reach the adapter host's sockets once the run has restarted the units, since the units carry the login user's uid, are restarted if they run, and the adapter host closes a connection from any other uid. An empty member, as of a doubled comma, is skipped. Bootstrap asks the system manager about, enables and restarts only the instance's own units, and refuses any other unit, or an id not shaped as an instance id, before `systemctl` runs (tehas-app/tehas-factory#4214).
+- `sudo ./bootstrap.sh plugins <user> --repo <owner/name>` gives the adapter host its repository: the unit `tehas-ad-<id>.service` carries `Environment=TEHAS_REPO=<owner/name>`, so a host with a route table installed no longer holds the adapter for want of one. Root does not read the login user's settings, so the value comes as the argument, and is held to `owner/name` before anything is written: one slash, and each side one or more ASCII letters, digits, dots, dashes and underscores, the rule the adapter host and the settings hold `TEHAS_REPO` to. Any other value, such as one with a space, a newline, a quote, `$`, `%`, `;`, a backslash or a second slash, stops the run and changes nothing. Without `--repo`, a run keeps the repository the instance's installed `tehas-ad-<id>.service` carries, read only from a regular file owned by root that its group and others cannot write, only from its one `Environment=TEHAS_REPO=` line, and held to the same rule; where there is none, it stops before any change, names the command with `--repo` and says why. `sudo ./bootstrap.sh root <user>` takes `--repo` too, and a `--repo` given wins over the unit. `install.sh` prints the plugins command with the instance's `TEHAS_REPO` filled in (tehas-app/tehas-factory#4286).
+- Where the operator's adapter host serves a cycle's ports, more of the cycle's GitHub calls go through it instead of gh: the comment that says why no cycle started, the comment on an issue whose images or files refused its start, the issue writes the cycle's relay makes for the container, and the removal of `needs-human-attention` before a restart. There the start asks the app for the cycle's narrowed token only and holds no `GH_TOKEN` of the app's, and the relay asks `tehasbot github-token` for no token. The cycle's container is given its token as before. There a start whose issue links an image in GitHub's user attachments of a private repository is refused with the attachment comment, until the attachment check moves to the ports. `tehas-cycle finish` still needs gh on PATH: it finds gh before it runs, and the push keeps the host's git credential as before. Without the adapter host, nothing changes (tehas-app/tehas-factory#4373).
+- Where the poll takes its site from the adapter host, it reads the repository's name through the code host and runs no gh: it does not ask for the GitHub App's token, and a name the code host cannot give stops the poll with the line of an unreadable name. On that path the reads still owed to gh (the poll's refresh reads, auto finish's issue read, the settle of a 1.x write, the label events and the push probe) fail closed, and the poll holds or waits. On that path the poll record's call count counts the port calls the poll made. Where the poll reads GitHub directly, nothing changes (tehas-app/tehas-factory#4373).
+- The adapter host's unit `tehas-ad-<id>.service` is not restarted after the host stops with 78, its exit for a setting or a record it cannot use: `RestartPreventExitStatus=78`. Before, systemd started it again until its start limit, each time meeting the same fault. Fix the cause the journal names, then start the unit (tehas-app/tehas-factory#4421).
+- The settings of the adapter's upstream now have their shapes:
+  `TEHAS_ADAPTER_UPSTREAM` an https address or `direct` for none, and
+  `TEHAS_ADAPTER_UPSTREAM_SPKI` one or two sha256 pins of the upstream's
+  server key, which an upstream needs. The lines are checked by their
+  rules and do nothing else yet (#4421).
+- The feature `adapter-upstream` has shipped. Its four settings,
+  `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+  `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
+  are public, and each is checked by its rule. In this release no part
+  of tehas speaks to an upstream yet: `sudo ./bootstrap.sh plugins
+  <user>` writes the four on the adapter host's unit
+  (tehas-app/tehas-factory#4677), and the host loads them when it
+  starts and stops with 78 when one is missing or malformed. An
+  upstream named without its pins stops every command with 78, naming
+  both settings. An upstream named without
+  its client certificate or that certificate's key stops every command
+  with 78, naming the upstream and the missing setting, and a
+  certificate without its key, or a key without its certificate, stops
+  every command with 78 naming both. In `tehas api --json`,
+  `flags.adapter-upstream` is now `true` while `TEHAS_ADAPTER_UPSTREAM`
+  is unset, empty, `direct` or a well formed upstream, and
+  `adapter-upstream` ends `features`.
+- `TEHAS_ADAPTER_EGRESS_DENY` and `TEHAS_PLUGIN_ORIGINS_<NAME>` move to
+  the building feature `adapter-egress`. A line of either still stops
+  every command with 78, and now names `adapter-egress`. `flags` in
+  `tehas api --json` gains `"adapter-egress": false`, and the new
+  setting `TEHAS_ADAPTER_EGRESS`, off by default, stops every command
+  with 78 when on or 1, as `adapter-egress` is still being built
+  (tehas-app/tehas-factory#4421).
+- The pins step of a tag run gives a slow page of releases more time: it stopped on `cannot read cli/cli: timed out` while GitHub answered. It reads each tool's releases without a credential, a page of a hundred releases at a time, and a page of cli/cli's is about 4 MB; each such read of GitHub's API was held to 30 seconds, so a slower link to GitHub timed out. An anonymous read of the API now has 120 seconds a page. That cause is inferred from the code and a fake GitHub, not measured on the runner that failed; a connect that stalls past its 10 seconds also ends as `timed out`, and this change does not touch that case. `tehas update` and the platform read hold their anonymous reads to their own 60 seconds in all. Each file of an anonymous update download has its own bound: the tarball's first read, of the release, may take up to its 120 seconds before its fetch, both inside 600 seconds, and its .sha256 and .minisig each have 60 seconds of their own, so a slow tarball leaves them their time. When GitHub limits the runner's address, the step now says so with the time it is asked again after: `cannot read cli/cli: GitHub limits reads from this address with no credential; try again after <time>`, where it said `the budget is spent until later`. The time is GitHub's reset for a spent budget, a secondary limit's wait, or a minute where GitHub named none (tehas-app/tehas-factory#4427).
+- A release ships the adapter component of the github plugin's
+  `v1.0.0-rc.6` in place of `v1.0.0-rc.5`.
+- From v2.1.0-beta.3 a release publishes one signed tarball per architecture with its `.sha256` and its `.minisig`, and nothing else beside it. The installer, the front, the plugin lists and the plugin engine are inside the tarball, under its one signature. Nothing installs or loads the engine yet.
+- The adapter host now knows the factory's own account from the
+  instance's records: the dispatcher, the cycle supervisor and the
+  plugins' gate name the bot's user id from `state/account-ids` with each
+  handle they open, and only a bot with that id is the factory's own.
+  Before, the factory did not see its own comments and pull requests on
+  an instance served by a plugin. A plugin that names an account the
+  factory's own itself is refused, and a comment is edited only where
+  the plugin reads it as the factory's own (#3327).
+- A tree's version now names the newest version tag (`v` and a digit), not the newest tag of any kind. This is the version an install from a checkout stamps, the version `tehas update` reads of a tree, and the describe line the wiki shows for a commit.
+- The adapter host now sends the body of a REST write (POST, PATCH, PUT
+  or DELETE) up to 512 KiB, room for the longest GitHub comment. Before,
+  it refused every REST write that carried a body. A GET or HEAD still
+  takes no body (#3327).
+- A ticket write now names its issue to the adapter host, beside its key, as a blueprint or a change write does. A route shared by tickets, blueprints and changes that binds the issue now holds a plugin's write to the issue the call names: a write the plugin sends to any other issue is refused with nothing sent. A ticket of a tracker of its own names no issue number, so its write is refused on such a route (#3327).
+- A refusal of a plugin manifest, a skill's frontmatter, the vetted list
+  or its default entries, an annex package, an entry of an annex folder,
+  dist vetting, or a plugin's commit or folder as `tehas update` and
+  `tehas plugin` read it now quotes a text it copies unless the text
+  passed a grammar check, as a
+  well formed key, name, word, id, ask or dist path, and is at most 48
+  characters. A parser's message that can hold the file's own characters
+  is always quoted, the HTML tokenizer's among them; one of fixed words,
+  why a manifest is not JSON or an address does not parse, shows as it
+  is. It escapes every
+  character that does not print or prints blank, and cuts the text to 48
+  printed characters, with `…` where it was cut. A path of a package
+  index or of a plugin's commit or folder is always quoted and keeps its
+  start. A schema path and an entry of an annex folder keep their end. A
+  malformed index line shows whole when it fits, else its first fault
+  with at most 16 printed characters before it.
+- The pinned Node moves from 26.13.1 to 26.15.0.
+- The pinned gh moves from 2.105.0 to 2.106.1.
+- The pinned shellcheck moves from 0.11.0 to 0.12.0.
+- The pinned Pi moves from 1.5.2 to 1.9.0.
+- The pinned ctx7 moves from 0.12.2 to 0.13.3.
+- The pinned parallel-cli moves from 0.9.4 to 0.11.4.
+- The pinned Playwright moves from 1.65.1 to 1.66.0.
+- The pinned Rust moves from 1.100.0 to 1.100.1.
+- The pinned codebase-memory-mcp moves from 0.12.1 to 0.13.0.
+- The pinned solid-js moves from 2.0.3 to 2.0.5.
+- The pinned @solidjs/signals moves from 2.0.3 to 2.0.5.
+- The pinned @solidjs/web moves from 2.0.3 to 2.0.5.
+- The pinned @solidjs/html moves from 2.0.1 to 2.0.3.
+- The pinned parallel-cli stays on 0.11.x: 1.1.0 is a new major
+  version, and that move is a person's call.
 
 ### Adopter action
 
@@ -287,6 +898,76 @@ None. Nothing writes the field yet.
 None. Keep `TEHAS_ADAPTER` off, or leave the line out.
 
 Point a link or bookmark to `/floor` at `/`.
+
+Run `tehas setup` again to record the repository's id. Until it is
+recorded, writes are not pinned.
+
+None for a plugin that names no `tehas` need. A plugin that names one runs only on a home whose `docs/version.txt` names a release, as `install.sh` writes it.
+
+An instance whose `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line before 0.17 (for example `release:0.16`) must move it to `release:1.0`, or remove it to follow the line of `versions.env`. A pi-rukas before 0.17 has no `work-classic`, so every classic cycle on it is refused with 78. Run `tehas update` so the sandbox image is rebuilt on pi-rukas 1.0.
+
+Take out any `TEHAS_ADAPTER` line that holds a value and leave the setting unset: a line of any value, `on`, `off`, `1` and `0` among them, now stops every command with 78. Stop reading `tehas github writes`: from 2.1 it refuses with 1 and says why.
+
+None for a host that installs a release. A release built by hand, with
+`scripts/build-programs.sh`, needs musl-tools.
+An install from a checkout builds the MCP server static too, so it needs
+musl-tools as well: without musl-gcc, `install.sh` now stops before it
+builds, with one line that says to install musl-tools, and installs
+nothing. `bootstrap.sh` installs musl-tools.
+
+If you write a plugin, its view talks to tehas only over its port: it cannot fetch, post a form, open a popup or keep a cookie or storage of its own origin. Move any of that to the port before you update.
+
+A view's files and the kit are now read without a sign-in at their version's path, and a view with no version's files at their plain path, by anyone who has the address. A view names its own files by relative URLs: once a view has a version, a root path such as `/app.js` needs a sign-in, which an opaque frame cannot send, so it does not load in the dock or in a tab of its own (`open: "page"`). Keep nothing in a view's files that only people with access to the factory's repository may see; send such data to the view over its port.
+
+`TEHAS_PLUGIN=on` still stops every command with 78, now saying `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A line of one of the feature's six own settings (`TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`) no longer stops a command for its feature: each is checked by its rule and against the others, and otherwise does nothing, so fix or remove a malformed one. `TEHAS_PLUGIN_ORIGINS_<NAME>` belongs to `adapter-egress`, which is still being built, and a line of it still stops every command with 78. A release installs the adapter host. The dispatcher, the cycle supervisor, the MCP server and the plugins' gate take it only where it is installed and the host's own units give them its socket directory; this release's units give none, so they read GitHub directly, as in 2.0. A later release's units name that directory; until then there is nothing to set. A program reading `tehas api --json` finds `plugins` and `adapter` in `features` and `flags.adapter` set to `true`.
+
+A plugin file past one of the caps is refused when it is vetted, a
+vendored library among them, and the refusal names the cap. Split the
+file, or trim what it bundles, until it fits; a raise of a cap goes with
+tehas-app/tehas-factory#4537. A plugin that builds code from a string
+at run time, with `Function`, `eval` or the like, now fails where it
+does so: ship that code as written in the module instead. A plugin
+whose module calls `import()` with anything but a string literal or a
+template literal with no substitution, which the vetting already
+refused, now fails to load too: write each specifier as a string
+literal. Code that never compiles a string runs as before, with two
+changes: in strict code an assignment to a function's `constructor`,
+or to `Function` or `eval`, now throws a `TypeError`, because those
+slots are locked; and `toString` of the function constructors and of
+`eval` gives the text of the function that throws.
+
+Plugin authors: a view page's own address, and so `location.pathname`,
+now starts `/_v/<version>/`; code that reads the path must allow for that
+prefix. Reference a view's own files with relative URLs (`app.js`,
+`./style.css`) to have them served under the version. Once a view has
+a version, a root path such as `/app.js` needs a session and does not
+load in a view's opaque frame, in the dock or in a tab of its own, so a
+view uses relative URLs.
+
+If you write an adapter, check its route table before you release it. A route of kind `graphql` must name an operation of `dist/operations.json`, of the route's type. No operation name, port method or intent field may be given twice, and no route may declare a variable twice. Fix the table and the list until `tehas plugin check` accepts them: `tehas plugin review` and `tehas update` refuse them otherwise.
+
+Run `sudo ./bootstrap.sh plugins <user>` again. The callers reach the adapter host once the user manager of `<user>` has the group `tehas-<id>`, after a reboot or with no program of `<user>` left running and a new login, and after `systemctl --user daemon-reload` and a restart of `tehas-dispatch.service`, `tehas-mcp.service`, `tehas-plugin-gate.service` and each running `tehas-cycle@` instance as `<user>`.
+
+Run `sudo ./bootstrap.sh plugins <user>` again, so the adapter host unit stops for good on 243 instead of restarting.
+
+None, unless bootstrap refuses an instance whose view is gone: if that instance is gone for good, clear its rule, units, `/var/lib/tehas/<id>`, group members, users, the programs and set group ID files that hold the group and last the record, keeping the emptied group, in the order `host/docs/bootstrap.md` gives, then run bootstrap again. A member of `tehas-<id>` added by hand, other than the login user, is taken out on the next run; to end its access then, end its user manager and sessions with `loginctl terminate-user <user>` and its cron and at jobs, or reboot, and remove any set group ID file of the group it made.
+
+Run `sudo ./bootstrap.sh plugins <user> --repo <owner/name>`, with the instance's `TEHAS_REPO`, from root's own copy of the platform at the version the host runs. Only this first run needs `--repo`: a later run of `plugins` or `root` without it keeps the repository the unit carries, and one for a user whose instance has no such unit stops.
+
+Run `sudo ./bootstrap.sh plugins <user>` again to write the new unit.
+
+An instance that names an upstream needs its pins in
+`TEHAS_ADAPTER_UPSTREAM_SPKI`, its client certificate in
+`TEHAS_ADAPTER_UPSTREAM_CERT` and that certificate's key in
+`TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, and still `TEHAS_GITHUB_APP_ID`.
+
+`tehas update` and the installer need nothing. A script or tool that downloaded `install`, `tehas-front-<tag>-linux-x86_64`, `plugins-default`, `plugins-blessed` or the plugin engine as release assets takes them, from v2.1.0-beta.3, from the signed tarball instead, after checking its signature: `host/release/install`, `libexec/front/tehas-front`, `api/plugins-default`, `api/plugins-blessed` and `libexec/engine/engine.wasm` with `engine.wasm.wit`, each under `tehas-<tag>/`. A check of `install.minisig` or of the front's `.minisig` becomes the minisign check of the tarball, whose trusted comment is `tehas <tag> tehas-<tag>-linux-x86_64.tar.gz`.
+
+- After updating, run `bootstrap.sh user` as the tehas user: the pinned
+  Node, gh, Rust and codebase-memory-mcp moved, and so did the pi, ctx7
+  and parallel-cli trees. Until it runs, `tehas update --check` says
+  Dependencies: NOT OK. The update rebuilds the sandbox image, since its
+  shellcheck and Playwright pins moved too.
 
 ## v2.0.1 (2026-12-03)
 

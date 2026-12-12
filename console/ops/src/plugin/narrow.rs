@@ -33,7 +33,7 @@ pub fn dir(root: &Path, commit: &str, rules: &Rules) -> PathBuf {
 /// is there. Ok: its directory. Err: why not, and nothing is left.
 pub fn prepare(clone: &Path, commit: &str, rules: &Rules, root: &Path) -> Result<PathBuf, String> {
     if !commit_id(commit) {
-        return Err(format!("not a commit id: {commit:?}"));
+        return Err(format!("not a commit id: {}", super::quoted(commit)));
     }
     let at = format!("{commit}^{{commit}}");
     let listed = command(&git(clone, &["ls-tree", "-r", "-z", "--full-tree", &at]))
@@ -100,7 +100,7 @@ fn mkdir(path: &Path, all: bool) -> io::Result<()> {
 /// One placed file written under `tmp`, new, 0644 or 0755.
 fn write(blobs: &mut Blobs, tmp: &Path, p: &narrow::Placed) -> Result<(), String> {
     let path = tmp.join(&p.path);
-    let fail = |e: io::Error| format!("cannot write {}: {e}", p.path);
+    let fail = |e: io::Error| format!("cannot write {}: {e}", super::quoted(&p.path));
     if let Some(parent) = path.parent() {
         mkdir(parent, true).map_err(fail)?;
     }
@@ -111,7 +111,7 @@ fn write(blobs: &mut Blobs, tmp: &Path, p: &narrow::Placed) -> Result<(), String
         .open(&path)
         .map_err(fail)?;
     if !blobs.read(&p.object, u64::MAX, &mut file)? {
-        return Err(format!("blob of {} too long", p.path));
+        return Err(format!("blob of {} too long", super::quoted(&p.path)));
     }
     file.flush().map_err(fail)
 }

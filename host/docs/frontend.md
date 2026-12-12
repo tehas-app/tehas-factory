@@ -779,19 +779,36 @@ boundary.
   `allow-same-origin`, so the view has an opaque origin: no cookie, no
   storage, no popup, no form, no navigation of the page. It sends no
   referrer. When `name` or `src` changes to another, the element drops the
-  page's output and sets `driver` to null, so the next plugin gets nothing
-  of the one before; the page gives it its own.
+  page's output and sets `driver` and `relay` to null, so the next plugin
+  gets nothing of the one before; the page gives it its own.
 - **One port per load.** On each load of the frame the element makes a
   `MessageChannel` and posts `{type: "port", v: 1}` to the frame with one of
   its ports. A new load, the view's own navigation among them, closes the
   old port with every nonce issued on it. The element listens on that port
   alone, never on the window's messages, so a sibling frame has no way in.
 - **The channel.** Every message is an object with `type` and `v` 1, by its
-  schema in `api/plugin-view-*.schema.json`. The view sends `ready` and
-  `press`; the element sends `output`, `answer` and `error`.
-  - `ready`: the view listens. The element answers each with `output`: the
-    last run (`run`, its id and time, or null) and its `files`, which the page
-    gives with `element.output({run, files})`, and `next`, a nonce.
+  schema in `api/plugin-view-*.schema.json`. The view sends `ready`,
+  `press`, `request` and `subscribe`; the element sends `context`,
+  `output`, `answer`, `response`, `event`, `end` and `error`.
+  - `ready`: the view listens. The element answers each with `context` and
+    then `output`.
+  - `context` is exactly `part`, `view`, `theme`, `locale`, `protocol` and
+    `framed`, and nothing of the person: no name, no session, no token. The
+    page gives the first four in the element's attributes, read at each
+    ready: `part="<factory>"` (left out when industry shows the view, and
+    then null), `view="<view id>"`, `theme` and `locale`. A `view`, `theme`
+    or `locale` left out, or outside its grammar, is null. A `part` outside
+    its grammar fails closed: null would say industry shows the view, so
+    the element loads nothing and is `failed`, its note saying "This view
+    has no factory it may show." Once the element has been on a page, any
+    change of `part`, from none to a factory too and also while the
+    element is away, is another factory: `relay`, `driver` and the output
+    go, as for a new plugin, and the view loads again. `protocol` is the channel's version, 1.
+    `framed` is the version of the frame's `/_v/<version>/` address, or
+    null when `src` has no such path.
+  - `output`: the last run (`run`, its id and time, or null) and its
+    `files`, which the page gives with `element.output({run, files})`, and
+    `next`, a nonce.
   - `press`: an `action` of the page's `element.driver`, the `nonce` the
     element issued last on this load, and `args`. The element runs it with
     `driver.press({action, args, nonce})` and sends `answer` to this load
@@ -799,16 +816,112 @@ boundary.
     nonce. A load that changed before the run ends gets nothing of it.
   - `error`: a message of the view dropped, by `code`, with the element's own
     `text`, never words of the view.
+  - The annex relay, for an embedded UI plugin only (a plugin read under an
+    annex whose manifest names that annex in `requires.annex`): the view
+    sends `request` `{id, method, path, body?}` and `subscribe` `{id, path}`;
+    the element answers with `response` `{id, status, body}`, one `event`
+    `{id, name, data}` per event of a stream, and one `end` `{id, why}` when
+    the stream stops or a call has no response to give. The element makes
+    no network call: it hands each call to the page's `element.relay`, and
+    the frame keeps `connect-src 'none'`:
+
+    ```js
+    view.relay = {
+      // call: {method, path, body?, framed}; answers {status, body} or {why}
+      request: (call) => door.call(annex, call),
+      // watch: {path, framed}; returns the stream's stop
+      subscribe: (watch, sink) => door.follow(annex, watch, sink.event, sink.end),
+    };
+    ```
+
+    A call the element took is answered with `response`, or with
+    `end {id, why}` when there is no response to give: `no-relay` (the page
+    set no relay), `failed` (the relay threw, or answered out of shape or
+    past `HOST_MAX`, or sent an event out of shape), or the word the page's
+    relay gave, `reload` and `refused` among them. A stream ends the same
+    way, or with `lost`, `closed` (the host closed it: a new load, off,
+    sign out) or `down` (the annex is not reachable); a view reads a word
+    it does not know as an end. A call the element did not take gets
+    `error` and no `end`, as every refused message of the view does:
+    `malformed` (out of its schema, a path the element refuses, or an id
+    already open on the load), `too-large`, `too-many` and `busy`. A new
+    load, a new `name`, `src` or `part`, `off` or leaving the page stops
+    the load's streams, each stop called once, and an answer that comes
+    after reaches no one; a stop that throws is ignored. A stream the
+    relay ended before `subscribe` returned is stopped as soon as its stop
+    is known. A path is relative to the annex's own API root, never an
+    absolute address. The element refuses as `malformed` one off the
+    schema's rule, which the schemas and the element hold alike: besides a
+    dot or dot dot segment (also with a `;` parameter), it refuses one that
+    holds, before the query, `//`; `%2E`, `%2F`, `%5C` or `%25`; `%3B` or
+    `%3F` right after a dot or dot dot segment; `%C0` or `%C1`; or U+FF0E,
+    U+FF0F, U+FF3C, U+2215, U+2024, U+2025, U+FE52, U+FE68 or U+FEFF, raw
+    or percent-encoded as UTF-8, hex in any case. That list is all it
+    refuses beyond the pattern; an encoded slash in the query is taken. The page's relay must still decode
+    the path once and refuse it when the decoded path holds a dot or dot
+    dot segment (with a `;` parameter too), a backslash, a colon before the
+    query, or a control character (tehas-app/tehas-factory#4518). The
+    annex's own API root is the root the annex gives this factory, so a
+    relayed path never leaves the factory's scope.
+  - The person on a relayed call. The page, not the view, calls the part's
+    API, with its own credentials: for an annex, the annex key and the
+    host's session header for the signed-in person, over the door it uses
+    for that annex. The view never holds a credential, and the part trusts
+    the host, never the view: it reads who is calling from the host's
+    header alone.
+  - `reload`: the answer a part gives for a framed version it does not
+    serve. The relay carries the framed version with each call; when the
+    page's relay answers `{why: "reload"}` or ends a stream `reload`, the
+    element sends the view its `end` and draws its own note in the page,
+    outside the frame (`.tehas-plugin-view-reload`, `role="status"`): "A
+    newer version is ready." with a Reload button. The button takes a
+    person's click only, under the confirm's guard: `isTrusted`, and only
+    when the `CONFIRM_MS` before the gesture held no event of the window it
+    hears, no move of the note and no cancel, counted from when the note
+    was drawn. Its press sends `tehas-plugin-view:reload` with `{framed}`,
+    which the page answers with the `src` of the current version. A page
+    that sets it in the event's handler need do nothing more: the element
+    then builds the frame again at the `src` it has. A page that sets it
+    later, after an await, calls `preventDefault()` in the handler: the
+    element then leaves the frame as it is until the page sets `src`. The
+    first `src` the page sets after the press, on the same origin, is the
+    same plugin's: the element keeps `relay`, `driver` and the output. A
+    page that sets the same `src` again gets the frame built again at it,
+    which ends the hand-over too. A `src` on another origin, or a new
+    `name` or `part` first, is another plugin's, and leaving the page ends
+    the allowance. A page that called `preventDefault()` and never sets
+    `src` keeps the old frame and the allowance until one of those.
   - Each nonce is single use and revokes the one issued before it. A replay,
     a revoked nonce, one of another load or a press before `ready` is
     refused with `nonce`.
-  - Limits, `MESSAGE_MAX`, `RATE`, `LOAD_MAX` and `HOST_MAX` of the module: a
-    view's message is at most 64 KiB as JSON, 20 a second and 2,000 a load,
+  - Limits, `MESSAGE_MAX`, `RELAY_MAX`, `RATE`, `LOAD_MAX`, `RELAY_CALLS`,
+    `RELAY_STREAMS` and `HOST_MAX` of the module: a view's message is at
+    most 64 KiB as JSON (a `request` or a `subscribe` at most 16 MiB), 20 a
+    second and 2,000 a load,
     and one press is in flight on the element, whatever load pressed it, so
     a view that loads its frame again cannot press until the run ends
     (`too-large`, `too-many`, `busy`). An `output`
     or an `answer` is at most 1 MiB: the page's output past it is refused,
     and an answer past it is `failed`.
+  - The relay's limits: a `request` or a `subscribe` counts toward `RATE`
+    as every message of the view does, but not toward `LOAD_MAX`, so a room
+    open all day is not cut off. The element's own messages, a stream's
+    events among them, count toward neither; a malformed call counts toward
+    both, as any message of the view. The element holds at most 8 calls in
+    flight (`RELAY_CALLS`) for each relay, across its loads: a call counts
+    until the page's relay settles it, even when its load has gone, so a
+    view that loads its frame again cannot pile up more. A relay should
+    settle each call, with a time limit of its own; one that does not keeps
+    its place. The count is the relay object's, so another plugin's relay
+    starts with none, and a page that drops a relay drops its count. With
+    no relay, a call ends `no-relay` before any count. A load holds at most 4 open
+    streams (`RELAY_STREAMS`); a new load stops the old load's streams. One
+    more of either is answered `busy`. A whole one is at most 16777216 bytes
+    (`RELAY_MAX`) as JSON, past which it is `too-large`; every other
+    message of the view, a malformed call among them, keeps `MESSAGE_MAX`. A `response`, an `event` and
+    an `end` are at most `HOST_MAX` bytes each. An id is 1 to 32 characters
+    of letters, digits, underscore and dash, unique among the open calls and
+    streams of the load: one already open is `malformed`.
   - Anything else is refused: a message that is not plain JSON data, nests
     deeper than 32, has a field its schema does not name, a transferred port
     or a key `__proto__` is `malformed`, and a type the element does not take
@@ -840,7 +953,9 @@ boundary.
   (`.tehas-plugin-view-note`, `role="status"`) says it as text.
 - **Size.** The frame fills the element; the page sizes the element.
 
-No page of tehas uses it yet. `test/kit_plugin_view_test.mjs` and
+The dashboard's dock (`host/fun/dock.js`) frames each plugin's view in it, and
+loads the module on its first press; a view that failed loads again on the
+next press (`test/dock_view_test.mjs`). `test/kit_plugin_view_test.mjs` and
 `test/kit_view_channel_test.mjs` test it in node with a stub document and
 node's own ports, and `test/kit_plugin_view_fuzz_test.mjs` reads the fixed
 corpus of `fuzz/corpora/view_decoder_js/`.
@@ -1026,6 +1141,17 @@ The budgets for new work:
   `install.sh` does, and serves the stage, so the page is checked with the
   hashed names a home gets; it also fails when an address under `/fun/` has
   no file.
+  `node test/browser/plugin-view-check.mjs` frames views of another origin
+  through `<tehas-plugin-view>`, served as the plugin gate serves a view
+  under its version (its policy with `connect-src 'none'` and `sandbox
+  allow-scripts`, `Access-Control-Allow-Origin: *`), and checks that the
+  view's module and the kit's Solid run in the opaque frame and say ready
+  over the port, that the module's fetch is of origin `null` with no
+  cookie, that a fetch from the view to any origin is refused, that a view
+  served without the CORS header never runs, and that an element made
+  before the kit loaded is upgraded. Unlike the two above, the gate runs it
+  (`scripts/verify.sh`); where no Chromium is found it says `SKIPPED` and
+  the gate shows a skip line.
 - The kit's types are checked by the workspace test `update::types` in
   `console/ops/src/update/types.rs`. It runs TypeScript's native `tsc` at
   `TSC_VERSION` of `host/versions.env` (7.0.2)

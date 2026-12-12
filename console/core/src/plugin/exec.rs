@@ -17,8 +17,10 @@ pub enum Git {
     /// The fetch: no `GIT_*` of the environment, and no prompt, so only the
     /// host's own config, with its credential helper, speaks for it.
     Fetch,
-    /// A read of the repository: no config of the host or the system either,
-    /// so no filter or helper of theirs runs.
+    /// A read of the repository: no config of the host or the system
+    /// but a file the repository's own includes, and the settings of
+    /// [`PINNED`] over the repository's own, so no program those settings
+    /// name runs, and nothing is fetched.
     Local,
 }
 
@@ -84,9 +86,54 @@ fn last_of(err: &[u8]) -> String {
     s[at..].to_string()
 }
 
+/// The settings every local read runs with, over the repository's own
+/// config. They are given as `GIT_CONFIG_COUNT`, which wins over every
+/// config file, an included one too, as `-c` does; only a `-c` of the
+/// argv wins over them. Each turns off a program a config can name, or
+/// pins what an answer is read from:
+const PINNED: [(&str, &str); 24] = [
+    // No hook, no file system monitor and no attributes file the config
+    // names.
+    ("core.hooksPath", "/dev/null"),
+    ("core.fsmonitor", "false"),
+    ("core.attributesFile", "/dev/null"),
+    // No pager, editor or prompt: empty, or `:`, is none.
+    ("core.pager", ""),
+    ("core.editor", ":"),
+    ("sequence.editor", ":"),
+    ("core.askPass", ""),
+    // No external diff; the diff rows pass `--no-ext-diff` as well.
+    ("diff.external", ""),
+    // No signature is checked, and no checker could be run.
+    ("log.showSignature", "false"),
+    ("gpg.program", "/dev/null"),
+    ("gpg.ssh.program", "/dev/null"),
+    ("gpg.x509.program", "/dev/null"),
+    // The root commit lists its paths.
+    ("log.showRoot", "true"),
+    // No transport: a fetch, a lazy one too, finds none allowed, and no
+    // helper or command of one runs. A protocol's own setting wins over
+    // `protocol.allow`, so each is named.
+    ("credential.helper", ""),
+    ("core.sshCommand", ""),
+    // git keeps the first `core.gitProxy` it reads, the clone's own: the
+    // protocol pins keep the proxy out.
+    ("core.gitProxy", "none"),
+    ("protocol.allow", "never"),
+    ("protocol.file.allow", "never"),
+    ("protocol.git.allow", "never"),
+    ("protocol.ssh.allow", "never"),
+    ("protocol.http.allow", "never"),
+    ("protocol.https.allow", "never"),
+    ("protocol.ext.allow", "never"),
+    ("protocol.fd.allow", "never"),
+];
+
 /// The [`Command`] of `cmd`: a git run loses the environment's `GIT_*`
-/// and gets no prompt, and a local read no config of the host's or the
-/// system's, so only the repository's own speaks.
+/// and gets no prompt. A local read gets no config of the host's or the
+/// system's, [`PINNED`] over the repository's own, no protocol at all
+/// (`GIT_ALLOW_PROTOCOL` empty, which no config overrides) and no lazy
+/// fetch of a missing object.
 pub fn command(cmd: &Cmd) -> Command {
     let mut c = Command::new(&cmd.program);
     c.args(&cmd.args).stdin(Stdio::null());
@@ -100,7 +147,16 @@ pub fn command(cmd: &Cmd) -> Command {
     }
     if cmd.git == Git::Local {
         c.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_CONFIG_COUNT", PINNED.len().to_string());
+        for (i, (key, value)) in PINNED.iter().enumerate() {
+            c.env(format!("GIT_CONFIG_KEY_{i}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
+        #[cfg(test)]
+        record(&c);
     }
     c
 }
@@ -126,20 +182,23 @@ impl Exec for Host {
 }
 
 /// git on the clone with its fixed settings, then `args`: no replaced
-/// objects, `safe.directory` the clone alone, no hooks and no file system
-/// monitor, and (by [`Git::Local`]) no config of the host or the system.
+/// objects, no pager, the work tree the clone itself, `safe.directory` the
+/// clone alone, and (by [`Git::Local`]) no config of the host or the
+/// system and the settings of [`PINNED`]. The work tree is an option, not
+/// a `-c core.worktree`, which the clone's own config overrides, so git
+/// starts at the top of the clone and names every path from there. A
+/// clone with no work tree is made its own by it: a row that reads the
+/// work tree asks first.
 pub fn local_git(clone: &Path, args: &[&str]) -> Cmd {
     let c = clone.display().to_string();
     let mut all = vec![
         "--no-replace-objects".to_string(),
+        "--no-pager".to_string(),
         "-C".to_string(),
         c.clone(),
+        "--work-tree=.".to_string(),
         "-c".to_string(),
         format!("safe.directory={c}"),
-        "-c".to_string(),
-        "core.hooksPath=/dev/null".to_string(),
-        "-c".to_string(),
-        "core.fsmonitor=false".to_string(),
     ];
     all.extend(args.iter().map(|a| a.to_string()));
     Cmd::git(Git::Local, all)
@@ -331,6 +390,31 @@ pub mod fake {
     }
 }
 
+/// A local read [`command`] made: its argv and the environment it set.
+#[cfg(test)]
+type Made = (Vec<String>, Vec<(String, Option<String>)>);
+
+#[cfg(test)]
+thread_local! {
+    /// Every local read [`command`] made on this thread, for the sweep of
+    /// the tests.
+    static MADE: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record(c: &Command) {
+    let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+    let args = c.get_args().map(text).collect();
+    let envs = c.get_envs().map(|(k, v)| (text(k), v.map(text))).collect();
+    MADE.with(|m| m.borrow_mut().push((args, envs)));
+}
+
+/// What [`command`] made since the last take.
+#[cfg(test)]
+fn take_made() -> Vec<Made> {
+    MADE.with(|m| m.take())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +432,150 @@ mod tests {
         let envs: Vec<_> = read.get_envs().collect();
         assert!(envs.contains(&("GIT_CONFIG_GLOBAL".as_ref(), Some("/dev/null".as_ref()))));
         assert!(envs.contains(&("GIT_CONFIG_NOSYSTEM".as_ref(), Some("1".as_ref()))));
+        // A fetch keeps the host's own config, its protocols and helpers.
+        let fetch = command(&Cmd::git(Git::Fetch, vec!["version".into()]));
+        assert!(!fetch
+            .get_envs()
+            .any(|(k, v)| k == "GIT_CONFIG_COUNT" && v.is_some()));
+    }
+
+    /// A clone of two commits whose work tree changes a file, in a new
+    /// directory under the temporary one, removed when dropped.
+    struct Clone(std::path::PathBuf);
+
+    impl Drop for Clone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn clone() -> Clone {
+        let dir = std::env::temp_dir().join(format!("tehas-exec-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let clone = Clone(dir);
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new(crate::testing::GIT_BIN)
+                .arg("-C")
+                .arg(&clone.0)
+                .args(["-c", "user.name=A", "-c", "user.email=a@example.invalid"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for text in ["one\n", "two\n"] {
+            std::fs::write(clone.0.join("a.txt"), text).expect("a file");
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "A commit"]);
+        }
+        let head = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", &head]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        std::fs::write(clone.0.join("a.txt"), "three\n").expect("a file");
+        clone
+    }
+
+    /// Law: every git run the answers to a run's `git.*` calls make, the
+    /// blob reader's too, is made by [`command`] with the settings of
+    /// [`local_git`], no config of the host or the system, no protocol,
+    /// no lazy fetch and every setting of [`PINNED`]; a log asks for no
+    /// signature.
+    #[test]
+    fn every_git_run_of_the_answers_carries_the_pinned_settings() {
+        use crate::plugin::channel::{Reply, Request};
+        use crate::plugin::gitcall::respond;
+        use crate::plugin::narrow::Rules;
+        let c = clone();
+        let run = String::from_utf8(Host.run(&local_git(&c.0, &["rev-parse", "HEAD"])).out)
+            .expect("text")
+            .trim()
+            .to_string();
+        let blob = String::from_utf8(Host.run(&local_git(&c.0, &["rev-parse", "HEAD:a.txt"])).out)
+            .expect("text")
+            .trim()
+            .to_string();
+        let rules = Rules::new(&[]).expect("the rules");
+        let s = |t: &str| t.to_string();
+        let requests = [
+            Request::Head,
+            Request::DefaultBranch,
+            Request::Diff {
+                base: s("HEAD~1"),
+                head: s("HEAD"),
+            },
+            Request::Show {
+                rev: s("HEAD"),
+                path: s("a.txt"),
+            },
+            Request::Tree {
+                rev: s("HEAD"),
+                path: s(""),
+            },
+            Request::Blob { sha: blob },
+            Request::IsAncestor {
+                ancestor: s("HEAD~1"),
+                rev: s("HEAD"),
+            },
+            Request::Status,
+            Request::Log {
+                rev: s("HEAD"),
+                path: Some(s("a.txt")),
+                max: 5,
+            },
+            Request::Files { rev: s("HEAD") },
+        ];
+        take_made();
+        for request in &requests {
+            let reply = respond(&c.0, &run, &rules, request);
+            assert!(matches!(reply, Reply::Answer(_)), "{request:?}: {reply:?}");
+            let made = take_made();
+            assert!(!made.is_empty(), "{request:?} made no git run");
+            for (args, envs) in made {
+                let set = |k: &str, v: &str| {
+                    envs.iter()
+                        .any(|(ek, ev)| ek == k && ev.as_deref() == Some(v))
+                };
+                let at = c.0.display().to_string();
+                assert_eq!(
+                    args[..5],
+                    [
+                        s("--no-replace-objects"),
+                        s("--no-pager"),
+                        s("-C"),
+                        at.clone(),
+                        s("--work-tree=.")
+                    ],
+                    "{args:?}"
+                );
+                assert_eq!(args[5..7], [s("-c"), format!("safe.directory={at}")]);
+                for (k, v) in [
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                    ("GIT_ALLOW_PROTOCOL", ""),
+                    ("GIT_NO_LAZY_FETCH", "1"),
+                    ("GIT_TERMINAL_PROMPT", "0"),
+                ] {
+                    assert!(set(k, v), "{args:?} lacks {k}");
+                }
+                assert!(set("GIT_CONFIG_COUNT", &PINNED.len().to_string()));
+                for (i, (k, v)) in PINNED.iter().enumerate() {
+                    assert!(set(&format!("GIT_CONFIG_KEY_{i}"), k), "{args:?} lacks {k}");
+                    assert!(set(&format!("GIT_CONFIG_VALUE_{i}"), v), "{args:?}: {k}");
+                }
+                if args.iter().any(|a| a == "log") {
+                    assert!(args.iter().any(|a| a == "--no-show-signature"), "{args:?}");
+                }
+            }
+        }
     }
 
     #[test]

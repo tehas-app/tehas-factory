@@ -673,7 +673,8 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// console/tests/events_contract.rs the plugins, the adapter's route table
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
-/// console/tests/remote_contract.rs the runner commands' objects.
+/// console/tests/remote_contract.rs the runner commands' objects;
+/// console/core/src/plugin/vetted.rs the vetted list and its signers.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
@@ -686,10 +687,16 @@ const ELSEWHERE: &[&str] = &[
     "plugin-skills",
     "plugin-verdict",
     "plugin-view-answer",
+    "plugin-view-context",
+    "plugin-view-end",
     "plugin-view-error",
+    "plugin-view-event",
     "plugin-view-output",
     "plugin-view-press",
     "plugin-view-ready",
+    "plugin-view-request",
+    "plugin-view-response",
+    "plugin-view-subscribe",
     "event",
     "gate-answer",
     "remote-attempt",
@@ -699,6 +706,8 @@ const ELSEWHERE: &[&str] = &[
     "remote-result",
     "remote-state",
     "remote-token",
+    "vetted-list",
+    "plugins-signers",
 ];
 
 /// The keywords test/schema.jq knows.

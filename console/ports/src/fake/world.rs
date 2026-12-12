@@ -17,6 +17,10 @@ use crate::{
 
 /// The login of the factory's own account in a `World`.
 pub const FACTORY: &str = "factory";
+/// The id of the factory's own account in every realm of a `World`, a
+/// decimal as a code host's bot id is, so a host that knows the bot id
+/// can tell the account from a component's word.
+pub const FACTORY_ID: u64 = 4242;
 /// The login of the operator's own account in a `World`.
 pub const OPERATOR: &str = "operator";
 /// The prefix of a ticket's key in a split world: `PROJ-7`.
@@ -378,6 +382,19 @@ impl World {
     /// of a filter that names one is `Refused(Unsupported)`.
     pub fn count_without_carrying_any(self) -> Self {
         self.lock().count_any_on = false;
+        self
+    }
+
+    /// A site whose count cannot express `Filter::carrying_any` and says
+    /// `Unavailable` instead of refusing: what the plugin answers until
+    /// tehas-app/tehas-factory#4539 lands the host's persisted operation
+    /// gate.
+    pub fn count_unavailable_for_carrying_any(self) -> Self {
+        {
+            let mut s = self.lock();
+            s.count_any_on = false;
+            s.count_any_unavailable = true;
+        }
         self
     }
 

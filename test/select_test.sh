@@ -129,7 +129,10 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
 # that starts to has to be added to `runs` in the selector. tehas-cycle's one call
 # finds the lib/ beside its libexec/, no program, so it stays off the list while
 # that is what the call does. The xtask's one call names itself, to run each
-# check of scripts/test.sh as its own test-task, no sibling's program.
+# check of scripts/test.sh as its own test-task, no sibling's program. The
+# adapter host's one call finds the component beside its program, no program
+# either. The adapter's config law runs its own test binary again as a child,
+# with TEHAS_ADAPTER_LAW_FROM_ENV set, no sibling's program.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -137,7 +140,13 @@ own_lib=$T_ROOT/console/cycle/src/main.rs
 t_contains "$(grep -A2 current_exe "$own_lib")" '.join("lib")'
 own_task=$T_ROOT/console/xtask/src/main.rs
 t_contains "$(grep -A5 current_exe "$own_task")" 'run::main(&root, paths, &me)'
-called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" | grep -vxF -e "$own_lib" -e "$own_task" | while read -r f; do
+own_component=$T_ROOT/console/adapter/src/config.rs
+t_contains "$(grep -A4 component_beside "$own_component")" 'join(tehas_core::features::ADAPTER_COMPONENT)'
+own_child=$T_ROOT/console/adapter/src/config/env_tests.rs
+t_contains "$(grep -A3 current_exe "$own_child")" '.env(CHILD, want)'
+t_contains "$(grep 'const CHILD' "$own_child")" '"TEHAS_ADAPTER_LAW_FROM_ENV"'
+called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

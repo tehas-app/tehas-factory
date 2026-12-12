@@ -296,9 +296,41 @@ fn open_out(path: &str) -> io::Result<File> {
         .open(path)
 }
 
+// How much of a console file's end its key state is read from when the
+// file is opened.
+const KEYS_SEED: u64 = 256 * 1024;
+
+// The key state of the console file as it stands: its last lines read
+// after their console prefix as the writer reads them, the written status
+// lines among them.
+fn keys_of(path: &str) -> mask::KeyState {
+    let Some((bytes, whole)) = tehas_core::tail::read_tail(std::path::Path::new(path), KEYS_SEED)
+    else {
+        return mask::KeyState::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    // A first line the read cut is left out.
+    match text.split_once('\n') {
+        Some((_, rest)) if !whole => mask::KeyState::seeded(rest),
+        _ => mask::KeyState::seeded(&text),
+    }
+}
+
+// A line the file gets without going through the mask's entry path: the
+// state is moved past it by hand, so the seed of a later open counts every
+// line the file holds. A status line holds no marker, so this only keeps
+// the count with the file.
+fn write_status(out: &mut File, keys: &mut mask::KeyState, said: String) -> io::Result<()> {
+    for line in said.split('\n') {
+        keys.step(line);
+    }
+    write(out, &Entry::new("tehas", said, None))
+}
+
 // A console file removed or replaced while the cycle runs is opened again by
-// its name, or the rest of the cycle would go to a file no one can read.
-fn reopened(out: File, path: &str) -> io::Result<File> {
+// its name, or the rest of the cycle would go to a file no one can read. The
+// key state is read again from the file opened.
+fn reopened(out: File, path: &str, keys: &mut mask::KeyState) -> io::Result<File> {
     let same = match (fs::metadata(path), out.metadata()) {
         (Ok(named), Ok(held)) => named.dev() == held.dev() && named.ino() == held.ino(),
         _ => false,
@@ -306,26 +338,32 @@ fn reopened(out: File, path: &str) -> io::Result<File> {
     if same {
         Ok(out)
     } else {
-        open_out(path)
+        let out = open_out(path)?;
+        *keys = keys_of(path);
+        Ok(out)
     }
 }
 
 fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
     let mut out = open_out(&args.out)?;
+    // One key state for the file: a key printed over several entries is
+    // masked in each.
+    let mut keys = keys_of(&args.out);
     let mut follower = tail::Follower::default();
     let mut seen: HashSet<String> = HashSet::new();
     // The last two lines written, so a tick that changed nothing writes the
     // file again not at all.
     let mut written: Option<now::Now> = None;
-    write(
+    write_status(
         &mut out,
-        &Entry::new("tehas", "console attached, waiting for the cycle", None),
+        &mut keys,
+        "console attached, waiting for the cycle".to_string(),
     )?;
     loop {
         // Read before the lines are: a stop that arrives during a pass is
         // followed by one more pass, so the last lines are not lost.
         let stopping = stop.load(Ordering::Relaxed);
-        out = reopened(out, &args.out)?;
+        out = reopened(out, &args.out, &mut keys)?;
         // The progress lines are read once a pass and given to both readers:
         // the console file and, for --now, the step and the notice. Reading the
         // log again for those two would read the same bytes twice, and the
@@ -337,7 +375,7 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
                     continue;
                 }
             }
-            if let Some(entry) = render::progress_line(line) {
+            if let Some(entry) = render::progress_line(&mut keys, line) {
                 write(&mut out, &entry)?;
             }
         }
@@ -363,7 +401,7 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
             let role = tail::role(&transcript.path);
             let who = mask::mask(&role);
             for line in follower.transcript_lines(&transcript) {
-                for entry in render::transcript_line(&who, &line) {
+                for entry in render::transcript_line(&mut keys, &who, &line) {
                     write(&mut out, &entry)?;
                 }
             }
@@ -371,12 +409,12 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
         let skipped = follower.take_skipped();
         if skipped > 0 {
             let said = format!("log lines over 1 MiB left out: {skipped}");
-            write(&mut out, &Entry::new("tehas", said, None))?;
+            write_status(&mut out, &mut keys, said)?;
         }
         let unheld = follower.take_unheld();
         if unheld > 0 {
             let said = format!("unfinished log lines left out, 16 MiB of them held: {unheld}");
-            write(&mut out, &Entry::new("tehas", said, None))?;
+            write_status(&mut out, &mut keys, said)?;
         }
         if stopping {
             break;
@@ -387,9 +425,10 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
             waited += TICK;
         }
     }
-    write(
+    write_status(
         &mut out,
-        &Entry::new("tehas", "cycle ended, console detached", None),
+        &mut keys,
+        "cycle ended, console detached".to_string(),
     )
 }
 
@@ -414,10 +453,19 @@ mod wiring {
     }
 
     /// A tickets handle on `repo`, asking the site through `program`, each
-    /// call in `bound`.
+    /// call in `bound`: the console's one write handle of the instance's
+    /// repository, so it carries the pin of the id on record (#3437,
+    /// [`tehas_github::project_pin`] of the home `TEHAS_HOME` names). With
+    /// no home set, or with no id on record, nothing pins it and it writes
+    /// as it did before the record. Where the store could not be read at
+    /// all, the pin refuses its writes before anything is sent.
     pub(crate) fn tickets(repo: &str, program: &str, bound: Duration) -> Box<dyn TicketWrites> {
         let runner = Box::new(Bounded::new(program, bound));
-        Box::new(tehas_github::GitHub::new(repo, runner))
+        let pin = match tehas_core::home::Home::from_env() {
+            Some(home) => tehas_github::project_pin(home.root()),
+            None => Ok(None),
+        };
+        Box::new(tehas_github::GitHub::new(repo, runner).with_pin(pin))
     }
 
     /// The handle `console update carry` reads the live pause of the old
@@ -481,7 +529,8 @@ mod wiring {
             Ok(Box::new(Bounded::new(program.clone(), bound))
                 as Box<dyn tehas_core::forge::GhRunner>)
         });
-        let site = tehas_github::GitHubSite::new(repo, &login, id, make);
+        let site = tehas_github::GitHubSite::new(repo, &login, id, make)
+            .with_pin(tehas_github::project_pin(home));
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
@@ -518,7 +567,8 @@ mod wiring {
         use tehas_ports::{Actor, Caller, Scope, Site};
         let (login, id) = tehas_core::accounts::bot(home);
         let site =
-            tehas_github::GitHubSite::new(repo, &login, id, gh_make(tehas_core::call::GH_BOUND));
+            tehas_github::GitHubSite::new(repo, &login, id, gh_make(tehas_core::call::GH_BOUND))
+                .with_pin(tehas_github::project_pin(home));
         site.code_host(&Actor::Ours(Scope::Full), Caller::new("preview"))
             .ok()
     }
@@ -528,7 +578,8 @@ mod wiring {
     /// `Actor::Ours(Scope::Read)` asks through the gh the host finds, which
     /// acts as the factory's App where host/env.sh is loaded, each call in
     /// `bound`; `Actor::Anonymous` through curl with no
-    /// credential, its budget kept in the home's ledger. No account of that
+    /// credential, its budget kept in the home's ledger and its reads
+    /// together held to `bound` by the site's deadline. No account of that
     /// project is the factory's.
     pub(crate) fn releases(
         by: &tehas_ports::Actor,
@@ -562,7 +613,7 @@ mod wiring {
             return site.code_host(by, caller);
         }
         let site = tehas_github::GitHubSite::new(repo, "", None, gh_make(bound));
-        anonymous(site, caller, false)
+        anonymous(site, caller, false, Some(bound))
     }
 
     /// The code host handle of `console pins` for the public project `repo`
@@ -579,7 +630,7 @@ mod wiring {
         let make: tehas_github::MakeRunner =
             std::sync::Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
         let site = tehas_github::GitHubSite::new(repo, "", None, make);
-        anonymous(site, Caller::new("pins"), true)
+        anonymous(site, Caller::new("pins"), true, None)
     }
 
     /// The anonymous code host handle of a site's project: curl, a ledger
@@ -587,14 +638,18 @@ mod wiring {
     /// the update and platform callers lean on: no home, no handle. A
     /// caller that needs only a throwaway place for its budget passes
     /// `scratch`, and the ledger is then kept in a fresh private directory
-    /// under the system's temp dir that goes away with the handle.
+    /// under the system's temp dir that goes away with the handle. A
+    /// caller with a `bound` of its own has it as the site's deadline, so
+    /// its reads together stay inside it, as its gh's calls do; with none
+    /// each request has curl's own bound (tehas-app/tehas-factory#4427).
     fn anonymous(
         site: tehas_github::GitHubSite,
         caller: tehas_ports::Caller,
         scratch: bool,
+        bound: Option<Duration>,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
         use std::sync::Arc;
-        use tehas_ports::{Actor, Outcome, Refusal, Site};
+        use tehas_ports::{Actor, At, Outcome, Refusal, Site};
         let ledger: Arc<dyn tehas_ports::Ledger> = match tehas_core::home::Home::from_env() {
             Some(home) => Arc::new(tehas_core::ledger::FileLedger::new(&home)),
             None if !scratch => return Err(Outcome::Refused(Refusal::Unsupported)),
@@ -602,8 +657,13 @@ mod wiring {
                 ScratchLedger::fresh().map_err(|_| Outcome::Refused(Refusal::Unsupported))?,
             ),
         };
-        site.with_anonymous_curl(curl(), ledger, std::sync::Arc::new(JournalNotices))
-            .code_host(&Actor::Anonymous, caller)
+        let site = site.with_anonymous_curl(curl(), ledger, Arc::new(JournalNotices));
+        let Some(bound) = bound else {
+            return site.code_host(&Actor::Anonymous, caller);
+        };
+        let secs = i64::try_from(bound.as_secs()).unwrap_or(i64::MAX);
+        let until = At::new(tehas_core::time::now().saturating_add(secs));
+        site.until(until).code_host(&Actor::Anonymous, caller)
     }
 
     /// The file ledger of a place of its own that goes away with it: the
@@ -1060,6 +1120,189 @@ mod wiring {
                 matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
                 "the update path made a handle with no home set"
             );
+        }
+
+        /// The anonymous reads of `tehas update` and of the platform read
+        /// stay inside the bound each caller gives, 60 seconds, through
+        /// the site's deadline, so a stalled host holds neither past it;
+        /// the pins read has no deadline and keeps its 120 seconds a page
+        /// (tehas-app/tehas-factory#4427). A stub curl on the PATH keeps
+        /// each call's `--max-time`; the home and the PATH go into the
+        /// environment of a child of this test binary, as above.
+        #[test]
+        fn update_and_platform_hold_their_anonymous_reads_to_their_bound() {
+            let place = std::env::temp_dir().join(format!(
+                "tehas-anon-bound-{}-{}",
+                std::process::id(),
+                tehas_core::time::now()
+            ));
+            let bin = place.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(place.join("home/state")).unwrap();
+            let kept = place.join("max-times");
+            let stub = format!(
+                "#!/bin/sh\nwas=\nfor a in \"$@\"; do [ \"$was\" = --max-time ] && \
+                 printf '%s\\n' \"$a\" >> '{}'; was=$a; done\n\
+                 printf 'HTTP/2 200 \\r\\n\\r\\n[]'\n",
+                kept.display()
+            );
+            let program = bin.join("curl");
+            std::fs::write(&program, stub).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wiring::tests::the_child_reads_anonymously_within_each_bound",
+                ])
+                .env("TEHAS_ANON_BOUND_CHILD", "1")
+                .env("TEHAS_HOME", place.join("home"))
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&ran.stdout);
+            let times = std::fs::read_to_string(&kept).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&place);
+            assert!(
+                ran.status.success() && out.contains("1 passed"),
+                "the child did not pass: {out}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            let times: Vec<u64> = times.lines().map(|t| t.parse().unwrap()).collect();
+            assert_eq!(times.len(), 3, "{times:?}");
+            for (t, whose) in times[..2].iter().zip(["update", "platform"]) {
+                assert!((1..=60).contains(t), "the {whose} read was given {t} s");
+            }
+            assert_eq!(times[2], 120, "the pins read");
+        }
+
+        #[test]
+        fn the_child_reads_anonymously_within_each_bound() {
+            // Only the parent above runs it with the marker; alone it is nothing.
+            if std::env::var("TEHAS_ANON_BOUND_CHILD").is_err() {
+                return;
+            }
+            use std::num::NonZeroU32;
+            use tehas_ports::{Actor, ALL_MAX};
+            let bound = std::time::Duration::from_secs(60);
+            let mut update = super::releases(&Actor::Anonymous, "o/r", bound).unwrap();
+            assert!(update.releases(ALL_MAX).is_ok(), "the update read");
+            let mut platform = super::platform_releases(&Actor::Anonymous, "o/r", bound).unwrap();
+            let first = NonZeroU32::new(5).unwrap();
+            assert!(platform.recent_releases(first).is_ok(), "the platform read");
+            let mut pins = super::anon_code_host("o/r").unwrap();
+            assert!(pins.releases(ALL_MAX).is_ok(), "the pins read");
+        }
+
+        /// The console's one ticket write handle carries the pin of the id
+        /// on record (#3437): through `tickets`, a write of a repository
+        /// that answers another id is refused before anything is sent, and
+        /// the repository of the id on record still writes. The home goes
+        /// into the environment of a child of this test binary, as the
+        /// plan's shim test does: a process-wide set_var in the parallel
+        /// run would race any other test that reads TEHAS_HOME.
+        #[test]
+        fn the_ticket_writes_of_the_console_are_pinned_to_the_id_on_record() {
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wiring::tests::the_child_writes_under_a_recorded_id",
+                ])
+                .env("TEHAS_TICKETS_PIN_CHILD", "1")
+                .env_remove("TEHAS_HOME")
+                .output()
+                .unwrap();
+            // stdout pins that the filter matched a test at all: 0 passed is a
+            // green run of nothing.
+            let out = String::from_utf8_lossy(&ran.stdout);
+            assert!(
+                ran.status.success() && out.contains("1 passed"),
+                "the child did not pass: {out}{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+
+        #[test]
+        fn the_child_writes_under_a_recorded_id() {
+            // Only the parent above runs it with the marker; alone it is nothing.
+            if std::env::var("TEHAS_TICKETS_PIN_CHILD").is_err() {
+                return;
+            }
+            use std::num::NonZeroU64;
+            use std::time::Duration;
+            use tehas_ports::{Mark, Outcome, TicketKey, Unread};
+            const REPO: &str = "acme/widget";
+            let key = |n| TicketKey::Number(NonZeroU64::new(n).unwrap());
+            let dir = tehas_core::testdir::TestDir::new("wiring-tickets-pin");
+            let libexec = dir.path().join("libexec");
+            std::fs::create_dir_all(&libexec).unwrap();
+            // The store of the home answers the record with an id of its own,
+            // the shape `project_pin` reads.
+            let store = libexec.join("store");
+            write_script(
+                &store,
+                "#!/bin/sh\nprintf '%s\\n' \
+                 '{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"7001\"}'\n",
+            );
+            std::env::set_var("TEHAS_HOME", dir.path());
+            // The stub that answers the question of the name with the id
+            // `TEHAS_PIN_ANSWER` holds, and writes every call's words down.
+            let asker = dir.path().join("asker");
+            write_script(
+                &asker,
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEHAS_PIN_CALL_LOG\"\n\
+                 case \"$*\" in\n\
+                 *\"databaseId nameWithOwner\"*) \
+                 printf '%s\\n' \
+                 \"{\\\"data\\\":{\\\"repository\\\":{\\\"databaseId\\\":$TEHAS_PIN_ANSWER,\
+                 \\\"nameWithOwner\\\":\\\"acme/widget\\\"}}}\" ;;\n\
+                 *) printf '%s\\n' '{}' ;;\n\
+                 esac\n",
+            );
+            let asker = asker.to_str().unwrap().to_string();
+            // The pin refuses the write of a name that moved: the handle
+            // asked only the read of the pin, and no write crossed.
+            let moved = dir.path().join("calls-moved");
+            std::env::set_var("TEHAS_PIN_CALL_LOG", &moved);
+            std::env::set_var("TEHAS_PIN_ANSWER", "999");
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20));
+            assert_eq!(
+                h.mark(&key(7), &Mark::Epic),
+                Err(Outcome::Unread(Unread::Inconsistent))
+            );
+            let calls = std::fs::read_to_string(&moved).unwrap_or_default();
+            assert_eq!(calls.lines().count(), 1, "beyond the read: {calls}");
+            assert!(
+                calls.contains("databaseId nameWithOwner"),
+                "the one call is no read of the pin: {calls}"
+            );
+            // The id on record is the id of the repository: the same handle
+            // writes, after the one read of the pin.
+            let stood = dir.path().join("calls-stood");
+            std::env::set_var("TEHAS_PIN_CALL_LOG", &stood);
+            std::env::set_var("TEHAS_PIN_ANSWER", "7001");
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20));
+            assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
+            let calls = std::fs::read_to_string(&stood).unwrap_or_default();
+            let lines: Vec<&str> = calls.lines().collect();
+            assert_eq!(lines.len(), 2, "the read and the write: {calls}");
+            assert!(
+                lines[1].contains("labels"),
+                "the second call is no write: {}",
+                lines[1]
+            );
+        }
+
+        /// A script of `text`, executable by its owner alone.
+        fn write_script(at: &std::path::Path, text: &str) {
+            std::fs::write(at, text).unwrap();
+            std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
         }
     }
 }

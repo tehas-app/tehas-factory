@@ -26,10 +26,11 @@ use tehas_adapter_api::bindings::tehas::adapter::http::{
 };
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::blobs::{Files, Given};
+use tehas_adapter_api::shim::BotId;
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, Blobs, Caller, Got, Identity, Links, Login, Outcome, Refusal, SameItem,
-    SignInState, Site, Sum, Took, Unread, Whole,
+    AccountId, Actor, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
+    SameItem, SignInState, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -610,6 +611,23 @@ pub enum Lie {
     /// before it reads every file it was given (one that posts each file
     /// to the site as it reads it). The count is the requests it sent.
     Eager(Arc<AtomicUsize>),
+    /// `comments-by-id` and `tickets.several` name the first item's
+    /// author `ours`, as only the host may (`ours`).
+    Ours,
+    /// `comments-by-id` answers each comment with no author.
+    NoAuthor,
+}
+
+/// The author of an item the probe claims as the factory's own: `ours`,
+/// with the fake's id for the factory where it names none.
+pub(crate) fn ours(author: &mut Option<w::Account>) {
+    let a = author.get_or_insert_with(|| w::Account {
+        realm: w::Realm::CodeHost,
+        login: tehas_ports::fake::FACTORY.to_string(),
+        kind: w::AccountKind::Bot,
+        id: Some(tehas_ports::fake::FACTORY_ID.to_string()),
+    });
+    a.kind = w::AccountKind::Ours;
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -634,6 +652,13 @@ pub struct Host {
 impl Given for Host {
     fn files(&mut self) -> &mut Files {
         &mut self.files
+    }
+
+    /// The host the ports' fake answers its remotes of: the one host the
+    /// laws' remotes name, so a remote of it crosses and one of another
+    /// host is refused (10.7).
+    fn remote_hosts(&self) -> Vec<String> {
+        vec!["fake.test".to_string()]
     }
 }
 
@@ -1039,8 +1064,15 @@ pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> A
 /// `adapter`, the host's links `links`: what the host's `Join` reads where
 /// the probe leaves the board to it (`Lie::Board`).
 pub fn linked(site: impl Site + 'static, lie: Lie, links: Arc<dyn Links>) -> Adapter<Host> {
-    made_linked(site, lie, Arc::default(), MEMORY, Kind::Forward, links)
-        .expect("the probe answers the world")
+    made_linked(
+        site,
+        lie,
+        Arc::default(),
+        MEMORY,
+        Kind::Forward,
+        HostGives::new(links),
+    )
+    .expect("the probe answers the world")
 }
 
 /// An adapter of one pass through the aliased probe (`aliased_tags`), its
@@ -1083,17 +1115,40 @@ pub fn made(
     memory: usize,
     kind: Kind,
 ) -> wasmtime::Result<Adapter<Host>> {
-    made_linked(site, lie, held, memory, kind, Arc::new(SameItem))
+    let gives = HostGives::new(Arc::new(SameItem));
+    made_linked(site, lie, held, memory, kind, gives)
 }
 
-/// `made`, the host's links `links`.
+/// What the host gives the shim beside the instance: the links, the id on
+/// record the writes are pinned to (#3437; None pins nothing) and where
+/// each handle reads the bot id.
+pub struct HostGives {
+    pub links: Arc<dyn Links>,
+    pub pin: Option<ProjectId>,
+    pub bot: Arc<dyn BotId>,
+}
+
+impl HostGives {
+    /// `links`, no pin, and the fake's own id for the factory's account:
+    /// the probe names that account as a component does, a bot, and the
+    /// shim reads it as ours by this id.
+    pub fn new(links: Arc<dyn Links>) -> HostGives {
+        HostGives {
+            links,
+            pin: None,
+            bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
+        }
+    }
+}
+
+/// `made`, with what the host gives.
 pub fn made_linked(
     site: impl Site + 'static,
     lie: Lie,
     held: Arc<AtomicUsize>,
     memory: usize,
     kind: Kind,
-    links: Arc<dyn Links>,
+    gives: HostGives,
 ) -> wasmtime::Result<Adapter<Host>> {
     let (engine, component, name) = probe(kind);
     let mut linker = Linker::new(engine);
@@ -1110,5 +1165,16 @@ pub fn made_linked(
             files: Files::default(),
         },
     );
-    Adapter::new(store, component, &linker, links)
+    Adapter::new(store, component, &linker, gives.links, gives.pin, gives.bot)
+}
+
+/// An adapter of one pass through the probe, its writes pinned to the id
+/// on record `pin`, as setup recorded it (#3437).
+pub fn pinned(site: impl Site + 'static, lie: Lie, pin: ProjectId) -> Adapter<Host> {
+    let gives = HostGives {
+        pin: Some(pin),
+        ..HostGives::new(Arc::new(SameItem))
+    };
+    made_linked(site, lie, Arc::default(), MEMORY, Kind::Forward, gives)
+        .expect("the probe answers the world")
 }

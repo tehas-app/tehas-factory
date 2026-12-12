@@ -68,6 +68,17 @@ fn block_footer(b: &[u8], from: usize, words: &[u8]) -> Option<usize> {
         .map(|(_, end)| end)
 }
 
+/// A line as the mask reads it, without its format characters: the line
+/// rule decides a block on it, for every reader that reads line by line.
+#[cfg(feature = "mask")]
+fn as_read(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.chars().any(crate::mask::is_format) {
+        s.chars().filter(|c| !crate::mask::is_format(*c)).collect()
+    } else {
+        s.into()
+    }
+}
+
 /// Whether `s` holds a private key header whose footer is not in it: a line
 /// that opens a block continuing past itself. The question of
 /// [`open_block_label`], asked without its words.
@@ -91,6 +102,7 @@ pub fn open_block(s: &str) -> bool {
 /// line with it. #4110.
 #[cfg(feature = "mask")]
 pub fn open_block_label(s: &str) -> Option<String> {
+    let s = as_read(s);
     let b = s.as_bytes();
     (0..b.len())
         .find_map(|i| {
@@ -119,6 +131,7 @@ pub fn open_block_label(s: &str) -> Option<String> {
 /// header's words to compare with. #4056.
 #[cfg(feature = "mask")]
 pub fn line_footer(s: &str) -> Option<String> {
+    let s = as_read(s);
     let b = s.as_bytes();
     let j = (0..b.len()).find(|&j| b[j..].starts_with(b"-----END "))?;
     let (words, _) = key_line(b, j + 9)?;
@@ -131,15 +144,47 @@ pub fn line_footer(s: &str) -> Option<String> {
 /// live header before it on the line belongs to that block's own line, the
 /// whole-string rule's; only an orphan footer answers true here. #4019. The
 /// events answer of the MCP server carries a block from line to line with
-/// it. #4110.
+/// it. #4110. The end of a footer after the mask's stars is a footer too:
+/// the stars stand where its start was.
 #[cfg(feature = "mask")]
 pub fn block_end(s: &str) -> bool {
+    let s = as_read(s);
     let b = s.as_bytes();
-    (0..b.len()).any(|i| {
+    let whole = (0..b.len()).any(|i| {
         b[i..].starts_with(b"-----END ")
             && key_line(b, i + 9).is_some()
             && !(0..i).any(|j| b[j..].starts_with(b"-----BEGIN ") && key_header(b, j).is_some())
-    })
+    });
+    whole
+        || s.rfind("***")
+            .is_some_and(|at| footer_end(s[at + 3..].trim_end()))
+}
+
+/// Whether `s` is the end of a footer marker, from one of its closing
+/// dashes back to the whole marker: the dashes alone, or type words that
+/// end as a key's do and the five dashes, after what is left of `-----END `.
+#[cfg(feature = "mask")]
+fn footer_end(s: &str) -> bool {
+    let words = s.trim_end_matches('-');
+    let dashes = s.len() - words.len();
+    if words.is_empty() {
+        return (1..=5).contains(&dashes);
+    }
+    let bare = words.trim_start_matches('-');
+    let words = match words.len() - bare.len() {
+        0 => bare,
+        1..=5 => match bare.strip_prefix("END ") {
+            Some(w) => w,
+            None => return false,
+        },
+        _ => return false,
+    };
+    let ends = ["PRIVATE KEY", "PRIVATE KEY BLOCK", "SECRET KEY BLOCK"];
+    dashes == 5
+        && words.bytes().all(|c| c.is_ascii_uppercase() || c == b' ')
+        && ends
+            .iter()
+            .any(|e| e.ends_with(words) || words.ends_with(e))
 }
 
 /// Whether `s` looks like a private key's body line: the base64 alphabet
@@ -150,13 +195,35 @@ pub fn block_end(s: &str) -> bool {
 /// an indented further line, and a CR-terminated file line all read as
 /// body. A window that starts inside a key leads with lines like these,
 /// and a plain line ends the run. #4019.
+/// A line number a tool printed before the line is taken off too. A key's
+/// own header lines, Proc-Type and DEK-Info, are lines of its body. After a
+/// body line, `after_body`, a shorter line that ends in the padding is the
+/// body's last line.
 #[cfg(feature = "mask")]
-pub(crate) fn key_body_line(s: &str) -> bool {
-    let s = strip_console_prefix(s.trim_start());
-    let b = s.trim_end().as_bytes();
-    b.len() >= 16
+pub(crate) fn key_body_line(s: &str, after_body: bool) -> bool {
+    let s = without_line_number(strip_console_prefix(s.trim_start())).trim_end();
+    let b = s.as_bytes();
+    let base64 = !b.is_empty()
         && b.iter()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='));
+    base64 && (b.len() >= 16 || after_body && s.ends_with('='))
+        || s.starts_with("Proc-Type: ")
+        || s.starts_with("DEK-Info: ")
+}
+
+/// `s` without a line number a tool printed before it: digits, then a tab,
+/// or a colon and at most one space.
+#[cfg(feature = "mask")]
+fn without_line_number(s: &str) -> &str {
+    let t = s.trim_start();
+    let rest = t.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == t.len() {
+        return s;
+    }
+    rest.strip_prefix('\t')
+        .or_else(|| rest.strip_prefix(": "))
+        .or_else(|| rest.strip_prefix(':'))
+        .unwrap_or(s)
 }
 
 /// `s` with the console entry line's time and speaker taken off: the line
@@ -258,15 +325,41 @@ fn at(b: &[u8], i: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Each token in `b`, in order and apart: where its kept prefix ends and where
-/// it ends.
-pub fn tokens(b: &[u8]) -> Vec<(usize, usize)> {
+/// Each token in `b`, in order and apart: where it starts, where its kept
+/// prefix ends and where it ends. The key blocks are found first, by a scan
+/// of their own, and the other shapes in the text between them.
+pub fn tokens(b: &[u8]) -> Vec<(usize, usize, usize)> {
     let mut found = Vec::new();
+    let mut from = 0;
     let mut i = 0;
+    while i < b.len() {
+        let block = b[i..]
+            .starts_with(b"-----BEGIN ")
+            .then(|| at(b, i))
+            .flatten();
+        match block {
+            Some((keep, end)) => {
+                found.extend(shapes(&b[..i], from));
+                found.push((i, keep, end));
+                from = end.max(i + 1);
+                i = from;
+            }
+            None => i += 1,
+        }
+    }
+    found.extend(shapes(b, from));
+    found
+}
+
+// The tokens of the other shapes in `b` from `from`, which ends where the
+// next key block starts.
+fn shapes(b: &[u8], from: usize) -> Vec<(usize, usize, usize)> {
+    let mut found = Vec::new();
+    let mut i = from;
     while i < b.len() {
         match at(b, i) {
             Some((keep, end)) => {
-                found.push((keep, end));
+                found.push((i, keep, end));
                 i = end.max(i + 1);
             }
             None => i += 1,
@@ -284,7 +377,7 @@ pub fn secret(b: &[u8]) -> bool {
 pub fn hide(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut from = 0;
-    for (keep, end) in tokens(s.as_bytes()) {
+    for (_, keep, end) in tokens(s.as_bytes()) {
         // Every shape starts and ends at an ASCII byte, so both are character
         // boundaries.
         out.push_str(&s[from..keep]);
@@ -528,6 +621,33 @@ mod tests {
 
     #[cfg(feature = "mask")]
     #[test]
+    fn the_end_of_a_footer_after_the_mask_stars_is_a_footer() {
+        for line in [
+            "Zq9xLm2Pw8RtYb4K***ND RSA PRIVATE KEY-----",
+            "Zq9xLm2Pw8RtYb4K***D RSA PRIVATE KEY-----",
+            "***-END OPENSSH PRIVATE KEY-----",
+            "x***--END RSA PRIVATE KEY-----",
+            "***EY-----",
+            "x***-",
+            "x***-----",
+            "12:00:00 log        x***E KEY BLOCK-----",
+        ] {
+            assert!(block_end(line), "{line}");
+        }
+        for line in [
+            "TOKEN=***",
+            "x*** done",
+            "x***------",
+            "x***ND RSA PUBLIC KEY-----",
+            "x***ND RSA PRIVATE KEY----",
+            "x-----",
+        ] {
+            assert!(!block_end(line), "{line}");
+        }
+    }
+
+    #[cfg(feature = "mask")]
+    #[test]
     fn a_masked_header_opens_a_block_a_closed_key_does_not() {
         // Stars at the line's end: the mask at write time saw only this
         // entry, and the key may go on in a later one. The time-and-speaker
@@ -553,6 +673,8 @@ mod tests {
     #[cfg(feature = "mask")]
     #[test]
     fn a_key_body_line_is_base64_alone() {
+        let body_line = key_body_line;
+        let key_body_line = |s: &str| body_line(s, false);
         assert!(key_body_line(
             "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0="
         ));
@@ -610,6 +732,23 @@ mod tests {
         assert!(key_body_line(
             "00:00:01 agent      MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=\t"
         ));
+        // A tool's line number before the line, and the key's own lines.
+        for line in [
+            "     2\tMHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "2: MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "12:MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=",
+            "Proc-Type: 4,ENCRYPTED",
+            "00:00:01 agent      DEK-Info: AES-128-CBC,3F2A9C0D5E8B7A6F",
+        ] {
+            assert!(key_body_line(line), "{line}");
+        }
+        assert!(!key_body_line("2: the cycle is running"));
+        assert!(!key_body_line("12:00:00 the cycle is running"));
+        // A short line that ends in the padding, after a body line only.
+        assert!(!key_body_line("Yd8Sx1Tn6Ce="));
+        assert!(body_line("Yd8Sx1Tn6Ce=", true));
+        assert!(body_line("                    Yd8Sx1Tn6Ce=", true));
+        assert!(!body_line("done", true));
     }
 
     #[test]

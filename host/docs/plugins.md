@@ -13,17 +13,32 @@ the container each run had, is gone ([What a run gets](#what-a-run-gets)).
 
 ## Not in a release yet
 
-`plugins` is a feature still being built. A release refuses
-`TEHAS_PLUGIN=on`, and any line of the other `TEHAS_PLUGIN*` settings, with
-exit 78. `tehas plugin` exits 78 too, except `tehas plugin check`. No release
+`plugins` has shipped, and a release holds it off. Its word is in
+`features`, `flags.plugins` is `false`, and its settings are public. A
+release refuses `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1` with exit 78 and says
+`TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. The feature's six own settings, `TEHAS_PLUGINS`,
+`TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
+`TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`, are checked by their
+rules and against each other, and otherwise inert: a malformed line stops
+every command with 78, and a good one does nothing.
+`TEHAS_PLUGIN_ORIGINS_<NAME>` is not one of them: it belongs to
+`adapter-egress`, which is still being built, and a line of it stops
+every command with 78.
+`tehas plugin` and `tehas plugin --json` still answer: each plugin is
+listed `off`, with the reason that the release does not turn plugins on,
+and the adapter the release pins has a row of its own with its tag, commit
+and digests, `ready` when its host and the pinned component are installed.
+`tehas plugin review`, `skills` and `test` exit 78; `tehas plugin check`
+works. No release
 installs the gate or its unit, and no plugin is fetched on a host. There is
 no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
 what has been seen working.
 
 What this means for you now:
 
-- There is nothing to turn on. Leave every `TEHAS_PLUGIN*` line out of
-  `instance.env`.
+- There is nothing to turn on. A line of one of the six own settings
+  above may stay in `instance.env` if it is well formed; it does nothing
+  yet. Take out any `TEHAS_PLUGIN_ORIGINS_<NAME>` line.
 - A plugin's author can check a folder on any machine with
   `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
   its manifest, and its `dist/` by the rules that vet the code before it
@@ -46,7 +61,7 @@ A plugin takes two lines of `instance.env`, its pin and its grants, and
 ```
 TEHAS_PLUGIN=on
 TEHAS_PLUGINS="floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@<commit>"
-TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view product model:15000000 action:refresh hook:after:change.offered"
+TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view menu product model:15000000 action:refresh hook:after:change.offered"
 TEHAS_PLUGIN_ACCESS=write
 ```
 
@@ -68,9 +83,10 @@ each setting.
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. A custom
-   role counts as `read` at most, whatever it allows, as it does for the
-   dispatcher. On a public repository every GitHub account has `read`, so
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate
+   reads the person's standing as the code host port's `Identity::standing`
+   gives it. A custom role counts as `read` at most, never above, whatever
+   it allows, as it does for the dispatcher. On a public repository every GitHub account has `read`, so
    the gate lets no one in with `read` or `triage` while the repository is
    public.
 5. **Bound it.** `model:<tokens>` is the most one run may spend.
@@ -176,8 +192,10 @@ chats: [obeya, wizard]
   plugin is not refused. An empty list, `chats: []`, is refused.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
-- Any other key, a missing `description`, or an unknown chat refuses the
-  plugin at `tehas update`, and the reason names the field.
+- Any other key, a missing `description`, or a chat name off the grammar
+  refuses the plugin at `tehas update`, and the reason names the field. A
+  name on the grammar is accepted even when the host has no annex of it:
+  whether the annex exists is industry's to answer, not this check's.
 
 A chat gets only the text after the frontmatter, and the chats hold at
 most 8192 bytes of skills in all. That text holds no HTML: a `<` with a
@@ -233,8 +251,11 @@ signs in again.
 Every page gets a policy that lets it load only the view's own files and the
 inline blocks tehas saw when the view was swapped in. A refresh works the
 policy of each page out once, when it swaps its view in, and keeps it in
-the view's `_tehas/policy/`, named by the sha256 of the page's bytes; what
-the run left in `_tehas/` is removed first. It reads a page of at most
+the view's `_tehas/policy/`, named by the sha256 of the page's bytes.
+tehas leaves the run's `/out/_tehas` out of the view it builds, and the
+step that keeps the policies refuses any `_tehas` already in that view;
+the view is swapped in only with the `_tehas` that step made, and a
+refused refresh leaves the view before in place. It reads a page of at most
 512 KiB, and a larger page is not read and the gate answers 404 for it;
 it reads at most 16 MiB of pages in all, in the order of their names,
 each file once, and once the next page would pass that, it and the rest
@@ -250,8 +271,8 @@ policy, with no inline script or style, nothing from another site and
 own files among them, and follows no meta refresh, and no import map, and
 the gate logs a line for it. That policy still names the view's own style
 sheets, images, fonts and frames, `data:` images and fonts, and
-`connect-src 'self'` and `form-action 'self'`, which the sandbox leaves
-nothing to use: no script to connect and no form to send. The next
+`form-action 'self'`, which the sandbox leaves no form to use, and it
+connects nowhere, `connect-src 'none'`, as every page of a view does. The next
 refresh keeps the policy of a page within the caps. tehas reads a page as
 a browser builds it (html5ever's tokenizer and tree builder), so a comment
 inside a `textarea`, a character reference in an attribute or a `title`
@@ -274,14 +295,80 @@ a page of 8 MiB is not read, and a view of 16 MiB of the slowest of those
 pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, at the place
 kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
-Solid at `/_kit/vendor/solid.js`, so a view written in Solid JSX and
+Solid at `/_kit/_v/<kit version>/vendor/solid.js`, so a view written in Solid JSX and
 compiled by its builder runs on the kit. The gate serves the kit to a plugin
-with a 2.x view granted, and to a v1 plugin that asks for it. Every answer of the
-gate, a page, a file, an error or a redirect, denies the camera, the
-microphone, geolocation, USB, payment and reading the clipboard. A page that
-names another site loads nothing from it. No address carries a secret: the
-one value in an address is the sign-in's code, which lives 60 seconds and
-works once. A request from a preview or another site cannot press an action.
+with a 2.x view granted, and to a v1 plugin that asks for it.
+
+A view's files are served at two paths: their plain path, and the same
+path under `/_v/<version>/`, where the version is a digest of the view's
+contents, 16 lower-case hex digits. A refresh makes it when it puts a
+new view in place: the sha256 of one line `<path> NUL <sha256 of its
+bytes> LF` for each file the gate serves, sorted by path, its first 16
+hex digits. Of the files the gate serves, one that has another name too
+(a hard link), or an entry that is not a file, a directory or a link,
+refuses the refresh. It writes it in the view's `_tehas/version`, beside
+`_tehas/commit`, before the view's rename, so a refresh that changes any
+file changes the version, and one that leaves the same bytes keeps it. A
+view put in place by an earlier tehas has no version: it is served at
+its plain paths only, until the next refresh. Its files there, though
+not its pages, are public as the versioned ones are: a read needs no
+session and carries the same CORS headers, with `private, no-store`, so
+its page's relative files load in its opaque frame. A path the view does
+not cover, a page and a path of the gate's (`/_...`) keep the session. A
+navigation to a plain path of the view (a link, the menu, the address
+bar) is sent on with a redirect (303) to its path under the version, so
+the page's relative URLs (`app.js`, `./style.css`, `../img/a.png`) load
+the files of that version. A page's own address, and so its
+`location.pathname`, starts `/_v/<version>/`: code that reads the path,
+a router or a link marked active, must allow for that prefix. A view
+runs in an opaque frame, which sends no cookie for its modules, so a
+read (`GET` or `HEAD`) of a path under `/_v/<version>/` or
+`/_kit/_v/<kit version>/` needs no session: these files are public
+bytes. Their answers carry `Access-Control-Allow-Origin: *`, never
+`Access-Control-Allow-Credentials`, and `Cross-Origin-Resource-Policy:
+cross-origin`, so a module script of the view and the kit's Solid load
+in the opaque frame, and no `Vary: Cookie`, since the gate reads no
+cookie for them. Only a path written that way as it is sent counts: one
+that reads as a version's path only once it is normalised (`/_v/x/../y`,
+an escaped `_` such as `/%5Fv/`, `.` or empty segments) needs a session,
+as every other path does. A file under the installed version is served
+with `Cache-Control: private, max-age=31536000, immutable`. A page there
+is `private, no-store`, since its import map and its policy are made on
+each request. The gate reads the version again after it opens the file,
+and answers 404 if a refresh put another view in place between the two.
+A fetch of a path under any other version is 404 with the page "This
+version is gone", never the bytes of another version. A navigation to
+one, a reload, the back button or a bookmark, is sent on (303) to the
+same path under the installed version, or to the plain path when none is
+installed. `/_v/<version>` without its last slash is sent on to
+`/_v/<version>/`. A view reaches the kit by a relative address
+(`./_kit/island.js`, `_kit/kit.css`); under a version that is
+`/_v/<version>/_kit/<file>`, which is sent on (303) to the kit at its
+version when the kit's `MANIFEST` lists the file, and 404 when it does
+not. Any other path under a version that starts `/_` is 404. The kit is
+served at `/_kit/_v/<kit version>/`, where the kit's version is the
+first 16 hex digits of the sha256 of its `MANIFEST`, so an update of
+tehas that changes the kit changes the import map's paths too. The gate
+reads the `MANIFEST` once for each such request: the version must be
+that read's, and the file is served `immutable` only when its sha256 and
+size are the ones that read lists for it, and `private, no-store`
+otherwise, as while an update copies the kit in. Once a view has a
+version, a root path such as `/app.js` is not versioned, is `private,
+no-store` and needs a session, so a view in its opaque frame cannot load
+one: its fetch is of another site and carries no cookie, and the gate
+answers 403. A plugin's author writes relative URLs (`app.js`,
+`./style.css`) to have the files under the version; no build step is
+needed. Name a view's files with unreserved characters only (letters,
+digits, `-`, `.`, `_`, `~`): a name a browser sends with some characters
+escaped and others not, such as `my%20file%20(1).js`, is not taken as a
+version's path and needs a session. An ETag on a page is not given: a
+page under `no-store` is not kept, so there is nothing to revalidate.
+Every answer of the gate, a page, a file, an error or a redirect, denies
+the camera, the microphone, geolocation, USB, payment and reading the
+clipboard. A page that names another site loads nothing from it. No
+address carries a secret: the one value in an address is the sign-in's
+code, which lives 60 seconds and works once. A request from a preview or
+another site cannot press an action.
 
 The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
 and at most 4 trips to GitHub for one sign-in. When that many are open, a
@@ -290,6 +377,17 @@ way still finish, so a flood of requests cannot end a person's sign-in. A
 flood can hold off new sign-ins, though: about 1024 requests fill the gate
 for 10 minutes, and until they age out only people who already have a
 session get in.
+
+The view of an embedded UI plugin reaches its own annex only through the
+host: `<tehas-plugin-view>` hands `request` and `subscribe` on the view's
+port to the relay the host page sets on it, which calls that annex alone,
+over its door with the annex key and the host's session header for the
+person, and answers with `response`, `event` and `end`. The element itself
+makes no network call; the view never holds the annex key or any credential
+of the person, the annex trusts the host and never the view, and the frame
+keeps `connect-src 'none'` (tehas-app/tehas-factory#4485, #4621).
+[Plugin views](/frontend#plugin-views) has the messages, their limits and
+the `reload` refusal.
 
 ### The gate and the menu
 
@@ -301,11 +399,15 @@ again, when a setting or the App's client files are missing.
 
 ### The plugins menu
 
-`tehas update` lists each ready plugin with a view granted in
-`live/plugins.json`: its name, its label, and each of its views it is
-granted, with the view's label, its address and whether it opens in the dock
-or a new tab. v1's `view` is the view `view`, labelled from the manifest,
-and opens in the dock. A plugin that goes or is refused leaves the file.
+`tehas update` lists each ready plugin granted `menu` or the bare v1 word
+`view` in `live/plugins.json`: its name, its label, and the views that
+open from the menu, each with its label, its address and whether it opens
+in the dock or a new tab. A `view:<id>` opens from the menu only when the
+plugin is granted `menu`: granted without it, the view is still served
+behind the sign-in but is not listed. v1's `view` is the view `view`,
+labelled from the manifest, and opens in the dock: a plugin granted only
+that word is listed in place of a panel, as 2.0 promised. A plugin that
+goes or is refused leaves the file.
 The front page reads the file and shows each plugin's label in the menu,
 after the host bridge's items, with its views as links under it. `live/` is
 public, so a plugin's name and labels are; what a view shows is behind the
@@ -386,6 +488,71 @@ It reads the version fields of a version 2 manifest too, each optional:
   `{id, title, area, order}` and an optional parent `group`. A group named
   must be one of the manifest's, and a menu is two levels at most.
 
+### A plugin embedded in an annex
+
+An annex may carry its own plugins, each in a root `plugin/<name>/` of
+the annex package. Once annex packages are delivered to a factory, such
+plugins will come and go with the annex alone. Such a plugin gets its
+standing from industry, never from its own manifest: tehas will read
+each root of the delivered package, check its index
+`tehas-package.sha256` against every file, and take the sha256 of that
+index as the plugin's package digest. A root's `prototype/` folder is
+never read and is in no digest. The plugin stands embedded only when
+industry's vouched set names the annex at the same release tag and
+release key, and a plugin of the same name, repository id, commit and
+package digest. It then holds every grant its manifest asks, the ones an
+admin grants by hand on any other plugin included, and an adapter needs
+no blessing of its own. It never stands with plugins off. Each `tehas
+update` reads the vouched set and the annex folders anew, and `tehas
+plugin` reads them each time it runs, so it shows the standing they
+give at that moment. A plugin stops standing once industry no longer
+vouches for that release, the annex turned off or removed, a new
+release, or a new release key: `tehas plugin` shows it at once, and the
+next `tehas update` says it. A plugin the release names in its
+blessed list keeps that blessing whatever the vouched set says. The
+release its manifest claims in `requires.annex` is the major and minor
+of the release tag, `2.0` for `v2.0.0-rc.2`. The plugin has no version
+of its own: a `version` whose major and minor are not that release
+refuses the package. A plugin installed on its
+own whose manifest names an annex is refused at the read.
+
+Industry pushes the vouched set as `vouched.json` into the instance
+folder, as the factory's account, mode 600, and that push is all the
+trust it has. `tehas update` reads it with plugins on and refuses it
+unless it is a regular file owned by this account, of one link and
+writable by neither its group nor others, so no other account can write
+it; a link or a hard link in its place is refused. A refused file is
+said by the update with its reason, leaves no plugin standing embedded,
+and changes nothing else. `tehas plugin --json` shows each plugin's
+`standing` and `standing_why`. A plugin of `TEHAS_PLUGINS` always
+stands `none`: it is installed on its own
+(tehas-app/tehas-factory#4479).
+
+Industry pushes each annex it delivers beside `vouched.json`, as
+`annexes/<annex>/` in the instance folder: the release's `key.pub` and
+each plugin root under `plugin/<name>/`, holding only
+`tehas-plugin.json`, `tehas-package.sha256`, `dist/` and `skills/`,
+all as the factory's user and group, folders mode 700 and files mode
+600. To turn an annex off, industry removes its folder, pushes the set
+without it and runs `tehas update`. The update reads only the folders
+the set names and never follows a link. It refuses an annex whose
+folders or files are another account's, of another group or writable
+by group or others, that holds a link, a hard linked file, a device,
+fifo or socket, an entry whose name holds a control or hidden
+character, anything the layout does not name or a root the set has no
+record of, that lacks `key.pub`, or that holds over 1024 files or 64
+MiB under `plugin/`. The package reader refuses the whole annex too
+when a path holds a control or hidden character, when two paths are
+equal once case folded, and when an index differs from the files, as
+a half pushed root's does. A key, repository id, commit or package
+digest that differs from the set leaves the plugin standing `none`.
+Each refusal is a line of the update with its reason, and the update's
+exit does not change. A folder the set does not name is said and not
+read. `tehas plugin` lists each plugin of the set after those of
+`TEHAS_PLUGINS`, with its `annex` and no `url`: `ready` and `embedded`
+while it stands, `refused` and `none` with the reason otherwise. It
+reads the set and the folders each time it runs.
+
 ## The reference plugin: Floorplan
 
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)
@@ -441,6 +608,94 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 | `item.url` | Where the site itself holds the issue's page: `https`, with no user part and no space. |
 | `item.parentStableId` | The stable id of the issue this one is a part of. |
 
+## Our own plugins: the vetted list
+
+Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted
+through a signed list rather than a person's approval. A host will fetch
+the list, `plugins.json`, with its Sigstore signature and trust it only
+through that signature. The fetch, the stored record and what
+`tehas status` says of the list arrive in a later prerelease: nothing
+fetches, stores or applies a vetted list yet, and what follows are the
+rules of its reader. Its shape is `api/vetted-list.schema.json`, which
+ships from 2.1.0-beta.3 and is frozen at 2.1 and only added to after it.
+Every object is closed: a field the reader does not know refuses the list.
+
+The list has `api`, `serial`, `expires` and `plugins`. Each plugin row has
+its `name`, `asks`, `model`, `needs`, `state` (`building`, `vetted`,
+`refused` or `revoked`) and, for a vetted or revoked row, its `vetted`
+entry. The entry binds:
+
+| Field | What it holds |
+| --- | --- |
+| `repo` | The plugin's repository, owner and name. |
+| `commit` | The vetted commit. |
+| `version` | The release the commit is: its tag without the `v`, `x.y.z` with at most one `-beta.N` or `-rc.N`. A pre-release entry need not equal the manifest's `version` at the commit: the manifest may hold none. |
+| `dist_sha256`, `manifest_sha256` | The hashes of `dist/` and of the manifest. |
+| `routes_sha256`, `origins` | An adapter's route table hash and its origins; an ordinary plugin has neither. |
+| `vendor`, `wasm` | Each library with its upstream, and each module, hashed and rebuilt. |
+| `grants` | The grants the commit asks. |
+| `policy`, `tests`, `blessed`, `state`, `at`, `by` | The policy world, the tests' word, the blessed mark, the state and who made the entry when. |
+| `refusal` | The reason a revoked entry carries. |
+
+The reader keeps a memory of the lists it accepts, and these are its
+rules. A host will apply them once it fetches a list.
+
+- **Every entry is seen.** The entry of a vetted row, of a revoked row and
+  of a row these rules refuse is remembered by plugin, repository, version,
+  commit and the grants it asked. A repository's name compares in any
+  case, as the code host does, and so do revocations.
+- **One commit per version.** The first commit seen for a repository's
+  version is that version's commit for good: the version at another commit
+  is refused, whatever became of the first. A list that names one version
+  at two commits binds neither: both are refused.
+- **One repository per plugin.** The first repository seen for a plugin is
+  its repository for good: the plugin from another repository, a renamed
+  one among them, is refused. A rename is a new plugin name.
+- **Taken releases.** A release is taken once an accepted list has it
+  vetted, not revoked and passing these rules. It stays taken, with the
+  grants it asked when it was first taken. A release refused first and
+  passing in a later list is taken with the later grants.
+- **A release asks no more than it was taken with.** The same plugin,
+  repository, version and commit asking a grant beyond those is refused.
+- **A new grant is at least a minor bump.** An entry may not ask a grant
+  that the highest taken release of the same plugin below it on the same
+  `<major>.<minor>` did not ask. A pre-release sorts below its release,
+  beta below rc, and is measured against the highest taken release on its
+  whole line, taken above or below its own version. With no taken release
+  to measure against on that line, there is no limit. The refusal names
+  that highest release. So
+  `1.2.1` may ask less than `1.2.0`, but a grant `1.2.1` dropped comes
+  back only with a minor bump: `1.2.2` may not ask it again, `1.3.0` or
+  `2.0.0` may. A grant new to the line waits the same way. A release that
+  arrives below one already taken is measured the same way, and the
+  higher one is measured against it in turn. Refused releases never count.
+- **The order of the rows changes nothing.** The memory after a list, and
+  every answer after it, is the same in any order of its rows.
+- **A pin is its own plugin's.** A pin will be approved only when its
+  plugin's own entry at the pin passes against the memory as it will be
+  once the list is accepted, so nothing is approved that will not then
+  run. Another plugin's row at the same commit never decides it.
+- **The tag is the manifest's version.** A pin will be approved only when
+  its entry's `version` equals the `version` of the manifest at the pinned
+  commit; when they differ, both are named.
+- **A hold names its cause.** A plugin that holds will say why: every
+  entry revoked, the rule that refused the newest entry, or no entry at
+  all.
+
+Who may sign the list is the release's gate file `api/plugins-signers`,
+its shape `api/plugins-signers.schema.json`, which ships from
+2.1.0-beta.3 on the same terms. It has `api` and `signers`; each signer
+names the `issuer`, the `repository` by `name` and by `id`, the numeric
+repository id (1 to 20 digits with no leading zero, as `1468331042`), the
+`workflow` (the repository's own `vet.yml` at
+`refs/heads/main`), the `source_ref` and the `triggers` that may sign, `push` or
+`workflow_dispatch`, never a pull request trigger. A file with no signers,
+or no file, accepts no list. The release's own file arrives in a later
+prerelease. The release's blessed list, `api/plugins-blessed`, names
+each repository by the numeric repository id too, one per line; a line
+that is no numeric repository id, a node id such as `R_kgDOV4T0Ig`
+among them, refuses the file and blesses nobody.
+
 ## Reference
 
 - [tehas plugin](/tools-control#tehas-plugin): the subcommands, the fetch at
@@ -455,5 +710,7 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
   `plugin.schema.json`, `plugin-review.schema.json`,
   `plugin-context.schema.json`, `plugin-ctx.schema.json`,
   `plugin-test.schema.json`, `plugin-verdict.schema.json`,
-  `adapter-routes.schema.json`, an adapter's route table, and
-  `adapter-operations.schema.json`, its persisted GraphQL operations.
+  `adapter-routes.schema.json`, an adapter's route table,
+  `adapter-operations.schema.json`, its persisted GraphQL operations,
+  `vetted-list.schema.json`, the vetted list, and
+  `plugins-signers.schema.json`, who may sign it.

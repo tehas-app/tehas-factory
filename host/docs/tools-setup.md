@@ -34,6 +34,10 @@ exit 78, since the shell that sources the file would read it otherwise.
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
+| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them; one of the three without `--upstream`, or an option given twice, exits 64. The GitHub App is still required |
+| `--upstream-spki "<pin>[ <pin>]"` | One or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space. Written to `TEHAS_ADAPTER_UPSTREAM_SPKI` double quoted, held to the setting's rule |
+| `--upstream-cert <path>` | The absolute path of the client certificate the adapter host presents to the upstream. Written to `TEHAS_ADAPTER_UPSTREAM_CERT`. The path is checked by the setting's rule and the file is never opened: root owns it and setup runs as the person |
+| `--upstream-cert-key <path>` | The absolute path of that certificate's key. Written to `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, checked as a path and never opened like the certificate |
 | `--control-issue <n>` | Ignored: setup makes no control issue. `<n>` is still read as a number: one that is not exits 78, a missing value exits 64. The flag goes in 3.0 |
 | `--no-build` | Leave out the sandbox image and the product's gates |
 | `--force` | Replace a setting that is there and differs |
@@ -46,6 +50,15 @@ names an app and has its key, setup checks that app; `--new-app` then makes
 none. A key in `~/.config/tehas/github-app.pem` with no
 `TEHAS_GITHUB_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
 names `--app-id` and `--app-key-file`.
+
+With an upstream given, or kept in an `instance.env` of an earlier run,
+setup prints before its steps the command that takes the four onto the
+adapter host's unit, as `install.sh` prints its later line:
+`sudo <root-owned copy>/bootstrap.sh plugins <user> --repo <owner/name>
+--upstream <url> --upstream-spki "<pins>" --upstream-cert <path>
+--upstream-cert-key <path>`, and `--upstream direct` alone for none
+([bootstrap.sh](/tools-releases#bootstrapsh)). A differing upstream line in
+`instance.env` is replaced only with `--force`, as for every other setting.
 
 With `--new-app`, after the endpoint check:
 
@@ -139,14 +152,35 @@ In order, stopping at the first step that fails:
    default, and enables `tehas-dispatch.timer` and `tehas-dispatch.path`,
    restarting the timer when the drop-in changed. It starts the docs
    server, runs `tehas github check` (one mint, the login, the reach
-   of `TEHAS_REPO`, never the token) and prints the dashboard's address.
+   of `TEHAS_REPO`, never the token). It then records the repository's
+   id in the state store: GitHub's list of the app's repositories
+   answers the id of `TEHAS_REPO`, and the store keeps the first id it
+   is given. The adapter's writes are held to that id before anything
+   is sent: the writes of a site's ticket, blueprint and code host
+   handles, the remote the code host gives for a push, the console's
+   ticket writes, and the writes and the push remote a program makes
+   through the adapter host. So a name that has moved to another
+   repository writes nothing, and a write whose check GitHub cannot
+   answer is refused too; every write of a pinned site is refused while
+   the state store cannot say what the id on record is, and the run
+   says why on standard error. An id not on record pins nothing. The
+   tidy's own label edits are not held to the id yet. An answer whose
+   id differs from the one on record stops the run with 1 and names
+   both ids, or says its own read failed where that read failed: the
+   project was made again under its name, or the name moved. It prints
+   the dashboard's address.
 
 A second run changes nothing that is right: a value that is there is kept, no
 second app is made and an image that is
-there is not rebuilt unless its recipe changed. A
+there is not rebuilt unless its recipe changed, and the id already on record
+stands. A
 setting that is there and differs is never replaced without `--force`. The run
 names each one and stops with 78 before it calls GitHub or the endpoint and
 before it writes anything.
+
+An instance set up before the id was recorded has none until its next
+`tehas setup`: its writes go by unpinned until an operator runs setup
+again. Run setup again to put the id on record.
 
 The whole run is the console's (`console setup run`), and what steps 1 and 2
 say goes to standard error. It writes `models.json` with its keys sorted. A

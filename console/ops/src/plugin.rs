@@ -1,10 +1,18 @@
 //! `tehas plugin`: the plugins of this factory, console/src/usage/plugin.txt.
-//! Plugins are a feature still being built: with it off the command says so
-//! and exits 78. `tehas plugin` reads the settings and what `tehas update`
+//! Plugins is a feature a release holds off: with it off the list still
+//! answers, and every other verb but check says so and exits 78. `tehas
+//! plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
 //! fetches a commit and reads it for a person to grant. `test` runs a
 //! plugin's built tests on the operator against the fakes (test.rs).
 
+mod annexes;
+// The laws of the annex folders, declared here rather than inside annexes
+// so that the listing's and the update's laws reach the world they build
+// with no module made wider than this one.
+#[cfg(test)]
+#[path = "plugin/annexes/tests.rs"]
+mod annexes_tests;
 mod check;
 /// The command seam lives in the core crate, beside the core's answers to
 /// a run's channel that run git through it.
@@ -17,15 +25,18 @@ pub mod runs;
 mod skills;
 mod test;
 mod vet;
+mod vouched;
 pub use test::OPERATOR;
 pub mod update;
 
 use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
+use tehas_core::features::AdapterPin;
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::vetted::{Blessing, VettedList};
 use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
@@ -170,14 +181,47 @@ pub struct Row {
     /// the value a release pins. None: not an adapter, or the package is not
     /// read. No source yet: the fetch is by git and reads no package.
     pub package_sha256: Option<String>,
-    /// The serial of the accepted vetted list. None: the host has accepted
-    /// no vetted list yet.
+    /// The serial of the vetted list the host accepted, or, before it has
+    /// accepted a signed list, the list_serial of the release's default
+    /// entry it runs the adapter by. None: neither covers the plugin.
     pub vetted_serial: Option<i64>,
     /// Named on `TEHAS_PLUGINS_OFF`, and the reason its enablement record
     /// keeps. The listing says off with it, whatever state.json holds: the
     /// host serves nothing of the plugin. None: not named there.
     off: Option<String>,
+    /// The annex a delivered plugin came in. None: a plugin of
+    /// TEHAS_PLUGINS, installed on its own.
+    annex: Option<String>,
+    /// Why the plugin does not stand embedded. None: it stands embedded.
+    standing_why: Option<String>,
+    kind: Kind,
 }
+
+/// What a row is: a plugin, or the adapter this release pins, with the pin
+/// when it could be read.
+#[derive(Debug, PartialEq, Eq)]
+enum Kind {
+    Plugin,
+    Adapter(Option<AdapterPin>),
+}
+
+/// The adapter a release runs with TEHAS_ADAPTER unset or empty: the github
+/// plugin, whose release api/adapter/component.pin pins.
+const DEFAULT_ADAPTER: &str = "github";
+
+/// The release's own pin of the adapter, read at build time: install.sh
+/// installs no api/, so a host has no copy of it to read.
+const RELEASE_PIN: &str = include_str!("../../../api/adapter/component.pin");
+
+/// Why the adapter does not stand as a plugin.
+const RUN_BY_THE_HOST: &str = "the adapter this release pins, which the adapter host runs";
+
+/// Why a plugin of TEHAS_PLUGINS has no embedded standing (2.2, "The
+/// embedded standing"): it is installed on its own, and only a plugin an
+/// annex package delivered can stand embedded, whatever its manifest
+/// says.
+const ON_ITS_OWN: &str =
+    "installed on its own: only a plugin an annex package delivered stands embedded";
 
 /// What the store's runs of a plugin come to: its last run and today's tokens.
 pub type Runs<'a> = &'a dyn Fn(&str) -> (Option<Value>, u64);
@@ -211,9 +255,9 @@ pub fn rows(
             let (last, tokens_today) = runs(&pin.name);
             let off = is_off(&pin.name).then(|| off_reason(enablement(&pin.name)));
             // No source yet for the package digest and the accepted vetted
-            // serial: the fetch is by git, no release package is read, and
-            // there is no accepted vetted list. The fields stay null until
-            // those land.
+            // serial of these rows: the fetch is by git, no release package
+            // is read, and the store holds no accepted vetted list. The
+            // adapter's row reads the release's own default entry instead.
             match grants {
                 Some(g) if g.commit != pin.commit => Row {
                     state: State::refused(&pin.commit, "the grants are for another commit"),
@@ -224,6 +268,9 @@ pub fn rows(
                     package_sha256: None,
                     vetted_serial: None,
                     off,
+                    annex: None,
+                    standing_why: Some(ON_ITS_OWN.to_string()),
+                    kind: Kind::Plugin,
                 },
                 g => Row {
                     state: state(&pin.name)
@@ -236,10 +283,310 @@ pub fn rows(
                     package_sha256: None,
                     vetted_serial: None,
                     off,
+                    annex: None,
+                    standing_why: Some(ON_ITS_OWN.to_string()),
+                    kind: Kind::Plugin,
                 },
             }
         })
         .collect()
+}
+
+/// The rows of the list: those of the settings, then `delivered`. `held`
+/// is why no plugin can run here, None when the feature is on. While it is
+/// held nothing of the home is read: no state, no enablement record and no
+/// runs, so the store is not called, and every row is off with the reason,
+/// a delivered one that stands too.
+fn listed(
+    held: Option<&str>,
+    get: &dyn Fn(&str) -> String,
+    state: &dyn Fn(&str) -> Option<State>,
+    runs: Runs,
+    enablement: &dyn Fn(&str) -> Option<Enablement>,
+    delivered: Vec<Row>,
+) -> Vec<Row> {
+    let mut all = match held {
+        None => rows(get, state, runs, enablement),
+        Some(_) => rows(get, &|_| None, &|_| (None, 0), &|_| None),
+    };
+    all.extend(delivered);
+    if let Some(why) = held {
+        for row in &mut all {
+            row.off = Some(why.to_string());
+        }
+    }
+    all
+}
+
+/// The plugins the annex folders of `instance` deliver, read as `tehas
+/// update` reads them (2.2, "The embedded standing"): one row for each
+/// plugin of industry's vouched set, after those of TEHAS_PLUGINS. No set,
+/// or a refused one, vouches for nothing and lists none. `uid` and `gid`
+/// are this account's.
+fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
+    let (blessing, _) = vouched::held(instance, &named(), uid);
+    annexes::read(instance, &blessing, uid, gid)
+        .plugins
+        .into_iter()
+        .map(|d| {
+            let pin = Pin {
+                name: d.name,
+                url: String::new(),
+                commit: d.commit,
+            };
+            // No grants line: while it stands it holds every grant its
+            // manifest asks, which its standing gives.
+            let (state, package_sha256, standing_why) = match d.standing {
+                Ok(held) => {
+                    let mut state = State::new(Word::Ready, &pin.commit);
+                    state.manifest_sha256 = Some(held.manifest_sha256);
+                    (state, Some(held.package_sha256), None)
+                }
+                Err(why) => (State::refused(&pin.commit, why.clone()), None, Some(why)),
+            };
+            Row {
+                pin,
+                grants: Vec::new(),
+                state,
+                last: None,
+                tokens_today: 0,
+                package_sha256,
+                vetted_serial: None,
+                off: None,
+                annex: Some(d.annex),
+                standing_why,
+                kind: Kind::Plugin,
+            }
+        })
+        .collect()
+}
+
+/// The adapter's row: the pin `pin` names and whether `home` has it
+/// installed, shown under the serial `accepted` or the release's default
+/// entry covers by plugin and commit. Ready only when the adapter host is
+/// in libexec, the selector names nothing, and the component beside it has
+/// the pinned sha256; anything else, a pin that does not parse among it, is
+/// refused with the reason.
+fn adapter_row(
+    home: &Path,
+    get: &dyn Fn(&str) -> String,
+    pin: &str,
+    accepted: Option<&VettedList>,
+) -> Row {
+    let pinned = AdapterPin::parse(pin);
+    let commit = pinned
+        .as_ref()
+        .map(|p| p.commit.clone())
+        .unwrap_or_default();
+    let state = match adapter_refusal(home, get, &pinned) {
+        None => State::new(Word::Ready, &commit),
+        Some(why) => State::refused(&commit, why),
+    };
+    let vetted_serial = shown_serial(accepted, RELEASE_DEFAULTS, DEFAULT_ADAPTER, &commit);
+    Row {
+        pin: Pin {
+            name: DEFAULT_ADAPTER.to_string(),
+            url: String::new(),
+            commit,
+        },
+        grants: Vec::new(),
+        state,
+        last: None,
+        tokens_today: 0,
+        package_sha256: None,
+        vetted_serial,
+        off: None,
+        annex: None,
+        standing_why: Some(RUN_BY_THE_HOST.to_string()),
+        kind: Kind::Adapter(pinned.ok()),
+    }
+}
+
+/// Why the adapter is not ready, None when it is.
+fn adapter_refusal(
+    home: &Path,
+    get: &dyn Fn(&str) -> String,
+    pinned: &Result<AdapterPin, String>,
+) -> Option<String> {
+    let pin = match pinned {
+        Ok(pin) => pin,
+        Err(why) => return Some(format!("this release's adapter pin cannot be read: {why}")),
+    };
+    if !get("TEHAS_ADAPTER").is_empty() {
+        return Some("TEHAS_ADAPTER names an adapter this release does not pin".to_string());
+    }
+    let libexec = home.join("libexec");
+    if let Some(why) = host_refusal(&libexec.join("tehas-adapter")) {
+        return Some(why);
+    }
+    match component_sum(&libexec.join(features::ADAPTER_COMPONENT)) {
+        Err(why) => Some(why),
+        Ok(sum) if sum != pin.component => {
+            Some("the component's sha256 is not the one this release pins".to_string())
+        }
+        Ok(_) => None,
+    }
+}
+
+/// The most bytes of the adapter's component read: a larger one is
+/// refused unread. The pinned component is under 2 MiB.
+const COMPONENT_MAX: u64 = 64 << 20;
+
+/// A file of libexec as the adapter's row reads it.
+enum Plain {
+    Missing,
+    Link,
+    /// A pipe, a folder, a device or anything else that is not a file.
+    Other,
+    Unreadable(std::io::ErrorKind),
+    File(std::fs::File, std::fs::Metadata),
+}
+
+/// `path` opened once with no link followed, a pipe in its place not
+/// holding the open, and judged on the handle that is read.
+fn plain(path: &Path) -> Plain {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Plain::Missing,
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Plain::Link,
+        Err(e) => return Plain::Unreadable(e.kind()),
+    };
+    match file.metadata() {
+        Ok(m) if m.is_file() => Plain::File(file, m),
+        Ok(_) => Plain::Other,
+        Err(e) => Plain::Unreadable(e.kind()),
+    }
+}
+
+/// Why the adapter host at `path` is not installed, None when it is: a
+/// file of its own, as install.sh copies it, with a bit to execute it
+/// and the ELF magic of the program the release builds. A link is
+/// refused: the host reads the component beside the program it resolves
+/// to, not the one this row hashes.
+fn host_refusal(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let cannot =
+        || Some("not installed: libexec/tehas-adapter is not a program that runs".to_string());
+    match plain(path) {
+        Plain::Missing => Some("not installed: libexec has no tehas-adapter".to_string()),
+        Plain::Link => Some(
+            "not installed: libexec/tehas-adapter is a link, and the host is a file of its own"
+                .to_string(),
+        ),
+        Plain::File(mut file, meta) if meta.permissions().mode() & 0o111 != 0 => {
+            let mut magic = [0u8; 4];
+            match file.read_exact(&mut magic) {
+                Ok(()) if &magic == b"\x7fELF" => None,
+                _ => cannot(),
+            }
+        }
+        Plain::File(..) | Plain::Other | Plain::Unreadable(_) => cannot(),
+    }
+}
+
+/// The sha256 of the component at `path`, or why it is not read: only a
+/// file of its own, of at most `COMPONENT_MAX` bytes, is hashed.
+fn component_sum(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let shown = format!("libexec/{}", features::ADAPTER_COMPONENT);
+    let unread = |kind: std::io::ErrorKind| format!("the component cannot be read: {kind}");
+    let (file, meta) = match plain(path) {
+        Plain::File(file, meta) => (file, meta),
+        Plain::Missing => {
+            return Err(format!(
+                "the component is missing: libexec has no {}",
+                features::ADAPTER_COMPONENT
+            ))
+        }
+        Plain::Link => {
+            return Err(format!(
+                "the component is a link: {shown} is read only as a file"
+            ))
+        }
+        Plain::Other => return Err(format!("the component is not a regular file: {shown}")),
+        Plain::Unreadable(kind) => return Err(unread(kind)),
+    };
+    let too_large = || {
+        format!(
+            "the component is over {} MiB, too large to read",
+            COMPONENT_MAX >> 20
+        )
+    };
+    if meta.len() > COMPONENT_MAX {
+        return Err(too_large());
+    }
+    // One byte more than the bound: a file that grew after the check is
+    // refused too.
+    let mut bytes = Vec::new();
+    file.take(COMPONENT_MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| unread(e.kind()))?;
+    if bytes.len() as u64 > COMPONENT_MAX {
+        return Err(too_large());
+    }
+    Ok(tehas_core::sum::sha256_hex(&bytes))
+}
+
+/// Whether a file of the instance folder industry pushes is held by
+/// exactly one link: a hard link to another file of the account, or a
+/// file unlinked while it is read, is refused. Judged on the handle that
+/// is read, by the vouched set's reader and the annex folders' reader
+/// alike.
+fn one_link(nlink: u64) -> bool {
+    nlink == 1
+}
+
+/// The blessing source of the release this program is built from: its
+/// `api/plugins-blessed`, read at build time.
+fn named() -> Blessing {
+    blessed(include_str!("../../../api/plugins-blessed"))
+}
+
+/// The named list `text` as a blessing source; a list that does not parse
+/// blesses nobody.
+fn blessed(text: &str) -> Blessing {
+    Blessing::from_list(text).unwrap_or_else(|_| Blessing::none())
+}
+
+/// The default entries this release ships, read at build time beside the
+/// pin: install.sh installs no api/, so a host has no copy of them to read.
+const RELEASE_DEFAULTS: &str = include_str!("../../../api/plugins-default");
+
+/// The serial a row shows: the serial of the signed vetted list the host
+/// accepted, only when that list has an entry of this plugin at this
+/// commit; before that, the list_serial of the release's default entry of
+/// the same plugin and commit; otherwise None. Two default entries of the
+/// same plugin at the same commit are refused the file's way, never the
+/// first of them. A defaults file that does not parse covers nothing, as a
+/// blessed list that does not parse blesses nobody: never a guessed value.
+fn shown_serial(
+    accepted: Option<&VettedList>,
+    defaults: &str,
+    plugin: &str,
+    commit: &str,
+) -> Option<i64> {
+    if let Some(list) = accepted.filter(|l| l.serial >= 1 && list_covers(l, plugin, commit)) {
+        return Some(list.serial as i64);
+    }
+    tehas_core::plugin::vetted::parse_defaults(defaults.as_bytes())
+        .ok()?
+        .entries
+        .into_iter()
+        .find(|d| d.plugin == plugin && d.entry.commit == commit)
+        .map(|d| d.list_serial as i64)
+}
+
+/// Whether `list` has a vetted entry of `plugin` at `commit`.
+fn list_covers(list: &VettedList, plugin: &str, commit: &str) -> bool {
+    list.plugins
+        .iter()
+        .any(|p| p.name == plugin && p.vetted.as_ref().is_some_and(|e| e.commit == commit))
 }
 
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
@@ -294,10 +641,48 @@ pub fn json(rows: &[Row]) -> J {
     let plugins = rows
         .iter()
         .map(|r| {
-            obj(vec![
+            let mut fields = vec![
                 ("name", J::str(&r.pin.name)),
-                ("url", J::str(&r.pin.url)),
-                ("commit", J::str(&r.pin.commit)),
+                (
+                    "kind",
+                    J::str(match r.kind {
+                        Kind::Plugin => "plugin",
+                        Kind::Adapter(_) => "adapter",
+                    }),
+                ),
+            ];
+            // A delivered plugin: its annex, and no URL of its own.
+            if let Some(annex) = &r.annex {
+                fields.push(("annex", J::str(annex)));
+            }
+            fields.extend(vec![
+                (
+                    "url",
+                    match (&r.annex, &r.kind) {
+                        (None, Kind::Plugin) => J::str(&r.pin.url),
+                        _ => J::Null,
+                    },
+                ),
+                (
+                    "commit",
+                    match &r.kind {
+                        Kind::Adapter(None) => J::Null,
+                        _ => J::str(&r.pin.commit),
+                    },
+                ),
+            ]);
+            // The adapter: what the release's pin names of it.
+            if let Kind::Adapter(pinned) = &r.kind {
+                let of = |f: fn(&AdapterPin) -> &String| {
+                    pinned.as_ref().map_or(J::Null, |p| J::str(f(p)))
+                };
+                fields.extend(vec![
+                    ("tag", of(|p| &p.tag)),
+                    ("asset_sha256", of(|p| &p.asset)),
+                    ("component_sha256", of(|p| &p.component)),
+                ]);
+            }
+            fields.extend(vec![
                 (
                     "grants",
                     J::Arr(r.grants.iter().map(|g| J::str(g.as_str())).collect()),
@@ -319,16 +704,51 @@ pub fn json(rows: &[Row]) -> J {
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
                 ("package_sha256", text_or_null(&r.package_sha256)),
                 ("vetted_serial", r.vetted_serial.map_or(J::Null, J::int)),
+                (
+                    "standing",
+                    J::str(match &r.standing_why {
+                        Some(_) => "none",
+                        None => "embedded",
+                    }),
+                ),
+                ("standing_why", text_or_null(&r.standing_why)),
                 ("last_run", r.last.as_ref().map_or(J::Null, last_json)),
                 ("tokens_today", J::int(r.tokens_today as i64)),
-            ])
+            ]);
+            obj(fields)
         })
         .collect();
-    obj(vec![("api", J::int(1)), ("plugins", J::Arr(plugins))])
+    obj(vec![
+        ("api", J::int(1)),
+        ("adapter", J::str(DEFAULT_ADAPTER)),
+        ("plugins", J::Arr(plugins)),
+    ])
 }
 
 /// The lines a person reads.
 pub fn text(rows: &[Row]) -> Vec<String> {
+    let (adapters, plugins): (Vec<&Row>, Vec<&Row>) = rows
+        .iter()
+        .partition(|r| matches!(r.kind, Kind::Adapter(_)));
+    let mut lines = plugin_lines(&plugins);
+    for r in adapters {
+        let state = match &r.state.refusal {
+            Some(why) => format!("{}: {why}", r.state.state.word()),
+            None => r.state.state.word().to_string(),
+        };
+        lines.push(match &r.kind {
+            Kind::Adapter(Some(pin)) => format!(
+                "{}\tadapter {}@{}\t{state}",
+                r.pin.name, pin.tag, pin.commit
+            ),
+            _ => format!("{}\tadapter\t{state}", r.pin.name),
+        });
+    }
+    lines
+}
+
+/// The lines of the plugins' rows.
+fn plugin_lines(rows: &[&Row]) -> Vec<String> {
     if rows.is_empty() {
         return vec!["no plugins: TEHAS_PLUGINS names none".to_string()];
     }
@@ -344,6 +764,16 @@ pub fn text(rows: &[Row]) -> Vec<String> {
                 (None, Some(why)) => format!("{}: {why}", r.state.state.word()),
                 (None, None) => r.state.state.word().to_string(),
             };
+            if let Some(annex) = &r.annex {
+                let standing = match r.standing_why {
+                    Some(_) => "none",
+                    None => "embedded",
+                };
+                return format!(
+                    "{}\tannex {annex}@{}\t{state}\tstanding: {standing}",
+                    r.pin.name, r.pin.commit
+                );
+            }
             let last = match &r.last {
                 None => "last run: none".to_string(),
                 Some(l) => format!(
@@ -460,7 +890,11 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Skills { .. } => "tehas plugin skills",
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
-    if let Err(why) = features::needs("plugins", what, &get) {
+    // The list reads and answers while a release holds plugins; every other
+    // verb still needs the feature. TEHAS_PLUGIN=on never reaches here: the
+    // settings load refuses it with 78 while the release holds plugins.
+    let held = features::needs("plugins", what, &get);
+    if let (Err(why), false) = (&held, matches!(asked, Words::List { .. })) {
         eprintln!("{what}: {why}");
         return exit::SETTINGS;
     }
@@ -470,12 +904,25 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
     };
     match asked {
         Words::List { json: json_out } => {
-            let rows = rows(
+            let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+            // The check above, in the words of a plugin's row.
+            let held = features::needs("plugins", "this plugin", &get).err();
+            let mut rows = listed(
+                held.as_deref(),
                 &get,
                 &|name| prepare::read_state(&home, name),
                 &|name| store_runs(&home, name),
                 &|name| prepare::read_enablement(&home, name),
+                delivered(
+                    Path::new(&instance),
+                    crate::account::uid(),
+                    crate::account::gid(),
+                ),
             );
+            // The host has no accepted signed vetted list on this path
+            // until the signed vetted list reader is wired
+            // (tehas-app/tehas-factory#4690).
+            rows.push(adapter_row(&home, &get, RELEASE_PIN, None));
             if json_out {
                 outln!("{}", json(&rows).dump());
             } else {
@@ -511,16 +958,742 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
 }
 
 /// The plugins' step of `tehas update`, on the host.
+/// The instance folder is where industry's push leaves the vouched set.
 pub fn update_step(home: &Path) -> update::Said {
     let get = |name: &str| env::var(name).unwrap_or_default();
-    update::step(&mut exec::Host, home, &get)
+    let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+    update::step(&mut exec::Host, home, Path::new(&instance), &get)
+}
+
+/// The most characters a text a reason copies prints as between its
+/// quotes, its escapes and the mark of a cut counted: the bound of
+/// tehas-core's readers, whose rule this module holds a copy of.
+const SHOWN_MAX: usize = 48;
+
+/// A text a reason copies, as tehas-core's readers show it: quoted, every
+/// character that does not print escaped, the zero width space and joiners
+/// `hidden` lets through among them, and cut so that at most
+/// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut.
+fn quoted(text: &str) -> String {
+    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
+    format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
+}
+
+/// Text from a plugin, a git command or a folder as a reason shows it:
+/// bare only when it passed a grammar check (`plain`) and fits the cut,
+/// else as [`quoted`] shows it.
+fn shown(text: &str, plain: bool) -> String {
+    if plain && text.chars().count() <= SHOWN_MAX {
+        text.to_string()
+    } else {
+        quoted(text)
+    }
+}
+
+/// `path` read from an annex folder, under the fixed `prefix` of the reader's
+/// own words, as a reason shows it: quoted whole, the prefix as it is and
+/// the path by the rule of [`quoted`], but cut to keep its end, where the
+/// entry at fault is, with the `…` at its start. A path is up to 16
+/// folders deep.
+fn under(prefix: &str, path: &str) -> String {
+    let (mut pieces, over) = fit(path.chars().rev(), SHOWN_MAX);
+    pieces.reverse();
+    format!(
+        "\"{prefix}/{}{}\"",
+        if over { "…" } else { "" },
+        pieces.concat()
+    )
+}
+
+/// The printed form of each of `chars` while they fit in `room`, and
+/// whether any is left out; when one is, they fit in `room - 1`, which
+/// leaves a place for the mark.
+fn fit(chars: impl Iterator<Item = char>, room: usize) -> (Vec<String>, bool) {
+    let mut pieces = Vec::new();
+    let mut n = 0;
+    for c in chars {
+        let p = printed(c);
+        n += p.chars().count();
+        pieces.push(p);
+        if n > room {
+            while n >= room {
+                n -= pieces.pop().map_or(0, |p| p.chars().count());
+            }
+            return (pieces, true);
+        }
+    }
+    (pieces, false)
+}
+
+/// One character as a reason prints it: escaped when it does not print,
+/// else as it is.
+fn printed(c: char) -> String {
+    if !c.is_ascii() && (tehas_core::text::hidden(c) || blank(c)) {
+        c.escape_unicode().to_string()
+    } else {
+        c.escape_debug().to_string()
+    }
+}
+
+/// A character std may take for printable that prints blank: a space
+/// other than U+0020, the zero width space and joiners, the Hangul
+/// fillers, the Mongolian vowel separator and the braille blank.
+fn blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{200b}'
+                ..='\u{200d}'
+                    | '\u{115f}'
+                    | '\u{1160}'
+                    | '\u{3164}'
+                    | '\u{ffa0}'
+                    | '\u{180e}'
+                    | '\u{2800}'
+        )
+}
+
+/// Why `reason` breaks the rule of a copied text, or None when it keeps
+/// it: no character that does not print shows raw, no run of letters and
+/// digits is longer than the cut, and a cut shows its mark.
+#[cfg(test)]
+fn unruly(reason: &str) -> Option<String> {
+    let raw = |c: char| {
+        c != ' '
+            && (c.is_control()
+                || c.is_whitespace()
+                || tehas_core::text::hidden(c)
+                || ('\u{200b}'..='\u{200d}').contains(&c))
+    };
+    if let Some(c) = reason.chars().find(|&c| raw(c)) {
+        return Some(format!("{c:?} prints raw: {reason:?}"));
+    }
+    let run = reason
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    if run > 48 || !reason.contains('…') {
+        return Some(format!("not cut: {reason:?}"));
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    /// The plugins the annex folders deliver are listed after those of
+    /// TEHAS_PLUGINS, each with its annex and no URL of its own: embedded
+    /// and ready while it stands, none and refused with the reason when
+    /// it does not (tehas-app/tehas-factory#4479).
+    #[test]
+    fn a_delivered_plugin_is_listed_with_its_annex_and_standing() {
+        let instance = annexes_tests::world("plugin-list-annexes");
+        let meta = std::fs::metadata(&instance).unwrap();
+        let (uid, gid) = (Some(meta.uid()), Some(meta.gid()));
+        let listed = |rows: &[Row]| -> serde_json::Value {
+            serde_json::from_str(&json(rows).dump()).unwrap()
+        };
+        let rows = delivered(&instance, uid, gid);
+        let all = listed(&rows);
+        let plugins = all["plugins"].as_array().unwrap();
+        let names: Vec<(&str, &str)> = plugins
+            .iter()
+            .map(|p| (p["annex"].as_str().unwrap(), p["name"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [("kanban", "cards"), ("obeya", "panel"), ("obeya", "board")]
+        );
+        for p in plugins {
+            assert_eq!(p["url"], serde_json::Value::Null);
+            assert_eq!(p["commit"], PIN);
+            assert_eq!(p["grants"], serde_json::json!([]));
+            assert_eq!(p["state"], "ready");
+            assert_eq!(p["refusal"], serde_json::Value::Null);
+            assert_eq!(p["standing"], "embedded");
+            assert_eq!(p["standing_why"], serde_json::Value::Null);
+            assert!(p["manifest_sha256"].as_str().unwrap().len() == 64);
+            assert!(p["package_sha256"].as_str().unwrap().len() == 64);
+        }
+        assert_eq!(
+            text(&rows)[1],
+            format!("panel\tannex obeya@{PIN}\tready\tstanding: embedded")
+        );
+        // The annex refused: each of its plugins none, with the reason.
+        let key = instance.join("annexes/obeya/key.pub");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let rows = delivered(&instance, uid, gid);
+        let all = listed(&rows);
+        let why = "annexes/obeya/key.pub is writable by group or others";
+        for p in &all["plugins"].as_array().unwrap()[1..] {
+            assert_eq!(p["standing"], "none");
+            assert_eq!(p["standing_why"], why);
+            assert_eq!(p["state"], "refused");
+            assert_eq!(p["refusal"], why);
+            assert_eq!(p["package_sha256"], serde_json::Value::Null);
+        }
+        assert_eq!(all["plugins"][0]["standing"], "embedded");
+        assert_eq!(
+            text(&rows)[1],
+            format!("panel\tannex obeya@{PIN}\trefused: {why}\tstanding: none")
+        );
+        // Not vouched for at all: nothing listed.
+        std::fs::remove_file(instance.join("vouched.json")).unwrap();
+        assert!(delivered(&instance, uid, gid).is_empty());
+    }
+
+    /// Under the hold no plugin can run: a pin row and a delivered row that
+    /// stands are both off, with the reason, whatever they would read.
+    #[test]
+    fn under_the_hold_every_plugin_is_off_with_the_reason() {
+        let instance = annexes_tests::world("plugin-list-held");
+        let meta = std::fs::metadata(&instance).unwrap();
+        let standing = delivered(&instance, Some(meta.uid()), Some(meta.gid()));
+        assert_eq!(standing[0].standing_why, None);
+        assert_eq!(standing[0].state.state, Word::Ready);
+        let line = format!("{PIN} view");
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
+        ]);
+        let why = features::needs("plugins", "this plugin", &get).unwrap_err();
+        assert!(
+            why.contains("this release does not turn plugins on"),
+            "{why}"
+        );
+        let rows = listed(Some(&why), &get, &none, &never, &no_record, standing);
+        let all: serde_json::Value = serde_json::from_str(&json(&rows).dump()).unwrap();
+        let plugins = all["plugins"].as_array().unwrap();
+        assert_eq!(plugins.len(), 4);
+        for p in plugins {
+            assert_eq!(p["state"], "off", "{p}");
+            assert_eq!(p["refusal"], why.as_str(), "{p}");
+        }
+        assert_eq!(
+            text(&rows)[0],
+            format!(
+                "floorplan\t{URL}@{PIN}\toff: {why}\tgrants: view\tlast run: none\ttokens today: 0"
+            )
+        );
+        assert_eq!(
+            text(&rows)[2],
+            format!("panel\tannex obeya@{PIN}\toff: {why}\tstanding: embedded")
+        );
+    }
+
+    /// A home with the adapter host and `component` installed where the
+    /// host reads them, and a pin of four lines naming `pinned` as the
+    /// component's sha256.
+    fn adapter_home(name: &str, component: Option<&[u8]>, pinned: &str) -> (TestDir, String) {
+        let home = TestDir::new(name);
+        let libexec = home.join("libexec");
+        std::fs::create_dir_all(libexec.join("adapter")).unwrap();
+        std::fs::write(libexec.join("tehas-adapter"), b"\x7fELF the host").unwrap();
+        std::fs::set_permissions(
+            libexec.join("tehas-adapter"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        if let Some(bytes) = component {
+            std::fs::write(libexec.join(features::ADAPTER_COMPONENT), bytes).unwrap();
+        }
+        let pin = format!(
+            "tag=v1.0.0-rc.5\ncommit={PIN}\nasset-sha256={}\ncomponent-sha256={pinned}\n",
+            "a".repeat(64)
+        );
+        (home, pin)
+    }
+
+    /// What `--json` prints of the adapter's row alone.
+    fn adapter_dump(row: Row) -> String {
+        json(&[row]).dump()
+    }
+
+    /// The adapter's row is ready when the adapter host and a component of
+    /// the pinned sha256 are installed, and carries the pin's tag, commit
+    /// and digests, no package digest and the kind adapter.
+    #[test]
+    fn the_adapter_is_ready_with_its_pin_when_its_component_is_the_pinned_one() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let (home, pin) = adapter_home("adapter-ready", Some(bytes), &sum);
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+            home.path(),
+            &vars(&[]),
+            &pin,
+            None,
+        )))
+        .unwrap();
+        assert_eq!(all["adapter"], "github");
+        let row = &all["plugins"][0];
+        assert_eq!(row["kind"], "adapter");
+        assert_eq!(row["name"], "github");
+        assert_eq!(row["state"], "ready", "{row}");
+        assert_eq!(row["refusal"], serde_json::Value::Null);
+        assert_eq!(row["tag"], "v1.0.0-rc.5");
+        assert_eq!(row["commit"], PIN);
+        assert_eq!(row["asset_sha256"], "a".repeat(64));
+        assert_eq!(row["component_sha256"], sum);
+        assert_eq!(row["package_sha256"], serde_json::Value::Null);
+        assert_eq!(row["url"], serde_json::Value::Null);
+        assert_eq!(row["grants"], serde_json::json!([]));
+        assert_eq!(
+            text(&[adapter_row(home.path(), &vars(&[]), &pin, None)]),
+            [
+                "no plugins: TEHAS_PLUGINS names none".to_string(),
+                format!("github\tadapter v1.0.0-rc.5@{PIN}\tready")
+            ]
+        );
+    }
+
+    /// Anything short of the host and the pinned component installed is
+    /// refused with the reason: no host, no component, another component.
+    #[test]
+    fn the_adapter_is_refused_with_the_reason_short_of_its_pinned_component() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let refusal = |home: &Path, pin: &str| {
+            let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+                home,
+                &vars(&[]),
+                pin,
+                None,
+            )))
+            .unwrap();
+            let row = all["plugins"][0].clone();
+            assert_eq!(row["state"], "refused", "{row}");
+            assert_eq!(row["kind"], "adapter");
+            assert_eq!(row["commit"], PIN);
+            row["refusal"].as_str().unwrap().to_string()
+        };
+        let (home, pin) = adapter_home("adapter-no-component", None, &sum);
+        assert_eq!(
+            refusal(home.path(), &pin),
+            "the component is missing: libexec has no adapter/adapter.wasm"
+        );
+        let (home, pin) = adapter_home("adapter-other", Some(b"\0asm another"), &sum);
+        let why = refusal(home.path(), &pin);
+        assert_eq!(
+            why,
+            "the component's sha256 is not the one this release pins"
+        );
+        assert!(!why.contains(&sum));
+        let (home, pin) = adapter_home("adapter-no-host", Some(bytes), &sum);
+        std::fs::remove_file(home.join("libexec/tehas-adapter")).unwrap();
+        assert_eq!(
+            refusal(home.path(), &pin),
+            "not installed: libexec has no tehas-adapter"
+        );
+        // An install from a checkout: nothing of the adapter in libexec.
+        let bare = TestDir::new("adapter-checkout");
+        assert_eq!(
+            refusal(bare.path(), &pin),
+            "not installed: libexec has no tehas-adapter"
+        );
+        // A selector that names an adapter, which the load refuses, is
+        // refused here too.
+        let (home, pin) = adapter_home("adapter-named", Some(bytes), &sum);
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+            home.path(),
+            &vars(&[("TEHAS_ADAPTER", "plugin:github")]),
+            &pin,
+            None,
+        )))
+        .unwrap();
+        assert_eq!(all["plugins"][0]["state"], "refused");
+        assert_eq!(all["adapter"], "github");
+    }
+
+    /// The adapter's row: its state and refusal, as `--json` prints them.
+    fn adapter_state(home: &Path, pin: &str) -> (String, String) {
+        let dump = adapter_dump(adapter_row(home, &vars(&[]), pin, None));
+        let all: serde_json::Value = serde_json::from_str(&dump).unwrap();
+        let row = &all["plugins"][0];
+        (
+            row["state"].as_str().unwrap().to_string(),
+            row["refusal"].as_str().unwrap_or_default().to_string(),
+        )
+    }
+
+    /// The component is read only as a file of its own, opened once and
+    /// judged on the handle: a link, a pipe, a folder or a device in its
+    /// place, or a file over the bound, is refused with the reason, never
+    /// followed, waited on or hashed.
+    #[test]
+    fn the_adapter_component_is_read_only_as_a_bounded_file() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let refused = |why: &str| ("refused".to_string(), why.to_string());
+        let at = |home: &TestDir| home.join("libexec").join(features::ADAPTER_COMPONENT);
+        // A link to the pinned bytes.
+        let (home, pin) = adapter_home("adapter-link", None, &sum);
+        std::fs::write(home.join("elsewhere.wasm"), bytes).unwrap();
+        std::os::unix::fs::symlink(home.join("elsewhere.wasm"), at(&home)).unwrap();
+        assert_eq!(
+            adapter_state(home.path(), &pin),
+            refused("the component is a link: libexec/adapter/adapter.wasm is read only as a file")
+        );
+        // A pipe: refused at once, not waited on.
+        let (home, pin) = adapter_home("adapter-fifo", None, &sum);
+        let made = std::process::Command::new("mkfifo")
+            .arg(at(&home))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = home.to_path_buf();
+        std::thread::spawn(move || tx.send(adapter_state(&path, &pin)).unwrap());
+        let not_a_file =
+            refused("the component is not a regular file: libexec/adapter/adapter.wasm");
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(not_a_file.clone())
+        );
+        // A folder.
+        let (home, pin) = adapter_home("adapter-folder", None, &sum);
+        std::fs::create_dir(at(&home)).unwrap();
+        assert_eq!(adapter_state(home.path(), &pin), not_a_file);
+        // A device, given to the reader itself: a test cannot make one in
+        // a home.
+        assert_eq!(
+            component_sum(Path::new("/dev/null")),
+            Err(not_a_file.1.clone())
+        );
+        // One byte over the bound, pinned by its own sha256: refused
+        // unread.
+        let over = vec![0u8; (COMPONENT_MAX + 1) as usize];
+        let (home, pin) = adapter_home("adapter-big", None, &tehas_core::sum::sha256_hex(&over));
+        drop(over);
+        let file = std::fs::File::create(at(&home)).unwrap();
+        file.set_len(COMPONENT_MAX + 1).unwrap();
+        assert_eq!(
+            adapter_state(home.path(), &pin),
+            refused("the component is over 64 MiB, too large to read")
+        );
+        // The pinned bytes, a file of its own: ready.
+        let (home, pin) = adapter_home("adapter-plain", Some(bytes), &sum);
+        assert_eq!(adapter_state(home.path(), &pin).0, "ready");
+    }
+
+    /// The adapter host counts as installed only as a program of its own
+    /// that can run: an empty file, a file that is no program, or a link
+    /// in its place is not installed, whatever its mode.
+    #[test]
+    fn the_adapter_host_is_installed_only_as_a_program_of_its_own() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let host = |home: &TestDir| home.join("libexec/tehas-adapter");
+        let cannot_run = (
+            "refused".to_string(),
+            "not installed: libexec/tehas-adapter is not a program that runs".to_string(),
+        );
+        for (name, content) in [("empty", &b""[..]), ("text", &b"echo hi\n"[..])] {
+            let (home, pin) = adapter_home(&format!("adapter-host-{name}"), Some(bytes), &sum);
+            std::fs::write(host(&home), content).unwrap();
+            assert_eq!(adapter_state(home.path(), &pin), cannot_run, "{name}");
+        }
+        // A link to a program elsewhere: the host it starts reads the
+        // component beside that program, not the one hashed here.
+        let (home, pin) = adapter_home("adapter-host-link", Some(bytes), &sum);
+        let elsewhere = home.join("elsewhere");
+        std::fs::rename(host(&home), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, host(&home)).unwrap();
+        assert_eq!(
+            adapter_state(home.path(), &pin),
+            (
+                "refused".to_string(),
+                "not installed: libexec/tehas-adapter is a link, and the host is a file of its own"
+                    .to_string()
+            )
+        );
+    }
+
+    /// A pin that cannot be read never makes the adapter ready: refused,
+    /// with the reason and no pin values.
+    #[test]
+    fn an_unreadable_pin_refuses_the_adapter() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let (home, pin) = adapter_home("adapter-bad-pin", Some(bytes), &sum);
+        let three: String = pin
+            .lines()
+            .filter(|l| !l.starts_with("commit="))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        for bad in [three.as_str(), "", "tag=v1\n"] {
+            let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+                home.path(),
+                &vars(&[]),
+                bad,
+                None,
+            )))
+            .unwrap();
+            let row = &all["plugins"][0];
+            assert_eq!(row["state"], "refused", "{bad:?}");
+            assert!(
+                row["refusal"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("this release's adapter pin cannot be read: "),
+                "{row}"
+            );
+            for field in ["tag", "commit", "asset_sha256", "component_sha256"] {
+                assert_eq!(row[field], serde_json::Value::Null, "{field}");
+            }
+        }
+    }
+
+    /// The shipped file is read as it stands: it parses, ships the one
+    /// entry, and that entry covers the adapter this release pins. A file
+    /// that does not parse fails this law, never a guessed value.
+    #[test]
+    fn the_shipped_default_entries_cover_the_adapter_this_release_pins() {
+        let d = tehas_core::plugin::vetted::parse_defaults(RELEASE_DEFAULTS.as_bytes())
+            .expect("the shipped default entries parse");
+        assert_eq!(d.entries.len(), 1);
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        assert_eq!(d.entries[0].plugin, "github");
+        assert_eq!(d.entries[0].entry.commit, pin.commit);
+    }
+
+    /// A signed vetted list the host would have accepted: one row of
+    /// `plugin` with its vetted entry at `commit`, under `serial`. The
+    /// serial lookup reads the plugin and the commit and nothing else, so
+    /// the entry's other words are the release's own.
+    fn signed_list(serial: u64, plugin: &str, commit: &str) -> VettedList {
+        use tehas_core::plugin::vetted::{Entry, Needs, Plugin, Word as ListWord};
+        let shipped = tehas_core::plugin::vetted::parse_defaults(RELEASE_DEFAULTS.as_bytes())
+            .expect("the shipped default entries parse")
+            .entries
+            .into_iter()
+            .next()
+            .expect("the release ships one entry")
+            .entry;
+        let entry = Entry {
+            commit: commit.to_string(),
+            ..shipped
+        };
+        VettedList {
+            api: 1,
+            about: None,
+            serial,
+            expires: "2027-12-31T00:00:00Z".to_string(),
+            plugins: vec![Plugin {
+                name: plugin.to_string(),
+                about: None,
+                repo: None,
+                asks: Vec::new(),
+                model: false,
+                needs: Needs {
+                    tehas: "2.1".to_string(),
+                },
+                state: ListWord::Vetted,
+                vetted: Some(entry),
+            }],
+        }
+    }
+
+    /// The serial a row shows: the accepted list's when it has an entry of
+    /// the plugin at the commit, the release's default entry of the plugin
+    /// and commit before that, and nothing when neither covers it. A file
+    /// that does not parse covers nothing, and two matching default entries
+    /// are refused, never the first of them.
+    #[test]
+    fn the_serial_shown_is_the_list_or_the_default_entry_or_none() {
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(7, "github", &pin.commit)),
+                "",
+                "github",
+                &pin.commit
+            ),
+            Some(7),
+            "the list's own serial, when its entry covers the commit"
+        );
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(7, "github", PIN)),
+                RELEASE_DEFAULTS,
+                "github",
+                &pin.commit
+            ),
+            Some(1),
+            "a list with no entry at the commit falls to the default entry"
+        );
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(0, "github", &pin.commit)),
+                "",
+                "github",
+                &pin.commit
+            ),
+            None,
+            "a list that carries no serial shows nothing"
+        );
+        assert_eq!(
+            shown_serial(
+                Some(&signed_list(7, "board", &pin.commit)),
+                "",
+                "github",
+                &pin.commit
+            ),
+            None,
+            "another plugin's list covers nothing"
+        );
+        assert_eq!(
+            shown_serial(None, RELEASE_DEFAULTS, "github", &pin.commit),
+            Some(1),
+            "the defaults alone give the shipped serial"
+        );
+        assert_eq!(shown_serial(None, "", "github", &pin.commit), None);
+        assert_eq!(
+            shown_serial(None, "{ not json", "github", &pin.commit),
+            None,
+            "a file that does not parse covers nothing"
+        );
+        assert_eq!(
+            shown_serial(None, RELEASE_DEFAULTS, "github", PIN),
+            None,
+            "a different commit shows no serial"
+        );
+        assert_eq!(
+            shown_serial(None, RELEASE_DEFAULTS, "board", &pin.commit),
+            None,
+            "the adapter's entry covers no other plugin"
+        );
+        // The same plugin and commit twice in the file is refused the
+        // file's way: the row shows neither, never the first of the two.
+        let mut twice: serde_json::Value = serde_json::from_str(RELEASE_DEFAULTS).unwrap();
+        let one = twice["entries"][0].clone();
+        twice["entries"].as_array_mut().unwrap().push(one);
+        assert_eq!(
+            shown_serial(None, &twice.to_string(), "github", &pin.commit),
+            None,
+            "two matching default entries are refused, never first wins"
+        );
+    }
+
+    /// The adapter's row shows the serial of the release's default entry,
+    /// the accepted list's when its entry covers the pinned commit, and
+    /// none for a commit neither covers.
+    #[test]
+    fn the_adapter_row_shows_the_release_default_serial() {
+        let home = TestDir::new("adapter-default-serial");
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, None);
+        assert_eq!(row.vetted_serial, Some(1));
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(all["plugins"][0]["vetted_serial"], 1);
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(9, "github", &pin.commit)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(9),
+            "an accepted list that covers the commit gives its serial"
+        );
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(9, "github", PIN)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "an accepted list that covers no commit falls to the default entry"
+        );
+        let (_, other) = adapter_home("adapter-other-serial", None, &"b".repeat(64));
+        let row = adapter_row(home.path(), &vars(&[]), &other, None);
+        assert_eq!(row.vetted_serial, None);
+    }
+
+    /// The release's own pin is the source of the row: it parses, and the
+    /// row's commit and asset digest are the pin's. The top level names the
+    /// release's default with the selector unset or empty.
+    #[test]
+    fn the_adapter_row_carries_the_releases_own_pin() {
+        let pin = AdapterPin::parse(RELEASE_PIN).unwrap();
+        for get in [vars(&[]), vars(&[("TEHAS_ADAPTER", "")])] {
+            let home = TestDir::new("adapter-release-pin");
+            let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
+                home.path(),
+                &get,
+                RELEASE_PIN,
+                None,
+            )))
+            .unwrap();
+            assert_eq!(all["adapter"], "github");
+            let row = &all["plugins"][0];
+            assert_eq!(row["commit"], pin.commit.as_str());
+            assert_eq!(row["asset_sha256"], pin.asset.as_str());
+            assert_eq!(row["component_sha256"], pin.component.as_str());
+            assert_eq!(row["tag"], pin.tag.as_str());
+            assert_eq!(row["package_sha256"], serde_json::Value::Null);
+            assert_eq!(row["vetted_serial"], 1, "the release's entry covers it");
+        }
+    }
+
+    /// Every plugin row is of the kind plugin and carries none of the
+    /// adapter's pin fields.
+    #[test]
+    fn every_plugin_row_is_of_the_kind_plugin() {
+        let get = vars(&[("TEHAS_PLUGINS", &floorplan())]);
+        let instance = annexes_tests::world("plugin-list-kind");
+        let meta = std::fs::metadata(&instance).unwrap();
+        let mut all = rows(&get, &none, &never, &no_record);
+        all.extend(delivered(&instance, Some(meta.uid()), Some(meta.gid())));
+        let listed: serde_json::Value = serde_json::from_str(&json(&all).dump()).unwrap();
+        let plugins = listed["plugins"].as_array().unwrap();
+        assert_eq!(plugins.len(), 4);
+        for p in plugins {
+            assert_eq!(p["kind"], "plugin", "{p}");
+            for field in ["tag", "asset_sha256", "component_sha256"] {
+                assert!(p.get(field).is_none(), "{field} in {p}");
+            }
+        }
+    }
+
+    /// The list under the hold, as `--json` prints it: the plugin off and
+    /// the adapter ready, against `api/plugin.adapter.json`.
+    #[test]
+    fn the_list_under_the_hold_prints_the_adapter_sample() {
+        let bytes = b"\0asm the component";
+        let sum = tehas_core::sum::sha256_hex(bytes);
+        let (home, pin) = adapter_home("adapter-sample", Some(bytes), &sum);
+        let line =
+            format!("{PIN} view product model:2000000 action:refresh hook:after:change.offered");
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
+        ]);
+        let why = features::needs("plugins", "this plugin", &get).unwrap_err();
+        let mut all = listed(Some(&why), &get, &none, &never, &no_record, Vec::new());
+        all.push(adapter_row(home.path(), &get, &pin, None));
+        assert_eq!(json(&all), sample("adapter"));
+    }
+
+    #[test]
+    fn the_releases_named_list_parses_and_one_that_does_not_blesses_nobody() {
+        assert!(Blessing::from_list(include_str!("../../../api/plugins-blessed")).is_ok());
+        assert_eq!(
+            named(),
+            blessed(include_str!("../../../api/plugins-blessed"))
+        );
+        assert!(blessed("1468331042\n").names("1468331042"));
+        assert_eq!(blessed("1468331042\nnot an id\n"), Blessing::none());
+        // A node id is no numeric repository id: the file blesses nobody.
+        assert_eq!(blessed("R_kgDOH3xk7c\n"), Blessing::none());
+    }
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
     const URL: &str = "https://github.com/tehas-app/tehas-plugin-floorplan";
@@ -545,6 +1718,25 @@ mod tests {
         format!("floorplan={URL}@{PIN}")
     }
 
+    /// The bytes of a component the tests install, and a pin of them.
+    const COMPONENT: &[u8] = b"\0asm the component";
+
+    fn test_pin() -> String {
+        format!(
+            "tag=v1.0.0-rc.5\ncommit={PIN}\nasset-sha256={}\ncomponent-sha256={}\n",
+            "a".repeat(64),
+            tehas_core::sum::sha256_hex(COMPONENT)
+        )
+    }
+
+    /// The rows, and after them the adapter's as an install from a
+    /// checkout lists it: refused, not installed.
+    fn with_adapter(mut rows: Vec<Row>) -> Vec<Row> {
+        let home = TestDir::new("adapter-checkout-row");
+        rows.push(adapter_row(home.path(), &vars(&[]), &test_pin(), None));
+        rows
+    }
+
     fn none(_: &str) -> Option<State> {
         None
     }
@@ -557,6 +1749,46 @@ mod tests {
         None
     }
 
+    /// Under the hold the list reads nothing of the home: no state `tehas
+    /// update` left, no enablement record and no runs, so it never calls the
+    /// store. With the feature on it reads each.
+    #[test]
+    fn under_the_hold_the_list_reads_nothing_of_the_home() {
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &floorplan()),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+        ]);
+        let rows = listed(
+            Some("held"),
+            &get,
+            &|_| panic!("the state was read"),
+            &|_| panic!("the store was called"),
+            &|_| panic!("an enablement record was read"),
+            Vec::new(),
+        );
+        assert_eq!(rows.len(), 1);
+        let read = std::cell::RefCell::new(Vec::new());
+        let rows = listed(
+            None,
+            &get,
+            &|_| {
+                read.borrow_mut().push("state");
+                None
+            },
+            &|_| {
+                read.borrow_mut().push("runs");
+                (None, 0)
+            },
+            &|_| {
+                read.borrow_mut().push("enablement");
+                None
+            },
+            Vec::new(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(*read.borrow(), ["runs", "enablement", "state"]);
+    }
+
     fn words_of(given: &[&str]) -> Result<Words, u8> {
         words(&given.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
@@ -564,7 +1796,7 @@ mod tests {
     #[test]
     fn the_words_are_a_list_or_a_review() {
         assert_eq!(words_of(&[]), Ok(Words::List { json: false }));
-        assert_eq!(words_of(&["--json"]), Ok(Words::List { json: true }));
+        assert_eq!(words_of(&[JSON]), Ok(Words::List { json: true }));
         assert_eq!(words_of(&["--json", "--json"]), Err(64));
         assert_eq!(
             words_of(&["review", "floorplan"]),
@@ -731,8 +1963,8 @@ mod tests {
     #[test]
     fn no_plugin_is_the_empty_sample() {
         let rows = rows(&vars(&[]), &none, &never, &no_record);
-        assert_eq!(json(&rows), sample("empty"));
         assert_eq!(text(&rows), ["no plugins: TEHAS_PLUGINS names none"]);
+        assert_eq!(json(&with_adapter(rows)), sample("empty"));
     }
 
     #[test]
@@ -744,11 +1976,11 @@ mod tests {
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
         ]);
         let rows = rows(&get, &none, &never, &no_record);
-        assert_eq!(json(&rows), sample("sample"));
         assert_eq!(
             text(&rows),
             [format!("floorplan\t{URL}@{PIN}\tunbuilt\tgrants: view product model:2000000 action:refresh hook:after:change.offered\tlast run: none\ttokens today: 0")]
         );
+        assert_eq!(json(&with_adapter(rows)), sample("sample"));
     }
 
     #[test]
@@ -768,7 +2000,10 @@ mod tests {
             let last = serde_json::json!({"kind": "refresh", "trigger": "timer", "start": 1763700000, "end": 1763700600, "result": "done", "tokens": 120000});
             (Some(last), 120000)
         };
-        assert_eq!(json(&rows(&get, &ready, &ran, &no_record)), sample("ready"));
+        assert_eq!(
+            json(&with_adapter(rows(&get, &ready, &ran, &no_record))),
+            sample("ready")
+        );
         assert!(text(&rows(&get, &ready, &ran, &no_record))[0]
             .ends_with("\tlast run: refresh timer, done\ttokens today: 120000"));
         let refused = |_: &str| Some(State::refused(PIN, "view is asked and not granted"));
@@ -794,13 +2029,13 @@ mod tests {
         let rows = rows(&get, &ready, &never, &no_record);
         assert_eq!(rows[0].state.state, Word::Refused);
         assert!(rows[0].grants.is_empty());
-        assert_eq!(json(&rows), sample("refused"));
         assert_eq!(
             text(&rows),
             [format!(
                 "floorplan\t{URL}@{PIN}\trefused: the grants are for another commit\tgrants: none\tlast run: none\ttokens today: 0"
             )]
         );
+        assert_eq!(json(&with_adapter(rows)), sample("refused"));
     }
 
     /// `rows` leaves the digest and the serial null: no source yet. The
@@ -820,9 +2055,12 @@ mod tests {
             package_sha256: Some("a".repeat(64)),
             vetted_serial: Some(7),
             off: None,
+            annex: None,
+            standing_why: Some(ON_ITS_OWN.to_string()),
+            kind: Kind::Plugin,
         };
         let want = format!(
-            r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"last_run":null,"tokens_today":0}}]}}"#,
+            r#"{{"api":1,"adapter":"github","plugins":[{{"name":"floorplan","kind":"plugin","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
             "a".repeat(64)
         );
         assert_eq!(json(std::slice::from_ref(&r)), J::parse(&want).unwrap());
@@ -859,7 +2097,7 @@ mod tests {
                 format!("\"{refusal}\"")
             };
             format!(
-                r#"{{"api":1,"plugins":[{{"name":"floorplan","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"last_run":null,"tokens_today":0}}]}}"#,
+                r#"{{"api":1,"adapter":"github","plugins":[{{"name":"floorplan","kind":"plugin","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
                 "c".repeat(64)
             )
         };
@@ -913,7 +2151,10 @@ mod tests {
             let last = serde_json::json!({"kind": "refresh", "trigger": "timer", "start": 1763700000, "end": 1763700600, "result": "done", "tokens": 120000});
             (Some(last), 120000)
         };
-        assert_eq!(json(&rows(&get, &ready, &ran, &no_record)), sample("off"));
+        assert_eq!(
+            json(&with_adapter(rows(&get, &ready, &ran, &no_record))),
+            sample("off")
+        );
     }
 
     /// The name decides, and the record only keeps the reason: no record

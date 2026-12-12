@@ -344,10 +344,10 @@ fn write_dist(base: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
                 .recursive(true)
                 .mode(0o700)
                 .create(parent)
-                .map_err(|e| format!("{}: {e}", parent.display()))?;
+                .map_err(|e| format!("{}: {e}", super::quoted(path)))?;
         }
         tehas_core::file::write_atomic(&to, bytes, 0o600, &tehas_core::file::Temp::Unique)
-            .map_err(|e| format!("{path}: {e}"))?;
+            .map_err(|e| format!("{}: {e}", super::quoted(path)))?;
     }
     Ok(())
 }
@@ -801,7 +801,7 @@ mod tests {
         let r = review(&mut x, &g, &pin(C), D).unwrap();
         assert_eq!(
             r.refusals(),
-            ["dist/driver/main.js: line 1: imports https://x.example/a.js, an outside URL"]
+            ["dist/driver/main.js: line 1: imports \"https://x.example/a.js\", an outside URL"]
         );
         assert_eq!(
             r.changes.as_deref(),
@@ -969,7 +969,8 @@ mod tests {
         assert_eq!(
             r.refusals(),
             [format!(
-                "dist/vendor/pad/pad.js: upstream git:github.com/tehas-app/pad@{commit}: its bytes are not the ones the manifest's vendor lists"
+                "dist/vendor/pad/pad.js: upstream \"git:github.com/tehas-app/pad@{}…\": its bytes are not the ones the manifest's vendor lists",
+                &commit[..18]
             )]
         );
     }
@@ -979,6 +980,7 @@ mod tests {
     fn vetted_entry(grants: &[&str]) -> vetted::Entry {
         vetted::Entry {
             repo: "tehas-app/tehas-plugin-floorplan".to_string(),
+            version: "1.0.0".to_string(),
             commit: C.to_string(),
             dist_sha256: "0".repeat(64),
             manifest_sha256: "0".repeat(64),
@@ -1113,6 +1115,6 @@ mod tests {
             vetted: None,
         };
         let why = review(&mut x, &g, &pin(C), C).unwrap_err();
-        assert_eq!(why, format!("the fetch of {C} failed: offline"));
+        assert_eq!(why, format!("the fetch of {C} failed: \"offline\""));
     }
 }

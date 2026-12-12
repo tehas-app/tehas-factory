@@ -110,9 +110,16 @@
 #                instead of asking its image
 #   --no-pins    tag without moving the pinned tools
 #
+# The head must carry api/plugins-default and api/plugins-blessed, and both
+# must parse: the release carries each inside its signed tarball, and a
+# chain run of another repository reads the adapter's default entries and
+# the blessed list from a release alone.
+#
 # Exit: 0 tagged, or the head already carries the newest tag; 1 git, the
 #       remote, GitHub or docker failed, the newest tag is not on the branch,
 #       CHANGELOG.md has no Changes or no Adopter action for the release,
+#       the head has no api/plugins-default or no api/plugins-blessed, or
+#       either does not parse,
 #       or the tag before a prerelease has no Unreleased section,
 #       --version names a release that does not come after the newest,
 #       a polyfill it keeps

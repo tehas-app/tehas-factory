@@ -1,26 +1,31 @@
 # The release of a tag: check the tag is a commit on main pushed by an admin,
 # build the programs, pack the tarball, sign it, check the signature, and
 # publish it as the tag's GitHub Release.
-# Written by a person, not a work cycle: CI files are protected. The interface
-# it calls is scripts/pack-release.sh and scripts/release-notes.sh, both in the
-# gate; this file is not. A release vX.Y.Z needs its own section in
-# CHANGELOG.md, which scripts/tag-release.sh names before it tags; a
-# prerelease without one is published with what is new since the tag before.
+# Written by a person, not a work cycle: CI files are protected. This file is
+# a gate file (GATE_PATHS in scripts/check-repo-settings.py names it). The
+# interface it calls is scripts/pack-release.sh and scripts/release-notes.sh,
+# both in the gate. A release vX.Y.Z needs its own section in CHANGELOG.md,
+# which scripts/tag-release.sh names before it tags; a prerelease without one
+# is published with what is new since the tag before.
 #
 # A prerelease tag, vX.Y.Z-alpha.N, -beta.N or -rc.N, is built, signed and
 # published the same way, marked as a GitHub prerelease and never as the
 # latest release: tehas update installs one only when it is named.
 #
-# Assets of a release vX.Y.Z:
-#   tehas-vX.Y.Z-linux-x86_64.tar.gz           the tarball
-#   tehas-vX.Y.Z-linux-x86_64.tar.gz.sha256    its hash, for sha256sum -c
-#   tehas-vX.Y.Z-linux-x86_64.tar.gz.minisig   its signature
-#   install, install.minisig                   the installer, when the tag
-#                                              has host/release/install
-#   tehas-front-vX.Y.Z-linux-x86_64            the front of a machine with no
-#   ... .sha256, ... .minisig                  factory (console/front), static,
-#                                              which a part of the family installs
-#                                              as tehas where no tehas is
+# Assets of a release vX.Y.Z, three for each architecture it is built for
+# (x86_64 today), and nothing else:
+#   tehas-vX.Y.Z-linux-<arch>.tar.gz           the tarball
+#   tehas-vX.Y.Z-linux-<arch>.tar.gz.sha256    its hash, for sha256sum -c
+#   tehas-vX.Y.Z-linux-<arch>.tar.gz.minisig   its signature
+#
+# Beside the programs, the tarball carries under tehas-vX.Y.Z/ the installer
+# (host/release/install), the front of a machine with no factory
+# (libexec/front/tehas-front), the default vetted entries and the blessed
+# list (api/plugins-default, api/plugins-blessed), the plugin engine
+# api/engine/pin names with its WIT listing (libexec/engine/engine.wasm and
+# engine.wasm.wit) and the adapter's component (libexec/adapter/adapter.wasm).
+# The one signature covers them all. Everything is fetched, checked and
+# packed before the release is published, and nothing is added after.
 #
 # Secrets, in the environment `release` and nowhere else: MINISIGN_SECRET_KEY,
 # the whole secret key file; MINISIGN_PASSWORD, its password, only when the key
@@ -46,9 +51,9 @@ jobs:
   release:
     # A clean GitHub-hosted runner, gone after the job: not the runners pull
     # requests run on. The job installs its own minisign, jq and Rust at
-    # pinned versions; the image gives bash, git, curl, tar, gcc for the
-    # bundled SQLite, and the jq of the first step, which runs before anything
-    # of the tagged tree is read.
+    # pinned versions, and musl-tools with apt; the image gives bash, git,
+    # curl, tar, gcc for the bundled SQLite, and the jq of the first step,
+    # which runs before anything of the tagged tree is read.
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 45
@@ -118,31 +123,68 @@ jobs:
           [[ $version == "cargo $RUST_VERSION "* ]] || { echo "not cargo $RUST_VERSION: $version" >&2; exit 1; }
           # scripts/pack-release.sh builds its task offline.
           "$CARGO_HOME/bin/cargo" fetch --locked --manifest-path console/Cargo.toml
-      - name: build the programs
+      - name: musl's C compiler
         run: |
-          . host/versions.env
-          cargo --version
-          # A release is never a lab build (console/core/src/features.rs), nor
-          # built with debug assertions, whatever the runner's environment says:
-          # no rustflags or release profile settings from it, as in install.sh.
-          unset TEHAS_LAB_BUILD $(compgen -e | grep -E 'RUSTFLAGS$|^CARGO_PROFILE_RELEASE_')
-          export CARGO_ENCODED_RUSTFLAGS=
-          # The MCP server is static, as install.sh builds it.
-          rustup target add x86_64-unknown-linux-musl
-          target=$RUNNER_TEMP/target
-          cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" -p console -p analytics -p store -p attach -p tehas-dispatch -p tehas-cycle \
-            -p tehas-plugin-gate
-          cargo build --release --locked --manifest-path console/Cargo.toml --target-dir "$target" \
-            --target x86_64-unknown-linux-musl -p tehas-mcp -p tehas-front
-          mkdir -p "$RUNNER_TEMP/programs"
-          cp "$target/release/console" "$target/release/analytics" "$target/release/store" "$target/release/attach" "$target/release/tehas-dispatch" "$target/release/tehas-cycle" \
-            "$target/release/tehas-plugin-gate" \
-            "$target/x86_64-unknown-linux-musl/release/tehas-mcp" "$target/x86_64-unknown-linux-musl/release/tehas-front" \
-            "$RUNNER_TEMP/programs/"
-          # An ELF for x86_64 (e_machine 0x3e), whatever the runner's defaults.
-          for p in "$RUNNER_TEMP"/programs/*; do
-            [ "$(od -An -tx1 -j18 -N2 "$p" | tr -d ' ')" = 3e00 ] || { echo "$p is not an x86_64 program" >&2; exit 1; }
-          done
+          # The static MCP server reaches wasmtime, whose build compiles C, so
+          # the musl build needs musl-gcc; the image has none.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-tools
+      - name: build the programs
+        env:
+          # The cc crate's compiler for the musl target, which it would
+          # otherwise look for as x86_64-linux-musl-gcc.
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          # The one build of the release and of the release gate
+          # (release-gate.yml, job build), so the gate cannot pass a tree the
+          # release cannot build. It scrubs the runner's rustflags and lab marker.
+          scripts/build-programs.sh "$RUNNER_TEMP/target" "$RUNNER_TEMP/programs"
+      - name: the adapter's component, as the github plugin released it
+        run: |
+          # The factory never builds the component: it ships the one the
+          # plugin released, pinned in api/adapter/component.pin. The asset is
+          # public, so the download carries no credentials, and its hash is
+          # checked before it is unpacked. Only the component is taken out;
+          # pack-release checks its hash against the pin and holds it to the
+          # adapter's world.
+          pin=api/adapter/component.pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "$pin names no plugin tag and asset hash; nothing was published" >&2; exit 1; }
+          dir=$RUNNER_TEMP/component
+          mkdir -p "$dir"
+          tgz=$dir/github-$tag.plugin.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
+          echo "$asset  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+      - name: the plugin engine, as the release the pin names carries it
+        run: |
+          # The engine is built once and carried, never rebuilt: the release
+          # takes the one api/engine/pin names from the release that published
+          # it and checks both files against the pin's sums before it writes
+          # them where the pack takes them. The assets are public, so the
+          # download carries no credentials. A release never carries from
+          # itself: its run must not depend on its own assets.
+          pin=api/engine/pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          sha=$(sed -n 's/^sha256=//p' "$pin")
+          wit=$(sed -n 's/^wit_sha256=//p' "$pin")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $sha =~ ^[0-9a-f]{64}$ && $wit =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "$pin names no release tag and engine sums; nothing was published" >&2; exit 1; }
+          [ "$tag" != "$TAG" ] ||
+            { echo "$pin names $TAG, the release being made, which cannot carry from itself; nothing was published" >&2; exit 1; }
+          dl=$RUNNER_TEMP/engine-download
+          mkdir -p "$dl"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dl/engine.wasm" \
+            "https://github.com/tehas-app/tehas-factory/releases/download/$tag/tehas-engine-$sha.wasm"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dl/engine.wasm.wit" \
+            "https://github.com/tehas-app/tehas-factory/releases/download/$tag/tehas-engine-$sha.wit"
+          echo "$sha  $dl/engine.wasm" | sha256sum -c -
+          echo "$wit  $dl/engine.wasm.wit" | sha256sum -c -
+          install -D -m 0644 "$dl/engine.wasm" "$RUNNER_TEMP/engine/engine.wasm"
+          install -D -m 0644 "$dl/engine.wasm.wit" "$RUNNER_TEMP/engine/engine.wasm.wit"
       - name: pack
         run: |
           # A release pins the pi-rukas commit its tag names: the one the
@@ -160,35 +202,38 @@ jobs:
           echo "pi-rukas pinned at ${rukas%% *}, ${rukas#* }"
           TEHAS_PACK_ROOT=$PWD scripts/pack-release.sh "$TAG" "$DIST" --console "$p/console" \
             --analytics "$p/analytics" --mcp "$p/tehas-mcp" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
-            --plugin-gate "$p/tehas-plugin-gate" \
+            --plugin-gate "$p/tehas-plugin-gate" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/dist/wasm/adapter.wasm" \
+            --front "$RUNNER_TEMP/programs/tehas-front" --engine "$RUNNER_TEMP/engine/engine.wasm" --engine-wit "$RUNNER_TEMP/engine/engine.wasm.wit" \
             --commit "$(git rev-parse HEAD)" --rukas-commit "${rukas%% *}"
           (cd "$DIST" && sha256sum -c "tehas-$TAG-linux-x86_64.tar.gz.sha256")
-          if [ -f host/release/install ]; then cp host/release/install "$DIST/install"; fi
-      - name: the front, an asset of its own
-        run: |
-          # Not in the tarball: a part's install takes it alone, onto a
-          # machine that runs no factory (docs/specs/2026-11-21-part-commands.md).
-          front=tehas-front-$TAG-linux-x86_64
-          install -m 0755 "$RUNNER_TEMP/programs/tehas-front" "$DIST/$front"
-          (cd "$DIST" && sha256sum "$front" >"$front.sha256")
       - name: sign, and check the signature with the key in the tree
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
+          # The release publishes the tarball, its .sha256 and the signature
+          # made here, and nothing else: every file it carries is inside the
+          # tarball, under the one signature.
+          tarball=tehas-$TAG-linux-x86_64.tar.gz
+          for f in "$tarball" "$tarball.sha256"; do
+            [ -f "$DIST/$f" ] || { echo "the release has no $f; nothing was published" >&2; exit 1; }
+          done
+          for f in "$DIST"/*; do
+            case ${f##*/} in
+              "$tarball" | "$tarball.sha256") ;;
+              *) echo "the release would publish ${f##*/} beside its tarball; nothing was published" >&2; exit 1 ;;
+            esac
+          done
           [ -n "$MINISIGN_SECRET_KEY" ] || { echo "the secret MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
           umask 077
           key=$(mktemp "$RUNNER_TEMP/key.XXXXXX")
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
-          for f in "$DIST/tehas-$TAG-linux-x86_64.tar.gz" "$DIST/install" "$DIST/tehas-front-$TAG-linux-x86_64"; do
-            [ -f "$f" ] || continue
-            # A key with a password reads it from standard input; one without
-            # reads nothing.
-            printf '%s\n' "$MINISIGN_PASSWORD" |
-              minisign -S -s "$key" -m "$f" -t "tehas $TAG $(basename "$f")" >/dev/null
-            minisign -V -q -p host/release/minisign.pub -m "$f"
-          done
+          # A key with a password reads it from standard input; one without
+          # reads nothing.
+          printf '%s\n' "$MINISIGN_PASSWORD" |
+            minisign -S -s "$key" -m "$DIST/$tarball" -t "tehas $TAG $tarball" >/dev/null
+          minisign -V -q -p host/release/minisign.pub -m "$DIST/$tarball"
       - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}

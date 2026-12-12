@@ -146,7 +146,14 @@ addresses, and writing no control character but the line break and the tab.
 Invisible format characters, direction overrides among them, are dropped
 before the mask looks, so they do not hide a token from it; any that remain
 and the Unicode line and paragraph separators are written as U+FFFD. An agent
-is named by its role. The mask catches accidents;
+is named by its role. A private key printed over several entries is masked
+in each: while a key's header has been written without its footer, the
+console writes each line shaped as a key's body as `***`. The key's footer is
+written as it is at the start of its line after white space and ends this, and
+so do 2048 lines without one; a footer with other words before it closes no
+key, and is written as `***` while one stands open. When the
+console starts, or opens its file again, it reads this from the last 256 KiB
+of the file. The mask catches accidents;
 it cannot stop an agent that sets out to print a secret another way, so treat
 the console of a published dashboard as public. A log line of over 1 MiB is
 left out, and the console says how many were. So is a line not yet ended
@@ -182,8 +189,10 @@ the host knows that an agent can print: each name and address in
 `PI_ENSEMBLE_HOST_ALIASES`, the hosts of the model provider's `baseUrl` and
 `backupBaseUrl` in `models.json`, and the bot's git email. The work script gives them with
 `--private`; a name shorter than 4 characters is left out, as it would mask
-ordinary words. They are names, not secrets: a token is never on a command
-line.
+ordinary words. A name that holds `*`, `[` or `]` is refused, and the
+command stops: those are the characters the mask writes. So is a name that
+is a piece of a private key's header or footer line, in any case. They are names,
+not secrets: a token is never on a command line.
 
 ## tehasbot health
 
@@ -356,6 +365,16 @@ build: TEHAS_TEST_FEATURES is unset, so no building feature is on. ./install.sh
 without --lab-build goes back.`, and a release says the variable is set and not
 read, so take it out of the units' environment. See [proving a building
 feature on a lab host](/tools-update#proving-a-building-feature-on-a-lab-host).
+
+`checks.adapter` is `{on, installed}` while the adapter is on, which it is
+by default: `installed` is whether the adapter host, `libexec/tehas-adapter`,
+is in the home. When it is not, `reason` says why: `tehas-adapter is not
+installed: the adapter is on, but this tree carries no adapter component,
+which only a release carries`. An install from a checkout leaves it out. It
+raises no warning and leaves the status as it was. A `checks.adapter` of
+`{on, installed}` says the adapter host is installed and selected, not that
+the callers use it: until the host's units give them its socket directory
+they read GitHub directly.
 
 `checks.backup` is the newest daily copy of the state store, `{time,
 ageSeconds}`, or `null` when there is none (see [Backups and

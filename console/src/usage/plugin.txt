@@ -1,12 +1,13 @@
 tehas plugin: the plugins of this factory, as its settings set them.
 
-Still being built in this release: TEHAS_PLUGIN=on, or a line of a plugin
-setting, stops every command with 78, and with the feature off this command
-exits 78.
+A release holds plugins: TEHAS_PLUGIN=on stops every command with 78. With
+the feature off the list, tehas plugin and its --json form, still answers:
+each plugin is off with the reason, and the adapter has its own row.
+review, skills and test exit 78, and check works.
 
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>] [--json]
-       tehas plugin skills [--chat obeya|wizard|assistant] [--json]
+       tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
@@ -27,17 +28,33 @@ its last run and the model tokens its runs used today:
   off       named on TEHAS_PLUGINS_OFF: once tehas update has applied the
             setting the host serves nothing of it, and the line says why
 
-  {"api":1,"plugins":[{"name":"floorplan","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","package_sha256":null,"vetted_serial":null,"last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0}]}
+  {"api":1,"adapter":"github","plugins":[{"name":"floorplan","kind":"plugin","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","package_sha256":null,"vetted_serial":null,"standing":"none","standing_why":"installed on its own: only a plugin an annex package delivered stands embedded","last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0},{"name":"github","kind":"adapter","url":null,"commit":"29b733db63b9f045289d848c4bab24de42298f01","tag":"v1.0.0-rc.6","asset_sha256":"0802bdef140ffd8a5811779581c860c9dd6c4a73b7e576094fe43468ccbe2f2e","component_sha256":"cae4ece2b186d4e6bd93fc382e2689e549179c6390820c3f04c6bf916f812306","grants":[],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":null,"vetted_serial":1,"standing":"none","standing_why":"the adapter this release pins, which the adapter host runs","last_run":null,"tokens_today":0}]}
 
 package_sha256 is the sha256 of `tehas-package.sha256`, the checksum file an
-adapter's package carries of its own, the value a release pins, and
-vetted_serial the serial of the vetted list the host accepted. Both are null
-until the factory reads the release package and a vetted list
-(api/plugin.schema.json).
+adapter's package carries of its own, the value a release pins, and null
+until the factory reads the package. vetted_serial is the serial of the
+signed vetted list the host accepted when it has an entry for the adapter
+and the commit the release pins; before that, the list_serial of the default
+entry for the adapter and the commit the release pins; null when neither
+does (api/plugin.schema.json).
 
 It reads the settings, what tehas update left in
 ~/tehas/plugins/<name>/state.json and the runs in the state store: no
-network, no git, no write.
+network, no git, no write. With the feature off it reads neither and runs
+no plugin: each plugin is off, and the line says the release does not turn
+plugins on.
+
+After the plugins comes the adapter this release pins, in a row of the kind
+adapter: the tag and commit of the plugin release it comes from, and the
+sha256 of that release's asset and of the component inside it, as the
+release's api/adapter/component.pin names them. adapter at the top level
+names it. It is ready when the adapter host and a component of the pinned
+sha256 are in ~/tehas/libexec, each a file of its own and never a link,
+the component at most 64 MiB, and refused with the reason otherwise; an
+install from a checkout carries no adapter, so it is refused, not
+installed:
+
+  github  adapter v1.0.0-rc.6@29b733db63b9f045289d848c4bab24de42298f01  ready
 
 review fetches a commit of the plugin, its pin by default, into
 ~/tehas/plugins/<name>/repo.git and prints what it asks for, what each ask
@@ -46,9 +63,14 @@ on this host, what changed since the pin, and the lines to write to grant
 it. It writes nothing else.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
-or of those for one chat with --chat: each skill's plugin, label, pin, id,
-what it is about, its chats, its text and the text's sha256
-(api/plugin-skills.schema.json). It reads each text again from the
+or of those for one chat with --chat. A chat is the wizard, the assistant,
+the plugin chat, or an annex by its name, on the annex name grammar of the
+plugin standard: 1 to 64 characters of lowercase letters, digits and single
+hyphens, a letter first and no hyphen last; a name off it is a bad
+argument (64), and a name on it is accepted whether or not the host has
+that annex, which industry answers. Each entry gives the skill's plugin,
+label, pin, id, what it is about, its chats, its text and the text's
+sha256 (api/plugin-skills.schema.json). It reads each text again from the
 plugin's repository at its pin, with git and nothing else. A plugin is left
 out, and the reason said, when its grants are not for the pin, its manifest
 is not the one tehas update read, a skill's file breaks its rules, or its
@@ -74,5 +96,5 @@ or no test.
 
 Exit: 0 listed, checked, or reviewed and not refused; 1 the fetch or the
 read failed; 3 refused, with why; 64 a bad argument or a name TEHAS_PLUGINS
-does not hold; 78 the feature is off, or the instance settings are missing
-or malformed.
+does not hold; 78 the feature is off, for every verb but the list and
+check, or the instance settings are missing or malformed.
