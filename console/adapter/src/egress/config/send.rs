@@ -46,7 +46,7 @@ use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_M
 /// The `User-Agent` of a request whose adapter named none: the upstream
 /// forwards the one it is given and adds none, and a supplier may refuse
 /// a request without one.
-pub(super) const AGENT: &str = "tehas-adapter";
+const AGENT: &str = "tehas-adapter";
 
 /// The longest port method the upstream is told of.
 const CALL_MAX: usize = 128;
@@ -108,7 +108,7 @@ impl Wire for Upstream {
 /// read to `cap`, on a runtime of its own that drops with it: the gate's
 /// calls go through here, and so does the cycle mint's request of the
 /// upstream (#4421 G2a).
-pub(super) fn answered(
+fn answered(
     inner: &Inner,
     request: Request<Full<Bytes>>,
     deadline: Instant,
@@ -623,7 +623,7 @@ fn mint_head(
 /// The `Tehas-Permissions` of an adapter's request: the bound core sent,
 /// `name:level` pairs split by one space in core's order, each name of
 /// lower case letters and underscores once, each level read or write.
-pub(super) fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
+fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
     let bound = bound.filter(|b| !b.is_empty())?;
     let mut pairs: Vec<String> = Vec::with_capacity(bound.len());
     for (at, (name, level)) in bound.iter().enumerate() {
