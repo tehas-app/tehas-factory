@@ -36,9 +36,10 @@ fn mapped(answer: Answer) -> Result<Vec<u8>, Stopped> {
 }
 
 /// The run's channel gifted over the asker's stream: one `SCM_RIGHTS`
-/// hop, the one byte it must ride with and the descriptor with it. The
-/// asker gifts its end of the socketpair and keeps none of it; the door
-/// reads the byte and the descriptor together, before it runs.
+/// hop. The byte is there so the message that carries the descriptor
+/// carries something; the asker gives away one end of the pair and
+/// answers on the other. The door takes the byte and the descriptor
+/// together in one message, after its ask frame and before it runs.
 fn send_channel(stream: &UnixStream, channel: &UnixStream) -> io::Result<()> {
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
     let data = [0u8; 1];
@@ -88,27 +89,23 @@ pub fn ask(
     stream
         .set_read_timeout(Some(limit))
         .map_err(|_| Stopped::Crashed)?;
-    // The ask and its channel go out whole; a write that fails names
-    // nothing to the asker, whose reading of the connection decides the
-    // ending: a door that refused the peer has its answer queued before
-    // the close, and what cannot be read is no answer.
-    let _ = service::write_ask(stream, a);
-    let _ = send_channel(stream, channel);
+    // The ask and its channel go out whole. A write or a send that
+    // fails ends the ask at once, with the ending a failed read of the
+    // same stream answers: nothing went out, so nothing waits.
+    service::write_ask(stream, a).map_err(|_| Stopped::Crashed)?;
+    send_channel(stream, channel).map_err(|_| Stopped::Crashed)?;
     loop {
         match service::read_answer(stream) {
-            Ok(Some((key, id, answer))) if key == a.key && id == a.id => return mapped(answer),
+            Ok((key, id, answer)) if key == a.key && id == a.id => return mapped(answer),
             // The door's own refusal of a peer or an ask it never read:
             // the door cannot know this ask's key when it answers, so it
             // answers at key 0 and id 0. A refusal read early can only
             // harden the ending, never soften it, so it is taken.
-            Ok(Some((0, 0, answer))) if !matches!(answer, Answer::Returned(_)) => {
-                return mapped(answer)
-            }
+            Ok((0, 0, answer)) if !matches!(answer, Answer::Returned(_)) => return mapped(answer),
             // A reply of another ask, whole or left from before a
             // restart: dropped, and the read goes on (the rule of
             // #4219).
-            Ok(Some(_)) => continue,
-            Ok(None) => return Err(Stopped::Crashed),
+            Ok(_) => continue,
             Err(stopped) => return Err(stopped),
         }
     }

@@ -492,7 +492,7 @@ fn a_listening_socket_on_standard_input_serves() {
                 Ok(mut asker) => {
                     let _ = asker.set_read_timeout(Some(Duration::from_secs(60)));
                     let _ = asker.write_all(b"these are no door frame at all");
-                    return service::read_answer(&mut asker).ok().flatten();
+                    return service::read_answer(&mut asker).ok();
                 }
                 Err(_) if start.elapsed() < Duration::from_secs(60) => {
                     thread::sleep(Duration::from_millis(100));
@@ -591,9 +591,7 @@ fn answer_of_the_wire(answer: DoorAnswer) -> (u64, u32, DoorAnswer) {
     let frame = answer.encode(7, 3).expect("a frame of the answer");
     door_end.write_all(&frame).expect("the answer went out");
     drop(door_end);
-    service::read_answer(&mut asker)
-        .expect("the answer read")
-        .expect("it came")
+    service::read_answer(&mut asker).expect("the answer read")
 }
 
 #[test]
@@ -641,9 +639,7 @@ fn door_refusals_read_as_no_answer() {
         .write_all(b"these are no door frame at all")
         .expect("the bytes went out");
     let handle = thread::spawn(move || service.handle(&mut door_end));
-    let answer = service::read_answer(&mut asker)
-        .expect("the door answered")
-        .expect("the answer came");
+    let answer = service::read_answer(&mut asker).expect("the door answered");
     handle.join().expect("the door finished");
     assert_eq!(answer.0, 0, "the refusal carries a key");
     assert_eq!(answer.1, 0, "the refusal carries an id");
@@ -948,4 +944,125 @@ fn a_second_run_of_one_plugin_does_not_run_beside_the_first() {
         Duration::from_secs(30),
     );
     assert_eq!(third.0.expect("the plugin ran again after its turn"), ALLOW);
+}
+
+// A send that cannot go out and a place that is full: the asker waits
+// for neither.
+
+/// An ask that cannot be put on the wire at all (its ctx is past what
+/// the door's frame carries) ends at once with the ending a stream that
+/// cannot be read answers: nothing went out, so nothing waits.
+#[test]
+fn an_ask_that_cannot_be_encoded_ends_at_once() {
+    let (mut asker, _door_end) = UnixStream::pair().expect("a connection");
+    let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+    let mut a = Ask::new(
+        "law".to_string(),
+        vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
+        30_000,
+        "c".repeat(1 << 20),
+        Roots::new(""),
+        PROBE.as_bytes().to_vec(),
+    );
+    a.key = 40;
+    a.id = 1;
+    let start = Instant::now();
+    let answer = ask(&mut asker, &a, &ours, Duration::from_secs(5));
+    let elapsed = start.elapsed();
+    let Err(stopped @ Stopped::Crashed) = answer else {
+        panic!("an ask no frame can carry read otherwise: {answer:?}");
+    };
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the ask waited {elapsed:?} to send nothing"
+    );
+    let gate = gate_of(Err(&stopped));
+    assert_eq!(gate, Gated::Unavailable(NoAnswer::Crashed));
+    assert!(gate.holds() && !gate.refused());
+}
+
+/// An ask whose write is refused by a door that closed without reading
+/// ends at once, not after the asker's patience: a send that fails is
+/// the ending of a door that answers no more, reached without a wait.
+#[test]
+fn an_ask_whose_write_is_refused_ends_at_once() {
+    let (mut asker, door_end) = UnixStream::pair().expect("a connection");
+    // The door side closes without reading anything: the bytes queued
+    // there are refused and the writer on them is turned away.
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        drop(door_end);
+    });
+    // An ask too big for the unread buffer: the write is still going
+    // when the door goes.
+    let mut a = Ask::new(
+        "law".to_string(),
+        vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
+        30_000,
+        CTX.to_string(),
+        Roots::new(""),
+        vec![0u8; 8 << 20],
+    );
+    a.key = 41;
+    a.id = 1;
+    let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+    let start = Instant::now();
+    let answer = ask(&mut asker, &a, &ours, Duration::from_secs(30));
+    let elapsed = start.elapsed();
+    let Err(stopped @ Stopped::Crashed) = answer else {
+        panic!("a refused write read otherwise: {answer:?}");
+    };
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the ask waited {elapsed:?} on a door that had closed"
+    );
+    let gate = gate_of(Err(&stopped));
+    assert_eq!(gate, Gated::Unavailable(NoAnswer::Crashed));
+    assert!(gate.holds() && !gate.refused());
+}
+
+/// An ask refused Full ends at once, not after the asker's wait: the
+/// refusal answers the busy place as soon as the ask is read.
+#[test]
+fn an_over_cap_ask_ends_at_once_not_after_its_wait() {
+    let (service, path, _keep) = open_door(
+        Operator::new(1).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let held = {
+        let path = path.clone();
+        let release = release.clone();
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &law_ask("law", 41),
+                vec![Script::Hold],
+                &release,
+                Duration::from_secs(30),
+            )
+        })
+    };
+    wait_until("the held run's place", || service.running() == 1);
+    let start = Instant::now();
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &law_ask("law", 42),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let waited = start.elapsed();
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Full))),
+        "the ask past the cap: {answer:?}"
+    );
+    assert!(
+        waited < Duration::from_secs(10),
+        "the ask past the cap waited {waited:?} for its refusal"
+    );
+    release.go();
+    let (first, _seen) = held.join().expect("the held ask ends");
+    assert!(first.is_ok(), "the held run ended {first:?}");
 }

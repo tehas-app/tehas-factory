@@ -377,7 +377,7 @@ impl Ask {
     }
 }
 
-/// The six ways a run's typed grants ride the wire.
+/// The eight ways a run's typed grants ride the wire.
 const G_PRODUCT: u8 = 0;
 const G_HISTORY: u8 = 1;
 const G_KEEP: u8 = 2;
@@ -640,10 +640,11 @@ fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
 }
 
 /// The whole answer of the next frame: its ask's key and id, and the
-/// answer. Ok(None) says the stream ended before one came; Err(Wait)
-/// says nothing came in time; Err(Shape) says what came is no answer of
-/// the door.
-fn read_answer_at(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>, Bad> {
+/// answer. Err(Wait) says nothing came in time; Err(Shape) says what came
+/// is no answer of the door, and Err(Closed) that the stream ended before
+/// one came. An answer always carries its key and id: there is no answer
+/// without them, so nothing here reads as `None`.
+fn read_answer_at(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Bad> {
     let (kind, key, id, len) = read_head(stream)?;
     if kind != KIND_ANSWER {
         return Err(Bad::Shape);
@@ -651,13 +652,13 @@ fn read_answer_at(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>,
     let mut body = vec![0u8; len];
     read_exact(stream, &mut body)?;
     let answer = Answer::decode(&body).map_err(|_| Bad::Shape)?;
-    Ok(Some((key, id, answer)))
+    Ok((key, id, answer))
 }
 
 /// The whole answer of the next frame, told as the asker's endings: what
 /// ended, went quiet or came unreadable is no answer, and none of the
 /// three ever reads as one.
-pub fn read_answer(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>, Stopped> {
+pub fn read_answer(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Stopped> {
     read_answer_at(stream).map_err(stopped_of)
 }
 
