@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "dir": "tehas-plugin-floorplan",
+  "name": "floorplan",
+  "asks": [
+    "view",
+    "product",
+    "model",
+    "action:refresh"
+  ],
+  "manifest_sha256": "bc0632dbc02451eb7de9c3a4f6a2d331fe0193e536435e56b931a93b2ad8c818",
+  "dist_sha256": "add54811f655b3bb53e132912a3e2d11522ccd769ad830c7a89d9ee26c1a845d",
+  "refusals": [],
+  "left": [
+    "that the engine parses each JavaScript file, which needs the engine",
+    "that the plugin's tests pass, which run in tehas plugin test"
+  ]
+}
