@@ -1026,6 +1026,19 @@ mod tests {
         plugin_table(text).unwrap_or_else(|why| panic!("{text:?}: {why}"))
     }
 
+    /// A `tehas.toml` whose plugin table names `secrets`: the file is
+    /// either read with the path among the added ones, or refused whole.
+    /// Ok without the path would serve the secret, so it never happens.
+    fn served(text: &str) {
+        match plugin_table(text) {
+            Ok(paths) => assert!(
+                paths.iter().any(|p| p == "secrets"),
+                "{text:?} reads as no plugin table and would serve the secret"
+            ),
+            Err(_) => {} // the whole file is refused, the secret is not served
+        }
+    }
+
     #[test]
     fn a_plugin_table_adds_its_paths_to_the_defaults() {
         let t = TestDir::new("narrow-table");
@@ -1145,9 +1158,14 @@ mod tests {
     }
 
     #[test]
-    fn an_escape_or_single_quote_in_left_out_is_refused() {
-        refused("[plugin]\nleft-out = [\"a\\nb\"]\n");
-        refused("[plugin]\nleft-out = ['a']\n");
+    fn an_escape_or_single_quote_in_left_out_is_read_as_its_entry() {
+        let escaped = read("[plugin]\nleft-out = [\"a\\nb\"]\n");
+        assert_eq!(escaped, vec!["a\nb".to_string()]);
+        assert!(
+            Rules::new(&escaped).is_err(),
+            "what is no plain path stays refused by the rules"
+        );
+        assert_eq!(read("[plugin]\nleft-out = ['a']\n"), vec!["a".to_string()]);
     }
 
     #[test]
@@ -1197,9 +1215,13 @@ mod tests {
     }
 
     #[test]
-    fn a_literal_quoted_plugin_header_is_refused() {
-        refused("['plugin']\n");
-        refused("[\"plugin\"]\n");
+    fn a_quoted_plugin_header_is_read_as_the_plugin_table() {
+        assert_eq!(read("['plugin']\n"), Vec::<String>::new());
+        assert_eq!(
+            read("[\"plugin\"]\nleft-out = [\"secrets\"]\n"),
+            vec!["secrets".to_string()],
+        );
+        // One table named twice is no table at all: the file is refused.
         refused("[plugin]\nleft-out = [\"secrets\"]\n['plugin']\n");
     }
 
@@ -1219,18 +1241,39 @@ mod tests {
     }
 
     #[test]
-    fn a_root_dotted_plugin_key_is_refused() {
-        refused("plugin.left-out = [\"secrets\"]\n");
-        refused("\"plugin\".left-out = [\"secrets\"]\n");
-        refused("'plugin'.left-out = [\"secrets\"]\n");
-        refused("plugin . left-out = [\"secrets\"]\n");
+    fn a_root_dotted_plugin_key_is_read_as_the_plugin_table() {
+        assert_eq!(
+            read("plugin.left-out = [\"secrets\"]\n"),
+            vec!["secrets".to_string()],
+        );
+        assert_eq!(
+            read("\"plugin\".left-out = [\"secrets\"]\n"),
+            vec!["secrets".to_string()],
+        );
+        assert_eq!(
+            read("'plugin'.left-out = [\"secrets\"]\n"),
+            vec!["secrets".to_string()],
+        );
+        assert_eq!(
+            read("plugin . left-out = [\"secrets\"]\n"),
+            vec!["secrets".to_string()],
+        );
     }
 
     #[test]
-    fn a_root_inline_plugin_table_is_refused() {
-        refused("plugin = { left-out = [\"secrets\"] }\n");
-        refused("\"plugin\" = { left-out = [\"secrets\"] }\n");
-        refused("'plugin' = { left-out = [\"secrets\"] }\n");
+    fn a_root_inline_plugin_table_is_read() {
+        assert_eq!(
+            read("plugin = { left-out = [\"secrets\"] }\n"),
+            vec!["secrets".to_string()],
+        );
+        assert_eq!(
+            read("\"plugin\" = { left-out = [\"secrets\"] }\n"),
+            vec!["secrets".to_string()],
+        );
+        assert_eq!(
+            read("'plugin' = { left-out = [\"secrets\"] }\n"),
+            vec!["secrets".to_string()],
+        );
     }
 
     #[test]
@@ -1263,6 +1306,32 @@ mod tests {
         assert_eq!(
             read("[plugin] # ours\nleft-out = [\"a\"] # here too\n"),
             vec!["a".to_string()],
+        );
+    }
+
+    #[test]
+    fn an_escaped_quoted_plugin_header_is_read_as_the_plugin_table() {
+        served("[\"plug\\u0069n\"]\nleft-out = [\"secrets\"]\n");
+        served("\"plug\\u0069n\".left-out = [\"secrets\"]\n");
+        served("\"plug\\u0069n\" = { left-out = [\"secrets\"] }\n");
+    }
+
+    #[test]
+    fn a_header_line_inside_a_root_multi_line_string_keeps_the_root() {
+        served("a = \"\"\"\n[x]\n\"\"\"\nplugin.left-out = [\"secrets\"]\n");
+        served("a = '''\n[x]\n'''\nplugin = { left-out = [\"secrets\"] }\n");
+    }
+
+    #[test]
+    fn a_nested_array_line_inside_a_root_array_keeps_the_root() {
+        served("a = [\n[\"x\"]\n]\nplugin.left-out = [\"secrets\"]\n");
+    }
+
+    #[test]
+    fn a_multi_line_string_entry_is_one_entry() {
+        assert_eq!(
+            read("[plugin]\nleft-out = [\"\"\"secrets\"\"\"]\n"),
+            vec!["secrets".to_string()],
         );
     }
 
