@@ -1,3 +1,3 @@
 ### Changes
 
-- `tehas plugin --json` now shows the vetted serial of the adapter: the adapter's row carries the `list_serial` of the release's default entry that names its repository and commit, or the serial of the signed vetted list once the host has accepted one, and null while neither covers it (#3345).
+- `tehas plugin --json` now shows the vetted serial of the adapter: the serial of the signed vetted list the host accepted when it has an entry for the adapter and the commit the release pins; before that, the `list_serial` of the default entry for the adapter and the commit the release pins; null when neither does. The row matches by plugin and the pinned commit, never by repository, and no accepted signed list is read on this path yet (#3345).

@@ -1790,7 +1790,7 @@ fn default_entries_parse_under_the_same_entry_rule() {
 fn two_default_entries_at_one_plugin_and_commit_are_refused() {
     let one = |commit: &str| {
         format!(
-            "{{\"plugin\":\"review\",\"list_serial\":3,\"entry\":{}}}",
+            "{{\"plugin\":\"board\",\"list_serial\":3,\"entry\":{}}}",
             entry_json(commit, &["view"], &plugin_world())
         )
     };

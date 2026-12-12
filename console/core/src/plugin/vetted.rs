@@ -46,8 +46,10 @@
 //!   that binding's taken grants (`BindingGrew`).
 //! - R6 Minor bump. An entry may not ask a grant that the highest taken
 //!   release of the same plugin below it on the same `<major>.<minor>`
-//!   did not ask. With no taken release below it on that line, there is
-//!   no limit. `GrantNeedsMinor` names that highest release. A grant
+//!   did not ask; a version carrying a pre-release is measured against
+//!   the highest taken release on its whole line. With no taken release
+//!   to measure against on that line, there is no limit. `GrantNeedsMinor`
+//!   names that highest release. A grant
 //!   dropped in a patch comes back only with a minor bump. Refused and
 //!   only seen rows never count here.
 //! - R7 Order. The memory after a list, and every answer after it, is the
@@ -547,8 +549,9 @@ fn is_commit(s: &str) -> bool {
 /// `version` holds it, so every number fits 32 bits.
 const VERSION_DIGITS_MAX: usize = 9;
 
-/// The pre-release kind of a version: the two words a version may carry,
-/// beta below rc in the derive order below.
+/// The pre-release kind of a version: the two words a version may carry.
+/// The ordering key of [`Version`] puts beta below rc, and both below a
+/// version that carries neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pre {
     Beta(u32),
@@ -852,13 +855,16 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
 }
 
 /// One entry of `api/plugins-default`: the vetted entry of one blessed
-/// plugin as the signed list held it at a named serial (10.8). The entry's
-/// shape has one owner, this module; the gate file draws it.
+/// plugin as this release ships it. The serial is the file's own: it
+/// starts at 1 and rises with every change to the file, and it names no
+/// signed list. The entry's shape has one owner, this module; the gate
+/// file draws it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefaultEntry {
     pub plugin: String,
-    /// The serial of the signed list whose entry this is.
+    /// The serial of the release's file this entry stands under: 1 or
+    /// up, rising with every change to the file.
     pub list_serial: Serial,
     pub entry: Entry,
 }
@@ -949,9 +955,10 @@ pub enum ReleaseRefusal {
         now: String,
     },
     /// The entry asks grants that the highest release the host took of
-    /// the plugin before it on the same `<major>.<minor>` did not ask: a
-    /// new grant, or one a patch dropped, needs a minor bump (R6).
-    /// `prior` is that highest release.
+    /// the plugin did not ask: the one before it on the same
+    /// `<major>.<minor>`, or the highest on its whole line for a
+    /// pre-release version: a new grant, or one a patch dropped, needs a
+    /// minor bump (R6). `prior` is that highest release.
     GrantNeedsMinor {
         repo: String,
         version: String,
