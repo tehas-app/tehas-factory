@@ -1438,7 +1438,7 @@ fn the_code_host_answer_is_read_whole_or_refused() {
         "tehas-app//tehas-plugin-review",
         "tehas app/tehas-plugin-review",
         "tehas-app/tehas-plugin-review\n",
-        "tehas-app/tehas\u{a0}plugin",
+        "tehas-app/tehas-plugin\u{a0}review",
         "./tehas-plugin-review",
         "tehas-app/..",
     ] {
