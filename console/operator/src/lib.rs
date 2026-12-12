@@ -25,11 +25,20 @@
 //!   `tehas plugin check` and `tehas plugin review`: the parse through
 //!   the engine every JavaScript of a plugin is loaded into, and part
 //!   1.1's audit of each module.
+//! - `service`: the door every ask of a run passes: the peer check, the
+//!   cap at the door, the keyed ask, and the run through `run` with the
+//!   `wasm` and `run` rows standing in. The program's `service` command
+//!   answers it on the socket systemd hands.
+//! - `ask`: how the chain reads one ask of the operator: the one way its
+//!   ending becomes a gate's reading, and the asker's side of the door's
+//!   wire.
 //!
 //! The laws are in `tests/limits.rs`, `tests/fs_laws.rs`,
 //! `tests/log_laws.rs`, `tests/git_laws.rs` and `tests/model_laws.rs`, on
-//! WAT components, and in `tests/vet_laws.rs`.
+//! WAT components, in `tests/vet_laws.rs`, and in `tests/service_laws.rs`
+//! and `tests/ask_laws.rs` for the door and the gate's reading of one ask.
 
+pub mod ask;
 pub mod cases;
 mod channel;
 mod deadline;
@@ -39,9 +48,11 @@ mod imports;
 mod limits;
 mod lines;
 mod run;
+pub mod service;
 mod slots;
 pub mod vet;
 
+pub use ask::{ask, connect, gate_of};
 pub use channel::CoreChannel;
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
 pub use files::{Files, Roots, WRITE_CAP};
@@ -50,3 +61,4 @@ pub use imports::{Imports, HOST_CALLS};
 pub use limits::{Cause, Limits, MAX_TIME, MEMORY};
 pub use lines::{Lines, LINE_MAX, TOTAL_MAX};
 pub use run::{Ended, Exports, Operator, RUNS};
+pub use service::{Ask, Cred, Peer, Service, Stopped, DOOR_REFUSALS, REFUSALS};
