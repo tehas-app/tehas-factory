@@ -165,23 +165,29 @@ fn stub_imports(operator: &Operator) -> Imports<Stub> {
         .func("git.head", |stub: &mut Stub, (): ()| {
             thread::sleep(stub.before);
             let (sleep, ran) = (stub.sleep, stub.ran.clone());
-            Ok(move || {
-                thread::sleep(sleep);
-                ran.store(true, Ordering::Release);
-                Ok(String::from("head"))
-            })
+            Ok((
+                move || {
+                    thread::sleep(sleep);
+                    ran.store(true, Ordering::Release);
+                    Ok(String::from("head"))
+                },
+                || (),
+            ))
         })
         .expect("git.head links");
     imports
         .func("git.default-branch", |stub: &mut Stub, (): ()| {
             let gates = stub.gates.clone();
-            Ok(move || {
-                if let Some((entered, release)) = gates {
-                    entered.wait();
-                    release.wait();
-                }
-                Ok(String::from("main"))
-            })
+            Ok((
+                move || {
+                    if let Some((entered, release)) = gates {
+                        entered.wait();
+                        release.wait();
+                    }
+                    Ok(String::from("main"))
+                },
+                || (),
+            ))
         })
         .expect("git.default-branch links");
     imports
@@ -493,13 +499,15 @@ fn only_the_worlds_functions_link() {
         "fs",
         "",
     ] {
-        let linked = imports.func(name, |_: &mut (), (): ()| Ok(|| Ok(String::new())));
+        let linked = imports.func(name, |_: &mut (), (): ()| Ok((|| Ok(String::new()), || ())));
         assert!(linked.is_err(), "{name} linked");
         let linked = imports.quiet(name, |_: &mut (), (): ()| Ok(|| Ok(())));
         assert!(linked.is_err(), "{name} linked quietly");
     }
     imports
-        .func("git.head", |_: &mut (), (): ()| Ok(|| Ok(String::new())))
+        .func("git.head", |_: &mut (), (): ()| {
+            Ok((|| Ok(String::new()), || ()))
+        })
         .expect("a function of the world links");
 }
 
