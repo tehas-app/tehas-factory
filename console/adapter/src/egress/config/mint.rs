@@ -13,12 +13,8 @@
 //! `Debug`, as no token's do.
 
 use std::net::IpAddr;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use http_body_util::Full;
-use hyper::body::Bytes;
-use hyper::header::{HeaderName, HeaderValue};
-use hyper::{Method, Request, Uri, Version};
 use tehas_adapter_api::http::wire::{Cause, Fault, Incoming};
 use tehas_ports::{At, Secret, Sent, Token};
 
@@ -62,78 +58,17 @@ impl Upstream {
         if !inner.in_dates() {
             return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
         }
-        let request = mint_head(inner, ask, (inner.clock)())?;
-        let addresses = super::send::resolved_addresses(inner, ask.resolved)?;
-        let answered = super::send::answered(inner, request, ask.deadline, ask.answer, addresses)
-            .map_err(|why| match why {
-                // An answer past the cap is no answer at all: it leaves
-                // the mint's own named cause, as any other refused
-                // answer does, and no bytes of it are kept.
-                Fault::TooLarge => Fault::Upstream(Sent::Maybe, Cause::MintFailed),
-                why => why,
-            })?;
+        let answered = super::send::mint_answer(inner, ask).map_err(|why| match why {
+            // An answer past the cap is no answer at all: it leaves the
+            // mint's own named cause, as any other refused answer
+            // does, and no bytes of it are kept.
+            Fault::TooLarge => Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+            why => why,
+        })?;
         // The request went out and an answer came: anything refused
         // after it is `Sent::Maybe`.
         check(inner, &answered, ask).map_err(|cause| Fault::Upstream(Sent::Maybe, cause))
     }
-}
-
-/// The mint's request: the same name, authority, deadline header and
-/// header order as any other request of this client, its own path and
-/// its `Tehas-Permissions` of the bound asked. No `Authorization`, no
-/// `Idempotency-Key`, no port method: the mint is the host's own
-/// request, not a port call, and nothing in it crosses further.
-fn mint_head(
-    inner: &Inner,
-    ask: &Mint<'_>,
-    now: SystemTime,
-) -> Result<Request<Full<Bytes>>, Fault> {
-    let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
-    let uri: Uri = "/v1/mint/cycle".parse().map_err(|_| unformed())?;
-    let id = ask.request.ok_or_else(unformed)?;
-    let secs = ask
-        .until
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| unformed())?
-        .as_secs();
-    if UNIX_EPOCH + Duration::from_secs(secs) <= now {
-        return Err(Fault::Timeout(Sent::No));
-    }
-    // The bound goes out as the client's own formatter reads it: an
-    // ill-formed name or level, or a name that came twice, refuses the
-    // request before a socket opens, so no header is ever made from
-    // text that could carry one.
-    let bound = super::send::permissions(Some(ask.bound)).ok_or_else(unformed)?;
-    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
-    let mut request = Request::builder()
-        .method(Method::POST)
-        .uri(uri)
-        .version(Version::HTTP_11)
-        .body(Full::new(Bytes::new()))
-        .map_err(|_| unformed())?;
-    let headers = request.headers_mut();
-    for (name, v) in [
-        ("host", value(&inner.authority)?),
-        ("tehas-request-id", value(&super::hex(&id))?),
-        (
-            "tehas-deadline",
-            value(&tehas_core::time::iso(secs as i64))?,
-        ),
-        ("tehas-permissions", value(&bound)?),
-    ] {
-        headers.append(HeaderName::from_static(name), v);
-    }
-    headers.append(
-        hyper::header::USER_AGENT,
-        HeaderValue::from_static(super::send::AGENT),
-    );
-    headers.append(
-        hyper::header::ACCEPT_ENCODING,
-        HeaderValue::from_static("gzip"),
-    );
-    headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
-    headers.append(hyper::header::CONTENT_LENGTH, HeaderValue::from(0));
-    Ok(request)
 }
 
 /// The answer read to a token, or the cause it leaves. An error header
