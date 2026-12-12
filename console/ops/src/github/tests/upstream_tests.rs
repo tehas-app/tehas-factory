@@ -30,6 +30,7 @@ use tehas_adapter_api::http::wire::{Cause, Fault, Stamp};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::{serve, sockets};
+use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{At, Secret, Sent, Token};
@@ -48,12 +49,10 @@ fn law_dir(name: &str) -> TestDir {
     TestDir::new(&format!("gh-{name}"))
 }
 
-fn cycle_dir(home: &TestDir) -> std::path::PathBuf {
-    home.join("state/github-cycle")
-}
-
-fn session_dir(home: &TestDir) -> std::path::PathBuf {
-    home.join("state/github-session")
+/// The kept directory of a path, named by its owner (`Home::token_dir`),
+/// never by a path the law repeats.
+fn kept_dir(home: &TestDir, t: TokenDir) -> std::path::PathBuf {
+    Home::new(home.path().to_path_buf()).token_dir(t)
 }
 
 /// The settings of one law, cleared when it ends: the environment is
@@ -258,7 +257,7 @@ fn the_cycle_token_is_minted_through_the_port_and_the_app_is_asked_nothing() {
             "the App path asked GitHub"
         );
     });
-    let kept = cycle_dir(&d);
+    let kept = kept_dir(&d, TokenDir::Cycle);
     assert_eq!(
         fs::read_to_string(kept.join("token")).unwrap().trim(),
         PLANTED
@@ -277,13 +276,13 @@ fn the_session_token_is_minted_through_the_port_too() {
         assert_eq!(main(&words(&["--session"])), 0);
         assert_eq!(rig.ask().len(), 1);
     });
-    let kept = session_dir(&d);
+    let kept = kept_dir(&d, TokenDir::Session);
     assert_eq!(
         fs::read_to_string(kept.join("token")).unwrap().trim(),
         PLANTED
     );
     assert!(kept.join(UPSTREAM_MARK).exists());
-    assert!(!cycle_dir(&d).join("token").exists());
+    assert!(!kept_dir(&d, TokenDir::Cycle).join("token").exists());
 }
 
 /// (b) One permissions source: the bound the frame carries is the one
@@ -320,7 +319,7 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
             assert_eq!(asked[0].bound.clone().unwrap(), table(read_only));
         });
         if read_only {
-            assert!(cycle_dir(&d).join(READ_ONLY_MARK).exists());
+            assert!(kept_dir(&d, TokenDir::Cycle).join(READ_ONLY_MARK).exists());
         }
     }
 }
@@ -348,7 +347,7 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
                 "{given:?}: the App asked GitHub"
             );
             assert!(
-                !cycle_dir(&d).join("token").exists(),
+                !kept_dir(&d, TokenDir::Cycle).join("token").exists(),
                 "{given:?}: a token stands"
             );
         });
@@ -421,7 +420,7 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
             rig.asked.lock().unwrap().clear();
             rig.replies.lock().unwrap().clear();
             assert_eq!(main(&words(&["--cycle"])), 1, "{cause}");
-            let kept = cycle_dir(&d);
+            let kept = kept_dir(&d, TokenDir::Cycle);
             for name in ["token", "token.expires", UPSTREAM_MARK, READ_ONLY_MARK] {
                 assert!(!kept.join(name).exists(), "{cause}: {name} stands");
             }
@@ -458,7 +457,7 @@ fn an_answer_carrying_no_token_or_no_expiry_keeps_nothing() {
         law(&[], |_| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             assert_eq!(main(&words(&["--cycle"])), 1, "{what}");
-            let kept = cycle_dir(&d);
+            let kept = kept_dir(&d, TokenDir::Cycle);
             assert!(!kept.join("token").exists(), "{what}: a token stands");
             assert!(
                 !kept.join(UPSTREAM_MARK).exists(),
@@ -498,7 +497,7 @@ fn a_kept_writable_token_is_not_handed_out_when_the_instance_turns_read_only() {
         std::env::set_var("TEHAS_READ_ONLY", "1");
         assert_eq!(main(&words(&["--cycle"])), 0);
         assert_eq!(rig.ask().len(), 2, "the writable token was handed out");
-        let kept = cycle_dir(&d);
+        let kept = kept_dir(&d, TokenDir::Cycle);
         assert_eq!(
             fs::read_to_string(kept.join("token")).unwrap().trim(),
             "ghs_readonly_b"
@@ -519,7 +518,7 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
     let (rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        let kept = cycle_dir(&d);
+        let kept = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&kept).unwrap();
         fs::write(kept.join("token"), "ghs_direct_cached").unwrap();
         fs::write(kept.join("token.expires"), (time::now() + 3600).to_string()).unwrap();
@@ -538,11 +537,11 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
             let _env = Env::upstream(&d, &sock_of(&sock));
             assert_eq!(main(&words(&["--cycle"])), 0);
         }
-        assert!(cycle_dir(&d).join(UPSTREAM_MARK).exists());
+        assert!(kept_dir(&d, TokenDir::Cycle).join(UPSTREAM_MARK).exists());
         let _env = Env::direct(&d);
         let app = app_of(&d);
         let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
-        let kept = cycle_dir(&d);
+        let kept = kept_dir(&d, TokenDir::Cycle);
         let got = token(&app, &kept, &kept, &narrowing).expect("the App mints its own");
         assert_ne!(got, PLANTED, "the upstream token was handed out");
         assert_eq!(got, "ghs_new");
@@ -571,7 +570,7 @@ fn the_lines_name_the_path_and_the_cause_and_never_the_token() {
         // The mint succeeds; the token stands in the kept file alone.
         assert_eq!(main(&words(&["--cycle"])), 0);
         assert_eq!(
-            fs::read_to_string(cycle_dir(&d).join("token"))
+            fs::read_to_string(kept_dir(&d, TokenDir::Cycle).join("token"))
                 .unwrap()
                 .trim(),
             PLANTED
