@@ -1831,7 +1831,7 @@ fn the_entry_names_its_version_one_way() {
     for bad in [
         "1.2",
         "v1.2.0",
-        "1.2.0-rc.1",
+        "1.2.0-rc.1-rc.2",
         "01.2.0",
         "1.02.0",
         "1.2.0.0",
@@ -1842,13 +1842,71 @@ fn the_entry_names_its_version_one_way() {
             "the entry names {bad:?}"
         );
     }
-    for good in ["1.2.0", "0.1.0", "0.0.0", "10.20.30"] {
+    for good in ["1.2.0", "0.1.0", "0.0.0", "10.20.30", "1.2.0-rc.1"] {
         let list = parse(list_with_version(good).as_bytes()).expect(good);
         assert_eq!(
             list.plugins[0].vetted.as_ref().expect("vetted").version,
             good
         );
     }
+}
+
+#[test]
+fn a_version_may_carry_one_pre_release() {
+    for good in ["1.0.0", "1.0.0-rc.6", "2.1.0-beta.4", "1.0.0-rc.0"] {
+        assert!(version_parts(good).is_some(), "{good}");
+    }
+    for bad in [
+        "1.0.0-rc",
+        "1.0.0-rc.",
+        "1.0.0-rc.06",
+        "1.0.0-RC.1",
+        "1.0.0-alpha.1",
+        "1.0.0-rc.1.2",
+        "1.0.0-rc.1-x",
+        "1.0.0-rc.1+b",
+        "1.0.0+b",
+        "v1.0.0-rc.1",
+        "1.0.0-rc.-1",
+        "1.0.0-rc.1234567890",
+        "1.0.0--rc.1",
+        "",
+    ] {
+        assert!(version_parts(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn a_pre_release_sorts_below_its_release() {
+    let want = [
+        "0.9.9",
+        "1.0.0-beta.1",
+        "1.0.0-beta.9",
+        "1.0.0-rc.1",
+        "1.0.0-rc.2",
+        "1.0.0-rc.10",
+        "1.0.0",
+        "1.0.1-beta.1",
+    ];
+    let at = |w: &str| version_parts(w).expect(w);
+    for pair in want.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{} < {}", pair[0], pair[1]);
+    }
+    let mut got: Vec<_> = want.iter().rev().map(|w| at(w)).collect();
+    got.sort();
+    assert_eq!(got, want.iter().map(|w| at(w)).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_entry_version_may_carry_a_pre_release() {
+    let list = parse(list_with_version("1.0.0-rc.6").as_bytes()).expect("a pre-release entry");
+    assert_eq!(
+        list.plugins[0].vetted.as_ref().expect("vetted").version,
+        "1.0.0-rc.6"
+    );
+    let err = parse(list_with_version("1.0.0-alpha.1").as_bytes())
+        .expect_err("no other pre-release word");
+    assert!(err.contains("is not <major>.<minor>.<patch>"), "{err}");
 }
 
 #[test]
@@ -2063,9 +2121,22 @@ fn the_list_schema_names_the_readers_fields() {
     // The bounds the reader holds and the schema states.
     let entry = &s["properties"]["plugins"]["items"]["properties"]["vetted"];
     let manifest = api("plugin-manifest.schema.json");
-    assert_eq!(
-        entry["properties"]["version"]["pattern"], manifest["properties"]["version"]["pattern"],
-        "the entry's version is written as the manifest's"
+    // The manifest's version line stays plain, so the entry's pattern is
+    // the manifest's with the pre-release appended: the same three
+    // numbers, and one optional suffix before the end.
+    let entry_pattern = entry["properties"]["version"]["pattern"]
+        .as_str()
+        .expect("the entry's version pattern");
+    let manifest_pattern = manifest["properties"]["version"]["pattern"]
+        .as_str()
+        .expect("the manifest's version pattern");
+    assert!(
+        entry_pattern
+            .strip_suffix('$')
+            .is_some_and(|p| manifest_pattern
+                .strip_suffix('$')
+                .is_some_and(|m| p.starts_with(m))),
+        "the entry's version extends the manifest's with a pre-release"
     );
     assert_eq!(
         s["properties"]["plugins"]["items"]["properties"]["name"]["maxLength"],
@@ -2083,10 +2154,24 @@ fn the_list_schema_names_the_readers_fields() {
     // The version pattern takes what the reader takes, and refuses what
     // it refuses.
     let pattern = &entry["properties"]["version"];
-    for good in ["1.2.0", "0.1.0", "999999999.0.0"] {
+    for good in [
+        "1.2.0",
+        "0.1.0",
+        "999999999.0.0",
+        "1.2.0-rc.1",
+        "1.2.0-beta.4",
+    ] {
         assert!(fits(&json!(good), pattern), "{good}");
+        assert!(parse(list_with_version(good).as_bytes()).is_ok(), "{good}");
     }
-    for bad in ["1.2", "v1.2.0", "1.2.0-rc.1", "01.2.0", "1000000000.0.0"] {
+    for bad in [
+        "1.2",
+        "v1.2.0",
+        "01.2.0",
+        "1000000000.0.0",
+        "1.2.0-rc",
+        "1.2.0-RC.1",
+    ] {
         assert!(!fits(&json!(bad), pattern), "{bad}");
         assert!(parse(list_with_version(bad).as_bytes()).is_err(), "{bad}");
     }
@@ -2873,7 +2958,11 @@ fn a_known_plugin_from_another_repository_is_refused() {
         &release_list(8, "1.2.0", COMMIT, &["view"]),
     );
     let renamed = "tehas-app/tehas-plugin-review-renamed";
-    for version in ["1.2.0", "1.2.1", "2.0.0"] {
+    for (version, manifest) in [
+        ("1.2.0", (1, 2, 0)),
+        ("1.2.1", (1, 2, 1)),
+        ("2.0.0", (2, 0, 0)),
+    ] {
         let moved = rows_list(
             9,
             &[(
@@ -2895,10 +2984,9 @@ fn a_known_plugin_from_another_repository_is_refused() {
             commit: OTHER.to_string(),
             dist_sha256: HASH.to_string(),
         };
-        let parts = version_parts(version).expect("a version");
         assert!(
             matches!(
-                approval_for(&moved, &first, "review", &pin, parts),
+                approval_for(&moved, &first, "review", &pin, manifest),
                 AutoApproval::Refused(AutoApprovalRefusal::Release(_))
             ),
             "{version}"
