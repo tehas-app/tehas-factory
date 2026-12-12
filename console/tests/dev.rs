@@ -34,6 +34,14 @@ const TARGET: &str = "/home/vscode/.tehas-target";
 /// The host alias of the instance most cases run with.
 const ALIAS: &str = "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9";
 
+/// A 64-hex pin of the upstream's server key: the shape the setting's
+/// rule takes.
+const SPKI: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+/// The session's mint kept under the upstream mark: fresh, so the
+/// session is given it with no ask of any host.
+const UPSTREAM_SESSION: &str = "ghs_upstream_session";
+
 /// The head every docker stub shares: the info and the image answer read
 /// fixtures.
 const DOCKER_HEAD: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
@@ -953,6 +961,49 @@ fn exactly_a_cycles_mounts_with_the_clone_and_its_own_target() {
 fn the_sessions_container_is_given_the_narrowed_token_never_the_apps() {
     let (d, _) = Dev::first("narrowed");
     assert_eq!(read(d.t().join("calls/docker.token.1")), "ghs_session\n");
+}
+
+impl Dev {
+    /// Name an upstream in the instance, with the pins, the client
+    /// certificate and its key the settings demand beside it. The kept
+    /// session's mint answers, so the upstream is never asked and none
+    /// of these files is read.
+    fn upstream_named(&self) {
+        self.w.minimal(&[
+            ALIAS,
+            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+            &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}"),
+            "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+        ]);
+        let dir = self.w.at().token_dir(TokenDir::Session);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("token"), format!("{UPSTREAM_SESSION}\n")).unwrap();
+        let until = tehas_core::time::now() + 3600;
+        fs::write(dir.join("token.expires"), format!("{until}\n")).unwrap();
+        fs::write(dir.join("token.upstream"), "1\n").unwrap();
+    }
+}
+
+/// With an upstream named and the session's mint kept on the upstream's
+/// side, the session reaches its container on that mint alone: the
+/// command does not stop asking the App for a `GH_TOKEN` it never
+/// gives, and the container reads the session's own directory.
+#[test]
+fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
+    let d = Dev::new("upstream-mint");
+    d.upstream_named();
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "GH_TOKEN is not set");
+    assert_eq!(d.containers(), 1);
+    assert_eq!(
+        read(d.t().join("calls/docker.token.1")),
+        format!("{UPSTREAM_SESSION}\n")
+    );
+    let session = d.w.at().token_dir(TokenDir::Session);
+    assert!(session.to_string_lossy().ends_with("state/github-session"));
+    assert_eq!(d.exactly(&format!("{}:/run/tehas/github:ro", session.display())), 1);
 }
 
 #[test]
