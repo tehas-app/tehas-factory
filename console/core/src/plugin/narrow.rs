@@ -1,7 +1,11 @@
 //! The narrow repository view (plugin spec 2.0.0, part 1.5 H1 and part 5):
-//! what of the product a plugin's `product` and `history` may read. Tracked
-//! files at one commit, the files left out gone, symlinks resolved. This
-//! decides; `tehas_ops::plugin::narrow` reads the clone and writes the view.
+//! what of the product a plugin's `product` may read. Tracked files at one
+//! commit, the files left out gone, symlinks resolved. This decides;
+//! `tehas_ops::plugin::narrow` reads the clone and writes the view. Only
+//! `product` (`fs.*` under `/product`, through the operator) reads the
+//! view: `history` and every `git.*` call are answered by core from its
+//! own clone with the same left out rules (operator spec part 5,
+//! revision 7).
 
 use std::collections::BTreeMap;
 use std::path::Path;
