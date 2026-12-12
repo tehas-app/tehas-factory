@@ -4330,6 +4330,7 @@ dependencies = [
 name = "tehas-operator"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde_json",
  "tehas-core",
  "tehas-plugin-api",
