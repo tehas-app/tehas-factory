@@ -1405,17 +1405,30 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     }
     // An App configured before the upstream stays in instance.env beside
     // it: nothing on this path mints with it, so what its token cache
-    // holds is stale. The sweep runs, as it does for a changed App, and
-    // the kept pair is said in one plain line, naming exactly what goes.
-    // The login file of the App era is no token of that cache: with the
-    // TEHAS_BOT_LOGIN line absent the load of every later command answers
-    // the bot from state/github/login, and nothing on this path writes
-    // it again, so it stays.
+    // holds is stale. The sweep runs, as it does for a changed App, over
+    // every dir the App filled, the cycle's and the session's places
+    // among them, and the kept pair is said in one plain line, naming
+    // exactly what goes and where. No login file is a token of that
+    // cache: with the TEHAS_BOT_LOGIN line absent the load of every
+    // later command answers the bot from state/github/login, and nothing
+    // on this path writes it again, so every login file stays.
     if upstream_named && configured {
+        let dirs = [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ];
+        let where_ = dirs
+            .iter()
+            .map(|dir| dir.relative())
+            .collect::<Vec<_>>()
+            .join(", ");
         say(&format!(
-            "the App {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept, and state/github/login is kept"
+            "the App {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept"
         ));
-        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+        for dir in dirs {
             let kept = Home::new(&tehas_home).token_dir(dir);
             for name in ["token", "token.expires", "installation"] {
                 let _ = fs::remove_file(kept.join(name));
@@ -1781,12 +1794,56 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The credential sources of the person that must not reach a child of
+/// an upstream run: gh and git read these before they ask the factory's
+/// shim, and an askpass program or an environment-level helper answers
+/// even when the shim fails closed, so every one of them goes before the
+/// run's first child runs. The git config pairs go with their count, so
+/// what stands afterwards is only the tehas helper pair the shim's own
+/// script sets. The two prompt settings stop gh and git from asking the
+/// person anything at a terminal.
+fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) {
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "TEHAS_GH_TOKEN",
+        "GH_HOST",
+        "GH_CONFIG_DIR",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        vars.unset(name.as_bytes());
+    }
+    let pairs: Vec<Vec<u8>> = vars
+        .iter()
+        .filter(|(name, _)| {
+            ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
+                let head = head.as_bytes();
+                name.len() > head.len()
+                    && name.starts_with(head)
+                    && name[head.len()..].iter().all(u8::is_ascii_digit)
+            })
+        })
+        .map(|(name, _)| name.to_vec())
+        .collect();
+    for name in pairs {
+        vars.unset(&name);
+    }
+    vars.set("GIT_TERMINAL_PROMPT", "0");
+    vars.set("GH_PROMPT_DISABLED", "1");
+}
+
 /// The gh shim and git's helper for the run, on both paths: the run's
 /// children never carry a credential of the person's. With an upstream
-/// named the factory acts through no App of its own, and the one line
-/// it says names the shim the run's gh and git ask and the mint they are
-/// owed through the upstream. Split from the steps so the law drives
-/// this same call the run makes.
+/// named the factory acts through no App of its own, every credential
+/// source of the person's is dropped before any child runs, and the one
+/// line it says names the shim the run's gh and git ask and the mint
+/// they are owed through the upstream. Split from the steps so the law
+/// drives this same call the run makes.
 fn give_the_run_the_app_shim(
     upstream: bool,
     vars: &mut Vars,
@@ -1797,15 +1854,37 @@ fn give_the_run_the_app_shim(
     // goes, the factory's shim stands first on PATH, and git's helper
     // for the host is the factory's, given as environment-level config
     // that outranks every file. With an upstream named it is also the
-    // fail-closed choice: nothing of the person's own gh or git login
-    // reaches a command of the run, and gh and git act only on the token
-    // minted through the upstream, of which the run says a plain line.
+    // fail-closed choice: every credential source of the person's goes
+    // before any child runs, so no gh or git login of theirs reaches a
+    // command of the run, and gh and git act only on the token minted
+    // through the upstream, of which the run says a plain line.
+    if upstream {
+        take_the_person_s_credentials_from_the_run(vars);
+    }
     act_as_the_app(vars, bash, &libexec.join("../lib/github-app.sh"))?;
     give_git_the_helper(upstream, vars)?;
     if upstream {
         tell("no App of the factory's: the run drops the person's gh token, and its gh and git ask the factory's shim, on the token minted through the upstream");
     }
     Ok(())
+}
+
+/// With an upstream named the run's gh and git act only through the
+/// factory's shim, on the token minted through the upstream: a missing
+/// shim would let PATH fall through to a gh of the person's own, so the
+/// run stops there with one plain line naming the missing file and
+/// saying that nothing of the person's is used. Checked after the
+/// optional first install, which is what puts the shim in place.
+/// Split from the steps so the law drives this same call the run makes.
+fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
+    let shim = Path::new(&vars.text("TEHAS_HOME")).join("shim/gh");
+    if runnable(&shim) {
+        return Ok(());
+    }
+    Err(Die(format!(
+        "the factory's gh shim is missing at {}: the run asks no gh, askpass or git helper of the person's, so nothing of the person's is used and the run goes no further",
+        shim.display()
+    )))
 }
 
 /// Who makes the labels on the upstream path. The one sentence the run's
@@ -1865,6 +1944,9 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     let no_shim = !runnable(&Path::new(&home).join("shim/gh"));
     if no_shim && has_install {
         step("install.sh", &mut program(vars, &install))?;
+    }
+    if upstream {
+        the_run_asks_only_the_factory_s_shim(vars)?;
     }
     say_the_mint_is_owed(upstream);
     clone_the_product(vars)?;
@@ -3490,23 +3572,41 @@ mod tests {
     }
 
     /// With an upstream named the run still acts through no App of the
-    /// factory's, and keeps the hygiene the direct path takes: the
-    /// person's gh token is dropped, the factory's shim stands first on
-    /// PATH, and git's helper for the host is the factory's, the
-    /// person's ambient one dropped, so every gh and git of the run
-    /// reaches no token but the one minted through the upstream and
-    /// fails closed without it. A child of the run sees the same.
+    /// factory's, and keeps the hygiene the direct path takes: every
+    /// credential source of the person's is dropped, the factory's shim
+    /// stands first on PATH, and git's helper for the host is the
+    /// factory's, the person's ambient one dropped, so every gh and git
+    /// of the run reaches no token but the one minted through the
+    /// upstream and fails closed without it: no askpass, no environment
+    /// helper, no prompt of the person's is left to answer. A child of
+    /// the run sees the same.
     #[test]
     fn the_upstream_run_gives_its_children_the_shim_and_no_token_of_the_person_s() {
         let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", "/h");
-        // The person's own credential and an ambient helper of theirs,
-        // as environment-level config.
+        // The person's own credentials: gh's tokens, host and config
+        // directory, the askpass programs, git's environment-level
+        // config, an ambient helper as a pair and a pair beyond the
+        // count.
         vars.set("GH_TOKEN", "personal-token");
+        vars.set("GITHUB_TOKEN", "personal-github-token");
+        vars.set("GH_ENTERPRISE_TOKEN", "personal-enterprise-token");
+        vars.set("GITHUB_ENTERPRISE_TOKEN", "personal-enterprise-token");
+        vars.set("TEHAS_GH_TOKEN", "personal-tehas-token");
+        vars.set("GH_HOST", "ghe.example");
+        vars.set("GH_CONFIG_DIR", "/home/personal/.config/gh");
+        vars.set("GIT_ASKPASS", "/opt/personal/askpass");
+        vars.set("SSH_ASKPASS", "/opt/personal/ssh-askpass");
+        vars.set(
+            "GIT_CONFIG_PARAMETERS",
+            "'credential.helper'='!echo password=PERSONAL #'",
+        );
         vars.set("GIT_CONFIG_COUNT", "1");
         vars.set("GIT_CONFIG_KEY_0", HELPER_KEY);
         vars.set("GIT_CONFIG_VALUE_0", "!/opt/personal/helper");
+        vars.set("GIT_CONFIG_KEY_9", "user.name");
+        vars.set("GIT_CONFIG_VALUE_9", "someone else");
         said_reset();
         assert!(
             matches!(
@@ -3515,10 +3615,32 @@ mod tests {
             ),
             "the upstream run takes the shim"
         );
-        assert!(
-            !vars.is_set("GH_TOKEN"),
-            "the person's token never stands in the run's environment"
+        let person = [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "TEHAS_GH_TOKEN",
+            "GH_HOST",
+            "GH_CONFIG_DIR",
+            "GIT_ASKPASS",
+            "SSH_ASKPASS",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_KEY_9",
+            "GIT_CONFIG_VALUE_9",
+        ];
+        for name in person {
+            assert!(
+                !vars.is_set(name),
+                "no {name} of the person's stands in the run's environment"
+            );
+        }
+        assert_eq!(
+            vars.text("GIT_TERMINAL_PROMPT"),
+            "0",
+            "git asks no terminal"
         );
+        assert_eq!(vars.text("GH_PROMPT_DISABLED"), "1", "gh asks no terminal");
         assert_eq!(
             vars.text("PATH"),
             "/h/shim:/usr/bin:/bin",
@@ -3540,32 +3662,67 @@ mod tests {
             want,
             "git asks only the factory's shim"
         );
-        // A child of the run, as the clone and the install see it.
-        let probe = program(&vars, "sh")
-            .arg("-c")
-            .arg("echo token=[$GH_TOKEN] path=[$PATH] helper=[$GIT_CONFIG_VALUE_1]")
-            .output();
+        // A child of the run, as the clone and the install see it: none
+        // of the person's names, the shim's own config standing.
+        let probe = program(&vars, "sh").arg("-c").arg("env").output();
         let seen = match probe {
             Ok(done) => String::from_utf8_lossy(&done.stdout).into_owned(),
             Err(why) => panic!("the child did not start: {why}"),
         };
-        assert!(
-            seen.contains("token=[]"),
-            "the child holds no token of the person's: {seen}"
-        );
-        assert!(
-            seen.contains("path=[/h/shim:/usr/bin:/bin]"),
-            "the child asks the shim first: {seen}"
-        );
-        assert!(
-            seen.contains(&format!("helper=[{want}]")),
-            "the child knows only the factory's helper: {seen}"
-        );
+        for name in person {
+            assert!(
+                !seen.lines().any(|l| l.starts_with(&format!("{name}="))),
+                "the child holds no {name} of the person's: {seen}"
+            );
+        }
+        for line in [
+            "PATH=/h/shim:/usr/bin:/bin",
+            "GIT_TERMINAL_PROMPT=0",
+            "GH_PROMPT_DISABLED=1",
+            &format!("GIT_CONFIG_VALUE_1={want}"),
+        ] {
+            assert!(
+                seen.lines().any(|l| l == line),
+                "the child sees {line}: {seen}"
+            );
+        }
         let said = said_lines();
         assert!(
             said.iter()
                 .any(|l| l.contains("shim") && l.contains("minted through the upstream")),
             "the run's own words name the shim and the owed mint: {said:?}"
+        );
+    }
+
+    /// With an upstream named the run's gh is the factory's shim or
+    /// nothing: when the optional first install has run and there is
+    /// still no runnable shim under the home, the run stops with one
+    /// plain line naming the missing file and saying that nothing of the
+    /// person's is used. With the shim in place the run goes on.
+    #[test]
+    fn the_upstream_run_stops_when_the_factory_s_shim_is_missing() {
+        let d = scratch("up-no-shim");
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", d.path().to_str().unwrap());
+        said_reset();
+        match the_run_asks_only_the_factory_s_shim(&vars) {
+            Err(Die(m)) => {
+                assert!(
+                    m.contains("shim/gh") && m.contains("person's"),
+                    "the line names the missing shim and says nothing of the person's is used: {m}"
+                );
+            }
+            Err(_) => panic!("the missing shim stops the run with a plain line"),
+            Ok(()) => panic!("a run whose shim is missing must not go on"),
+        }
+        let shim = d.join("shim");
+        fs::create_dir_all(&shim).unwrap();
+        let gh = shim.join("gh");
+        fs::write(&gh, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(the_run_asks_only_the_factory_s_shim(&vars), Ok(())),
+            "the installed shim lets the run go on"
         );
     }
 
@@ -3638,6 +3795,7 @@ mod tests {
             "2",
             "git gets the helper config"
         );
+        let said = said_lines();
         let said = said_lines();
         assert!(
             !said
@@ -3732,20 +3890,22 @@ mod tests {
         );
     }
 
-    /// The upstream's four options for the laws that keep an App of the
-    /// App era beside them: the instance.env line and the installed key
-    /// that make a run a kept-App one, and the files the token cache and
-    /// the login keep where the run meets them.
     fn kept_app(d: &tehas_core::testdir::TestDir) -> PathBuf {
         fs::write(d.join("instance.env"), "TEHAS_GITHUB_APP_ID=7\n").unwrap();
         let config = d.join(".config/tehas");
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("github-app.pem"), "k").unwrap();
         let tehas = d.join("tehas");
-        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+        for dir in [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ] {
             let kept = Home::new(&tehas).token_dir(dir);
             fs::create_dir_all(&kept).unwrap();
-            for name in ["token", "token.expires", "installation"] {
+            for name in ["token", "token.expires", "installation", "login"] {
                 fs::write(kept.join(name), "stale").unwrap();
             }
         }
@@ -3772,12 +3932,13 @@ mod tests {
     /// A factory that had an App keeps it in instance.env beside the
     /// upstream: the run says so in one plain line, naming exactly what
     /// it sweeps, and sweeps the token cache: the token, its expiry and
-    /// the installation of each dir, so no later command acts on a stale
-    /// token. The login file is no part of that cache: with the
+    /// the installation of each dir the App filled, the cycle's and the
+    /// session's places among them, so no later command acts on a stale
+    /// token. No login file is part of that cache: with the
     /// TEHAS_BOT_LOGIN line absent the load answers the bot from
     /// state/github/login, and nothing on the upstream path writes it
-    /// again, so the run keeps it. A fresh upstream run says and sweeps
-    /// nothing.
+    /// again, so the run keeps every login file. A fresh upstream run
+    /// says and sweeps nothing.
     #[test]
     fn the_upstream_run_sweeps_the_tokens_of_an_app_configured_before() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -3796,7 +3957,13 @@ mod tests {
             Err(Stop(s)) => panic!("the upstream run must not stop at {s}"),
             Err(Fail::Usage) => panic!("the upstream run is not usage"),
         }
-        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+        for dir in [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ] {
             let kept = Home::new(&tehas).token_dir(dir);
             for name in ["token", "token.expires", "installation"] {
                 assert!(
@@ -3805,6 +3972,11 @@ mod tests {
                     kept.display()
                 );
             }
+            assert!(
+                kept.join("login").exists(),
+                "no login file of any token dir is a token of the cache: {}",
+                kept.display()
+            );
         }
         assert!(
             login.exists(),
@@ -3821,7 +3993,9 @@ mod tests {
                 && l.contains("installation")
                 && l.contains("swept")
                 && l.contains("login")
-                && l.contains("kept")),
+                && l.contains("kept")
+                && l.contains(TokenDir::Cycle.relative())
+                && l.contains(TokenDir::Session.relative())),
             "the kept App and exactly what is swept are said: {said:?}"
         );
         // A fresh upstream factory keeps an App nowhere: nothing is said
