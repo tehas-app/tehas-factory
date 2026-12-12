@@ -28,7 +28,7 @@ its last run and the model tokens its runs used today:
   off       named on TEHAS_PLUGINS_OFF: once tehas update has applied the
             setting the host serves nothing of it, and the line says why
 
-  {"api":1,"adapter":"github","plugins":[{"name":"floorplan","kind":"plugin","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","package_sha256":null,"vetted_serial":null,"standing":"none","standing_why":"installed on its own: only a plugin an annex package delivered stands embedded","last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0},{"name":"github","kind":"adapter","url":null,"commit":"692e...","tag":"v1.0.0-rc.5","asset_sha256":"...","component_sha256":"...","grants":[],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":null,"vetted_serial":1,"standing":"none","standing_why":"the adapter this release pins, which the adapter host runs","last_run":null,"tokens_today":0}]}
+  {"api":1,"adapter":"github","plugins":[{"name":"floorplan","kind":"plugin","url":"https://github.com/tehas-app/tehas-plugin-floorplan","commit":"0123...","grants":["view","product"],"state":"ready","refusal":null,"manifest_sha256":"...","package_sha256":null,"vetted_serial":null,"standing":"none","standing_why":"installed on its own: only a plugin an annex package delivered stands embedded","last_run":{"kind":"refresh","trigger":"timer","start":1763700000,"end":1763700600,"result":"done","tokens":0},"tokens_today":0},{"name":"github","kind":"adapter","url":null,"commit":"29b733db63b9f045289d848c4bab24de42298f01","tag":"v1.0.0-rc.6","asset_sha256":"0802bdef140ffd8a5811779581c860c9dd6c4a73b7e576094fe43468ccbe2f2e","component_sha256":"cae4ece2b186d4e6bd93fc382e2689e549179c6390820c3f04c6bf916f812306","grants":[],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":null,"vetted_serial":1,"standing":"none","standing_why":"the adapter this release pins, which the adapter host runs","last_run":null,"tokens_today":0}]}
 
 package_sha256 is the sha256 of `tehas-package.sha256`, the checksum file an
 adapter's package carries of its own, the value a release pins, and null
@@ -54,7 +54,7 @@ the component at most 64 MiB, and refused with the reason otherwise; an
 install from a checkout carries no adapter, so it is refused, not
 installed:
 
-  github  adapter v1.0.0-rc.5@692e...  ready
+  github  adapter v1.0.0-rc.6@29b733db63b9f045289d848c4bab24de42298f01  ready
 
 review fetches a commit of the plugin, its pin by default, into
 ~/tehas/plugins/<name>/repo.git and prints what it asks for, what each ask
