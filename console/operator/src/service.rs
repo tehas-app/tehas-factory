@@ -1,6 +1,8 @@
 //! The service door: every ask of a plugin run passes through it (plugin
 //! spec 10.5 and 10.10, floating part 1.2). The door listens on the
-//! socket systemd hands it on its standard input (`StandardInput=socket`),
+//! socket it is given on its standard input, the way a systemd
+//! `StandardInput=socket` unit hands one; no unit starts the door yet,
+//! and no host program asks it. It
 //! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
 //! links the run's five ports and the standing-in rows of `wasm` and `run`,
@@ -21,13 +23,10 @@
 //! end. The group is held to the way the adapter host's audited check
 //! holds it, copied here in shape: the peer's gid is the instance's, or
 //! `/etc/group` gives the login user that group, which is what the
-//! instance's bootstrap does for it. The socket file itself is 0660 with
-//! the instance's group, so `connect` already refused an account outside
-//! it; the check says so in code and catches the peer that reached the
-//! file another way. The door reads `/etc/passwd` and `/etc/group` once,
-//! when its unit starts it: the peer the unit admits is fixed for the
-//! life of the process, and a restart is what lets a changed account
-//! file in.
+//! instance's bootstrap does for it. The door reads `/etc/passwd` and
+//! `/etc/group` once, when it starts: the peer it admits is fixed for
+//! the life of the process, and a restart is what lets a changed
+//! account file in.
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -104,8 +103,8 @@ const REASON_MAX: usize = 1 << 10;
 const ASK_WAIT: Duration = Duration::from_secs(30);
 
 /// The environment variable naming the instance's login user, which the
-/// unit gives the door. Without it the door cannot check a peer's uid
-/// against anything, so it does not start.
+/// program that starts the door gives it. Without it the door cannot
+/// check a peer's uid against anything, so it does not start.
 const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
 
 /// The reasons the peer check answers, each with its index on the wire.
@@ -127,9 +126,10 @@ pub const DOOR_REFUSALS: [&str; 3] = [
 ];
 
 /// Who the peer of an ask's connection must be: the instance's login
-/// user, holding the instance's group. The uid and the group's gid are
-/// what the unit and the socket give the check; the names are what the
-/// account files call them, read once when the unit starts the door.
+/// user, holding the instance's group. The uid is what the door's
+/// environment names it and the group's gid is the group of the socket
+/// the door listens on; the names are what the account files call them,
+/// read once when the door starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     /// The instance's login user, by uid.
@@ -139,8 +139,8 @@ pub struct Peer {
     /// The instance's group, by the name its one row in `/etc/group`
     /// carries.
     group: String,
-    /// The instance's group, by gid: the group of the listening socket,
-    /// which the unit gives it.
+    /// The instance's group, by gid: the group of the socket the door
+    /// listens on.
     group_gid: u32,
 }
 
@@ -193,10 +193,11 @@ fn holds(group_text: &str, group: &str, gid: u32, user: &str) -> bool {
 /// Whether `cred` is the peer `want` names: the login user, with the
 /// instance's group as its gid or as one the group file gives the login
 /// user. This is the same rule as the adapter host's peer check
-/// (`tehas-adapter`, its peer module), copied in shape: the socket file,
-/// 0660 with the instance's group, stays the primary gate, and this says
-/// so in code. Err names why the peer is not the instance's; it refuses
-/// on every other answer, and nothing refused reads as an answer.
+/// (`tehas-adapter`, its peer module), copied in shape: it says in code
+/// what the socket file's own mode keeps, and catches the peer that
+/// reached the file another way. Err names why the peer is not the
+/// instance's; it refuses on every other answer, and nothing refused
+/// reads as an answer.
 pub fn accepts(cred: &Cred, want: &Peer, group_text: &str) -> Result<(), &'static str> {
     if cred.pid == 0 {
         return Err(REFUSALS[0]);
@@ -1190,12 +1191,12 @@ fn failed(e: wasmtime::Error) -> Stopped {
     Stopped::Ended(Ended::Failed(e))
 }
 
-/// The door's listener: the socket systemd opened for the unit and hands
-/// as this process's standard input (`StandardInput=socket`). The door
-/// clones it so it owns the descriptor it accepts on, and keeps it only
-/// if the kernel says standard input is what a door listens on: a unix
-/// stream socket someone is listening on. Err names why it is not, and
-/// the door starts on nothing else.
+/// The door's listener: the socket opened for it and handed as this
+/// process's standard input, the way a systemd `StandardInput=socket`
+/// unit hands one. The door clones it so it owns the descriptor it
+/// accepts on, and keeps it only if the kernel says standard input is
+/// what a door listens on: a unix stream socket someone is listening
+/// on. Err names why it is not, and the door starts on nothing else.
 fn listener_from_stdin() -> Result<UnixListener, String> {
     let given = std::io::stdin()
         .as_fd()
@@ -1226,10 +1227,10 @@ fn listener_from_stdin() -> Result<UnixListener, String> {
     Ok(UnixListener::from(given))
 }
 
-/// The door as the unit starts it: the socket it is given on standard
-/// input, its own group as the instance's group, and the login user the
-/// unit names. Err is the door's settings failing, each word a reason the
-/// person can act on, and the first words are always standard input's.
+/// The door as its command starts it: the socket it is given on standard
+/// input, its group as the instance's group, and the login user named to
+/// it. Err is the door's settings failing, each word a reason the person
+/// can act on, and the first words are always standard input's.
 pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     let listener = listener_from_stdin()?;
     let stat =

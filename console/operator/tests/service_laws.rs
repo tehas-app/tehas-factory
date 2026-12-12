@@ -398,54 +398,14 @@ fn the_group_file_admits_only_the_login_user_of_the_one_right_row() {
     }
 }
 
-#[test]
-fn the_socket_and_its_directory_admit_only_the_instance_group() {
-    let units = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/plugins");
-    let socket =
-        fs::read_to_string(units.join("tehas-op.socket")).expect("the instance's socket unit");
-    for line in [
-        "SocketUser=tehas-op-@ID@",
-        "SocketGroup=tehas-@ID@",
-        "SocketMode=0660",
-        "ListenStream=@VAR@/sock/op.sock",
-    ] {
-        assert!(
-            socket.lines().any(|l| l.trim() == line),
-            "the socket unit lacks {line}:\n{socket}"
-        );
-    }
-    let service =
-        fs::read_to_string(units.join("tehas-op.service")).expect("the instance's operator unit");
-    assert!(
-        service
-            .lines()
-            .any(|l| l.trim() == "ExecStart=@HOME@/tehas/libexec/tehas-operator service"),
-        "the operator unit does not run the door:\n{service}"
-    );
-    assert!(
-        service
-            .lines()
-            .any(|l| l.trim() == "RestartPreventExitStatus=64 78"),
-        "the door is restarted past a settings failure:\n{service}"
-    );
-    assert!(
-        service.lines().any(|l| l.trim() == "StandardInput=socket"),
-        "the door's unit does not hand it its socket on standard input:\n{service}"
-    );
-    assert!(
-        !service.lines().any(|l| l.trim().starts_with("StartLimit")),
-        "the unit sets its own rate:\n{service}"
-    );
-}
+// The door's listener arrives on its own standard input, the way a
+// systemd `StandardInput=socket` unit gives one: what is no listening
+// socket stops the door before it listens, with a named reason and the
+// exit no unit would restart on, and what is one serves.
 
-// The door's listener arrives on its own standard input, the way
-// `StandardInput=socket` gives it: what is no listening socket stops the
-// door before it listens, with a named reason and the exit its unit does
-// not restart on, and what is one serves.
-
-/// The door's own program, started as its unit starts it: on the given
-/// standard input, with the login user the unit gives it, its answer
-/// going to a pipe the law reads.
+/// The door's own program, started the way its command is started: on
+/// the given standard input, with the login user named to it, its
+/// answer going to a pipe the law reads.
 fn door_on_stdin(stdin: Stdio) -> Child {
     Command::new(env!("CARGO_BIN_EXE_tehas-operator"))
         .arg("service")
@@ -488,8 +448,8 @@ fn a_connected_stream_on_standard_input_stops_the_door() {
 }
 
 /// The door's program on a listening socket handed on its standard
-/// input, as the unit does: the door listens on it, checks the peer and
-/// answers what is no ask of its door, keyed at zero.
+/// input, the way its command is started: the door listens on it, checks
+/// the peer and answers what is no ask of its door, keyed at zero.
 #[test]
 fn a_listening_socket_on_standard_input_serves() {
     let keep = tempfile::tempdir().expect("the instance's place");
