@@ -25,7 +25,8 @@
   run names a netrc it cannot open), and gh gets an empty config directory
   of the run's own under `state/gh-config`. Neither the run nor the
   first install of `install.sh` makes labels there, and each says the skip:
-  the labels need issues write, wider than the cycle's table. An upstream
+  with an upstream named this release leaves the labels out, and industry
+  create and upgrade make them. An upstream
   run that finds an App configured before sweeps that App's cached token,
   expiry and installation from the app, access, release, cycle and session
   places, and keeps every login file.
@@ -39,6 +40,18 @@
   refused mint on an installed factory, whose mint host should answer.
   With no upstream, or `direct`, a login that does not resolve still
   stops the install with 78.
+
+- With an upstream named and no adapter host answering yet, `tehas setup`
+  says so in one line and goes on: the project pin and the ids of the
+  accounts wait for the first `tehas update`, which records both through
+  the mint. An update that reaches no host either moves nothing and stops
+  with 78, naming what to do: bring the adapter host up, or drop the
+  upstream setting. `bootstrap.sh plugins` writes, beside each caller's
+  drop in, `~/.config/tehas/adapter-sock.env` holding the adapter host's
+  socket directory, and the host's `env.sh` exports it, so a person's
+  commands mint through that socket too. `tehas setup` decides alone
+  whether `install.sh` runs its first install: an install already run is
+  never read as a first one again, and one left unfinished runs again.
 
 ### Adopter action
 

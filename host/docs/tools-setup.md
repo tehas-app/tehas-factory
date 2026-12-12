@@ -150,9 +150,8 @@ In order, stopping at the first step that fails:
    was left as it is`, and goes on with its status unchanged.
 5. It runs `install.sh` from the same tree as the command, then
    [tehas labels](#tehas-labels). With an upstream named neither the run nor
-   `install.sh` makes labels, and each says the skip: the labels need issues
-   write, wider than the cycle's table. Industry create and upgrade make the
-   labels.
+   `install.sh` makes labels, and each says the skip: this release leaves
+   the labels out, and industry create and upgrade make them.
 6. Unless `--no-build`: it builds the sandbox image when there is none, when
    it is not on the commit `PI_RUKAS_FOLLOW` resolves to, when the instance's
    `sandbox.Dockerfile`, or a file it copies, is not the one the image was
@@ -180,7 +179,13 @@ In order, stopping at the first step that fails:
    tidy's own label edits are not held to the id yet. An answer whose
    id differs from the one on record stops the run with 1 and names
    both ids, or says its own read failed where that read failed: the
-   project was made again under its name, or the name moved. It prints
+   project was made again under its name, or the name moved. On the
+   upstream path the id comes through a token minted through the
+   upstream, not from the app; when no adapter host answers yet, the run
+   says so in one line and leaves the pin and the ids of the accounts to
+   the first `tehas update`, which records both through the mint, and an
+   update that reaches no host either moves nothing and stops with 78
+   naming what to do. It prints
    the dashboard's address.
 
 A second run changes nothing that is right: a value that is there is kept, no
