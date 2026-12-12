@@ -10,8 +10,13 @@ ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-operator
 Type=simple
 User=tehas-op-@ID@
 Group=tehas-op-@ID@
-ExecStart=@HOME@/tehas/libexec/tehas-operator
+# The door: it listens on the descriptor tehas-op-@ID@.socket hands it, so
+# the service opens no port of its own. 64 is the door's own "no listening
+# descriptor" and 78 a setting it cannot read: restarting neither would
+# only start a door that cannot listen, so the unit stops instead.
+ExecStart=@HOME@/tehas/libexec/tehas-operator service
 Restart=on-failure
+RestartPreventExitStatus=64 78
 UMask=0077
 ProtectHome=tmpfs
 @HOMETMPFS@
