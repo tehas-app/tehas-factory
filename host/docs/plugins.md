@@ -455,7 +455,8 @@ and the cache rule as you write them.
 - Vetting refuses `eval`, `Function` and `constructor` in a plugin's own
   code, and in a listed library its code reaches, but for the one library
   the rules let through with `Function` and `constructor` by the sha256 of
-  its file, before anything runs ([the rules](/tools-control#tehas-plugin)).
+  each of its files, before anything runs
+  ([the rules](/tools-control#tehas-plugin)).
   What a parse cannot see, the engine that runs a plugin's driver refuses
   at run time: there `Function`, the async, generator and async generator
   function constructors and `eval` throw `code compiled from a string at
