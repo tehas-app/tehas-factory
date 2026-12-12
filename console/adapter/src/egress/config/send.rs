@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::MultiGzDecoder;
 use http_body_util::{BodyExt, Full};
@@ -45,7 +45,7 @@ use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_M
 /// The `User-Agent` of a request whose adapter named none: the upstream
 /// forwards the one it is given and adds none, and a supplier may refuse
 /// a request without one.
-const AGENT: &str = "tehas-adapter";
+pub(super) const AGENT: &str = "tehas-adapter";
 
 /// The longest port method the upstream is told of.
 const CALL_MAX: usize = 128;
@@ -95,57 +95,71 @@ impl Wire for Upstream {
         }
         let request = head(inner, out, (inner.clock)())?;
         let addresses = addresses(inner, out)?;
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
-        let wrote = Arc::new(AtomicBool::new(false));
-        let until = tokio::time::Instant::from_std(out.deadline);
-        // The timer is the runtime's: it is made inside it.
-        let got = rt.block_on(async {
-            tokio::time::timeout_at(
-                until,
-                exchange(inner, &addresses, request, out.answer, wrote.clone()),
-            )
-            .await
-        });
-        drop(rt);
-        let answered = match got {
-            Ok(answered) => answered?,
-            Err(_) => return Err(Fault::Timeout(sent(&wrote))),
-        };
-        let cap = out.answer as usize;
-        let mut headers = answered.headers;
-        // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
-        // has nothing to inflate: it returns as it came.
-        let body = if answered.gzip && !answered.body.is_empty() {
-            let mut inflated = Vec::new();
-            MultiGzDecoder::new(answered.body.as_slice())
-                .take(cap as u64 + 1)
-                .read_to_end(&mut inflated)
-                .map_err(|_| Fault::Upstream(Sent::Maybe, Cause::Other))?;
-            if inflated.len() > cap {
-                return Err(Fault::TooLarge);
-            }
-            // The framing named the bytes that came, not the ones the
-            // gate is given.
-            headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
-            inflated
-        } else {
-            answered.body
-        };
-        Ok(Incoming {
-            status: answered.status,
-            headers,
-            body,
-            peer: Some(answered.peer),
-        })
+        answered(inner, request, out.deadline, out.answer, addresses)
     }
 
     fn upstream(&self) -> bool {
         true
     }
+}
+
+/// One formed request's connection, handshake, one exchange and answer
+/// read to `cap`, on a runtime of its own that drops with it: the gate's
+/// calls go through here, and so does the cycle mint's request of the
+/// upstream (#4421 G2a).
+pub(super) fn answered(
+    inner: &Inner,
+    request: Request<Full<Bytes>>,
+    deadline: Instant,
+    cap: u32,
+    addresses: Vec<IpAddr>,
+) -> Result<Incoming, Fault> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
+    let wrote = Arc::new(AtomicBool::new(false));
+    let until = tokio::time::Instant::from_std(deadline);
+    // The timer is the runtime's: it is made inside it.
+    let got = rt.block_on(async {
+        tokio::time::timeout_at(
+            until,
+            exchange(inner, &addresses, request, cap, wrote.clone()),
+        )
+        .await
+    });
+    drop(rt);
+    let answered = match got {
+        Ok(answered) => answered?,
+        Err(_) => return Err(Fault::Timeout(sent(&wrote))),
+    };
+    let cap = cap as usize;
+    let mut headers = answered.headers;
+    // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
+    // has nothing to inflate: it returns as it came.
+    let body = if answered.gzip && !answered.body.is_empty() {
+        let mut inflated = Vec::new();
+        MultiGzDecoder::new(answered.body.as_slice())
+            .take(cap as u64 + 1)
+            .read_to_end(&mut inflated)
+            .map_err(|_| Fault::Upstream(Sent::Maybe, Cause::Other))?;
+        if inflated.len() > cap {
+            return Err(Fault::TooLarge);
+        }
+        // The framing named the bytes that came, not the ones the
+        // gate is given.
+        headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
+        inflated
+    } else {
+        answered.body
+    };
+    Ok(Incoming {
+        status: answered.status,
+        headers,
+        body,
+        peer: Some(answered.peer),
+    })
 }
 
 /// Whether the request's first byte reached the connection.
@@ -161,7 +175,16 @@ fn sent(wrote: &AtomicBool) -> Sent {
 /// order, each in its canonical form and none that names no one host.
 /// The URL's host is never looked up and never dialled.
 fn addresses(inner: &Inner, out: &Outgoing<'_>) -> Result<Vec<IpAddr>, Fault> {
-    let list = dialed(out.resolved, &inner.host);
+    resolved_addresses(inner, out.resolved)
+}
+
+/// The dial list for one call's resolved addresses: the mint asks it as
+/// the gate's calls do, so both dial only what core resolved (#4421 G2a).
+pub(super) fn resolved_addresses(
+    inner: &Inner,
+    resolved: &[(String, Vec<IpAddr>)],
+) -> Result<Vec<IpAddr>, Fault> {
+    let list = dialed(resolved, &inner.host);
     if list.is_empty() {
         return Err(Fault::Upstream(Sent::No, Cause::NoAddress));
     }
@@ -527,7 +550,7 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
 /// The `Tehas-Permissions` of an adapter's request: the bound core sent,
 /// `name:level` pairs split by one space in core's order, each name of
 /// lower case letters and underscores once, each level read or write.
-fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
+pub(super) fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
     let bound = bound.filter(|b| !b.is_empty())?;
     let mut pairs: Vec<String> = Vec::with_capacity(bound.len());
     for (at, (name, level)) in bound.iter().enumerate() {

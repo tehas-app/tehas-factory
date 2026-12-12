@@ -62,10 +62,12 @@ use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
-use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Stamp, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
+use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::operator::Unreached;
+use tehas_adapter_api::stamp::Caller;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
 use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -156,6 +158,80 @@ fn limits() -> Limits {
         // left, so the window is under 600 s, and a renewal is taken only
         // where the new token clears it.
         renew: Duration::from_secs(540),
+    }
+}
+
+/// The host's answer to the cycle mint port (tehas-factory #4421 G2a):
+/// the one request the host makes of its own upstream, made for the two
+/// sockets a cycle works on. The bound is never the frame's: it comes
+/// from the caller's table alone, so no caller can ask the upstream for
+/// a permission its socket does not carry. The token it hands back is
+/// the one the contract's checks kept whole; the host keeps no copy
+/// past handing it over the socket, and no token's bytes reach a line:
+/// the line names the host's own cause of a refusal, nothing of the
+/// answer.
+pub struct CycleMint {
+    upstream: Option<Upstream>,
+    repository: Option<String>,
+    log: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+impl CycleMint {
+    /// A minter for the host's wire: `upstream` is the host's, None on
+    /// the direct path, and `repository` the instance's own repository,
+    /// the one the answer may name.
+    pub fn new(upstream: Option<Upstream>, repository: Option<String>) -> Self {
+        CycleMint {
+            upstream,
+            repository,
+            log: Arc::new(|line| eprintln!("adapter: {line}")),
+        }
+    }
+
+    /// For a law: where the told lines go, instead of the host's log.
+    pub fn logged(mut self, log: impl Fn(String) + Send + Sync + 'static) -> Self {
+        self.log = Arc::new(log);
+        self
+    }
+}
+
+impl Minter for CycleMint {
+    fn cycle(&self, read_only: bool, stamp: &Stamp, until: Option<i64>) -> Result<p::Token, Fault> {
+        let Some(upstream) = &self.upstream else {
+            // The direct path's named refusal, the answer its own wire
+            // gives with no upstream to send through: nothing left the
+            // host, and no other frame of the connection changes.
+            return Err(Fault::Unavailable(Sent::No));
+        };
+        // The one source of the bound: the cycle's own pair of tables.
+        let bound: Vec<(String, String)> = Caller::Cycle
+            .permissions(read_only)
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        let now = SystemTime::now();
+        let now_secs = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let secs = until.unwrap_or_else(|| now_secs + limits().request.as_secs() as i64);
+        let left = secs.saturating_sub(now_secs).max(1) as u64;
+        let ask = crate::egress::config::mint::Mint {
+            request: stamp.request,
+            bound: &bound,
+            resolved: &stamp.resolved,
+            until: UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64),
+            deadline: Instant::now() + Duration::from_secs(left),
+            answer: limits().answer,
+            repository: self.repository.as_deref(),
+        };
+        let got = upstream.mint(&ask);
+        if let Err(Fault::Upstream(_, cause)) = &got {
+            // The told line names the cause in the host's own words and
+            // nothing of the answer (10.7): no token's bytes are ever
+            // in it, as none are in any line of this host.
+            (self.log)(format!("mint: {cause}"));
+        }
+        got
     }
 }
 
@@ -712,6 +788,21 @@ pub fn bind_and_serve_with(
     cfg: &Config,
     make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
+    // The host's minter, made from its own settings: with no upstream
+    // it answers the mint port as the direct path does, and every other
+    // frame is byte equal to what this host answered before the port
+    // existed (#4421 G2a).
+    let mint = Arc::new(CycleMint::new(cfg.upstream.clone(), cfg.repo.clone()));
+    bind_and_serve_minting(cfg, make, mint)
+}
+
+/// As [`bind_and_serve_with`], with the host's mint made by the caller,
+/// so a law can watch the lines it tells.
+pub fn bind_and_serve_minting(
+    cfg: &Config,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+    mint: Arc<CycleMint>,
+) -> std::io::Result<Vec<JoinHandle<()>>> {
     let make = Arc::new(make);
     // One count for the host, not one per socket: the cap of 10.9 is
     // what the host holds at once, whatever socket they came from.
@@ -721,11 +812,12 @@ pub fn bind_and_serve_with(
         let want = cfg.peer.clone();
         let group = cfg.group_text.clone();
         let make = make.clone();
+        let mint = mint.clone();
         let live = live.clone();
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
                 match stream {
-                    Ok(stream) => accept(stream, socket, &want, &group, &make, &live),
+                    Ok(stream) => accept(stream, socket, &want, &group, &make, &mint, &live),
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => return,
                 }
@@ -759,6 +851,7 @@ fn accept<F>(
     want: &peer::Peer,
     group: &str,
     make: &Arc<F>,
+    mint: &Arc<CycleMint>,
     live: &Arc<AtomicUsize>,
 ) where
     F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
@@ -778,11 +871,12 @@ fn accept<F>(
     }
     let make = make.clone();
     let live = live.clone();
+    let mint = mint.clone();
     std::thread::spawn(move || {
         let _slot = Slot(live);
         let desk = Desk::new(limits().renew);
         let site = make(&desk);
-        serve::answer(stream, socket, site.as_ref(), &desk);
+        serve::answer_with(stream, socket, site.as_ref(), &desk, Some(mint.as_ref()));
     });
 }
 
