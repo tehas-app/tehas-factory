@@ -1060,7 +1060,7 @@ fn the_child_gives_the_session_tokens() {
     };
     let cycle =
         std::env::var(tehas_core::sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
-    println!("rc={rc} cycle={cycle}");
+    tehas_core::outln!("rc={rc} cycle={cycle}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     std::process::exit(rc);
 }
