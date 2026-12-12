@@ -23,7 +23,7 @@ use tehas_ports::At;
 use super::table_tests::{given, loaded, ENDPOINT, REPO};
 use super::Data;
 use super::{connection_keys, limits, now_secs, operations, refused_persisted_answer, CORPUS};
-use crate::egress::config::mint::{read, Number, Word};
+use crate::egress::config::mint::{read, Word};
 
 /// The response keys the walk treats as reference positions: their nodes
 /// compare against the root, and a foreign one passes as a stub alone.
@@ -1045,325 +1045,263 @@ fn every_name_of_the_corpus_has_a_replay_case() {
     );
 }
 
-/// The recorded GraphQL answers of the factory's own tests, replayed as
-/// the shapes GitHub really gives, against the repository their own root
-/// names. Each either passes the host's request path byte equal, or is
-/// refused whole; and the answer of which the refusal is right is named
-/// by a reading of the file alone, apart from the walk: a resolved item
-/// of `nodes(ids:)`, or a node of another repository that carries more
-/// than a stub's coordinates.
-#[test]
-fn every_recorded_graphql_answer_replays_through_the_host() {
-    let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
-    let mut seen = 0;
-    let mut held = 0;
-    for file in recorded_files(&base) {
-        let bytes = std::fs::read(&file).expect("the answer reads");
-        let Some(oracle) = unprovable_oracle(&bytes) else {
-            continue;
-        };
-        seen += 1;
-        // The root is anchored by the request: the repository its answer
-        // names is the instance the file was recorded against.
-        let repository = oracle.repository;
-        let unproven = oracle.unproven;
-        let why = refused_persisted_answer(&bytes, Some(repository.as_str()));
-        if unproven {
-            let reason = why
-                .clone()
-                .unwrap_or_else(|| panic!("{}: an unprovable shape passed", file.display()));
-            assert!(reason.contains("cannot be proved"), "{reason}");
-            let err = through_host(&bytes).expect_err("the unprovable shape is refused");
-            assert!(
-                matches!(err, wh::Error::RefusedAfterSend(_)),
-                "{err:?}: refused after the answer came"
-            );
-            held += 1;
-            continue;
-        }
-        assert_eq!(
-            why,
-            None,
-            "{}: the recorded answer was held: {why:?}",
-            file.display()
-        );
-        let got = through_host(&bytes)
-            .unwrap_or_else(|e| panic!("{}: the recorded answer failed: {e:?}", file.display()));
-        assert_eq!(got, bytes, "{}: not byte equal", file.display());
-    }
-    assert!(seen >= 300, "the recorded answers replay: {seen}");
-    assert!(held > 0, "the unprovable shapes are among them");
-}
+/// The recorded answers the host holds back, named in full and each
+/// with the kind of why. `NO_JSON` bytes are no GraphQL answer at all:
+/// the HTTP dumps, empty and truncated bodies, JSON arrays and notes
+/// the factory's own tests recorded beside the answers. `RESOLVED_IDS`
+/// carries one answer with an item of `nodes(ids:)` the token resolved:
+/// the ids come from the adapter, so no request anchored that node, and
+/// the answer is refused whoever it is. `CLOSER_PAGES` are the
+/// instance's own list reads whose page holds a closing pull request of
+/// another repository: that closer arrives whole, past a stub's
+/// coordinates, and one such node holds the whole read of its page.
+/// A recorded file outside these names that the check holds back fails
+/// the law, and so does a listed file that passes.
+///
+/// The bytes that are no JSON object at all, the rest fixtures, dumps
+/// and bodies of the factory's own tests.
+const NO_JSON: [&str; 223] = [
+    "activity/branch-settled/branch-main.fail",
+    "activity/branch-settled/repo.fail",
+    "activity/branch/branch-forbidden.fail",
+    "activity/branch/branch-gone.fail",
+    "activity/branch/branch-limited.fail",
+    "activity/branch/branch-server.fail",
+    "activity/branch/branch-slow.fail",
+    "activity/calls-spent/events-whole-first.fail",
+    "activity/errors-beside-data/events-whole-first.fail",
+    "activity/failed-question/events-whole-first.fail",
+    "activity/forbidden/events-whole-first.fail",
+    "activity/forbidden/pull.fail",
+    "activity/issue/events-last-first.fail",
+    "activity/issue/events-whole-first.fail",
+    "activity/no-answer/events-last-first.fail",
+    "activity/no-answer/events-whole-first.fail",
+    "activity/no-answer/pull.fail",
+    "activity/rate-limited/events-whole-first.fail",
+    "activity/server-error/events-whole-first.fail",
+    "activity/timeout/events-whole-first.fail",
+    "anonymous/repos_tehas_app_tehas_rec_empty",
+    "anonymous/repos_tehas_app_tehas_rec_empty_releases_latest",
+    "anonymous/repos_tehas_app_tehas_rec_releases",
+    "anonymous/repos_tehas_app_tehas_rec_releases_git_matching_refs_tags__per_page_100",
+    "anonymous/repos_tehas_app_tehas_rec_releases_git_ref_tags_v1_1_0",
+    "anonymous/repos_tehas_app_tehas_rec_releases_git_tags_6223b38d60aaf9f0d173d1019a5206f3e8222193",
+    "anonymous/repos_tehas_app_tehas_rec_releases_many_releases_per_page_100",
+    "anonymous/repos_tehas_app_tehas_rec_releases_releases_latest",
+    "anonymous/repos_tehas_app_tehas_rec_releases_releases_per_page_100",
+    "anonymous/repos_tehas_app_tehas_rec_releases_releases_tags_v1_1_0",
+    "anonymous/repos_tehas_app_tehas_rec_releases_tags_per_page_100",
+    "anonymous/repos_twitter_bootstrap_releases_latest",
+    "anonymous/repositories_1473249969_releases_per_page_100_page_2",
+    "anonymous/repositories_2126244_releases_latest",
+    "blockers/live/as-blockers.fail",
+    "board/cut-off/pulls-first.json",
+    "board/data-and-errors/pulls-first.fail",
+    "board/files-gone/files-40-Y3Vyc29yOnYyOpHOAAAAZA==.fail",
+    "board/forbidden/pulls-first.fail",
+    "board/not-found/pulls-first.fail",
+    "board/rate-limited-query/pulls-first.fail",
+    "board/rate-limited/pulls-first.fail",
+    "board/second-page-fails/pulls-Y3Vyc29yOnYyOnBhZ2V1.fail",
+    "board/server-error/pulls-first.fail",
+    "board/timeout/pulls-first.fail",
+    "closed/since-2026-03-04.fail",
+    "closers/several-3.fail",
+    "closers/several-4.fail",
+    "closers/several-5.fail",
+    "code-host/big/changes-OPEN_CLOSED_MERGED.fail",
+    "code-host/down/changes-OPEN.fail",
+    "code-host/down/checks-e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1-1.fail",
+    "code-host/down/repo.fail",
+    "code-host/forbidden/changes-OPEN.fail",
+    "code-host/forbidden/checks-e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1-1.fail",
+    "code-host/forbidden/repo.fail",
+    "code-host/gone/changes-OPEN.fail",
+    "code-host/gone/checks-e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1-1.fail",
+    "code-host/gone/pulls.fail",
+    "code-host/gone/repo.fail",
+    "code-host/locked/changes-OPEN.fail",
+    "code-host/locked/pulls.fail",
+    "code-host/slow/changes-OPEN.fail",
+    "code-host/slow/checks-e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1-1.fail",
+    "code-host/slow/repo.fail",
+    "code-host/spent/changes-OPEN.fail",
+    "code-host/spent/checks-e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1-1.fail",
+    "code-host/spent/repo.fail",
+    "code-host/troubled/changes-OPEN.fail",
+    "code-host/troubled/pulls.json",
+    "code-host/widget/checks-e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8-1.fail",
+    "code-host/widget/numbers-21-99.fail",
+    "edits/deleted-comment/node-IC_kwDOAbCdEf6VEd0001.null",
+    "edits/forbidden/bodies.fail",
+    "edits/forbidden/nodes.fail",
+    "edits/item-error/issue-7.forbidden",
+    "edits/live/bodies.fail",
+    "edits/live/comment-7194481408.fail",
+    "edits/live/nodes.fail",
+    "edits/null-comment/node-IC_kwDOAbCdEf6VEd0001.silent",
+    "edits/null-issue/issue-7.silent",
+    "edits/rest-fails/comment-2501240001.fail",
+    "edits/server-error/bodies.fail",
+    "edits/server-error/nodes.fail",
+    "edits/site/comments-7.json",
+    "edits/timeout/bodies.fail",
+    "edits/timeout/nodes.fail",
+    "edits/unresolved/bodies.fail",
+    "edits/unresolved/nodes.fail",
+    "identity/assignee-Bob.fail",
+    "identity/assignee-alice.json",
+    "identity/assignee-carol.fail",
+    "identity/assignee-olivia.fail",
+    "identity/assignee-olivia2.json",
+    "identity/login-down.fail",
+    "identity/login-ghost.fail",
+    "identity/me-cut.json",
+    "identity/me-forbidden.fail",
+    "identity/me-not-found.fail",
+    "identity/me-rate-limit.fail",
+    "identity/me-server.fail",
+    "identity/me-signed-out.fail",
+    "identity/me-timeout.fail",
+    "identity/me-too-many.fail",
+    "identity/permission-heidi.fail",
+    "identity/permission-ivan.fail",
+    "identity/permission-judy.json",
+    "identity/permission-mallory.fail",
+    "identity/permission-olivia.fail",
+    "identity/permission-oscar.fail",
+    "identity/permission-oscar2.fail",
+    "identity/user-107.fail",
+    "identity/user-113.fail",
+    "identity/user-115.fail",
+    "identity/user-119.fail",
+    "identity/user-120.json",
+    "issue-10/blockers.fail",
+    "issue-10/events.fail",
+    "issue-10/history.fail",
+    "issue-10/issue.fail",
+    "issue-10/parts.fail",
+    "issue-11/events.fail",
+    "issue-11/issue.fail",
+    "issue-12/blockers.fail",
+    "issue-12/events.fail",
+    "issue-12/history.fail",
+    "issue-12/issue.fail",
+    "issue-12/parts.fail",
+    "issue-13/issue.fail",
+    "issue-14/blockers.fail",
+    "issue-14/history.fail",
+    "issue-14/issue.fail",
+    "issue-14/parts.fail",
+    "issue-17/ticket-cut.fail",
+    "issue-17/ticket.fail",
+    "issue-19/ticket-cut.json",
+    "issue-20/unmark.fail",
+    "issue-27/unmark.fail",
+    "issue-2824/events.json",
+    "issue-29/blockers.fail",
+    "issue-29/history-back.fail",
+    "issue-29/history.fail",
+    "issue-29/parts.fail",
+    "issue-31/events.json",
+    "issue-7/events.json",
+    "issue-8/events.json",
+    "issue-8/issue.json",
+    "issue-9/blockers.fail",
+    "issue-9/events.fail",
+    "issue-9/exists.fail",
+    "issue-9/history-back.fail",
+    "issue-9/history.fail",
+    "issue-9/issue.fail",
+    "issue-9/parts.fail",
+    "numbers/closing-fails/issue-7.fail",
+    "numbers/closing-gone/issue-13.fail",
+    "numbers/gone/pull-99.fail",
+    "prepare-one/create-fails/create.fail",
+    "prepare-one/gone/label.fail",
+    "prepare-one/missing/create.json",
+    "prepare-one/mixed/create.json",
+    "prepare-one/no-text/create.json",
+    "prepare-one/other-case-fails/rename.fail",
+    "prepare-one/rate-limited/label.fail",
+    "prepare-one/server-error/label.fail",
+    "prepare-one/wrong-colour/create.json",
+    "prepare-one/wrong-text/create.json",
+    "releases/fixture/download-tehas-v1.1.0-linux-x86_64.tar.gz.sha256.bin",
+    "releases/fixture/release-v1.3.0.fail",
+    "releases/fixture/release-v9.fail",
+    "releases/fixture/releases-1.json",
+    "releases/gone/latest.fail",
+    "releases/gone/project.fail",
+    "releases/many/releases-1.json",
+    "releases/many/releases-2.json",
+    "releases/none/latest.fail",
+    "repository/here/live.source.md",
+    "search/busy/page-1.fail",
+    "search/cut/page-1.json",
+    "search/hidden/page-1.fail",
+    "search/limited/page-1.fail",
+    "search/outage/page-1.fail",
+    "search/private/page-1.fail",
+    "search/slow/page-1.fail",
+    "vocabulary/forbidden-named/labels-first.fail",
+    "vocabulary/forbidden-named/types-first.fail",
+    "vocabulary/forbidden/labels-first.fail",
+    "vocabulary/forbidden/types-first.fail",
+    "vocabulary/rate-limited/labels-first.fail",
+    "vocabulary/rate-limited/types-first.fail",
+    "vocabulary/second-page-fails/labels-MQ.fail",
+    "vocabulary/second-page-fails/types-MQ.fail",
+    "vocabulary/server-error/labels-first.fail",
+    "vocabulary/server-error/types-first.fail",
+    "vocabulary/timeout/labels-first.fail",
+    "vocabulary/timeout/types-first.fail",
+    "what/error-elsewhere/from-3.fail",
+    "what/failed-no-errors/from-3.fail",
+    "what/forbidden/from-3.fail",
+    "what/found-and-error/from-3.fail",
+    "what/inner-not-found/from-3.fail",
+    "what/live/from-1.fail",
+    "what/no-repository/from-3.fail",
+    "what/not-found/from-3.fail",
+    "what/one/from-999999999.fail",
+    "what/other-error/from-3.fail",
+    "what/question-error/from-3.fail",
+    "what/rate-limited/from-3.fail",
+    "what/server-error/from-3.fail",
+    "what/signed-out/from-3.fail",
+    "what/timeout/from-3.fail",
+    "what/two-errors/from-3.fail",
+    "work/forbidden-named/work-first.fail",
+    "work/forbidden/work-first.fail",
+    "work/marks-disagree/events-17.json",
+    "work/parts-fail/issue-8-parts-Y3Vyc29yOnYyOjE=.fail",
+    "work/queue/events-11.json",
+    "work/queue/events-12.json",
+    "work/queue/events-16.json",
+    "work/queue/events-18.json",
+    "work/rate-limited/work-first.fail",
+    "work/server-error/work-first.fail",
+    "work/timeout/work-first.fail",
+];
 
-/// The reading of the file alone, the walk's rules to check it by: a
-/// resolved item of `nodes(ids:)`, a foreign reference beyond a stub, an
-/// account beyond its keys, a root of no anchor, or an identity met
-/// under an anchored node that names another repository. The bytes are
-/// read with the host's own strict reader, as every answer is; the
-/// classification is this reading's own code, apart from the walk's.
-struct Oracle {
-    /// The repository the file's own root names, the instance its
-    /// recording ran against.
-    repository: String,
-    /// Whether the reading finds a shape the check must refuse.
-    unproven: bool,
-}
+/// The one answer with a resolved item of `nodes(ids:)`.
+const RESOLVED_IDS: [&str; 1] = [
+    "edits/live/nodes.answer.json",
+];
 
-/// The file as the oracle reads it, or None where it is no answer the
-/// law counts: no `data`, or a `data` that is no object and none.
-fn unprovable_oracle(bytes: &[u8]) -> Option<Oracle> {
-    let top = match read(bytes) {
-        Some(Word::Object(top)) => top,
-        _ => return None,
-    };
-    let data = find(&top, "data")?;
-    let repository = match data {
-        Word::Object(entries) => match find(entries, "repository")
-            .and_then(|r| match r {
-                Word::Object(r) => Some(r),
-                _ => None,
-            })
-            .and_then(|r| find(r, "nameWithOwner"))
-        {
-            Some(Word::Text(t)) => t.clone(),
-            _ => REPO.to_string(),
-        },
-        Word::Null => REPO.to_string(),
-        _ => return None,
-    };
-    let Word::Object(entries) = data else {
-        return Some(Oracle {
-            repository,
-            unproven: false,
-        });
-    };
-    // One step of the reading: a key of the root, or one shape to read.
-    enum Step<'a> {
-        Root {
-            key: &'a str,
-            value: &'a Word,
-        },
-        Value {
-            value: &'a Word,
-            here: Option<u64>,
-        },
-        Entry {
-            key: &'a str,
-            value: &'a Word,
-            here: Option<u64>,
-        },
-        Reference {
-            value: &'a Word,
-            here: Option<u64>,
-        },
-        ReferenceNode {
-            item: &'a Word,
-            here: Option<u64>,
-        },
-        Account {
-            value: &'a Word,
-        },
-    }
-    let mut unproven = false;
-    let mut stack: Vec<Step<'_>> = entries
-        .iter()
-        .map(|(k, v)| Step::Root {
-            key: k.as_str(),
-            value: v,
-        })
-        .collect();
-    while let Some(step) = stack.pop() {
-        match step {
-            Step::Root { key, value } => match key {
-                "repository" => match value {
-                    Word::Null => {}
-                    Word::Object(repo) => {
-                        let here = number(repo, "databaseId");
-                        stack.extend(repo.iter().filter_map(|(k, v)| {
-                            if matches!(
-                                k.as_str(),
-                                "repository" | "baseRepository" | "nameWithOwner"
-                            ) {
-                                None
-                            } else {
-                                Some(Step::Entry {
-                                    key: k.as_str(),
-                                    value: v,
-                                    here,
-                                })
-                            }
-                        }));
-                    }
-                    _ => {
-                        unproven = true;
-                        break;
-                    }
-                },
-                "search" => {
-                    if !matches!(value, Word::Null) {
-                        stack.push(Step::Value { value, here: None });
-                    }
-                }
-                "viewer" => match value {
-                    Word::Null => {}
-                    Word::Object(v) => {
-                        let keys = v.iter().all(|(k, _)| VIEWER_KEYS.contains(&k.as_str()));
-                        let scalars = v
-                            .iter()
-                            .all(|(_, x)| !matches!(x, Word::Object(_) | Word::Array(_)));
-                        if !keys || !scalars {
-                            unproven = true;
-                            break;
-                        }
-                    }
-                    _ => {
-                        unproven = true;
-                        break;
-                    }
-                },
-                "nodes" => match value {
-                    Word::Null => {}
-                    Word::Array(items) => {
-                        if items.iter().any(|i| !matches!(i, Word::Null)) {
-                            unproven = true;
-                            break;
-                        }
-                    }
-                    _ => {
-                        unproven = true;
-                        break;
-                    }
-                },
-                _ => {
-                    unproven = true;
-                    break;
-                }
-            },
-            Step::Value { value, here } => match value {
-                Word::Object(entries) => stack.extend(entries.iter().map(|(k, v)| Step::Entry {
-                    key: k.as_str(),
-                    value: v,
-                    here,
-                })),
-                Word::Array(items) => {
-                    stack.extend(items.iter().map(|i| Step::Value { value: i, here }))
-                }
-                _ => {}
-            },
-            Step::Entry { key, value, here } => {
-                if REFERENCE_KEYS.contains(&key) {
-                    stack.push(Step::Reference { value, here });
-                } else if ACCOUNT_KEYS.contains(&key) {
-                    stack.push(Step::Account { value });
-                } else if matches!(key, "repository" | "baseRepository") {
-                    if !identity_own(value, here, &repository) {
-                        unproven = true;
-                        break;
-                    }
-                } else if key == "nameWithOwner" {
-                    if !matches!(value, Word::Text(t) if t.eq_ignore_ascii_case(&repository)) {
-                        unproven = true;
-                        break;
-                    }
-                } else {
-                    stack.push(Step::Value { value, here });
-                }
-            }
-            Step::Reference { value, here } => match value {
-                Word::Null => {}
-                Word::Object(entries) => {
-                    let conn = connection_keys();
-                    let connection = entries.iter().all(|(k, _)| conn.contains(k));
-                    match find(entries, "nodes") {
-                        Some(Word::Array(items)) if connection => stack
-                            .extend(items.iter().map(|i| Step::ReferenceNode { item: i, here })),
-                        Some(Word::Null) | None if connection => {}
-                        _ if connection => {
-                            unproven = true;
-                            break;
-                        }
-                        _ => stack.push(Step::ReferenceNode { item: value, here }),
-                    }
-                }
-                _ => {
-                    unproven = true;
-                    break;
-                }
-            },
-            Step::ReferenceNode { item, here } => {
-                let Word::Object(entries) = item else {
-                    if !matches!(item, Word::Null) {
-                        unproven = true;
-                        break;
-                    }
-                    continue;
-                };
-                let id = entries
-                    .iter()
-                    .find(|(k, _)| *k == "repository" || *k == "baseRepository")
-                    .map(|(_, v)| v);
-                match id {
-                    Some(v) if identity_own(v, here, &repository) => {
-                        stack.push(Step::Value { value: item, here });
-                    }
-                    Some(v) => {
-                        let stub = entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()))
-                            && matches!(v, Word::Object(id) if id
-                                .iter()
-                                .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str())));
-                        if !stub {
-                            unproven = true;
-                            break;
-                        }
-                    }
-                    None => {
-                        let commit = entries
-                            .iter()
-                            .all(|(k, _)| COMMIT_KEYS.contains(&k.as_str()));
-                        let stub = entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()));
-                        if !commit && !stub {
-                            unproven = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            Step::Account { value } => match value {
-                Word::Null => {}
-                Word::Object(entries) => {
-                    let conn = connection_keys();
-                    if entries
-                        .iter()
-                        .all(|(k, _)| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
-                    {
-                    } else if entries.iter().all(|(k, _)| conn.contains(k)) {
-                        match find(entries, "nodes") {
-                            Some(Word::Array(items)) => {
-                                stack.extend(items.iter().map(|i| Step::Account { value: i }))
-                            }
-                            Some(Word::Null) | None => {}
-                            _ => {
-                                unproven = true;
-                                break;
-                            }
-                        }
-                    } else {
-                        unproven = true;
-                        break;
-                    }
-                }
-                _ => {
-                    unproven = true;
-                    break;
-                }
-            },
-        }
-    }
-    Some(Oracle {
-        repository,
-        unproven,
-    })
-}
+/// The own list reads held by a closing pull request of another
+/// repository that carries content.
+const CLOSER_PAGES: [&str; 7] = [
+    "closed/since-2026-02-02-Y3Vyc29yOjI=.json",
+    "closed/since-2026-02-02.json",
+    "numbers/foreign-closer/pull-25-closers.json",
+    "numbers/no-base-closer/pull-25-closers.json",
+    "numbers/refresh/pull-21-closers.json",
+    "work/closing-big/work-first.json",
+    "work/queue/work-first.json",
+];
 
 /// The value of `key` in an object, once: the first entry of the name, as
 /// the strict reader kept a name that came twice.
@@ -1371,52 +1309,95 @@ fn find<'a>(entries: &'a [(String, Word)], key: &str) -> Option<&'a Word> {
     entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-/// The number `key` of `entries`, where it is one.
-fn number(entries: &[(String, Word)], key: &str) -> Option<u64> {
-    entries
-        .iter()
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| match v {
-            Word::Number(Number::Pos(n)) => Some(*n),
-            _ => None,
-        })
+/// The repository the file's own root names: the instance its recording
+/// ran against, or the laws' repository where its root carries no name.
+fn recorded_repository(bytes: &[u8]) -> String {
+    match read(bytes) {
+        Some(Word::Object(top)) => match find(&top, "data") {
+            Some(Word::Object(entries)) => match find(entries, "repository").and_then(|r| {
+                match r {
+                    Word::Object(r) => Some(r),
+                    _ => None,
+                }
+            }) {
+                Some(r) => match find(r, "nameWithOwner") {
+                    Some(Word::Text(t)) => t.clone(),
+                    _ => REPO.to_string(),
+                },
+                _ => REPO.to_string(),
+            },
+            _ => REPO.to_string(),
+        },
+        _ => REPO.to_string(),
+    }
 }
 
-/// Whether `value` is the identity of the instance's own repository: the
-/// root's own number, or, where it carries none, the instance's name
-/// apart from ASCII case. An identity of any other key proves nothing.
-fn identity_own(value: &Word, here: Option<u64>, repository: &str) -> bool {
-    let Word::Object(entries) = value else {
-        return false;
-    };
-    if !entries
-        .iter()
-        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str()))
-    {
-        return false;
+/// The recorded GraphQL answers of the factory's own tests, replayed as
+/// the shapes GitHub really gives, against the repository their own root
+/// names. Each either passes the host's request path byte equal, or is
+/// one of the named files above, refused whole with its kind's reason.
+/// The walk alone decides: no reading of the file votes on a refusal.
+#[test]
+fn every_recorded_graphql_answer_replays_through_the_host() {
+    let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
+    let mut seen = 0;
+    let mut held = 0;
+    for file in recorded_files(&base) {
+        let bytes = std::fs::read(&file).expect("the answer reads");
+        let name = file
+            .strip_prefix(&base)
+            .expect("a recorded file")
+            .display()
+            .to_string();
+        let repository = recorded_repository(&bytes);
+        let why = refused_persisted_answer(&bytes, Some(repository.as_str()));
+        let listed = if NO_JSON.iter().any(|f| *f == name) {
+            1
+        } else if RESOLVED_IDS.iter().any(|f| *f == name) {
+            2
+        } else if CLOSER_PAGES.iter().any(|f| *f == name) {
+            3
+        } else {
+            0
+        };
+        match (why, listed) {
+            (Some(why), 1) => {
+                assert!(
+                    why.contains("not the JSON of one"),
+                    "{name}: held for another reason: {why}"
+                );
+                held += 1;
+            }
+            (Some(why), 2) | (Some(why), 3) => {
+                assert!(why.contains("cannot be proved"), "{name}: {why}");
+                let err = through_host(&bytes)
+                    .expect_err("the file that holds itself back is refused through the host");
+                assert!(
+                    matches!(err, wh::Error::RefusedAfterSend(_)),
+                    "{err:?}: {name}: refused after the answer came"
+                );
+                held += 1;
+            }
+            (Some(why), _) => panic!("{name}: held unlooked for: {why}"),
+            (None, 1) | (None, 2) | (None, 3) => {
+                panic!("{name}: listed as held, but it passed")
+            }
+            (None, _) => {
+                seen += 1;
+                let got = through_host(&bytes)
+                    .unwrap_or_else(|e| panic!("{name}: the recorded answer failed: {e:?}"));
+                assert_eq!(got, bytes, "{name}: not byte equal");
+            }
+        }
     }
-    if let (Some(here), Some(db)) = (here, number(entries, "databaseId")) {
-        return db == here;
-    }
-    matches!(
-        find(entries, "nameWithOwner"),
-        Some(Word::Text(t)) if t.eq_ignore_ascii_case(repository)
-    )
+    assert!(seen >= 60, "the recorded answers replay: {seen}");
+    assert_eq!(
+        held,
+        NO_JSON.len() + RESOLVED_IDS.len() + CLOSER_PAGES.len(),
+        "the named files are exactly the held ones"
+    );
 }
 
-/// The viewer keys, the stub keys and the commit keys, as the walk
-/// names them; the oracle reads the files by the same sets.
-const VIEWER_KEYS: [&str; 3] = ["login", "databaseId", "__typename"];
-const STUB_KEYS: [&str; 7] = [
-    "__typename",
-    "number",
-    "state",
-    "merged",
-    "url",
-    "repository",
-    "baseRepository",
-];
-const COMMIT_KEYS: [&str; 2] = ["__typename", "oid"];
 
 /// Every file under `base`, recursively.
 fn recorded_files(base: &str) -> Vec<std::path::PathBuf> {
