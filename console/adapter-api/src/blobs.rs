@@ -59,7 +59,8 @@ pub trait Given {
     /// The factory's own account id the entry brings, for the comment
     /// edit alone: the gate holds that call's comment write to an author
     /// the answer GitHub gave named a bot of this id. Called before every
-    /// `bounded`, with None for every entry but the edit, so a data that
+    /// port call entry's `bounded`, with None for every entry but the
+    /// edit, so a data that
     /// keeps no record of it, and a gate given none, refuse every
     /// comment write. The data that carries no gate says nothing.
     fn owner(&mut self, _bot: Option<std::num::NonZeroU64>) {}
