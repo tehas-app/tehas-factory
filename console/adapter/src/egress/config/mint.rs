@@ -64,12 +64,14 @@ impl Upstream {
             // does, and no bytes of it are kept.
             Fault::TooLarge => Fault::Upstream(Sent::Maybe, Cause::MintFailed),
             // An answer whose bytes cannot be read is no answer either:
-            // a gzip body that does not inflate, an encoding the host
-            // does not know, and any other read that breaks after the
-            // request's first byte all leave the mint's own cause, for
-            // a mint the upstream did not give. Only the host's catch-all
-            // `Other` comes here from the answer stage: a cause the
-            // answer's error header named is read by `check` after it.
+            // a gzip body that does not inflate, a coding the host does
+            // not know, framing that does not hold, and a body that
+            // breaks or ends short after its head all come here as the
+            // host's catch-all `Other`, which is the mint's own cause
+            // for a mint the upstream did not give. An answer that
+            // carried an error header named its cause where it broke,
+            // and that named cause comes back as it is: the header
+            // names the cause on any status.
             Fault::Upstream(Sent::Maybe, Cause::Other) => {
                 Fault::Upstream(Sent::Maybe, Cause::MintFailed)
             }
