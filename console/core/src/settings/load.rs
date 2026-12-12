@@ -2901,8 +2901,12 @@ mod tests {
     #[test]
     fn a_renamed_setting_is_in_no_list_of_names_this_version_reads() {
         for row in renamed::rows() {
+            // One name is both: the bot login line is refused by the
+            // renames row with no upstream and read as a setting with
+            // one, so its rule lives in TABLE beside the row.
+            let both = renamed::read_when_upstream(row.old);
             assert!(
-                !TABLE.iter().any(|s| s.name == row.old),
+                both || !TABLE.iter().any(|s| s.name == row.old),
                 "{} is in TABLE",
                 row.old
             );
