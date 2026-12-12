@@ -6,12 +6,20 @@
 //! the caps and the readers only they reach stay private to it. The
 //! hostile corpus that walks the same decoders is the module's `corpus`.
 
+use std::cell::Cell;
 use std::io::{self, Cursor, Read, Write};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use crate::home::Home;
+use crate::plugin::day::DayBook;
+use crate::testdir::TestDir;
 
 use super::{
-    read_frame, serve, Answer, Bad, Broken, Call, Change, ChangeKind, Chat, ChatAnswer, Commit,
-    Entry, ErrorName, Frame, Kind, Message, Reply, Request, Role, ANSWER_MAX, BODY_MAX, HEADER_LEN,
-    LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX, REASON_MAX, TEXT_MAX, VERSION,
+    read_frame, serve, serve_granted_on, Answer, Allowed, Bad, Broken, Call, Change, ChangeKind,
+    Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits, Message, Reply, Request,
+    Role, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX,
+    REASON_MAX, TEXT_MAX, VERSION,
 };
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -726,4 +734,438 @@ fn the_calls_and_the_errors_are_the_worlds() {
         .collect();
     let errors: Vec<&str> = ErrorName::ALL.iter().map(|e| e.name()).collect();
     assert_eq!(errors, cases);
+}
+
+/// A clock the law steps: every read of the stream past it advances it
+/// by `step`, as a peer that dribbles bytes over the socket does. The
+/// loop asks it the time without moving it.
+#[derive(Clone)]
+struct Clock {
+    base: Instant,
+    nanos: Rc<Cell<u64>>,
+    step: u64,
+}
+
+impl Clock {
+    fn stepping(step: Duration) -> Clock {
+        Clock {
+            base: Instant::now(),
+            nanos: Rc::new(Cell::new(0)),
+            step: step.as_nanos() as u64,
+        }
+    }
+
+    fn tick(&self) {
+        self.nanos.set(self.nanos.get() + self.step);
+    }
+
+    fn now(&self) -> Instant {
+        self.base + Duration::from_nanos(self.nanos.get())
+    }
+}
+
+/// The granted end served over an in memory stream, on a clock that
+/// never moves: the answers it wrote back, and the calls its responder
+/// saw.
+fn granted(
+    input: Vec<u8>,
+    allowed: &Allowed,
+    day: &DayBook,
+    limits: &Limits,
+    mut respond: impl FnMut(&Request) -> Reply,
+) -> (Result<(), Broken>, Vec<Reply>, Vec<Call>) {
+    let mut duplex = Duplex {
+        input: Cursor::new(input),
+        output: Vec::new(),
+    };
+    let base = Instant::now();
+    let mut ran = Vec::new();
+    let ended = serve_granted_on(
+        &mut duplex,
+        allowed,
+        "calc",
+        day,
+        limits,
+        move || base,
+        |_| {},
+        |request| {
+            ran.push(request.call());
+            respond(request)
+        },
+    );
+    (ended, replies_of(&duplex.output), ran)
+}
+
+/// The answers a served stream wrote back, in order.
+fn replies_of(output: &[u8]) -> Vec<Reply> {
+    let mut out = Cursor::new(output.to_vec());
+    let mut replies = Vec::new();
+    while let Ok(frame) = read_frame(&mut out) {
+        replies.push(Reply::decode(frame.call, &frame.body).expect("an answer of the channel"));
+    }
+    replies
+}
+
+fn is_failure(reply: &Reply, want: ErrorName) -> bool {
+    matches!(reply, Reply::Failure(error, _) if *error == want)
+}
+
+/// The day book of a law, on a home of its own, on the real clock as
+/// the served loop keeps it.
+fn book(name: &str) -> (TestDir, DayBook) {
+    let d = TestDir::new(name);
+    let h = Home::new(d.path());
+    std::fs::create_dir_all(h.state_dir()).expect("the state dir");
+    let day = DayBook::open(&h);
+    (d, day)
+}
+
+fn chat_asking(max_tokens: u32) -> Chat {
+    Chat {
+        messages: vec![Message { role: Role::User, content: "hi".into() }],
+        max_tokens,
+    }
+}
+
+fn chat_reply(tokens: u32) -> Reply {
+    Reply::Answer(Answer::Chat(ChatAnswer {
+        text: "the text".into(),
+        tokens,
+    }))
+}
+
+/// The ruled values of a run's socket, with room for the law's frames:
+/// only the value a law stands at is cut down.
+fn roomy() -> Limits {
+    Limits {
+        frame_deadline: Duration::from_secs(10),
+        frames_per_sec: 1000,
+        frames_max: 10000,
+        read_max: 256 << 20,
+    }
+}
+
+/// Law: core's served end re-checks the run's grants at every frame: a
+/// `model.chat` of a run with no `model:` grant is refused not granted,
+/// its responder never runs, and the refusal reaches the peer as
+/// `not-granted`.
+#[test]
+fn the_core_side_refuses_a_chat_the_run_was_not_granted() {
+    let (_d, day) = book("grant-chat");
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let input = frame(Call::Chat, Request::Chat(chat_asking(50)).encode().unwrap());
+    let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |_| chat_reply(1));
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert!(ran.is_empty(), "the refused chat reached the responder");
+    assert_eq!(replies.len(), 1);
+    assert!(is_failure(&replies[0], ErrorName::NotGranted), "{:?}", replies[0]);
+}
+
+/// Law: a `git.*` call of a run with neither `product` nor `history` is
+/// refused not granted at the frame: `not-granted`, and its responder
+/// never runs.
+#[test]
+fn the_core_side_refuses_git_without_product_or_history() {
+    let (_d, day) = book("grant-git");
+    let allowed = Allowed {
+        git: false,
+        tokens: Some(100),
+    };
+    let mut input = Vec::new();
+    input.extend(frame(Call::Head, Vec::new()));
+    input.extend(frame(
+        Call::Files,
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
+    ));
+    input.extend(frame(
+        Call::Tree,
+        Request::Tree {
+            rev: "HEAD".into(),
+            path: String::new(),
+        }
+        .encode()
+        .unwrap(),
+    ));
+    let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |request| {
+        Reply::Answer(answer(request.call()))
+    });
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert!(ran.is_empty(), "a refused git call reached the responder");
+    assert_eq!(replies.len(), 3);
+    assert!(
+        replies.iter().all(|r| is_failure(r, ErrorName::NotGranted)),
+        "{replies:?}"
+    );
+}
+
+/// Law: a `model.chat` whose token ask is past the run's `model:` grant
+/// is refused `budget` before the responder sees it, and so is one past
+/// what the run has left of core's own tally of that grant: two chats of
+/// 60 of a grant of 100 answer once and refuse the second, while two
+/// chats whose answers spend only 10 each both pass.
+#[test]
+fn the_core_side_refuses_max_tokens_past_the_run_grant() {
+    let allowed = Allowed {
+        git: true,
+        tokens: Some(100),
+    };
+    let over = frame(Call::Chat, Request::Chat(chat_asking(101)).encode().unwrap());
+    let (_d, day) = book("grant-ask");
+    let (ended, replies, ran) = granted(over, &allowed, &day, &roomy(), |_| chat_reply(1));
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert!(ran.is_empty(), "the overspent ask reached the responder");
+    assert_eq!(replies.len(), 1);
+    assert!(is_failure(&replies[0], ErrorName::Budget), "{:?}", replies[0]);
+
+    // Two chats in flight against core's own tally: the first spends its
+    // answer whole, and the second ask no longer fits the grant.
+    let two = {
+        let mut input = Vec::new();
+        for _ in 0..2 {
+            input.extend(frame(Call::Chat, Request::Chat(chat_asking(60)).encode().unwrap()));
+        }
+        input
+    };
+    let (_d, day) = book("grant-tally");
+    let (ended, replies, ran) = granted(two.clone(), &allowed, &day, &roomy(), |_| chat_reply(60));
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(ran, [Call::Chat], "the second chat ran");
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0], chat_reply(60));
+    assert!(is_failure(&replies[1], ErrorName::Budget), "{:?}", replies[1]);
+
+    // The same two chats when their answers only spend 10 tokens each
+    // fit the tally together.
+    let (_d, day) = book("grant-tally-twice");
+    let (ended, replies, ran) = granted(two, &allowed, &day, &roomy(), |_| chat_reply(10));
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(ran, [Call::Chat, Call::Chat]);
+    assert_eq!(replies, [chat_reply(10), chat_reply(10)]);
+}
+
+/// Law: core keeps its own read pool for the run: git answers are
+/// charged to it as they go, an answer past the pool is refused
+/// `budget` and never reaches the peer, and a pool once spent answers
+/// `budget` for every later answer.
+#[test]
+fn the_core_side_keeps_its_own_read_pool() {
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let limits = Limits {
+        read_max: 10,
+        ..roomy()
+    };
+    let mut input = Vec::new();
+    let show = Request::Show {
+        rev: "HEAD".into(),
+        path: "a.md".into(),
+    }
+    .encode()
+    .unwrap();
+    for _ in 0..3 {
+        input.extend(frame(Call::Show, show.clone()));
+    }
+    let (_d, day) = book("read-pool");
+    let (ended, replies, ran) = granted(input, &allowed, &day, &limits, |_| {
+        Reply::Answer(Answer::Bytes(vec![0; 6]))
+    });
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(ran.len(), 3, "a refused answer skipped its responder");
+    assert_eq!(replies[0], Reply::Answer(Answer::Bytes(vec![0; 6])));
+    assert!(is_failure(&replies[1], ErrorName::Budget), "{:?}", replies[1]);
+    assert!(is_failure(&replies[2], ErrorName::Budget), "the pool reopened");
+}
+
+/// A stream that hands out at most three bytes at a time and steps the
+/// shared clock on every read: the peer that stops talking.
+struct Stalled {
+    input: Cursor<Vec<u8>>,
+    output: Vec<u8>,
+    clock: Clock,
+}
+
+impl Read for Stalled {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        self.clock.tick();
+        let n = to.len().min(3);
+        self.input.read(&mut to[..n])
+    }
+}
+
+impl Write for Stalled {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.output.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Law: a peer is cut, and the cut ends the stream with a named refusal
+/// the operator reads as an unavailable channel: a frame whose bytes
+/// stop past the deadline of one frame, a burst past the frames a
+/// second, and a socket past its frames in all. The cut frame is never
+/// answered.
+#[test]
+fn a_slow_or_flooding_peer_is_cut() {
+    // A frame whose bytes stop: the deadline runs from the first byte
+    // to the last, and a stalled peer is cut part way through it.
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let limits = Limits {
+        frame_deadline: Duration::from_secs(1),
+        ..roomy()
+    };
+    let whole = {
+        let mut bytes = frame(Call::Show, Request::Show {
+            rev: "HEAD".into(),
+            path: "a.md".into(),
+        }
+        .encode()
+        .unwrap());
+        bytes.extend(frame(Call::Head, Vec::new()));
+        bytes
+    };
+    let clock = Clock::stepping(Duration::from_millis(400));
+    let mut stalled = Stalled {
+        input: Cursor::new(whole),
+        output: Vec::new(),
+        clock: clock.clone(),
+    };
+    let (_d, day) = book("stalled");
+    let ran = Cell::new(0usize);
+    let ended = serve_granted_on(
+        &mut stalled,
+        &allowed,
+        "calc",
+        &day,
+        &limits,
+        move || clock.now(),
+        |_| {},
+        |_| {
+            ran.set(ran.get() + 1);
+            Reply::Answer(Answer::Yes(true))
+        },
+    );
+    match ended {
+        Err(Broken::Io(e)) => assert_eq!((e.kind(), e.to_string().as_str()), (io::ErrorKind::TimedOut, "slow")),
+        other => panic!("a stalled peer was not cut: {other:?}"),
+    }
+    assert_eq!(ran.get(), 0, "the stalled frame reached the responder");
+    assert!(stalled.output.is_empty(), "the stalled frame was answered");
+
+    // A burst past the frames a second: the ones past the rate are cut,
+    // unanswered, and the socket ends.
+    let mut burst = Vec::new();
+    for _ in 0..6 {
+        burst.extend(frame(Call::Head, Vec::new()));
+    }
+    let limits = Limits {
+        frames_per_sec: 3,
+        ..roomy()
+    };
+    let (_d, day) = book("burst");
+    let (ended, replies, ran) = granted(burst.clone(), &allowed, &day, &limits, |_| {
+        Reply::Answer(Answer::Text(SHA.into()))
+    });
+    match ended {
+        Err(Broken::Io(e)) => assert_eq!(
+            (e.kind(), e.to_string().as_str()),
+            (io::ErrorKind::QuotaExceeded, "flood")
+        ),
+        other => panic!("the burst was not cut: {other:?}"),
+    }
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert_eq!(ran.len(), 3, "the flood reached the responder");
+
+    // Past the frames of the socket in all: same cut, same silence.
+    let limits = Limits {
+        frames_max: 2,
+        ..roomy()
+    };
+    let (_d, day) = book("many");
+    let (ended, replies, ran) = granted(burst, &allowed, &day, &limits, |_| {
+        Reply::Answer(Answer::Text(SHA.into()))
+    });
+    match ended {
+        Err(Broken::Io(e)) => assert_eq!(e.to_string(), "flood"),
+        other => panic!("the many frames were not cut: {other:?}"),
+    }
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert_eq!(ran.len(), 2, "the frames past the total ran");
+}
+
+/// Law: a frame the served end refuses never reaches the responder:
+/// the grant refusals and the overspent ask answer their named error
+/// and the responder sees only the frames it lets through.
+#[test]
+fn a_refused_frame_never_reaches_the_responder() {
+    let allowed = Allowed {
+        git: false,
+        tokens: Some(100),
+    };
+    let mut input = Vec::new();
+    input.extend(frame(Call::Head, Vec::new()));
+    input.extend(frame(Call::Chat, Request::Chat(chat_asking(50)).encode().unwrap()));
+    input.extend(frame(Call::Chat, Request::Chat(chat_asking(151)).encode().unwrap()));
+    input.extend(frame(
+        Call::Files,
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
+    ));
+    let (_d, day) = book("unrun");
+    let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |request| match request {
+        Request::Chat(_) => chat_reply(5),
+        _ => Reply::Answer(Answer::Text(SHA.into())),
+    });
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(ran, [Call::Chat], "a refused frame ran");
+    assert_eq!(
+        [
+            replies[0].clone(),
+            replies[2].clone(),
+            replies[3].clone()
+        ]
+        .iter()
+        .map(|r| matches!(r, Reply::Failure(ErrorName::NotGranted, _)))
+        .collect::<Vec<_>>(),
+        [true, false, true],
+        "{replies:?}"
+    );
+    assert!(is_failure(&replies[2], ErrorName::Budget), "{:?}", replies[2]);
+    assert_eq!(replies[1], chat_reply(5));
+}
+
+/// Law: when the day is passed the chat answers `budget` before the
+/// responder sees it, and the stream goes on for later frames: a day
+/// refusal reads as budget, never as an answer and never as a grant.
+#[test]
+fn a_day_refusal_reads_as_budget() {
+    let allowed = Allowed {
+        git: true,
+        tokens: Some(200),
+    };
+    let (_d, day) = book("day-full");
+    // Fill the day of 50 times 200 with one whole reservation.
+    assert!(day
+        .reserve("calc", 200, 1, 50 * 200, std::time::SystemTime::now())
+        .is_ok());
+    let mut input = Vec::new();
+    input.extend(frame(Call::Chat, Request::Chat(chat_asking(100)).encode().unwrap()));
+    input.extend(frame(Call::Head, Vec::new()));
+    let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |request| match request {
+        Request::Chat(_) => chat_reply(1),
+        _ => Reply::Answer(Answer::Text(SHA.into())),
+    });
+    assert!(matches!(ended, Ok(())), "a day refusal ended the stream: {ended:?}");
+    assert_eq!(ran, [Call::Head], "the chat the day refused ran");
+    assert!(is_failure(&replies[0], ErrorName::Budget), "{:?}", replies[0]);
+    assert_eq!(replies[1], Reply::Answer(Answer::Text(SHA.into())));
 }
