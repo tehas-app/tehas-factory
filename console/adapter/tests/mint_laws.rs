@@ -910,6 +910,11 @@ fn no_frame_asks_wider_than_the_writable_cycle_table() {
                 .lines()
                 .find(|l| l.starts_with("tehas-permissions: "))
                 .expect("the mint names its bound");
+            assert_eq!(
+                line,
+                format!("tehas-permissions: {}", bound_words(read_only)),
+                "the asked table's words alone, {socket:?} read_only {read_only}: {saw}"
+            );
             for pair in line["tehas-permissions: ".len()..].split_whitespace() {
                 let (name, level) = pair.split_once(':').expect("a name and a level");
                 assert!(

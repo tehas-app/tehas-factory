@@ -2785,9 +2785,10 @@ fn the_error_header_names_its_cause_on_any_status() {
     }
 }
 
-/// Anything but a 200, with no word of its own, mints nothing: the
-/// mint's own cause, and never the answer. A redirect is no answer to
-/// follow either: the place it names is never dialled.
+/// Anything but a 200 is no mint of its own, not even a whole answer
+/// carried under it: the mint's own cause, and never the answer. A
+/// redirect is no answer to follow either: the place it names is never
+/// dialled.
 #[test]
 fn a_status_that_is_not_a_mint_of_its_own_mints_nothing() {
     for (status, headers) in [
@@ -2798,21 +2799,24 @@ fn a_status_that_is_not_a_mint_of_its_own_mints_nothing() {
         (GATEWAY, Vec::new()),
         (UNSERVED, Vec::new()),
     ] {
-        let f = fake(
-            A,
-            vec![Act::Answer(answer_bytes(
-                status,
-                &headers.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>(),
-                b"",
-            ))],
-        );
-        assert_eq!(
-            mint_fault(&f, &cycle_bound(false)),
-            Fault::Upstream(Sent::Maybe, Cause::MintFailed),
-            "{status}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(f.accepts(), 1, "{status}: nothing was followed or retried");
+        for body in [String::new(), good_body(false)] {
+            let f = fake(
+                A,
+                vec![Act::Answer(answer_bytes(
+                    status,
+                    &headers.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>(),
+                    body.as_bytes(),
+                ))],
+            );
+            assert_eq!(
+                mint_fault(&f, &cycle_bound(false)),
+                Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+                "{status} with a body of {} bytes",
+                body.len()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(f.accepts(), 1, "{status}: nothing was followed or retried");
+        }
     }
 }
 
