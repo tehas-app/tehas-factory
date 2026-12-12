@@ -2169,6 +2169,8 @@ fn with_provider(mut models: Value, p: &str, url: &str, api_key: &str, model: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_core::home::State;
+    use tehas_core::sandbox::HELPER;
 
     fn scratch(name: &str) -> tehas_core::testdir::TestDir {
         tehas_core::testdir::TestDir::new(&format!("setup-{name}"))
@@ -3532,9 +3534,10 @@ mod tests {
             "",
             "the ambient helper is dropped by the empty value first"
         );
+        let want = format!("!{}/{}", "/h/shim", HELPER.trim_start_matches('!'));
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
-            "!/h/shim/gh auth git-credential",
+            want,
             "git asks only the factory's shim"
         );
         // A child of the run, as the clone and the install see it.
@@ -3555,7 +3558,7 @@ mod tests {
             "the child asks the shim first: {seen}"
         );
         assert!(
-            seen.contains("helper=[!/h/shim/gh auth git-credential]"),
+            seen.contains(&format!("helper=[{want}]")),
             "the child knows only the factory's helper: {seen}"
         );
         let said = said_lines();
@@ -3805,8 +3808,8 @@ mod tests {
         }
         assert!(
             login.exists(),
-            "state/github/login is no token of the cache: the load of the next \
-             command reads the App era login from there: {}",
+            "the login file of the App era is no token of the cache: the load of \
+             the next command reads the App era login from there: {}",
             login.display()
         );
         let said = said_lines();
@@ -3883,7 +3886,7 @@ mod tests {
         assert!(
             said[0].contains("acme-app[bot]")
                 && said[0].contains("TEHAS_BOT_LOGIN")
-                && said[0].contains("state/github/login"),
+                && said[0].contains(State::BotLogin.relative()),
             "{}",
             said[0]
         );
