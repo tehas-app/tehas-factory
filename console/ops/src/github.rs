@@ -901,16 +901,39 @@ pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
 pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
 
 /// The socket directory the host wrote in the file: the first line of the
-/// name; None where the file is not there or names the name nowhere.
+/// name; None where the file is not there, is a link, or names the name
+/// nowhere. A link is refused, never followed: bootstrap.sh refuses to
+/// write over one, and reading through a link would hand out whatever
+/// the link names. A value in one pair of matching double or single
+/// quotes is read without them, as env.sh sourcing the file would.
 pub(crate) fn adapter_sock_from_file() -> Option<String> {
     let home = env::var_os("HOME")?;
-    let text = fs::read_to_string(Path::new(&home).join(ADAPTER_SOCK_FILE)).ok()?;
+    let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        eprintln!(
+            "tehas: {} is a link: the adapter socket directory is read from the file bootstrap.sh wrote, not through a link",
+            path.display()
+        );
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
     let prefix = format!("{}=", tehas_adapter_api::operator::SOCK_DIR);
     text.lines()
         .find_map(|line| line.strip_prefix(&prefix))
         .map(str::trim)
+        .map(without_one_quote_pair)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+/// The value of the line with one pair of matching double or single
+/// quotes taken off, as sourcing the file in a shell would.
+fn without_one_quote_pair(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2 && (bytes[0] == b'"' || bytes[0] == b'\'') && bytes[0] == bytes[bytes.len() - 1] {
+        return &value[1..value.len() - 1];
+    }
+    value
 }
 
 /// Point this process at the adapter host's socket directory when its own
@@ -2082,6 +2105,53 @@ mod tests {
 
     #[cfg(test)]
     mod upstream_tests;
+
+    /// The socket file is read by bootstrap's rules: a link at the name
+    /// is refused, never followed (bootstrap refuses to write over one),
+    /// and a value in one pair of matching double or single quotes is
+    /// read without them, as env.sh sourcing the file would give it.
+    #[test]
+    fn adapter_sock_from_file_refuses_a_link_and_reads_a_quoted_value_plain() {
+        let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("sock-file");
+        let old_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", d.path());
+        let conf = d.join(".config/tehas");
+        fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("adapter-sock.env");
+        fs::write(
+            &file,
+            "# Written by bootstrap.sh.\nTEHAS_ADAPTER_SOCK_DIR=\"/run/tehas-ad\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            adapter_sock_from_file().as_deref(),
+            Some("/run/tehas-ad"),
+            "one pair of double quotes comes off, as env.sh sourcing the file would"
+        );
+        fs::write(&file, "TEHAS_ADAPTER_SOCK_DIR='/run/other-ad'\n").unwrap();
+        assert_eq!(
+            adapter_sock_from_file().as_deref(),
+            Some("/run/other-ad"),
+            "one pair of single quotes comes off too"
+        );
+        // A link at the name is refused: the file is read from the name
+        // bootstrap wrote, not from whatever a link points at.
+        let real = d.join("real.env");
+        fs::write(&real, "TEHAS_ADAPTER_SOCK_DIR=/run/followed\n").unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        assert_eq!(
+            adapter_sock_from_file(),
+            None,
+            "a link at the socket file is refused, not followed"
+        );
+        if let Some(home) = old_home {
+            std::env::set_var("HOME", home);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
 
     /// The cycle's body on `repo`, as it was made before the callers had a
     /// table.
