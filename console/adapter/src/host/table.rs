@@ -24,6 +24,69 @@ use tehas_core::plugin::dist::{self, operations, routes};
 /// the sha256 of each persisted operation, by its name.
 const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
 
+/// The plugin the adapter's component is released by: the github plugin,
+/// whose routes the host loads and whose entry holds the hash.
+const ADAPTER_PLUGIN: &str = "github";
+
+/// The release's default entries, compiled in as the corpus is: the
+/// vetted entry the release ships for the adapter's plugin.
+const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+
+/// The release's pin of the adapter's plugin release, compiled in: the
+/// tag and the commit of the component the release installs beside the
+/// host's program.
+const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin");
+
+/// How the host holds the installed routes file
+/// (tehas-app/tehas-factory#4610).
+enum Held {
+    /// The release's own: the routes hash of the default entry it ships
+    /// for the adapter's plugin holds the file. The instance's own
+    /// vetted entry sits in the state store the host's unit hides from
+    /// it (10.5), so the release's entry is the host's source.
+    Release,
+    /// A hash a law gives of its own, beside a table of its own.
+    #[cfg(test)]
+    Hash(String),
+    /// No hash: a law's table standing for a file of another release,
+    /// where the hold is not the subject. Reachable from a law alone.
+    #[cfg(test)]
+    None,
+}
+
+/// The routes hash the host holds the installed routes file to, from the
+/// release's own entry: why the adapter is held when the release itself
+/// gives the host nothing to hold. `pin` is the release's
+/// `api/adapter/component.pin` and `defaults` its `api/plugins-default`:
+/// the host passes its own compiled-in copies, and a law its own. The
+/// pin names the commit and tag of the plugin release installed beside
+/// the program; the entry names the vetted commit, its version and the
+/// sha256 of its routes. An installed plugin that is not the entry's,
+/// or an entry of no routes hash, holds the adapter with that reason,
+/// and the table is never loaded.
+fn release_routes_sha256(pin: &str, defaults: &[u8]) -> Result<String, String> {
+    let pinned = tehas_core::features::AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = tehas_core::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    let of = read
+        .entries
+        .iter()
+        .find(|d| d.plugin == ADAPTER_PLUGIN)
+        .ok_or("the release's default entries name no entry of the adapter's plugin")?;
+    let entry = &of.entry;
+    if entry.commit != pinned.commit {
+        return Err("the installed adapter's commit is not the release's vetted entry's".to_string());
+    }
+    if pinned.tag.strip_prefix('v') != Some(entry.version.as_str()) {
+        return Err("the installed adapter's version is not the release's vetted entry's".to_string());
+    }
+    entry
+        .routes_sha256
+        .clone()
+        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())
+}
+
 /// The cap of a persisted operation's body: the schema states none, so
 /// the host sets it.
 const PERSISTED_BODY: u32 = 20480;

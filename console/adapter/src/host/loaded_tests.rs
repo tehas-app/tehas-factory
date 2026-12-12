@@ -23,7 +23,10 @@ use super::sent_tests::common::{component, full, shim, temp, Kind, C};
 use super::table_tests::{
     given, held, loaded, operations_file, persisted, sample, table_file, Op, ENDPOINT, REPO,
 };
-use super::{instance, limits, now_secs, Data, Runtime, Table};
+use super::{
+    instance, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table, COMPONENT_PIN,
+    DEFAULT_ENTRIES,
+};
 
 /// What the wire of a law was handed: each request's URL and body.
 #[derive(Clone, Default)]
@@ -343,4 +346,138 @@ fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
     assert_eq!(rt.held(), None);
     let table = rt.table.as_ref().expect("the table is loaded");
     assert_eq!(table.repository.as_deref(), Some(REPO));
+}
+
+/// The host holds the installed routes file to the routes hash of the
+/// vetted entry the release ships for the adapter's plugin: a
+/// `dist/routes.json` that is not that entry's sha256 holds the adapter
+/// with the reason, and no pass opens over it, so nothing is ever sent
+/// under another release's table (tehas-app/tehas-factory#4610).
+#[test]
+fn a_routes_file_of_another_sha256_holds_the_adapter_and_sends_nothing() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let rt = Runtime::open(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    let why = rt.held().expect("the adapter is held").to_string();
+    assert!(
+        why.starts_with(
+            "the route table is refused: dist/routes.json: not the route table of the vetted entry's sha256"
+        ),
+        "{why}"
+    );
+    let Err(answered) = instance(&rt, &Desk::new(limits().renew), None) else {
+        panic!("a held adapter makes no pass, so no table of another release is ever served");
+    };
+    assert_eq!(answered, why);
+}
+
+/// A routes file whose sha256 is the vetted one loads: under the held
+/// table the host's passes run as they did.
+#[test]
+fn the_routes_file_of_the_vetted_hash_loads() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let sha = tehas_core::sum::sha256_hex(table.as_bytes());
+    let rt = Runtime::open_held(&wasm, "p", "i", &[], Some(REPO), Held::Hash(sha))
+        .expect("the engine starts");
+    assert_eq!(rt.held(), None);
+    assert!(rt.table.is_some(), "the table of the vetted hash is loaded");
+}
+
+/// The release's own entry is the host's source of the hash: the pin it
+/// ships and the default entries it ships stand together, and the entry
+/// gives a routes hash.
+#[test]
+fn the_release_gives_the_host_a_routes_hash() {
+    let sha = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES)
+        .expect("the release's pin and entry stand together");
+    assert_eq!(sha.len(), 64, "{sha}");
+    assert!(
+        sha.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "{sha}"
+    );
+}
+
+/// The release's entry, one field at a time, as a law's own: `entry`
+/// edited in the entry of the adapter's plugin.
+fn entry_edited(edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Vec<u8> {
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entries = all["entries"].as_array_mut().expect("a list of entries");
+    assert_eq!(
+        entries.len(),
+        1,
+        "the release ships the adapter's entry alone"
+    );
+    edit(
+        entries[0]["entry"]
+            .as_object_mut()
+            .expect("the entry is an object"),
+    );
+    all.to_string().into_bytes()
+}
+
+/// A vetted entry of no routes hash holds the adapter with a named
+/// reason: with nothing to hold the file to, the table is never loaded.
+#[test]
+fn an_entry_of_no_routes_hash_holds_the_adapter() {
+    let defaults = entry_edited(|entry| {
+        // An entry of the plugin world names no routes hash and no
+        // origins: what the reader of the defaults takes for a plugin
+        // that is no adapter.
+        entry["routes_sha256"] = serde_json::Value::Null;
+        entry["origins"] = serde_json::Value::Null;
+        entry["policy"] = serde_json::json!("tehas:plugin@2.0.0");
+    });
+    let why = release_routes_sha256(COMPONENT_PIN, &defaults).expect_err("an entry of no hash");
+    assert!(why.contains("names no routes hash"), "{why}");
+}
+
+/// An installed plugin that is not the entry's commit, or not the
+/// entry's version, holds the adapter with a named reason: the host runs
+/// the component of the entry, or none.
+#[test]
+fn a_plugin_of_another_commit_or_version_holds_the_adapter() {
+    let other = release_routes_sha256(
+        COMPONENT_PIN,
+        &entry_edited(|entry| {
+            entry["commit"] = serde_json::json!("f".repeat(40));
+        }),
+    )
+    .expect_err("another commit");
+    assert!(
+        other.contains("commit is not the release's vetted entry's"),
+        "{other}"
+    );
+    let other = release_routes_sha256(
+        COMPONENT_PIN,
+        &entry_edited(|entry| {
+            entry["version"] = serde_json::json!("9.9.9");
+        }),
+    )
+    .expect_err("another version");
+    assert!(
+        other.contains("version is not the release's vetted entry's"),
+        "{other}"
+    );
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    all["entries"].as_array_mut().expect("a list").clear();
+    let other = release_routes_sha256(COMPONENT_PIN, &all.to_string().into_bytes())
+        .expect_err("no entry of the adapter's plugin");
+    assert!(
+        other.contains("no entry of the adapter's plugin"),
+        "{other}"
+    );
 }

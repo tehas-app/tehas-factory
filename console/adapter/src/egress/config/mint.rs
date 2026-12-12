@@ -293,8 +293,9 @@ fn is_repository(list: &[Word], repository: Option<&str>) -> bool {
 /// host having no JSON library of its own to keep the last of a name
 /// that came twice and read such an answer as a whole one. The shape is
 /// no `Debug` either: the bytes of a body read as this reach no line,
-/// and a refused answer names only the host's own cause.
-enum Word {
+/// and a refused answer names only the host's own cause. The host's
+/// answer path reads a persisted read's answer with the same reader.
+pub(crate) enum Word {
     Object(Vec<(String, Word)>),
     Array(Vec<Word>),
     Text(String),
@@ -308,7 +309,7 @@ enum Word {
 /// A JSON number as the contract takes one: the `id` is a positive
 /// integer, and nothing else a number can be is anyone's id, token or
 /// level.
-enum Number {
+pub(crate) enum Number {
     Pos(u64),
     Other,
 }
@@ -319,8 +320,10 @@ const DEPTH_MAX: usize = 32;
 
 /// Read the whole body as one answer, or nothing: bytes that do not
 /// read whole, that trail, that nest past [`DEPTH_MAX`], that carry an
-/// unescaped control byte or a cut escape are no answer at all.
-fn read(body: &[u8]) -> Option<Word> {
+/// unescaped control byte or a cut escape are no answer at all. The
+/// mint reads its answer with it; the host's answer path reads a
+/// persisted read's answer with it.
+pub(crate) fn read(body: &[u8]) -> Option<Word> {
     let mut at = Reading { body, at: 0 };
     let value = at.value(0)?;
     at.spaces();
