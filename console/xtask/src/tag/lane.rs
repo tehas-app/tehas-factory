@@ -423,10 +423,12 @@ mod tests {
         );
         // The glob must miss no property test, and no property may run
         // beside check(). The guard is at run time: the helper keeps the
-        // raw fast-check module private and exports a view in which its
-        // own assert and check throw, so no computed name, alias or
-        // destructuring reaches a runner, in either mode. This law is the
-        // other half: it names every importer. A file imports the helper
+        // raw fast-check module private and exports a frozen view in
+        // which its own assert, check, configureGlobal and
+        // resetConfigureGlobal throw, so no computed name, alias,
+        // destructuring or property descriptor reaches a runner, in
+        // either mode. This law is the other half: it names every
+        // importer. A file imports the helper
         // when its WHOLE TEXT holds a quoted specifier ending in
         // fast_check.mjs, whatever the line layout, so a multi line
         // import or dynamic import() cannot hide. The text ban on the
@@ -438,8 +440,8 @@ mod tests {
         // the raw module and calls its assert, inside check().
         // "fast_check_test.mjs" (excepted): the helper's own test. It
         // imports the raw vendored module to prove the view passes every
-        // other member through identical, so the vendored-import ban
-        // names it too.
+        // other member through identical, so the law's vendored-import
+        // ban skips this file: no other file may hold that import.
         // "vendor_test.mjs" (excepted): it hashes the vendored bytes and
         // reads fc only for the version stamp, so it runs no property to
         // name. It keeps the vendored-import ban, and the law adds that
