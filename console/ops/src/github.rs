@@ -1697,17 +1697,20 @@ fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
 }
 
 /// A tickets handle for a read a person waits on, on the branch the
-/// instance holds: with an adapter host (`adapter_sock_dir` names its
-/// socket directory from the environment or the plugin part's drop in),
-/// the operator's site over the console's own caller socket, asked as the
-/// factory by `caller`; `Err` with the reason when there is no handle: a
-/// drop in that names no usable directory, a host that is down or silent,
-/// an unreadable project pin, or a site that serves no tickets port. The
-/// caller refuses on an `Err` and asks GitHub no other way. With no
-/// adapter host for the instance `direct` is the handle, as on a host
-/// before the plugin part and as the poll reads; on the adapter branch it
-/// never runs, so no runner of gh is made there. `pin` is the project's id
-/// on record as the caller read it, which the site holds its writes to.
+/// instance holds: where an adapter host exists for `home`
+/// (`tehas_core::features::adapter_installed_in`, the half the poll's
+/// callers check too) and `adapter_sock_dir` names its socket directory
+/// from the environment or the plugin part's drop in, the operator's site
+/// over the console's own caller socket, asked as the factory by `caller`;
+/// `Err` with the reason when there is no handle: a drop in that names no
+/// usable directory, a host that is down or silent, an unreadable project
+/// pin, or a site that serves no tickets port. The caller refuses on an
+/// `Err` and asks GitHub no other way. Where no adapter host is installed
+/// and on for the home, or neither name gives a directory, `direct` is the
+/// handle, as on a host before the plugin part and as the poll reads; on
+/// the adapter branch it never runs, so no runner of gh is made there.
+/// `pin` is the project's id on record as the caller read it, which the
+/// site holds its writes to.
 pub fn operator_tickets(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
@@ -1720,6 +1723,14 @@ pub fn operator_tickets(
     // holds, as every other caller of the adapter host does there.
     let get = |name: &str| lookup(name).unwrap_or_default();
     if tehas_core::features::gh_stub_in(&get) {
+        return Ok(direct());
+    }
+    // The branch is the poll's rule with the directory settled the
+    // helper's way: the adapter host is taken only where it is installed
+    // and on for this home, the half the poll's callers check through
+    // adapter_host_in before them. Where no host is installed, the caller
+    // reads GitHub directly whatever a drop in names, as the poll does.
+    if !tehas_core::features::adapter_installed_in(lookup, home) {
         return Ok(direct());
     }
     match adapter_sock_dir(lookup)? {

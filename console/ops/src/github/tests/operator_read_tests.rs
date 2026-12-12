@@ -162,6 +162,50 @@ fn a_release_host_that_left_no_drop_in_reads_directly() {
     let _ = std::fs::remove_dir_all(&person);
 }
 
+/// The plugin part left its drop in naming a directory on a home that has
+/// no adapter host's program, an install from a checkout: no host stands
+/// where the file points, the poll reads GitHub directly there, and so
+/// does the start. A directory named in a file is no host where no host
+/// is installed: the caller's maker runs and its handle answers.
+#[test]
+fn a_drop_in_beside_a_home_without_the_adapter_program_reads_directly() {
+    let world = world();
+    let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+    let person = person_home("nohostplug");
+    plant_drop_in(
+        &person,
+        &format!(
+            "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR={}\n",
+            served.dir().display()
+        ),
+    );
+    let pairs = vec![home_pair(&person)];
+    let home = not_installed();
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let site = FakeSite::new(&world);
+    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+            .expect("the caller's site serves the port")
+    })
+    .expect("a home without the adapter program reads GitHub directly");
+    assert!(matches!(
+        handle.what_is(NonZeroU64::new(12).unwrap()),
+        Ok(Item::Ticket(_))
+    ));
+    assert_eq!(
+        made.load(Ordering::Relaxed),
+        1,
+        "the caller's maker runs where no adapter program stands in libexec"
+    );
+    drop(served);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
+}
+
 /// The plugin part's own evidence: the dispatcher's drop in is there and
 /// its Environment line names the socket directory. With nothing in the
 /// environment the read asks the operator host at that directory, and the

@@ -918,12 +918,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&person);
     }
 
-    /// The opener goes through the read and its branch: on a host whose
-    /// drop in names no usable directory it answers the refusal, not a
-    /// gh handle, and hands nothing to any runner.
+    /// The opener goes through the read and its branch: on a host with the
+    /// adapter program installed whose drop in names no usable directory it
+    /// answers the refusal, not a gh handle, and hands nothing to any
+    /// runner.
     #[test]
     fn the_opener_refuses_where_the_read_refuses_and_hands_nothing() {
-        let home = temp_home("bareplug");
+        let home = adapter_home("bareplug");
         let person = temp_home("person-bareplug");
         plant_drop_in(&person, "[Service]\n");
         let pairs = vec![pair("HOME", person.to_str().unwrap())];

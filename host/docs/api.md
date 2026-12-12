@@ -703,9 +703,13 @@ one, and otherwise from the drop in the plugin part leaves for the
 dispatcher's unit,
 `~/.config/systemd/user/tehas-dispatch.service.d/tehas-adapter.conf`;
 where that drop in is there and names no usable directory the command
-refuses by name and records nothing. A host that has neither reads GitHub
-directly, as the poll does: `libexec/tehas-adapter` is in every release
-install and is no evidence of an adapter host on its own. Where the read
+refuses by name and records nothing. The operator's road is taken only
+where the adapter host is installed and on for the instance's home, the
+half the poll's callers gate on too: without the installed program the
+read goes to GitHub directly whatever the drop in names. A host that has
+neither reads GitHub directly, as the poll does: `libexec/tehas-adapter`
+is in every release install and is no evidence of an adapter host on its
+own. Where the read
 has no site, the command names that and records nothing; it never asks
 GitHub another way.
 

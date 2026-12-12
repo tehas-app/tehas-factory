@@ -291,10 +291,18 @@ pub fn env_lookup(name: &str) -> Option<String> {
 /// with 78.
 pub fn adapter_host_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     let get = |name: &str| lookup(name).unwrap_or_default();
-    !gh_stub_in(&get)
-        && installs_in(&get).0.contains(&"tehas-adapter")
+    !gh_stub_in(&get) && adapter_installed_in(lookup, home) && lookup(ADAPTER_SOCK_VAR).is_some()
+}
+
+/// Whether an adapter host exists for this home at all: the feature set
+/// installs `tehas-adapter` and the program stands in the home's libexec.
+/// This is the installed-and-on half of [`adapter_host_in`], for a caller
+/// that settles the socket directory its own way: a caller takes the
+/// adapter host only where this holds and it has a directory to ask there.
+pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
+    let get = |name: &str| lookup(name).unwrap_or_default();
+    installs_in(&get).0.contains(&"tehas-adapter")
         && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
-        && lookup(ADAPTER_SOCK_VAR).is_some()
 }
 
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
@@ -1058,6 +1066,47 @@ mod tests {
         }
         // Set, not UTF-8: taken. The row sets variables, so it stands
         // alone in its own binary, tests/adapter_env_lookup.rs.
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The installed-and-on half of [`adapter_host_in`] on its own: the
+    /// feature set installs `tehas-adapter` and the program is the home's,
+    /// with the socket directory nowhere in the question.
+    #[test]
+    fn the_adapter_host_is_installed_when_the_feature_and_the_program_are_there() {
+        let home = std::env::temp_dir().join(format!("fe-{}-inhalf", std::process::id()));
+        std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
+        std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
+        let bare = std::env::temp_dir().join(format!("fe-{}-inhalf-bare", std::process::id()));
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        // (variables, home, installed). A selector given a value turns the
+        // adapter off, and then its program is no adapter host.
+        type Row<'a> = (
+            &'static [(&'static str, &'static str)],
+            Option<&'a Path>,
+            bool,
+        );
+        let cases: &[Row] = &[
+            (&[], Some(&home), true),
+            (&[], Some(&bare), false),
+            (&[], None, false),
+            (&[("TEHAS_ADAPTER", "on")], Some(&home), false),
+            (&[(ADAPTER_SOCK_VAR, "/run/x")], Some(&home), true),
+        ];
+        for (pairs, at, want) in cases {
+            assert_eq!(
+                adapter_installed_in(&lookup(pairs), *at),
+                *want,
+                "{pairs:?} {at:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
