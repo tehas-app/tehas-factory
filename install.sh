@@ -983,12 +983,17 @@ fi
 # the first update, which runs the record of its own
 # (console/ops/src/update/mod.rs), and the dispatcher authorises nothing until
 # they are there (console/core/src/accounts.rs). The first install is read as
-# first_install reads it, by the env.sh the copies have not reached yet; every
-# other failure, and a refused mint on an installed factory whose mint host
-# should answer, stops with 78.
+# first_install reads it, before anything in this run can change it: tehas
+# setup's word, kept across both of the install's runs, or no env.sh yet, or
+# the first-install file this run has not taken away; every other failure, and
+# a refused mint on an installed factory whose mint host should answer, stops
+# with 78.
 if [ "$check" != 1 ]; then
   first_run=0
-  [ -f "$TEHAS_HOME/env.sh" ] || first_run=1
+  if [ "${TEHAS_FIRST_INSTALL:-}" = 1 ] ||
+    { [ ! -f "$TEHAS_HOME/env.sh" ] || [ -f "$first_owed" ]; }; then
+    first_run=1
+  fi
   ids_rc=0
   "$steps_console" ids record || ids_rc=$?
   if [ "$ids_rc" != 0 ]; then
@@ -1317,9 +1322,9 @@ first_index() {
 # The labels and the core units, once, on a first install. The optional units
 # only when their setting is on. Every later change to a unit file is the units
 # step's, which `tehas update` runs. With an upstream named no labels are made
-# here, and none need be: the labels need issues write, wider than the cycle's
-# table, and the run holds no token that may write issues (the same reason the
-# setup run says its skip with). The units are enabled and the owed file
+# here, and none need be: this release leaves the labels out, and industry
+# create and upgrade make them (the same reason the setup run says its skip
+# with). The units are enabled and the owed file
 # cleared on both paths: an upstream factory that lost its units would get no
 # dispatcher at all.
 first_install() {
@@ -1345,7 +1350,7 @@ first_install() {
   fi
   rm -f "$first_owed"
   if [ -n "$no_labels" ]; then
-    echo "first install: enabled ${units[*]}, no labels made here: the labels need issues write, wider than the cycle's table. industry create and upgrade make the labels"
+    echo "first install: enabled ${units[*]}, no labels made here: with an upstream named this release leaves the labels out. industry create and upgrade make the labels"
   else
     echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
   fi

@@ -61,7 +61,7 @@ instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTR
 t_run "$install"
 t_eq "$t_rc" 0
 t_lacks "$(t_calls gh)" "label create tehas:ready"
-t_contains "$t_out" "first install: enabled tehas-dispatch.timer tehas-dispatch.path, no labels made here: the labels need issues write, wider than the cycle's table. industry create and upgrade make the labels"
+t_contains "$t_out" "first install: enabled tehas-dispatch.timer tehas-dispatch.path, no labels made here: with an upstream named this release leaves the labels out. industry create and upgrade make the labels"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
 # The upstream skip takes out the labels only: systemd is asked the same
 # two calls the direct case pins, or the factory gets no dispatcher.
@@ -84,6 +84,44 @@ t_contains "$t_out" "no token minted through the upstream"
 t_contains "$t_out" "tehas: nothing was installed"
 t_lacks "$t_out" "come with the first update"
 t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
+
+# The mint port has no host in these tests: the token the mint would have
+# kept stands where the mint leaves one, marked as minted through the
+# upstream, so the record gets past the mint and the ids are asked of the
+# stub gh, which answers the login with 404. The record then ends 78, not
+# 75, and the first install stops with it: the go-on word belongs to 75
+# alone.
+t_case "a first upstream install whose record ends 78 stops with 78, not with the first-update word"
+fresh
+instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
+mkdir -p "$th/state/github-cycle"
+printf '%s\n' ghs_planted_upstream_token >"$th/state/github-cycle/token"
+printf '%s\n' $(( $(date +%s) + 3600 )) >"$th/state/github-cycle/token.expires"
+: >"$th/state/github-cycle/token.upstream"
+t_gh_fail 1 1 "gh: Not Found (HTTP 404)"
+t_run "$install"
+t_eq "$t_rc" 78
+t_contains "$t_out" "tehas: nothing was installed"
+t_lacks "$t_out" "come with the first update"
+t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
+
+# An unfinished first install: the copies of a run that stopped midway left
+# env.sh and the marker, and the units never came up, so the owed file
+# stands. The record cannot mint (no adapter host here) and ends 75, and the
+# run still reads itself as the first install: it says the ids come with the
+# first update and goes on.
+t_case "an unfinished first install with an upstream named goes on as a first install"
+fresh
+instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
+mkdir -p "$th/state"
+: > "$th/env.sh"
+: > "$th/.tehas-home"
+: > "$th/state/first-install"
+t_run "$install"
+t_eq "$t_rc" 0
+t_contains "$t_out" "tehas: the ids of the accounts come with the first update, which records them"
+t_contains "$t_out" "first install:"
+t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
 
 t_case "another update holding the lock stops a real run before it installs anything"
 fresh
