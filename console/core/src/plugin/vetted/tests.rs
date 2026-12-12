@@ -829,10 +829,10 @@ const OTHER_ID: &str = "1122334455";
 const REVIEW_REPO: &str = "tehas-app/tehas-plugin-review";
 
 /// The code host's answer to the gate's repository read, as the code
-/// host writes it: the immutable id is `node_id`, beside fields the
-/// reader never takes an id from.
+/// host writes it: the numeric id is `id`, beside fields the reader
+/// never takes an id from, the `node_id` among them.
 fn code_host_json(asked: &str, id: &str) -> String {
-    format!("{{\"id\":1296269,\"node_id\":\"{id}\",\"name\":\"plugin\",\"full_name\":\"{asked}\"}}")
+    format!("{{\"id\":{id},\"node_id\":\"R_kgDOAbCdEf\",\"name\":\"plugin\",\"full_name\":\"{asked}\"}}")
 }
 
 /// What the gate holds after asking the code host for `asked`: the
@@ -1183,7 +1183,7 @@ fn another_name(host: &str, entry: &str) -> String {
 #[test]
 fn the_matching_code_host_answer_is_taken() {
     // The code host's own full_name is the name asked, byte for byte:
-    // the id is node_id, and the name is the one asked.
+    // the id is the number it answers as id.
     let answer =
         RepositoryAnswer::from_code_host(REVIEW_REPO, &code_host_json(REVIEW_REPO, BLESSED_ID))
             .expect("a whole answer");
@@ -1221,7 +1221,7 @@ fn a_code_host_answer_in_another_case_is_refused_naming_both() {
 fn a_code_host_answer_with_no_full_name_is_refused() {
     let err = RepositoryAnswer::from_code_host(
         REVIEW_REPO,
-        &format!("{{\"id\":1296269,\"node_id\":\"{BLESSED_ID}\",\"name\":\"plugin\"}}"),
+        &format!("{{\"id\":{BLESSED_ID},\"name\":\"plugin\"}}"),
     )
     .expect_err("an answer with no full_name");
     assert_eq!(err, "the code host's answer has no full_name");
@@ -1234,7 +1234,7 @@ fn a_code_host_answer_with_no_full_name_is_refused() {
             "[\"tehas-app/tehas-plugin-review\"]",
         ),
     ] {
-        let json = format!("{{\"node_id\":\"{BLESSED_ID}\",\"full_name\":{full_name}}}");
+        let json = format!("{{\"id\":{BLESSED_ID},\"full_name\":{full_name}}}");
         let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json)
             .expect_err("a full_name that is no name");
         assert_eq!(
@@ -1246,30 +1246,30 @@ fn a_code_host_answer_with_no_full_name_is_refused() {
 
 #[test]
 fn a_field_named_twice_in_the_code_host_answer_is_refused() {
-    // Never the last one wins: an answer naming node_id or full_name
-    // twice is refused, even when both say the same.
+    // Never the last one wins: an answer naming id or full_name twice
+    // is refused, even when both say the same.
     for (json, field) in [
         (
             format!(
-                "{{\"node_id\":\"R_first\",\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\"}}"
+                "{{\"id\":1296269,\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"
             ),
-            "node_id",
+            "id",
         ),
         (
             format!(
-                "{{\"node_id\":\"{BLESSED_ID}\",\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\"}}"
+                "{{\"id\":{BLESSED_ID},\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"
             ),
-            "node_id",
+            "id",
         ),
         (
             format!(
-                "{{\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"someone-else/elsewhere\",\"full_name\":\"{REVIEW_REPO}\"}}"
+                "{{\"id\":{BLESSED_ID},\"full_name\":\"someone-else/elsewhere\",\"full_name\":\"{REVIEW_REPO}\"}}"
             ),
             "full_name",
         ),
         (
             format!(
-                "{{\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\",\"full\\u005fname\":\"{REVIEW_REPO}\"}}"
+                "{{\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\",\"full\\u005fname\":\"{REVIEW_REPO}\"}}"
             ),
             "full_name",
         ),
@@ -1290,7 +1290,7 @@ fn any_key_named_twice_at_any_depth_is_refused_naming_it() {
     // Keys the reader passes over are held to it too: at the top, an
     // object named twice, and a key twice in an object nested in the
     // answer or in an array of it.
-    let whole = format!("\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\"");
+    let whole = format!("\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"");
     for (json, key) in [
         (format!("{{\"id\":1,\"id\":2,{whole}}}"), "id"),
         (
@@ -1320,7 +1320,7 @@ fn any_key_named_twice_at_any_depth_is_refused_naming_it() {
 #[test]
 fn one_key_in_two_objects_is_no_key_named_twice() {
     let json = format!(
-        "{{\"id\":1,\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\",\
+        "{{\"id\":{BLESSED_ID},\"node_id\":\"R_kgDOAbCdEf\",\"full_name\":\"{REVIEW_REPO}\",\
          \"owner\":{{\"id\":2,\"node_id\":\"O_x\"}},\"parent\":{{\"owner\":{{\"id\":3}}}}}}"
     );
     let answer = RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect("a whole answer");
@@ -1330,7 +1330,7 @@ fn one_key_in_two_objects_is_no_key_named_twice() {
 #[test]
 fn an_answer_nested_past_the_parse_limit_is_refused() {
     let deep = format!(
-        "{{\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\",\"x\":{}{}}}",
+        "{{\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\",\"x\":{}{}}}",
         "[".repeat(200),
         "]".repeat(200)
     );
@@ -1342,70 +1342,67 @@ fn an_answer_nested_past_the_parse_limit_is_refused() {
 }
 
 #[test]
-fn a_legacy_padded_node_id_is_refused() {
-    // The older form of a repository's node_id is base64 and may end in
-    // `=` padding: it is no repository id as the blessed list holds
-    // them, so it is refused, failing closed.
-    for node_id in [
-        "MDEwOlJlcG9zaXRvcnkxMjM0NTY3ODk=",
-        "MDEwOlJlcG9zaXRvcnkxMjM0NTY3OA==",
+fn an_id_that_is_no_numeric_repository_id_is_refused_naming_it() {
+    // The id is the number the code host answers in `id`: a string, a
+    // float, a negative number and zero are no id, the refusal showing
+    // the answer's value. Zero-padded text is impossible in JSON.
+    for (id, shown) in [
+        ("\"987654321\"", "\"987654321\""),
+        ("987654321.0", "987654321.0"),
+        ("-1468331042", "-1468331042"),
+        ("0", "0"),
+        ("null", "null"),
+        ("[987654321]", "[987654321]"),
+        ("{\"id\":987654321}", "{\"id\":987654321}"),
     ] {
+        let json = format!("{{\"id\":{id},\"full_name\":\"{REVIEW_REPO}\"}}");
         let err =
-            RepositoryAnswer::from_code_host(REVIEW_REPO, &code_host_json(REVIEW_REPO, node_id))
-                .expect_err("a padded legacy node_id");
+            RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("an id that is no id");
         assert_eq!(
             err,
-            format!("the code host's answer's node_id is no repository id: \"{node_id}\"")
+            format!("the code host's answer's id is no numeric repository id: {shown}")
         );
     }
+    // Past twenty digits there is no integer to render: refused too.
+    let json = format!(
+        "{{\"id\":{},\"full_name\":\"{REVIEW_REPO}\"}}",
+        "1".repeat(21)
+    );
+    let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("21 digits");
+    assert!(
+        err.starts_with("the code host's answer's id is no numeric repository id:"),
+        "{err}"
+    );
 }
 
 #[test]
-fn an_unpadded_legacy_node_id_is_taken_and_blesses_only_when_listed() {
-    let legacy = "MDEwOlJlcG9zaXRvcnkxMjk2MjY5";
-    let answer =
-        RepositoryAnswer::from_code_host(REVIEW_REPO, &code_host_json(REVIEW_REPO, legacy))
-            .expect("an unpadded legacy node_id");
-    assert_eq!(answer.id, legacy);
+fn a_listed_node_id_is_never_read_as_the_id() {
+    // The answer carries the listed number in `node_id` and another
+    // number in `id`: the id is taken from `id`, so the plugin runs the
+    // ordinary path, not the blessed one.
+    let json = format!(
+        "{{\"id\":{OTHER_ID},\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\"}}"
+    );
+    let answer = RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect("a whole answer");
+    assert_eq!(answer.id, OTHER_ID);
+    let (list, defaults) = blessed_fixture();
     let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
-    assert!(!blessing.names(&answer.id));
+    let run = run_at_seam(&list, &defaults, "review", Some(&answer), &blessing)
+        .expect("the list entry runs, not blessed");
+    assert_eq!(run.source, EntrySource::List);
 }
 
 #[test]
 fn the_code_host_answer_is_read_whole_or_refused() {
-    // No node_id: an id under any other field is never taken.
+    // No id: a number under any other field is never taken.
     for json in [
         "{}".to_string(),
-        format!("{{\"id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\"}}"),
-        format!("{{\"repository_id\":\"{BLESSED_ID}\"}}"),
+        format!("{{\"node_id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"),
+        format!("{{\"repository_id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"),
     ] {
-        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json)
-            .expect_err("an answer with no node_id");
-        assert_eq!(err, "the code host's answer has no node_id");
-    }
-    // A node_id that is no repository id, the refusal showing it.
-    let long = format!("\"{}\"", "a".repeat(65));
-    for (node_id, shown) in [
-        ("\"\"", "\"\""),
-        ("\"R kg DO\"", "\"R kg DO\""),
-        ("\"owner/name\"", "\"owner/name\""),
-        ("\"R_kgDO9876\\u00a0\"", "\"R_kgDO9876\u{a0}\""),
-        ("1296269", "1296269"),
-        ("null", "null"),
-        ("[\"R_kgDO9876\"]", "[\"R_kgDO9876\"]"),
-        (
-            "{\"node_id\":\"R_kgDO9876\"}",
-            "{\"node_id\":\"R_kgDO9876\"}",
-        ),
-        (long.as_str(), long.as_str()),
-    ] {
-        let json = format!("{{\"node_id\":{node_id},\"full_name\":\"{REVIEW_REPO}\"}}");
-        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json)
-            .expect_err("a node_id that is no id");
-        assert_eq!(
-            err,
-            format!("the code host's answer's node_id is no repository id: {shown}")
-        );
+        let err =
+            RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("an answer with no id");
+        assert_eq!(err, "the code host's answer has no id");
     }
     // The answer not an object.
     for json in [

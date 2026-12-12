@@ -1750,20 +1750,20 @@ fn is_owner_and_name(s: &str) -> bool {
 
 /// The code host's answer for one repository: the repository asked for,
 /// owner and name as the caller asked it, which is also the code host's
-/// own name for it, and the immutable id the code host answered for it.
-/// [`RepositoryAnswer::from_code_host`] is the only way to build one,
-/// and it ties the id to the repository asked and to the code host's
-/// own name for it. The type does not prove where the text came from:
-/// the gate call site carries the duty that the answer it passes is its
-/// own read of the code host, for the repository the vetted entry
-/// names. A field by field build does not compile:
+/// own name for it, and the numeric repository id the code host answered
+/// for it as `id`. [`RepositoryAnswer::from_code_host`] is the only way
+/// to build one, and it ties the id to the repository asked and to the
+/// code host's own name for it. The type does not prove where the text
+/// came from: the gate call site carries the duty that the answer it
+/// passes is its own read of the code host, for the repository the
+/// vetted entry names. A field by field build does not compile:
 ///
 /// ```compile_fail,E0451
 /// use tehas_core::plugin::vetted::RepositoryAnswer;
 ///
 /// let hand_built = RepositoryAnswer {
 ///     asked: "tehas-app/tehas-plugin-review".to_string(),
-///     id: "R_kgDO9876".to_string(),
+///     id: "1468331042".to_string(),
 /// };
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1833,19 +1833,22 @@ impl<'de> serde::de::Visitor<'de> for UniqueKeys {
 
 impl RepositoryAnswer {
     /// Reads the code host's answer to its repository read, a JSON
-    /// object, for the repository `asked`, and takes its `node_id`, the
-    /// immutable id. `asked` must be one owner, one slash and one name;
-    /// the answer must be an object in which no object, at any depth,
-    /// names a key twice, whose `node_id` is a repository id and whose `full_name`, the
-    /// code host's own name for the repository, is `asked` byte for
+    /// object, for the repository `asked`, and takes its `id`, the
+    /// numeric repository id: a JSON integer, not a string, not a float
+    /// and not negative, rendered in decimal as the blessed list holds
+    /// it. `asked` must be one owner, one
+    /// slash and one name; the answer must be an object in which no
+    /// object, at any depth, names a key twice, and whose `full_name`,
+    /// the code host's own name for the repository, is `asked` byte for
     /// byte. An answer for another name is refused, naming both
     /// spellings: that is another repository, a renamed one the code
     /// host followed to its new name, or the same name in another case,
-    /// and an entry names its repository as the code host answers it.
-    /// A legacy `node_id` with `=` padding is no repository id and is
-    /// refused. A key named twice is refused, naming the key. Anything
-    /// else is refused, the reason naming the field.
-    /// No other field of the answer gives the id.
+    /// and an entry names its repository as the code host answers it. An
+    /// `id` that is no number, or a number that is no numeric repository
+    /// id, is refused, the reason naming the field. A key named twice is
+    /// refused, naming the key. An answer may carry a `node_id` or not:
+    /// it is not read for the id. No other field of the answer gives the
+    /// id.
     pub fn from_code_host(asked: &str, answer: &str) -> Result<RepositoryAnswer, String> {
         if !is_owner_and_name(asked) {
             return Err(format!(
@@ -1860,17 +1863,20 @@ impl RepositoryAnswer {
         // It parsed within the limits above, so only a key named twice fails here.
         serde_json::from_str::<UniqueKeys>(answer)
             .map_err(|e| format!("the code host's answer names a field twice: {e}"))?;
-        let Some(node_id) = fields.get("node_id") else {
-            return Err("the code host's answer has no node_id".to_string());
+        let Some(id) = fields.get("id") else {
+            return Err("the code host's answer has no id".to_string());
         };
-        let id = match node_id.as_str() {
-            Some(id) if is_repository_id(id) => id.to_string(),
-            _ => {
-                return Err(format!(
-                    "the code host's answer's node_id is no repository id: {node_id}"
-                ))
-            }
+        let Some(number) = id.as_u64() else {
+            return Err(format!(
+                "the code host's answer's id is no numeric repository id: {id}"
+            ));
         };
+        let id = number.to_string();
+        if !is_numeric_repository_id(&id) {
+            return Err(format!(
+                "the code host's answer's id is no numeric repository id: {id}"
+            ));
+        }
         let Some(full_name) = fields.get("full_name") else {
             return Err("the code host's answer has no full_name".to_string());
         };

@@ -12,6 +12,8 @@ const ANNEX: &str = "obeya";
 const TAG: &str = "v1.1.0";
 const RELEASE: &str = "1.1";
 const REPO_ID: &str = "R_kgDOH3xk7c";
+/// The same repository's numeric id, as `api/plugins-blessed` names it.
+const REPO_NUMERIC_ID: &str = "1468331042";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A minisign public key file: its comment and the base64 of 42 bytes.
@@ -639,7 +641,7 @@ fn a_plugin_installed_on_its_own_whose_manifest_names_an_annex_is_ordinary() {
     // for the same repository id is unchanged.
     let package = read(&panel(b"app", b"# Guide\n"));
     let blessing = vouched(&answer_for!(&package).to_string());
-    assert!(!blessing.names(REPO_ID));
+    assert!(!blessing.names(REPO_NUMERIC_ID));
 }
 
 #[test]
@@ -685,7 +687,7 @@ fn a_digest_collision_outside_the_package_path_gets_nothing() {
     let answer = super::super::RepositoryAnswer::from_code_host(
         "tehas-app/tehas-annex-obeya",
         &format!(
-            "{{\"id\":1468331042,\"node_id\":\"{REPO_ID}\",\
+            "{{\"id\":{REPO_NUMERIC_ID},\"node_id\":\"{REPO_ID}\",\
              \"full_name\":\"tehas-app/tehas-annex-obeya\"}}"
         ),
     )
