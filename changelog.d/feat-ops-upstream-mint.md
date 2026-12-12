@@ -8,9 +8,9 @@
   GitHub App nothing. The asks the GitHub App answers alone (`--access`
   and `--release`, which it mints, `--login`, which reads the App's
   login, and `--check`, which checks what a token reaches and mints
-  nothing) still refuse with a named
-  reason: the App is asked on the direct path only, and the release
-  read gets nothing through the upstream. A refused renewal leaves a
+  nothing) still refuse with a named reason: the App is asked on the
+  direct path only, and the release read gets nothing through the
+  upstream. A refused renewal leaves a
   still valid kept token in place until a good renewal replaces it, a
   kept refusal time ahead of the clock or one that does not parse is
   no recent failure, and a cause the host gives prints only in the
