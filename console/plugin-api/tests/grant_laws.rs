@@ -829,7 +829,7 @@ fn a_prompt_past_its_bounds_is_refused_before_the_model() {
 
 /// Law: a model call reserves its ask before the model is asked, so calls
 /// that run at once cannot pass `model:<tokens>`; its end gives back what
-/// it did not use, and a call that failed gives back all of it.
+/// it did not use, and an answer that used none gives back all of it.
 #[test]
 fn a_model_call_reserves_its_ask_and_gives_back_what_it_did_not_use() {
     let h = host([Grant::Model { tokens: 100 }]);
