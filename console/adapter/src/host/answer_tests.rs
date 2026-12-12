@@ -35,8 +35,8 @@ use tehas_ports::At;
 
 use super::table_tests::{given, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO};
 use super::{
-    checked_persisted_answer, limits, now_secs, read_spans, refused_persisted_answer, Checked,
-    Data, Spanned, Table,
+    checked_persisted_answer, cut_line, limits, now_secs, read_spans, refused_persisted_answer,
+    Checked, Data, Spanned, Table,
 };
 use crate::egress::config::mint::{read, Word};
 
@@ -53,9 +53,9 @@ impl Seen {
     }
 }
 
-/// A wire that answers every request 200 with one fixed body, and keeps
-/// what it was handed.
-struct Fixed(Seen, Vec<u8>);
+/// A wire that answers every request 200 with one fixed body and these
+/// headers, and keeps what it was handed.
+struct Fixed(Seen, Vec<u8>, Vec<(String, String)>);
 
 impl Wire for Fixed {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
@@ -67,7 +67,7 @@ impl Wire for Fixed {
             .push((out.url.to_string(), body));
         Ok(Incoming {
             status: 200,
-            headers: Vec::new(),
+            headers: self.2.clone(),
             body: self.1.clone(),
             peer: None,
         })
@@ -78,15 +78,21 @@ impl Wire for Fixed {
 }
 
 /// The host's data of a pass over the laws' table, its wire answering
-/// every request with `body`.
+/// every request with `body` and no headers.
 fn answered(body: &[u8]) -> (Seen, Data) {
+    answered_with(Vec::new(), body)
+}
+
+/// The host's data of a pass over the laws' table, its wire answering
+/// every request with `body` and these headers.
+fn answered_with(headers: Vec<(String, String)>, body: &[u8]) -> (Seen, Data) {
     let seen = Seen::default();
     let d = Data::with_wire(
         "p",
         "i",
         Vec::new(),
         Some(Arc::new(loaded())),
-        Box::new(Fixed(seen.clone(), body.to_vec())),
+        Box::new(Fixed(seen.clone(), body.to_vec(), headers)),
         &[],
         Desk::new(limits().renew),
     )
@@ -286,7 +292,7 @@ fn a_rest_answer_is_not_walked() {
         "i",
         Vec::new(),
         Some(Arc::new(t)),
-        Box::new(Fixed(seen.clone(), foreign.to_vec())),
+        Box::new(Fixed(seen.clone(), foreign.to_vec(), Vec::new())),
         &[],
         Desk::new(limits().renew),
     )
@@ -793,7 +799,7 @@ fn a_foreign_closer_with_content_is_cut_to_its_coordinates() {
                 Err(why) => panic!("the cut answer was refused: {why:?}"),
             }
         }
-        other => panic!("the foreign closer was not cut: {other:?}"),
+        other => panic!("the foreign closer was not cut: {}", checked_kind(&other)),
     }
 }
 
@@ -825,7 +831,7 @@ fn a_closer_of_no_known_repository_is_cut_and_keeps_its_null() {
             assert_eq!(refused_persisted_answer(&body, Some(REPO)), None);
             serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
         }
-        other => panic!("the null-base closer was not cut: {other:?}"),
+        other => panic!("the null-base closer was not cut: {}", checked_kind(&other)),
     }
 }
 
@@ -851,7 +857,7 @@ fn a_cut_closer_identity_keeps_only_its_number_and_name() {
             }
             serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
         }
-        other => panic!("the closer was not cut: {other:?}"),
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
     }
 }
 
@@ -933,7 +939,10 @@ fn a_cut_answer_that_still_holds_an_unproven_node_is_refused() {
     assert!(why.contains("2 nodes"), "{why}");
     match checked_persisted_answer(&body, Some(REPO)) {
         Checked::Refused { why } => assert!(why.contains("2 nodes"), "{why}"),
-        other => panic!("an answer that still held an unproven node was passed: {other:?}"),
+        other => panic!(
+            "an answer that still held an unproven node was passed: {}",
+            checked_kind(&other)
+        ),
     }
 }
 
@@ -1032,6 +1041,89 @@ fn a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds() {
         "the cut took {} ms over fifty thousand keys",
         took.as_millis()
     );
+}
+
+/// A cut answer rides the headers the origin sent: a `content-length`
+/// names the body the cut hands on, kept in the case the origin sent
+/// it, and the other headers stand. Where none came, none is added.
+#[test]
+fn the_cut_answer_names_the_length_of_the_body_it_hands_on() {
+    let original = closer_body(&foreign_closer()).into_bytes();
+    let cut_body = match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, .. } => body,
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
+    };
+    let (_seen, mut d) = answered_with(
+        vec![
+            ("Content-Length".to_string(), original.len().to_string()),
+            ("ETag".to_string(), "W/\"x\"".to_string()),
+        ],
+        &original,
+    );
+    enter(&mut d);
+    match wh::Host::request(&mut d, ask_graphql()) {
+        Ok(a) => {
+            assert_eq!(a.body, cut_body, "the host cut another way");
+            assert_ne!(a.body, original, "the answer passed uncut");
+            let length = a
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .map(|(k, v)| (k.as_str(), v.as_str()));
+            assert_eq!(
+                length,
+                Some(("Content-Length", a.body.len().to_string().as_str())),
+                "the length header does not name the body it rides: {:?}",
+                a.headers
+            );
+            assert!(
+                a.headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("etag")),
+                "another header was lost: {:?}",
+                a.headers
+            );
+        }
+        Err(why) => panic!("the cut answer was refused: {why:?}"),
+    }
+    let (_seen, mut d) = answered_with(Vec::new(), &original);
+    enter(&mut d);
+    match wh::Host::request(&mut d, ask_graphql()) {
+        Ok(a) => assert!(
+            !a.headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length")),
+            "a length was added to an answer that came without one: {:?}",
+            a.headers
+        ),
+        Err(why) => panic!("the cut answer was refused: {why:?}"),
+    }
+}
+
+/// The host's line for a cut names the count and nothing else: the
+/// noun and the pronoun both agree with the count, and no other
+/// figure, no name and no content of the answer stands in it.
+#[test]
+fn the_cut_line_names_only_the_count() {
+    assert_eq!(
+        cut_line(1),
+        "1 closing pull request of another repository cut to its coordinates"
+    );
+    assert_eq!(
+        cut_line(2),
+        "2 closing pull requests of another repository cut to their coordinates"
+    );
+    for count in [1usize, 2, 12] {
+        let digits: String = cut_line(count)
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        assert_eq!(
+            digits,
+            count.to_string(),
+            "the line names more than its count"
+        );
+    }
 }
 
 /// The span reading the cut walks is the mint reader's mirror: on every

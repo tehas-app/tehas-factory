@@ -474,14 +474,25 @@ fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
 
 /// What the host does with a persisted read's answer once the check has
 /// spoken. `Checked::Pass` hands on the bytes as they came,
-/// `Checked::Cut` the answer with every foreign closer of an instance
-/// issue spliced down to its coordinates, and `Checked::Refused` the
-/// whole answer back with the reason naming the count alone.
-#[derive(Debug)]
-pub(crate) enum Checked {
+/// `Checked::Cut` the answer with the foreign closers of an instance
+/// issue the check refuses spliced down to their coordinates, and
+/// `Checked::Refused` the whole answer back with the reason naming the
+/// count alone. The shape has no `Debug` on purpose: a cut holds the
+/// answer's bytes, and nothing may print them.
+enum Checked {
     Pass,
     Cut { body: Vec<u8>, cut: usize },
     Refused { why: String },
+}
+
+/// The host's line for a cut: the count of the closers cut, with the
+/// noun and the pronoun agreed to it, and nothing else of the answer.
+fn cut_line(cut: usize) -> String {
+    format!(
+        "{cut} closing {} of another repository cut to {} coordinates",
+        if cut == 1 { "pull request" } else { "pull requests" },
+        if cut == 1 { "its" } else { "their" }
+    )
 }
 
 /// The answer of a persisted read as the host hands it on: unchanged

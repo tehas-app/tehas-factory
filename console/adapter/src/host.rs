@@ -475,14 +475,25 @@ impl wh::Host for Data {
                     Checked::Pass => {}
                     Checked::Cut { body, cut } => {
                         // The cut body is the answer's own bytes with
-                        // the foreign closers spliced down to their
+                        // the refused closers spliced down to their
                         // coordinates: the line names the count of the
                         // nodes cut and nothing else of the answer.
-                        eprintln!(
-                            "adapter[{}]: {cut} closing {} of another repository cut to its coordinates",
-                            self.instance,
-                            if cut == 1 { "pull request" } else { "pull requests" }
-                        );
+                        eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        // A `content-length` on the answer names the
+                        // body the cut just replaced, and would tell
+                        // the size of the dropped content: the adapter
+                        // reads that header by the port's allow list.
+                        // Its value goes with the body it now rides.
+                        // It is set in place, in the case the origin
+                        // sent it, as the answer's headers are matched
+                        // apart from case where the gate lets them
+                        // through; one that came absent is left absent.
+                        let length = body.len().to_string();
+                        for (k, v) in answer.headers.iter_mut() {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                *v = length.clone();
+                            }
+                        }
                         answer.body = body;
                     }
                     Checked::Refused { why } => {
