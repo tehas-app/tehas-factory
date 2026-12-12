@@ -218,9 +218,10 @@ fn logins() -> Vec<String> {
 /// so every ask answers as the factory's own. On the direct path the
 /// App's credential is given, and a token of the person's own stands.
 /// The error is the exit status the refusal deserves and the one line
-/// saying what could not be had: a mint that could not be had through the
-/// upstream is 75, the same command may pass once the mint host answers;
-/// everything else is 78.
+/// saying what could not be had: a mint stopped by the settings is 78,
+/// the stop every other settings fault takes; any other failure to mint
+/// through the upstream is 75, and the same command may pass once the
+/// mint host answers.
 fn give_gh_the_token(
     upstream: bool,
     mint: &mut dyn FnMut() -> Result<String, u8>,
@@ -363,6 +364,11 @@ pub fn record_here(accept: &[String]) -> u8 {
     }
     let upstream = crate::github::names_upstream();
     if upstream {
+        // The socket directory is the host's word for the login user,
+        // written beside the credential file: an update run from a
+        // command that did not start from a login shell finds it there,
+        // as env.sh exports it for one that did.
+        crate::github::give_the_process_the_adapter_socket();
         // The record acts as the factory, not as the person who ran the
         // update: no token, host or stored config of theirs reaches the
         // gh the ids are asked through, which gets a config directory
@@ -370,6 +376,10 @@ pub fn record_here(accept: &[String]) -> u8 {
         for name in crate::github::GH_NAMES_OF_THE_PERSON {
             env::remove_var(name);
         }
+        // gh and git act as the factory: git's curl must not answer a 401
+        // with a netrc login of the person's, which it reads from HOME
+        // even with the environment hygiene in place.
+        env::set_var("NETRC", "/dev/null");
         let dir = match crate::github::own_gh_config_dir(Path::new(&home)) {
             Ok(dir) => dir,
             Err(why) => {

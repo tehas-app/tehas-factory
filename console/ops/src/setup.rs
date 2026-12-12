@@ -1911,38 +1911,20 @@ fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
     )))
 }
 
-/// The commit identity of the run's children, from the bot's own login and
-/// id: the run reads no gitconfig file, so an identity for a commit cannot
-/// come from one. The factory's own values go in by the environment, the
-/// one place a child of the run reads settings on this path.
-fn give_children_their_commit_identity(vars: &mut Vars, login: &str, id: &str) {
-    let noreply = format!("{id}+{login}@users.noreply.github.com");
-    for (name, value) in [("GIT_AUTHOR_NAME", login), ("GIT_COMMITTER_NAME", login)] {
-        vars.set(name, value);
-    }
-    for name in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-        vars.set(name, noreply.as_str());
-    }
-    tell(&format!(
-        "git commits as {login} <{noreply}> through the environment: the run reads no gitconfig of the person's"
-    ));
-}
-
 /// Who makes the labels on the upstream path. The one sentence the run's
 /// skip word carries, held in this one place; install.sh's first-install
 /// line of the same words keeps its own copy, pinned by its shell test.
 const LABELS_MAKER_WORDS: &str = "industry create and upgrade make the labels";
 
 /// The label set of the repository. The direct run makes them as the App,
-/// whose installation carries issues write. With an upstream named the
-/// run holds no token that may write issues: the labels need issues
-/// write, wider than the cycle's table, so the run makes none and says
-/// who does. Split from the steps so the law drives this same call the
-/// run makes.
+/// whose installation carries issues write. With an upstream named this
+/// release leaves the labels out: industry create and upgrade make them,
+/// so the run makes none and says who does. Split from the steps so the
+/// law drives this same call the run makes.
 fn make_the_labels(upstream: bool, vars: &Vars, home: &str) -> Result<(), Fail> {
     if upstream {
         tell(&format!(
-            "no labels made: the labels need issues write, wider than the cycle's table, so this run does not make them; {LABELS_MAKER_WORDS}"
+            "no labels made: with an upstream named this release leaves the labels out; {LABELS_MAKER_WORDS}"
         ));
         return Ok(());
     }
@@ -1971,7 +1953,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // reading of the setting the load just carried into the environment.
     let upstream = load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM"));
     give_the_run_the_app_shim(upstream, vars, shell.bash, libexec)?;
-    give_the_bot_an_identity(upstream, vars, &done.bot)?;
+    give_the_bot_an_identity(vars, &done.bot)?;
 
     shell.load(vars)?;
     if let Some(line) = missing_setting(vars).or_else(|| unassignable_owner(vars)) {
@@ -1981,6 +1963,17 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     let home = vars.text("TEHAS_HOME");
     let install = libexec.join("../install.sh");
     let has_install = runnable(&install);
+    // Whether this is the first install's work, read here, before either
+    // run of install.sh below can copy env.sh or take the owed file
+    // away, and kept in the environment for both runs: the second must
+    // read itself as the first, or the ids deferral of a host that does
+    // not answer yet stops the install that has already run once.
+    let home_path = Path::new(&home);
+    let first_owed =
+        Home::new(home_path.to_path_buf()).state(tehas_core::home::State::FirstInstall);
+    if !home_path.join("env.sh").is_file() || first_owed.is_file() {
+        vars.set("TEHAS_FIRST_INSTALL", "1");
+    }
     // The app's gh and helper are the install's; the install below reads the
     // clone.
     let no_shim = !runnable(&Path::new(&home).join("shim/gh"));
@@ -2031,6 +2024,11 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
             program(vars, "docker").args(["compose", "-f", &docs, "up", "-d"]),
         )?;
     }
+    // The units are up and the install has run its two runs: a mint
+    // refusal either of them left behind must not hold the pin's own ask
+    // off. The refusal of a listening port is written again when the
+    // port refuses.
+    crate::github::forget_the_mint_refusal(Path::new(&home));
     // One mint, the login and the reach, as every later command sees them.
     let tehasbot = Path::new(&home).join("bin/tehasbot");
     check_the_app_token(vars, done, &tehasbot)?;
@@ -2042,7 +2040,18 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // this factory does not have. The lookup is a snapshot of `vars`
     // taken here, where the loads are done.
     let pin = vars.clone();
-    let pin_lookup = move |name: &str| Some(pin.text(name));
+    // The socket directory is the host's word, not the shell's: where
+    // the instance's settings do not name it, the file bootstrap.sh
+    // wrote beside the credential file does, the one env.sh exports for
+    // a login shell. A name the settings do set stands as set, empty
+    // included: the mint then says its own line about it.
+    let pin_sock = crate::github::adapter_sock_from_file();
+    let pin_lookup = move |name: &str| {
+        if name == crate::github::ADAPTER_SOCK_NAME && !pin.is_set(name) {
+            return pin_sock.clone();
+        }
+        Some(pin.text(name))
+    };
     let pin_repo = vars.text("TEHAS_REPO");
     the_finish(
         vars,
@@ -2058,22 +2067,13 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
 /// answered for the App. Split from the steps so the law drives this same
 /// call the run makes, and a run with no bot looked up fails it. With no
 /// bot looked up nothing is written: an identity of an empty login would
-/// leave the host unable to commit, and the bot's login on the upstream
-/// path is the line the factory's manager writes.
-fn give_the_bot_an_identity(
-    upstream: bool,
-    vars: &mut Vars,
-    bot: &(String, String),
-) -> Result<(), Fail> {
+/// leave the host unable to commit. The upstream path looks up no bot, so
+/// it always ends on the empty-login word here; its commit identity is
+/// the cycle's own, which the container's setup gives it.
+fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
     let (login, id) = bot;
     if login.is_empty() {
         tell("git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login");
-        return Ok(());
-    }
-    if upstream {
-        // The run reads no gitconfig file, so the identity goes by the
-        // environment, from the bot's own login and id alone.
-        give_children_their_commit_identity(vars, login, id);
         return Ok(());
     }
     give_git_an_identity(vars, login, id)
@@ -2132,12 +2132,15 @@ fn the_finish(
 /// The project pin on the upstream path: the id GitHub answers for the
 /// repository through the token minted through the upstream is the id
 /// put on record, held to the same cross check the direct path holds its
-/// own answered id to. A mint that fails, an answer that names no id for
-/// the repository, and an id that differs from the one on record each
-/// stop the run with 78 and one plain line: the record pins every later
-/// write to one id, so the run does not go on when it cannot name that
-/// id with certainty. `mint` is the ask the cycle asks, `answer` the
-/// read of GitHub behind that token.
+/// own answered id to. A mint that the port refuses, an answer that
+/// names no id for the repository, and an id that differs from the one
+/// on record each stop the run with 78 and one plain line: the record
+/// pins every later write to one id, so the run does not go on when it
+/// cannot name that id with certainty. A mint that never reached a host
+/// at all is the setup of a host that is not up yet: the run says so in
+/// true words and leaves the pin to the first update, which records it
+/// the same way. `mint` is the ask the cycle asks, `answer` the read of
+/// GitHub behind that token.
 fn the_upstream_pin(
     repo: &str,
     home: &Path,
@@ -2146,6 +2149,10 @@ fn the_upstream_pin(
 ) -> Result<(), Fail> {
     let token = match mint() {
         Ok(token) => token,
+        Err(code) if code == crate::github::MINT_NO_HOST => {
+            tell("no adapter host answers yet: the project pin and the ids of the accounts are recorded at the first update, once one does");
+            return Ok(());
+        }
         Err(_) => {
             return Err(Bad(format!(
                 "no token minted through the upstream, so the id of {repo} could not be answered and the project pin was not recorded"
@@ -2175,6 +2182,38 @@ fn the_upstream_pin(
         Err(Die(words)) => Err(Bad(words)),
         Err(other) => Err(other),
     }
+}
+
+/// The project pin an upstream setup left to the first update, asked
+/// the way `the_upstream_pin` asks it and read from the settings this
+/// process loaded. The token the ids record minted is kept beside the
+/// cycle's: the pin reads GitHub behind it and asks no second mint while
+/// it lasts. `Err` is the one plain line naming what could not be had.
+pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
+    crate::github::give_the_process_the_adapter_socket();
+    let Ok(home) = std::env::var("TEHAS_HOME") else {
+        return Err("TEHAS_HOME is not set".to_string());
+    };
+    let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
+    let token = crate::github::token_env().map_err(|code| {
+        if code == crate::github::MINT_NO_HOST {
+            "no adapter host answers, so the project pin was not recorded".to_string()
+        } else {
+            "no token minted through the upstream, so the project pin was not recorded".to_string()
+        }
+    })?;
+    let id = crate::github::repository_id(&token, &repo)
+        .map_err(|why| format!("GitHub could not be asked for the id of {repo}: {why}"))?
+        .ok_or_else(|| {
+            format!("GitHub answers no id for {repo}: the project pin was not recorded")
+        })?;
+    let changed = record_id(Path::new(&home), &repo, &id).map_err(|fail| match fail {
+        Die(words) | Bad(words) => words,
+        Stop(rc) => format!("the store refused the record of the pin (exit {rc})"),
+        Fail::Usage => "the record of the pin was not asked right".to_string(),
+    })?;
+    tell(&record_words(&repo, &id, changed));
+    Ok(())
 }
 
 /// The dispatch timer's drop-in for TEHAS_POLL_SECS, before systemd reloads.
@@ -3491,7 +3530,7 @@ mod tests {
         };
         assert!(
             matches!(
-                give_the_bot_an_identity(false, &mut vars.clone(), &done.bot),
+                give_the_bot_an_identity(&mut vars.clone(), &done.bot),
                 Ok(())
             ),
             "the skip is not a failure"
@@ -3532,7 +3571,7 @@ mod tests {
         };
         assert!(
             matches!(
-                give_the_bot_an_identity(false, &mut vars.clone(), &done.bot),
+                give_the_bot_an_identity(&mut vars.clone(), &done.bot),
                 Ok(())
             ),
             "the direct run gives the identity"
@@ -4160,9 +4199,7 @@ mod tests {
             "the run's environment names NETRC as /dev/null"
         );
         assert!(
-            seen
-                .lines()
-                .any(|l| l == "NETRC=/dev/null"),
+            seen.lines().any(|l| l == "NETRC=/dev/null"),
             "the child holds NETRC=/dev/null: {seen}"
         );
         let (port, asked_auth) = http_401_server();
@@ -4215,84 +4252,6 @@ mod tests {
             }
         });
         (port, asked_auth)
-    }
-
-    /// With an upstream named the run's children commit as the bot from
-    /// the environment alone: the run writes no identity into a file,
-    /// and a gitconfig of the person's that names another author reaches
-    /// no commit of the run.
-    #[test]
-    fn the_upstream_run_gives_its_children_a_commit_identity_from_the_bot_alone() {
-        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
-        let d = scratch("up-identity");
-        let home = d.path().to_str().unwrap().to_string();
-        let person = d.join("person");
-        fs::create_dir_all(&person).unwrap();
-        let gitconfig = person.join(".gitconfig");
-        fs::write(
-            &gitconfig,
-            "[user]\n\tname = Person\n\temail = person@example.org\n",
-        )
-        .unwrap();
-        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
-        vars.set("TEHAS_HOME", home.as_str());
-        vars.set("HOME", person.to_str().unwrap());
-        said_reset();
-        assert!(
-            matches!(
-                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
-                Ok(())
-            ),
-            "the run takes its hygiene"
-        );
-        let bot = ("tehasbot".to_string(), "88112233".to_string());
-        assert!(
-            matches!(give_the_bot_an_identity(true, &mut vars, &bot), Ok(())),
-            "the bot's identity is given to the run"
-        );
-        assert_eq!(vars.text("GIT_AUTHOR_NAME"), "tehasbot", "GIT_AUTHOR_NAME");
-        assert_eq!(
-            vars.text("GIT_COMMITTER_NAME"),
-            "tehasbot",
-            "GIT_COMMITTER_NAME"
-        );
-        let noreply = "88112233+tehasbot@users.noreply.github.com";
-        assert_eq!(vars.text("GIT_AUTHOR_EMAIL"), noreply, "GIT_AUTHOR_EMAIL");
-        assert_eq!(
-            vars.text("GIT_COMMITTER_EMAIL"),
-            noreply,
-            "GIT_COMMITTER_EMAIL"
-        );
-        let told = said_lines();
-        assert!(
-            told.iter()
-                .any(|l| l.contains("tehasbot") && l.contains("through the environment")),
-            "the run says the bot's identity goes by the environment: {told:?}"
-        );
-        let kept = fs::read_to_string(&gitconfig).expect("the person's gitconfig");
-        assert!(
-            kept.contains("person@example.org") && !kept.contains("tehasbot"),
-            "the run writes no identity into a file of the person's: {kept}"
-        );
-        // A child of the run carries the bot's identity and nothing of
-        // the person's.
-        let seen = String::from_utf8_lossy(
-            &program(&vars, "sh")
-                .arg("-c")
-                .arg("env")
-                .output()
-                .expect("the env probe starts")
-                .stdout,
-        )
-        .to_string();
-        assert!(
-            seen.contains(&format!("GIT_AUTHOR_EMAIL={noreply}")),
-            "the child carries the bot's identity: {seen}"
-        );
-        assert!(
-            !seen.contains("Person") && !seen.contains("person@example.org"),
-            "the child carries nothing of the person's identity: {seen}"
-        );
     }
 
     /// With an upstream named the run's gh is the factory's shim or
@@ -4356,8 +4315,8 @@ mod tests {
         let said = said_lines();
         assert!(
             said.iter().any(|l| l.contains("no labels")
-                && l.contains("issues write")
-                && l.contains("wider than the cycle's table")
+                && l.contains("leaves the labels out")
+                && l.contains("industry create and upgrade make the labels")
                 && l.contains("industry create and upgrade make the labels")),
             "the skip and its reason are said in one plain line: {said:?}"
         );

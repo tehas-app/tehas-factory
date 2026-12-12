@@ -514,6 +514,26 @@ const UPSTREAM_MARK: &str = "token.upstream";
 /// says its reason once.
 const FAILED_FILE: &str = "mint.failed";
 
+/// The exit of `token_env` for a mint the process never reached: no
+/// socket directory is known and nothing listens at the one named. Not
+/// a refusal of a listening port, so no `mint.failed` came of it and no
+/// later ask is held off by it. A setup run whose pin finds it records
+/// the pin at the first update instead of stopping; every other caller
+/// treats it as a failed mint.
+pub(crate) const MINT_NO_HOST: u8 = 2;
+
+/// What an ask of the mint port gives when no token came. Unreached is
+/// the failure of never arriving at the host: the mint says its own
+/// line, writes no `mint.failed`, and holds no later ask off.
+enum Miss {
+    /// The port was reached and refused, or the ask failed on its way
+    /// there, or the refusal minute holds the ask off.
+    Reached,
+    /// The host was never reached: no socket directory known, or
+    /// nothing listening at the one named.
+    Unreached,
+}
+
 /// The kept token, when it lasts until `by`. `read_only` is the instance's
 /// setting for a narrowed token, None for the app's own: a narrowed token is
 /// handed on only when it was made under the same setting.
@@ -863,6 +883,56 @@ pub(crate) fn names_upstream_with(lookup: &dyn Fn(&str) -> Option<String>) -> bo
     UpstreamMint::of(lookup, law_resolve()).is_some()
 }
 
+/// The file `bootstrap.sh plugins` writes beside the credential file for
+/// the login user, and the name it exports there: the adapter host's
+/// socket directory, the same one the instance's units are given. env.sh
+/// exports from it, and a command that did not start from a login shell
+/// asks it for the name, so the person's commands find the mint port
+/// where the host put it.
+pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
+
+/// The name under which the mint reads the adapter host's socket
+/// directory, the one the file exports and the units carry.
+pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
+
+/// The socket directory the host wrote in the file: the first line of the
+/// name; None where the file is not there or names the name nowhere.
+pub(crate) fn adapter_sock_from_file() -> Option<String> {
+    let home = env::var_os("HOME")?;
+    let text = fs::read_to_string(Path::new(&home).join(ADAPTER_SOCK_FILE)).ok()?;
+    let prefix = format!("{}=", tehas_adapter_api::operator::SOCK_DIR);
+    text.lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Point this process at the adapter host's socket directory when its own
+/// environment does not name one: the file is the host's word, so a name
+/// already set stands, empty or not. Silence on a file that is not there:
+/// the mint says its own line that no host answers.
+pub(crate) fn give_the_process_the_adapter_socket() {
+    if env::var_os(tehas_adapter_api::operator::SOCK_DIR).is_some() {
+        return;
+    }
+    if let Some(dir) = adapter_sock_from_file() {
+        env::set_var(tehas_adapter_api::operator::SOCK_DIR, dir);
+    }
+}
+
+/// Forget a mint refusal, for the run that asks the mint again on its own
+/// account once its units are up: a refusal an earlier ask of the same
+/// run left must not hold that ask off. The refusal of a listening port
+/// is written again when the port refuses again.
+pub(crate) fn forget_the_mint_refusal(home: &Path) {
+    let _ = fs::remove_file(
+        Home::new(home.to_path_buf())
+            .token_dir(TokenDir::Cycle)
+            .join(FAILED_FILE),
+    );
+}
+
 /// The line of a mint the upstream refused: the thing asked, the path
 /// and the cause the host gave. Never the token.
 fn refused_line(what: &str, why: &str) -> String {
@@ -952,17 +1022,19 @@ impl UpstreamMint {
     /// The token of a cycle or a session, kept in `dir` under the
     /// upstream mark: the kept one while it has [`LEFT`] seconds left
     /// under the instance's read-only setting, else one mint, asked
-    /// once. None with one line on standard error naming `what`, the
-    /// path and the cause, never the token.
+    /// once. `Err` names how the mint was missed: a host never reached
+    /// is [`Miss::Unreached`], and it writes no `mint.failed`. One line
+    /// on standard error names `what`, the path and the cause, never
+    /// the token.
     fn token(
         &self,
         dir: &Path,
         lookup: &dyn Fn(&str) -> Option<String>,
         read_only: bool,
         what: &str,
-    ) -> Option<String> {
+    ) -> Result<String, Miss> {
         if let Some(token) = self.kept(dir, read_only) {
-            return Some(token);
+            return Ok(token);
         }
         let lock = fs::create_dir_all(dir).and_then(|()| {
             OpenOptions::new()
@@ -977,22 +1049,22 @@ impl UpstreamMint {
                     "tehas: the upstream's token cannot be kept in {}: {e}",
                     dir.display()
                 );
-                return None;
+                return Err(Miss::Reached);
             }
         };
         let Some(_held) = wait_for(lock, LOCK_WAIT) else {
             eprintln!("tehas: another command is making the GitHub token");
-            return None;
+            return Err(Miss::Reached);
         };
         // Another command may have minted one while this one waited.
         if let Some(token) = self.kept(dir, read_only) {
-            return Some(token);
+            return Ok(token);
         }
         if self.recently_failed(dir) {
             eprintln!(
                 "tehas: the {what} mint failed just now: none is asked again inside its minute"
             );
-            return None;
+            return Err(Miss::Reached);
         }
         // Only what could be handed out wrongly goes before the ask:
         // a token of the other path (no upstream mark beside it), or
@@ -1010,9 +1082,11 @@ impl UpstreamMint {
         let sock = match operator::sock_dir(lookup) {
             Ok(sock) => sock,
             Err(down) => {
+                // No directory known is no refusal of a port: the
+                // minute of refusals stands open for the run whose
+                // host is up, and this one says so and misses.
                 eprintln!("tehas: the {what} has no host to ask: {}", down.why);
-                self.failed(dir);
-                return None;
+                return Err(Miss::Unreached);
             }
         };
         match self.ask(&sock, read_only) {
@@ -1023,15 +1097,18 @@ impl UpstreamMint {
                         "tehas: the upstream's {what} could not be kept in {}",
                         dir.display()
                     );
-                    return None;
+                    return Err(Miss::Reached);
                 }
                 let _ = fs::remove_file(dir.join(FAILED_FILE));
-                Some(token)
+                Ok(token)
             }
-            Err(why) => {
+            Err((reached, why)) => {
                 eprintln!("{}", refused_line(what, &why));
-                self.failed(dir);
-                None
+                if reached {
+                    self.failed(dir);
+                    return Err(Miss::Reached);
+                }
+                Err(Miss::Unreached)
             }
         }
     }
@@ -1094,13 +1171,20 @@ impl UpstreamMint {
     /// cycle's bound from the caller table, a fresh request id, and the
     /// addresses resolved for the upstream on this ask. The token the
     /// answer carries must be non-empty with its expiry ahead; an
-    /// answer that gives neither gives nothing.
-    fn ask(&self, sock: &Path, read_only: bool) -> Result<(String, i64), String> {
-        let mut conn = Connection::connect(sock, Socket::Cycle).map_err(|down| down.why)?;
-        let args = encode(&(read_only,)).map_err(|_| "its ask would not encode".to_string())?;
+    /// answer that gives neither gives nothing. `Err` says whether the
+    /// socket took the connection at all: one that did not is no host
+    /// reached, and writes no refusal minute.
+    fn ask(&self, sock: &Path, read_only: bool) -> Result<(String, i64), (bool, String)> {
+        let mut conn =
+            Connection::connect(sock, Socket::Cycle).map_err(|down| (false, down.why))?;
+        let args =
+            encode(&(read_only,)).map_err(|_| (true, "its ask would not encode".to_string()))?;
         let mut frame = vec![
             ("args".to_string(), args),
-            ("request".to_string(), Item::Bytes(request_id()?)),
+            (
+                "request".to_string(),
+                Item::Bytes(request_id().map_err(|e| (true, e))?),
+            ),
             ("permissions".to_string(), bound_item(read_only)),
         ];
         let resolved: Vec<(String, Item)> = self
@@ -1124,21 +1208,21 @@ impl UpstreamMint {
         }
         let end = conn
             .call(Port::Mint, "cycle", frame, None, None, &mut |_| None)
-            .map_err(|outcome| outcome.line().to_string())?;
+            .map_err(|outcome| (true, outcome.line().to_string()))?;
         match end {
             End::Answer(item) if matches!(item, Item::Map(_)) => {
                 let token = item
                     .get("token")
                     .and_then(Item::text)
                     .filter(|token| is_token(token))
-                    .ok_or("its answer held no token")?;
+                    .ok_or((true, "its answer held no token".to_string()))?;
                 let until = item
                     .get("until")
                     .and_then(Item::int)
-                    .ok_or("its answer held no expiry ahead")?;
+                    .ok_or((true, "its answer held no expiry ahead".to_string()))?;
                 let now = (self.now)();
                 if until <= now {
-                    return Err("its answer held no expiry ahead".to_string());
+                    return Err((true, "its answer held no expiry ahead".to_string()));
                 }
                 // Only an expiry no kept reader could ever read back is
                 // no answer: GitHub sets its expiry at its own clock
@@ -1150,15 +1234,21 @@ impl UpstreamMint {
                     .checked_add(MAX_ANSWER_AHEAD)
                     .is_some_and(|cap| until <= cap)
                 {
-                    return Err("its answer held an expiry no reader could keep".to_string());
+                    return Err((
+                        true,
+                        "its answer held an expiry no reader could keep".to_string(),
+                    ));
                 }
                 Ok((token.to_string(), until))
             }
-            End::Answer(_) => Err("its answer was no token".to_string()),
-            End::Outcome(outcome, cause) => Err(cause
-                .as_deref()
-                .map(host_cause)
-                .unwrap_or_else(|| outcome.line().to_string())),
+            End::Answer(_) => Err((true, "its answer was no token".to_string())),
+            End::Outcome(outcome, cause) => Err((
+                true,
+                cause
+                    .as_deref()
+                    .map(host_cause)
+                    .unwrap_or_else(|| outcome.line().to_string()),
+            )),
         }
     }
 }
@@ -1447,7 +1537,10 @@ pub(crate) fn own_gh_config_dir(home: &Path) -> std::io::Result<PathBuf> {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                format!("{} is a link: it must be a directory of the run's own", dir.display()),
+                format!(
+                    "{} is a link: it must be a directory of the run's own",
+                    dir.display()
+                ),
             ))
         }
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(&dir)?,
@@ -1540,7 +1633,10 @@ pub fn token_env() -> Result<String, u8> {
 /// from the same place: a read of the process would let the shell that
 /// started the command choose the path, entering the App whenever the
 /// shell names no upstream (#4421). With no upstream named in `lookup`
-/// the ask is the App's, as ever.
+/// the ask is the App's, as ever: that branch reads the process
+/// environment, not `lookup`, which is right for a command that exported
+/// its settings and wrong for a setup run, whose caller therefore checks
+/// the path in `lookup` alone and never hands the App branch a lookup.
 pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, u8> {
     if let Some(mint) = UpstreamMint::of(lookup, law_resolve()) {
         for name in NEEDS_WITHOUT_APP {
@@ -1565,7 +1661,12 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
         }
         let dir = Home::new(PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default()))
             .token_dir(TokenDir::Cycle);
-        return mint.token(&dir, lookup, on, "cycle token").ok_or(1);
+        return mint
+            .token(&dir, lookup, on, "cycle token")
+            .map_err(|miss| match miss {
+                Miss::Unreached => MINT_NO_HOST,
+                Miss::Reached => 1,
+            });
     }
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -1813,7 +1914,7 @@ fn session_token_env() -> Result<String, u8> {
         let _ = narrowing;
         return mint
             .token(&session, &env_lookup, read_only::on(), "session token")
-            .ok_or(1);
+            .map_err(|_| 1);
     }
     token(&App::loaded(), &session, &kept_in(false), &narrowing).ok_or(1)
 }
@@ -1903,11 +2004,11 @@ pub fn main(given: &[String]) -> u8 {
         };
         let _ = narrowing;
         match mint.token(&token_dir(dir), &env_lookup, read_only::on(), what) {
-            Some(token) => {
+            Ok(token) => {
                 say(&token);
                 return 0;
             }
-            None => return 1,
+            Err(_) => return 1,
         }
     }
     let app = App::loaded();
@@ -2005,10 +2106,7 @@ mod tests {
         );
         fs::remove_dir_all(&got).unwrap();
         let fresh = own_gh_config_dir(d.path()).expect("the directory is made");
-        assert_eq!(
-            fresh, at,
-            "the made directory stands at the one name"
-        );
+        assert_eq!(fresh, at, "the made directory stands at the one name");
         assert_eq!(
             fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
             0o700,

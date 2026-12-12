@@ -550,9 +550,37 @@ fn gate(asked: &Asked) -> u8 {
         0 if asked.mode == Mode::Check => NO_LOCK,
         // The ids before anything moves: a login that changed hands stops
         // the update, and --accept-id is the person's word that it did not.
-        0 if asked.mode == Mode::Update => crate::ids::record_here(&asked.accept),
+        0 if asked.mode == Mode::Update => the_ids_and_the_pin(&asked.accept),
         rc => rc,
     }
+}
+
+/// The ids of the accounts, and on the upstream path the project pin an
+/// earlier setup left to this run.
+/// The ids of the accounts, and on the upstream path the project pin a
+/// setup left to this run when no adapter host answered then. The ids
+/// go first, as ever: their refusal stops the update. On the upstream
+/// path a mint that cannot be had is 78 with its own line naming the
+/// mint, never the 75 the command may pass on: the deferral was the
+/// setup's word for a host that was not up yet, and an update that
+/// cannot reach the host has nothing to move on. The direct path keeps
+/// its own ending: the record's line is the whole of it.
+pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
+    let rc = crate::ids::record_here(accept);
+    if rc != 0 {
+        if rc == tehas_core::exit::ids::NO_MINT && crate::github::names_upstream() {
+            tell("tehas update: no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting");
+            return tehas_core::exit::SETTINGS;
+        }
+        return rc;
+    }
+    if crate::github::names_upstream() {
+        if let Err(line) = crate::setup::record_the_upstream_pin() {
+            tell(&format!("tehas update: {line}: nothing moved"));
+            return tehas_core::exit::SETTINGS;
+        }
+    }
+    0
 }
 
 /// The steps an earlier run was asked for and did not finish are still owed:
