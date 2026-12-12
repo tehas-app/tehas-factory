@@ -4,12 +4,13 @@
 // throws, so a typo in the release gate's workflow cannot quietly run the
 // pull request's number. The seed is fixed at both numbers. check() proves
 // its own run: whatever the raw module's global settings and global plugins
-// hold, a check() either runs the asked number of cases or throws. The
-// larger numbers here are small on purpose: this file runs in the pull
-// request's tests too.
+// hold, a check() either runs the asked number of cases or throws. A failed
+// run throws the message the raw module's own assert builds, on the sync and
+// the async path alike. The larger numbers here are small on purpose: this
+// file runs in the pull request's tests too.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fc, { check, PULL_REQUEST_RUNS } from "./fast_check.mjs";
+import fc, { check, PULL_REQUEST_RUNS, SEED } from "./fast_check.mjs";
 
 // The raw vendored module, for the identity proof and for the tamper laws
 // below: the guard is check()'s own settings and count, not the view's
@@ -202,7 +203,10 @@ test("check() sets no global settings: they are its own", () => {
 // check() must not have thrown: a run that threw was cut short by the
 // tamper as much as one that quietly ran less. The tampered limits are 0
 // on purpose: a leak then stops the run at once, instead of only when the
-// cases happen to be slow.
+// cases happen to be slow. endOnFailure is no row here: it only nils the
+// shrink stream of a FAILING run, so on these always-true predicates a
+// leak would cut nothing and the count could not see it; its own law is
+// below, on a failing property.
 function ranExactly(tamper, envValue, larger, asked) {
   const [property, seen] = counting();
   rawFc.configureGlobal(tamper);
@@ -217,7 +221,6 @@ function ranExactly(tamper, envValue, larger, asked) {
 const TAMPERS = [
   ["interruptAfterTimeLimit", { interruptAfterTimeLimit: 0 }],
   ["skipAllAfterTimeLimit", { skipAllAfterTimeLimit: 0 }],
-  ["endOnFailure", { endOnFailure: true }],
   ["a global numRuns of 1", { numRuns: 1 }],
   [
     "all of them together",
@@ -253,4 +256,139 @@ test("a global plugin that skips the predicate cannot shorten a check() at eithe
   } finally {
     skip = false;
   }
+});
+
+// The laws of the failed branch: a failed run must throw the message the
+// raw module's own assert builds with the same seed and number, so the
+// seed and the shrunk counterexample print as they print under assert. The
+// sync path builds it with the module's defaultReportMessage, as
+// throwIfFailed does; the async path awaits asyncDefaultReportMessage, as
+// asyncThrowIfFailed does, which is what prints a counterexample that is
+// or holds a Promise in its settled form. The two error instances must
+// hold the thrown error as the cause, as buildError of the module does.
+
+// A property that fails for values above 50, from the fixed seed: the
+// first case of fc.integer at seed 1207 is above 50, and shrinking lands
+// on 51, the least failing value. Fresh each law that runs it twice.
+const ABOVE_50 = new Error("above 50");
+function failingProperty() {
+  return fc.property(fc.integer({ min: 0, max: 200 }), (n) => {
+    if (n > 50) throw ABOVE_50;
+    return true;
+  });
+}
+
+test("a failing sync property throws the message rawFc.assert gives with the same seed and number", () => {
+  let fromCheck = null;
+  try {
+    withEnv(undefined, () => check(failingProperty(), 250));
+  } catch (error) {
+    fromCheck = error;
+  }
+  assert.ok(fromCheck !== null, "check() throws on a failing property");
+  let fromAssert = null;
+  try {
+    rawFc.assert(failingProperty(), { seed: SEED, numRuns: PULL_REQUEST_RUNS });
+  } catch (error) {
+    fromAssert = error;
+  }
+  assert.ok(fromAssert !== null, "rawFc.assert throws on the same property");
+  assert.match(fromCheck.message, new RegExp(`\\{ seed: ${SEED}, `), "the message holds the seed");
+  assert.match(fromCheck.message, /Counterexample: \[51\]/, "the message holds the shrunk counterexample");
+  assert.equal(fromCheck.message, fromAssert.message);
+  assert.equal(fromCheck.cause, ABOVE_50, "the thrown error is the cause");
+  assert.equal(fromAssert.cause, ABOVE_50);
+});
+
+// The async arm of the same proof: a counterexample that holds a Promise
+// must print settled ("Promise.resolve(50)"), as the awaited
+// asyncDefaultReportMessage of the module prints it, and not as the sync
+// stringifier sees it ("new Promise(() => {/*unknown*/})").
+test("a failing async property whose counterexample holds a Promise throws the message rawFc.assert gives", async () => {
+  const held = Promise.resolve(50);
+  const failingAsync = () =>
+    fc.asyncProperty(fc.constant(held), async () => {
+      throw ABOVE_50;
+    });
+  let fromCheck = null;
+  try {
+    await withEnv(undefined, () => check(failingAsync(), 250));
+  } catch (error) {
+    fromCheck = error;
+  }
+  assert.ok(fromCheck !== null, "check() rejects on a failing async property");
+  let fromAssert = null;
+  try {
+    await rawFc.assert(failingAsync(), { seed: SEED, numRuns: PULL_REQUEST_RUNS });
+  } catch (error) {
+    fromAssert = error;
+  }
+  assert.ok(fromAssert !== null, "rawFc.assert rejects on the same property");
+  assert.match(fromCheck.message, new RegExp(`\\{ seed: ${SEED}, `), "the message holds the seed");
+  assert.match(
+    fromCheck.message,
+    /Counterexample: \[Promise\.resolve\(50\)\]/,
+    "the message holds the settled Promise counterexample",
+  );
+  assert.doesNotMatch(fromCheck.message, /new Promise/, "the Promise is not printed pending");
+  assert.equal(fromCheck.message, fromAssert.message);
+  assert.equal(fromCheck.cause, ABOVE_50, "the thrown error is the cause");
+  assert.equal(fromAssert.cause, ABOVE_50);
+});
+
+// The failed check comes before the count: a run that failed on its LAST
+// case reports the asked number and interrupted false, so the count alone
+// would pass it. Without the failed branch this law does not throw.
+test("a property that fails only on its last case still throws", () => {
+  let seen = 0;
+  const property = fc.property(fc.integer({ min: 0, max: 200 }), () => {
+    seen += 1;
+    if (seen === PULL_REQUEST_RUNS) throw ABOVE_50;
+    return true;
+  });
+  assert.throws(
+    () => withEnv(undefined, () => check(property, 250)),
+    /Property failed after 100 tests/,
+    "a run that failed on its last case is no pass",
+  );
+});
+
+// The endOnFailure tamper, as its own law: the count laws cannot see this
+// tamper (it nils the shrink stream of a failing run and cuts nothing),
+// so this one fails a property under it and reads the counterexample. The
+// tamper is first shown through the raw runner: with it reached, the
+// counterexample is the first failing value, not the shrunk 51. check()
+// must still shrink under the same tamper.
+test("a tampered global endOnFailure cannot stop check() shrinking a failing run", () => {
+  let tampered = null;
+  rawFc.configureGlobal({ endOnFailure: true });
+  try {
+    rawFc.assert(failingProperty(), { seed: SEED, numRuns: PULL_REQUEST_RUNS });
+  } catch (error) {
+    tampered = error;
+  } finally {
+    rawFc.resetConfigureGlobal();
+  }
+  assert.ok(tampered !== null, "rawFc.assert throws on the failing property");
+  assert.match(
+    tampered.message,
+    /Counterexample: \[(?!51\])\d+\]/,
+    "the tamper is visible: without shrinking the counterexample is no 51",
+  );
+
+  let fromCheck = null;
+  rawFc.configureGlobal({ endOnFailure: true });
+  try {
+    withEnv(undefined, () => check(failingProperty(), 250));
+  } catch (error) {
+    fromCheck = error;
+  } finally {
+    rawFc.resetConfigureGlobal();
+  }
+  assert.ok(fromCheck !== null, "check() throws on the failing property under the tamper");
+  assert.match(
+    fromCheck.message,
+    /Counterexample: \[51\]/,
+    "the counterexample is still shrunk under the tampered global",
+  );
 });
