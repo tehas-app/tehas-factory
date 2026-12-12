@@ -514,14 +514,17 @@ fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::
     crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
 }
 
-/// A tickets read handle on `repo` for the approval read of `tehas start`,
-/// on the branch the host holds: with the adapter host on, the operator's
-/// handle over the console's own caller socket, and `Err` with the reason
-/// when that host answers no tickets port, does not answer at all, or was
-/// given no socket directory; the start refuses on an `Err`, it does not ask
-/// GitHub another way. On every other host the built-in handle asks with gh
-/// of `PATH` each call in `bound`: `host/env.sh` puts the GitHub App shim
-/// first there, so the read asks as the factory's App.
+/// A tickets read handle on `repo` for the approval read of `tehas start`.
+/// The adapter host's directory comes from `TEHAS_ADAPTER_SOCK_DIR` or the
+/// dispatcher's drop in, and only where the adapter host is installed and
+/// on for this home; a drop in that gives no usable directory is refused
+/// by name, and the start refuses on a refusal: it does not ask GitHub
+/// another way. With no directory named the start reads GitHub directly,
+/// as the poll does: the built-in handle asks with gh of `PATH`, where
+/// `host/env.sh` puts the GitHub App shim first, so the read asks as the
+/// factory's App. The bound of one call is the read's own READ_BOUND,
+/// named in the opener a law drives; `bound` is the same constant as
+/// `start::main` hands.
 fn start_tickets(
     repo: &str,
     bound: std::time::Duration,
