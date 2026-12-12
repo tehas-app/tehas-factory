@@ -432,7 +432,6 @@ mod tests {
             .expect("the release's default entries parse");
         assert!(!d.entries.is_empty(), "the release ships a default entry");
         let repo = &d.entries[0].entry.repo;
-        const PREFIX: &str = "https://github.com/";
         const DOWNLOAD: &str = "/releases/download/";
         let mut fetched: Vec<&str> = Vec::new();
         for line in RELEASE.lines() {
@@ -440,7 +439,7 @@ mod tests {
                 continue;
             }
             if line.contains("gh release download") {
-                let names_it = ["-R", "--repo ", "--repo="]
+                let names_it = ["-R ", "-R", "--repo ", "--repo="]
                     .into_iter()
                     .any(|flag| line.contains(&format!("{flag}{repo}")));
                 assert!(
@@ -452,8 +451,8 @@ mod tests {
                 continue;
             }
             let mut rest = line;
-            while let Some(at) = rest.find(PREFIX) {
-                rest = &rest[at + PREFIX.len()..];
+            while let Some(at) = rest.find("https://github.com/") {
+                rest = &rest[at + "https://github.com/".len()..];
                 if let Some((owner_repo, _)) = rest.split_once(DOWNLOAD) {
                     fetched.push(owner_repo);
                 }
