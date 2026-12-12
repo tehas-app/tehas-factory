@@ -622,7 +622,7 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
 
 /// The shape of the bot login the upstream's manager writes: letters, digits
 /// and single hyphens, up to 39, then `[bot]`.
-fn bot_login_shape(login: &str) -> bool {
+pub(crate) fn bot_login_shape(login: &str) -> bool {
     login.strip_suffix("[bot]").is_some_and(|slug| {
         !slug.is_empty()
             && slug.len() <= 39
