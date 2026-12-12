@@ -364,7 +364,7 @@ fn clean_below<Fd: AsFd>(
                 // take it as the non directory it is and never follow.
                 match rfs::unlinkat(dir, name, AtFlags::empty()) {
                     Ok(()) | Err(rustix::io::Errno::NOENT) => {}
-                    Err(e) => failed = failed.or(Some(e)),
+                    Err(e) => failed = failed.or(Some(e.into())),
                 }
                 continue;
             }
