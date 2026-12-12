@@ -109,8 +109,11 @@ pub struct Clock {
     pub missed: u32,
 }
 
-/// Who pressed. The login field is private, so a viewer is built only
-/// through [`Viewer::new`] or read from a ctx.
+/// Who pressed. The login field is private: [`Viewer::new`] builds a
+/// viewer held to the code host's shape, and serde builds one from any
+/// text, as a ctx read does. Only [`Viewer::new`] holds that shape;
+/// [`Ctx::read`] holds a read login to 1 to 64 characters and to a
+/// press, and a serde call outside it holds no bound at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Viewer {
@@ -121,9 +124,9 @@ impl Viewer {
     /// A viewer of `login`, held to the code host's own shape: 1 to
     /// [`LOGIN_MAX`] ASCII letters, digits or `-`, with single inner
     /// hyphens only, and no `[bot]` suffix (operator spec 10.1). A bot
-    /// has no signed-in session, so a pressed run never carries one. The
-    /// login field is private, so a viewer is built only through this or
-    /// read from a ctx.
+    /// has no signed-in session, so a pressed run never carries one. This
+    /// is the only place the shape holds: a viewer that serde builds, as
+    /// a ctx read does, is not held to it.
     pub fn new(login: &str) -> Result<Viewer, String> {
         let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
         let shape = !login.is_empty()
