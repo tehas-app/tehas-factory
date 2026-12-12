@@ -440,7 +440,7 @@ mod tests {
     use tehas_adapter_api::sockets::{serves, Port, Socket};
     use tehas_adapter_api::typed::encode;
     use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::{AccountKind, Actor, Caller, Filter, Mark, Scope, Site, Standing};
+    use tehas_ports::{AccountKind, Actor, Caller, Filter, Mark, Outcome, Scope, Site, Standing};
 
     /// The repository the tests poll.
     const REPO: &str = "acme/widget";
@@ -801,14 +801,17 @@ mod tests {
                 Port::Identity => site.identity(&by, caller).is_ok(),
                 Port::Board => site.board(&by, caller).is_ok(),
                 // The mint is the host's own port, asked by a cycle of
-                // its host alone: this socket does not serve it. The
-                // caller is told so before anything is asked of the
-                // upstream, and no token and no handle comes of the
-                // mint port.
+                // its host alone: this socket does not serve it, and
+                // the caller is refused before anything is asked of
+                // the upstream. Opened reads that refusal, not the
+                // absence of an answer: only the Forbidden end is not
+                // opened, so a socket that served the mint, or ended
+                // it any other way, reads as opened here and fails
+                // against the table below.
                 Port::Mint => {
                     let mut conn = Connection::connect(served.dir(), Socket::Dispatch)
                         .expect("the host is up");
-                    matches!(
+                    !matches!(
                         conn.call(
                             Port::Mint,
                             "cycle",
@@ -820,7 +823,7 @@ mod tests {
                             None,
                             &mut |_| None,
                         ),
-                        Ok(End::Answer(_))
+                        Ok(End::Outcome(Outcome::Forbidden, None))
                     )
                 }
             };
