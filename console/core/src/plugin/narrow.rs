@@ -824,13 +824,13 @@ mod tests {
     /// either read with the path among the added ones, or refused whole.
     /// Ok without the path would serve the secret, so it never happens.
     fn served(text: &str) {
-        match plugin_table(text) {
-            Ok(paths) => assert!(
+        if let Ok(paths) = plugin_table(text) {
+            assert!(
                 paths.iter().any(|p| p == "secrets"),
                 "{text:?} reads as no plugin table and would serve the secret"
-            ),
-            Err(_) => {} // the whole file is refused, the secret is not served
+            );
         }
+        // An Err refuses the whole file: the secret is not served either.
     }
 
     #[test]
