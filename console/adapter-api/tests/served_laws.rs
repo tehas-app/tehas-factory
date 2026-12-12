@@ -1610,10 +1610,18 @@ impl LinkBook for Gives {
     }
 }
 
+/// The probe compiles once per process: ask for it on the law's own
+/// thread, never inside a connection's make, where the realm question
+/// waits only the quiet limit (tehas-app/tehas-factory#4796).
+fn probe_built() {
+    let _ = probe::probe(probe::Kind::Forward);
+}
+
 /// `w` served by the probe whose `board.open` leaves the board to the
 /// host, one adapter for each connection, its links the desk's: the links
 /// the call in flight carried. The caller's site sends `book`.
 fn left_to_the_host(w: &World, book: Book) -> (Served, AdapterSite) {
+    probe_built();
     let world = w.clone();
     let served = Served::start_with(&dir(), move |desk| {
         Arc::new(probe::linked(
@@ -1935,6 +1943,7 @@ fn links_are_the_calls_alone_over_the_socket() {
 /// `w` served by the probe, one adapter for each connection, each handle's
 /// bot id the desk's: the one the open in flight carried.
 fn bot_on_the_desk(w: &World) -> Served {
+    probe_built();
     let world = w.clone();
     Served::start_with(&dir(), move |desk| {
         let gives = probe::HostGives {
