@@ -1478,4 +1478,169 @@ mod tests {
         assert!(raw_records(b"no meta\0x\0").is_err());
         assert!(raw_records(b":meta").is_err());
     }
+
+    /// One command on the repository at `repo`, with no config but its
+    /// own: its standard output, trimmed.
+    fn table_git(repo: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new(crate::testing::GIT_BIN)
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .expect("the command runs");
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("text").trim().to_string()
+    }
+
+    /// A clone of three commits: the first holds `README.md`,
+    /// `tehas.toml`, `notes/public.md`, `.env` and, under trees a root
+    /// `tehas.toml` leaves out, `secrets/keys.txt` and
+    /// `notes/private/plan.md`; the second rewrites both left out files;
+    /// the third rewrites the README. The directory and the three
+    /// commits, oldest first.
+    fn tables_clone(t: &crate::testdir::TestDir) -> (std::path::PathBuf, Vec<String>) {
+        let repo = t.join("tables");
+        std::fs::create_dir_all(&repo).expect("a directory");
+        let put = |rel: &str, text: &str| {
+            let p = repo.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        table_git(&repo, &["init", "--quiet", "-b", "main"]);
+        put("README.md", "one\n");
+        put("notes/public.md", "pub\n");
+        put("notes/private/plan.md", "p1\n");
+        put("secrets/keys.txt", "k1\n");
+        put(".env", "S=1\n");
+        put("tehas.toml", "[plugin]\nleft-out = [\"secrets\", \"notes/private\"]\n");
+        table_git(&repo, &["add", "-A"]);
+        table_git(&repo, &["commit", "--quiet", "-m", "one"]);
+        let first = table_git(&repo, &["rev-parse", "HEAD"]);
+        put("secrets/keys.txt", "k2\n");
+        put("notes/private/plan.md", "p2\n");
+        table_git(&repo, &["add", "-A"]);
+        table_git(&repo, &["commit", "--quiet", "-m", "two"]);
+        let second = table_git(&repo, &["rev-parse", "HEAD"]);
+        put("README.md", "two\n");
+        table_git(&repo, &["add", "-A"]);
+        table_git(&repo, &["commit", "--quiet", "-m", "three"]);
+        let third = table_git(&repo, &["rev-parse", "HEAD"]);
+        (repo, vec![first, second, third])
+    }
+
+    /// The one blob behind a path of one commit, as a hash.
+    fn blob_of(clone: &Path, at: &str, path: &str) -> String {
+        let out = ask(clone, &["rev-parse", &format!("{at}:{path}")])
+            .expect("git answers")
+            .expect("the path is there");
+        String::from_utf8(out).expect("text").trim().to_string()
+    }
+
+    #[test]
+    fn the_tables_paths_are_absent_from_every_answer_at_every_commit() {
+        let t = crate::testdir::TestDir::new("gitcall-tables");
+        let (clone, at) = tables_clone(&t);
+        let (first, second, run) = (at[0].clone(), at[1].clone(), at[2].clone());
+        let rules = crate::plugin::narrow::repository_rules(&clone, &run).expect("the table");
+        assert_eq!(
+            rules.key(),
+            Rules::new(&["secrets".to_string(), "notes/private".to_string()])
+                .expect("the same rules")
+                .key()
+        );
+        for rev in [run.as_str(), second.as_str(), first.as_str()] {
+            match respond(&clone, &run, &rules, &Request::Files { rev: rev.to_string() }) {
+                Reply::Answer(Answer::Paths(paths)) => {
+                    assert!(paths.iter().any(|p| p == "README.md"), "{rev}: {paths:?}");
+                    assert!(paths.iter().any(|p| p == "tehas.toml"), "{rev}: {paths:?}");
+                    assert!(paths.iter().any(|p| p == "notes/public.md"), "{rev}: {paths:?}");
+                    assert!(
+                        !paths
+                            .iter()
+                            .any(|p| p.starts_with("secrets/")
+                                || p.starts_with("notes/private/")
+                                || p == ".env"),
+                        "{rev}: {paths:?}"
+                    );
+                }
+                other => panic!("git.files at {rev} answered {other:?}"),
+            }
+        }
+        for (path, gone, kept) in [("", "secrets", "notes"), ("notes", "notes/private", "notes/public.md")]
+        {
+            let request = Request::Tree { rev: "HEAD".into(), path: path.into() };
+            match respond(&clone, &run, &rules, &request) {
+                Reply::Answer(Answer::Tree(entries)) => {
+                    let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+                    assert!(!paths.contains(&gone), "git.tree {path:?}: {paths:?}");
+                    assert!(paths.contains(&kept), "git.tree {path:?}: {paths:?}");
+                }
+                other => panic!("git.tree {path:?} answered {other:?}"),
+            }
+        }
+        for path in ["secrets/keys.txt", "notes/private/plan.md"] {
+            let request = Request::Show { rev: "HEAD".into(), path: path.into() };
+            match respond(&clone, &run, &rules, &request) {
+                Reply::Failure(ErrorName::Refused, _) => {}
+                other => panic!("git.show {path} answered {other:?}"),
+            }
+        }
+        let secret = blob_of(&clone, &first, "secrets/keys.txt");
+        match respond(&clone, &run, &rules, &Request::Blob { sha: secret }) {
+            Reply::Failure(ErrorName::Refused, _) => {}
+            other => panic!("git.blob of the secret answered {other:?}"),
+        }
+        let read_me = blob_of(&clone, &first, "README.md");
+        assert!(matches!(
+            respond(&clone, &run, &rules, &Request::Blob { sha: read_me }),
+            Reply::Answer(_)
+        ));
+        let request = Request::Diff { base: first.clone(), head: second.clone() };
+        match respond(&clone, &run, &rules, &request) {
+            Reply::Answer(Answer::Text(text)) => {
+                assert!(text.is_empty(), "the diff of two left out files: {text:?}");
+            }
+            other => panic!("git.diff of the secret answered {other:?}"),
+        }
+        let request = Request::Diff { base: first.clone(), head: run.clone() };
+        match respond(&clone, &run, &rules, &request) {
+            Reply::Answer(Answer::Text(text)) => {
+                assert!(text.contains("README.md"), "{text:?}");
+                assert!(!text.contains("secrets") && !text.contains("notes/private"), "{text:?}");
+            }
+            other => panic!("git.diff to the run answered {other:?}"),
+        }
+        let request =
+            Request::Log { rev: "HEAD".into(), path: Some("secrets/keys.txt".into()), max: 5 };
+        match respond(&clone, &run, &rules, &request) {
+            Reply::Failure(ErrorName::Refused, _) => {}
+            other => panic!("git.log of the secret answered {other:?}"),
+        }
+        let request = Request::Log { rev: "HEAD".into(), path: None, max: 10 };
+        match respond(&clone, &run, &rules, &request) {
+            Reply::Answer(Answer::Commits(commits)) => {
+                for c in &commits {
+                    assert!(
+                        !c.paths
+                            .iter()
+                            .any(|p| p.starts_with("secrets/") || p.starts_with("notes/private/")),
+                        "{:?}",
+                        c.paths
+                    );
+                }
+                assert!(commits.iter().any(|c| c.paths.iter().any(|p| p == "README.md")));
+            }
+            other => panic!("git.log answered {other:?}"),
+        }
+    }
 }

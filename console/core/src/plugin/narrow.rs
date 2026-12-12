@@ -642,4 +642,273 @@ mod tests {
         let why = tracked(record.as_bytes()).unwrap_err();
         assert_eq!(crate::plugin::unruly(&why), None);
     }
+
+    use crate::testdir::TestDir;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// One command on the repository at `repo`, with no config but its
+    /// own: its standard output, trimmed.
+    fn named_git(repo: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new(crate::testing::GIT_BIN)
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .expect("the command runs");
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("text").trim().to_string()
+    }
+
+    fn put(repo: &Path, path: &str, text: &str) {
+        let p = repo.join(path);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).expect("a directory");
+        }
+        fs::write(p, text).expect("a file");
+    }
+
+    /// A repository of one commit holding `README.md` and, when `table`
+    /// is Some, a root `tehas.toml` holding `table`. The directory and
+    /// the commit.
+    fn clone_with_table(t: &TestDir, name: &str, table: Option<&str>) -> (PathBuf, String) {
+        let repo = t.join(name);
+        fs::create_dir_all(&repo).expect("a directory");
+        named_git(&repo, &["init", "--quiet", "-b", "main"]);
+        put(&repo, "README.md", "read me\n");
+        if let Some(text) = table {
+            put(&repo, "tehas.toml", text);
+        }
+        named_git(&repo, &["add", "-A"]);
+        named_git(&repo, &["commit", "--quiet", "-m", "one"]);
+        let head = named_git(&repo, &["rev-parse", "HEAD"]);
+        (repo, head)
+    }
+
+    /// The table of one `tehas.toml`, refused.
+    fn refused(text: &str) {
+        assert!(plugin_table(text).is_err(), "{text:?} should be refused");
+    }
+
+    /// The table of one `tehas.toml`, read.
+    fn read(text: &str) -> Vec<String> {
+        plugin_table(text).unwrap_or_else(|why| panic!("{text:?}: {why}"))
+    }
+
+    #[test]
+    fn a_plugin_table_adds_its_paths_to_the_defaults() {
+        let t = TestDir::new("narrow-table");
+        let text = [
+            "[plugin]",
+            "# the repository's own paths",
+            "left-out = [",
+            "  \"secrets\",",
+            "  \"notes/private\",",
+            "  \".env\",",
+            "]",
+            "",
+        ]
+        .join("\n");
+        let (clone, head) = clone_with_table(&t, "adds", Some(&text));
+        let r = repository_rules(&clone, &head).expect("the table");
+        let want = Rules::new(&["secrets".to_string(), "notes/private".to_string()])
+            .expect("the same rules");
+        assert_eq!(r.key(), want.key());
+        assert!(r.left_out("secrets"));
+        assert!(r.left_out("deep/secrets/key.txt"));
+        assert!(r.left_out("notes/private/plan.md"));
+        assert!(!r.left_out("notes/public.md"));
+        assert!(r.left_out(".env"), "a default stays whatever the table adds");
+        assert!(!r.left_out("README.md"));
+    }
+
+    #[test]
+    fn no_tehas_toml_or_no_plugin_table_adds_nothing() {
+        let t = TestDir::new("narrow-table-none");
+        let plain = Rules::new(&[]).expect("the defaults").key();
+        let (clone, head) = clone_with_table(&t, "no-file", None);
+        assert_eq!(repository_rules(&clone, &head).expect("the defaults").key(), plain);
+        let (clone, head) =
+            clone_with_table(&t, "no-table", Some("[standard]\nversion = \"std4\"\n"));
+        assert_eq!(repository_rules(&clone, &head).expect("the defaults").key(), plain);
+        let (clone, head) = clone_with_table(
+            &t,
+            "other-table",
+            Some("[other]\nleft-out = [\"secrets\"]\nleft-out = [\"keys\"]\n"),
+        );
+        let r = repository_rules(&clone, &head).expect("the defaults");
+        assert_eq!(r.key(), plain);
+        assert!(!r.left_out("secrets"), "another table is read by no one");
+    }
+
+    #[test]
+    fn a_refused_plugin_table_is_shown_cut() {
+        let t = TestDir::new("narrow-table-cut");
+        let text = format!("[plugin]\nkeep = \"\u{1b}[2J{}\"\n", "x".repeat(200));
+        let (clone, head) = clone_with_table(&t, "cut", Some(&text));
+        let why = repository_rules(&clone, &head).expect_err("the table is refused");
+        assert!(why.starts_with("tehas.toml holds a key other than left-out"), "{why}");
+        assert!(why.contains("\\u{1b}") && why.contains('…'), "{why}");
+        assert!(!why.contains('\u{1b}'), "{why}");
+        assert!(!why.contains(&"x".repeat(80)), "{why}");
+    }
+
+    #[test]
+    fn another_key_in_the_plugin_table_is_refused() {
+        refused("[plugin]\nkeep = [\"a\"]\n");
+        refused("[plugin]\nunignore = [\"x\"]\n");
+        refused("[plugin]\ninclude = 1\n");
+    }
+
+    #[test]
+    fn a_dotted_key_in_the_plugin_table_is_refused() {
+        refused("[plugin]\nleft-out.extra = [\"a\"]\n");
+        refused("[plugin]\nplugin.left-out = [\"a\"]\n");
+    }
+
+    #[test]
+    fn an_inline_table_in_the_plugin_table_is_refused() {
+        refused("[plugin]\nleft-out = { a = \"b\" }\n");
+    }
+
+    #[test]
+    fn a_left_out_that_is_not_an_array_of_strings_is_refused() {
+        refused("[plugin]\nleft-out = \"secrets\"\n");
+        refused("[plugin]\nleft-out = 1\n");
+        refused("[plugin]\nleft-out = [secrets]\n");
+        refused("[plugin]\nleft-out = [\"a\", 2]\n");
+    }
+
+    #[test]
+    fn a_left_out_entry_starting_with_a_bang_is_refused() {
+        refused("[plugin]\nleft-out = [\"!secrets\"]\n");
+        refused("[plugin]\nleft-out = [\"ok\", \"!x\"]\n");
+    }
+
+    #[test]
+    fn a_second_left_out_is_refused() {
+        refused("[plugin]\nleft-out = [\"a\"]\nleft-out = [\"b\"]\n");
+        refused("[plugin]\nleft-out = [\n \"a\",\n]\nleft-out = []\n");
+    }
+
+    #[test]
+    fn a_plugin_subtable_is_refused() {
+        refused("[plugin.x]\nleft-out = [\"a\"]\n");
+        refused("[plugin]\nleft-out = [\"a\"]\n[plugin.x]\n");
+    }
+
+    #[test]
+    fn an_escape_or_single_quote_in_left_out_is_refused() {
+        refused("[plugin]\nleft-out = [\"a\\nb\"]\n");
+        refused("[plugin]\nleft-out = ['a']\n");
+    }
+
+    #[test]
+    fn an_unclosed_left_out_array_is_refused() {
+        refused("[plugin]\nleft-out = [\"a\"\n");
+        refused("[plugin]\nleft-out = [\n");
+        refused("[plugin]\nleft-out = [\"a\n");
+    }
+
+    #[test]
+    fn a_left_out_path_that_is_not_plain_is_refused() {
+        let added = read("[plugin]\nleft-out = [\"../up\", \"a//b\"]\n");
+        assert_eq!(added, vec!["../up".to_string(), "a//b".to_string()]);
+        assert!(Rules::new(&added).is_err(), "the rules refuse what the parser read");
+    }
+
+    #[test]
+    fn a_second_plugin_table_is_refused() {
+        refused("[plugin]\nleft-out = [\"a\"]\n[plugin]\n");
+    }
+
+    #[test]
+    fn text_after_the_left_out_array_is_refused() {
+        refused("[plugin]\nleft-out = [\"a\"] junk\n");
+        refused("[plugin]\nleft-out = [\"a\"], junk\n");
+    }
+
+    #[test]
+    fn a_table_header_of_no_shape_is_refused() {
+        refused("[plugin\n");
+    }
+
+    #[test]
+    fn the_one_shape_is_read_and_other_tables_are_ignored() {
+        assert_eq!(read(""), Vec::<String>::new());
+        assert_eq!(read("[plugin]\n"), Vec::<String>::new());
+        assert_eq!(read("[plugin]\nleft-out = []\n"), Vec::<String>::new());
+        assert_eq!(
+            read(
+                "[a]\nleft-out = \"not ours\"\n[plugin]\nleft-out = [\"secrets\",] # trailing\n[other]\nleft-out = [\"gone\"]\n"
+            ),
+            vec!["secrets".to_string()],
+        );
+    }
+
+    #[test]
+    fn the_tables_rules_are_read_at_the_runs_commit() {
+        let t = TestDir::new("narrow-table-commit");
+        let repo = t.join("runs");
+        fs::create_dir_all(&repo).expect("a directory");
+        named_git(&repo, &["init", "--quiet", "-b", "main"]);
+        put(&repo, "README.md", "read me\n");
+        put(&repo, "tehas.toml", "[plugin]\nleft-out = [\"secrets\"]\n");
+        named_git(&repo, &["add", "-A"]);
+        named_git(&repo, &["commit", "--quiet", "-m", "one"]);
+        let first = named_git(&repo, &["rev-parse", "HEAD"]);
+        put(&repo, "tehas.toml", "[plugin]\nleft-out = [\"notes\"]\n");
+        named_git(&repo, &["add", "-A"]);
+        named_git(&repo, &["commit", "--quiet", "-m", "two"]);
+        let second = named_git(&repo, &["rev-parse", "HEAD"]);
+        // The work tree says another thing, uncommitted.
+        put(&repo, "tehas.toml", "[plugin]\nleft-out = [\"worktree\"]\n");
+        let at_first = repository_rules(&repo, &first).expect("the first table");
+        assert_eq!(
+            at_first.key(),
+            Rules::new(&["secrets".to_string()]).expect("the rules").key()
+        );
+        let at_second = repository_rules(&repo, &second).expect("the second table");
+        assert_eq!(
+            at_second.key(),
+            Rules::new(&["notes".to_string()]).expect("the rules").key()
+        );
+        assert!(
+            !at_first.left_out("worktree") && !at_second.left_out("worktree"),
+            "the work tree is never read"
+        );
+    }
+
+    #[test]
+    fn a_tehas_toml_that_is_a_link_or_too_long_is_refused() {
+        let t = TestDir::new("narrow-table-odd");
+        let (clone, _) = clone_with_table(&t, "link", None);
+        std::os::unix::fs::symlink("README.md", clone.join("tehas.toml")).expect("a link");
+        named_git(&clone, &["add", "-A"]);
+        named_git(&clone, &["commit", "--quiet", "-m", "link"]);
+        let head = named_git(&clone, &["rev-parse", "HEAD"]);
+        assert!(repository_rules(&clone, &head).is_err(), "a link is not a table");
+        let long = format!("[plugin]\n# {}\n", "p".repeat(70 * 1024));
+        let (clone, head) = clone_with_table(&t, "long", Some(&long));
+        assert!(repository_rules(&clone, &head).is_err(), "a table over the cap is refused");
+        let (clone, _) = clone_with_table(&t, "sub", None);
+        let other = "1".repeat(40);
+        named_git(
+            &clone,
+            &["update-index", "--add", "--cacheinfo", &format!("160000,{other},tehas.toml")],
+        );
+        named_git(&clone, &["commit", "--quiet", "-m", "sub"]);
+        let head = named_git(&clone, &["rev-parse", "HEAD"]);
+        assert!(repository_rules(&clone, &head).is_err(), "a submodule is not a table");
+    }
 }
