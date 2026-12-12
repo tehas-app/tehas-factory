@@ -1863,7 +1863,8 @@ struct SetupRun {
     d: TestDir,
     rig: Arc<Rig>,
     fake: Fake,
-    sock: SockDir,
+    /// Held for the law's length: the directory the sockets live in.
+    _sock: SockDir,
     /// The model endpoint of the run, on the fake's own port: the
     /// endpoint check of `files_in` asks it once.
     endpoint: String,
@@ -1953,8 +1954,8 @@ impl SetupRun {
             d,
             rig,
             fake,
-            sock,
-            endpoint,
+            _sock,
+            endpoint,endpoint,
         }
     }
 
@@ -2248,7 +2249,6 @@ impl IdsRun {
             .stdin(std::process::Stdio::null())
             .output()
             .expect("the child runs");
-        let seen = fs::read_to_string(&self.gh_env).unwrap_or_default();
         let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
         said.push('\n');
         said.push_str(&String::from_utf8_lossy(&out.stderr));
