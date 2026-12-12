@@ -277,7 +277,9 @@ and records the pairs in `~/tehas/state/account-ids`, one
 read as the code host's, and the update writes the file once in the new
 form. `install.sh` does the same before its first copy. The pair of a login
 taken off the list stays, so the login, listed again, must still be the same
-account.
+account. On the upstream path the update records the project pin (when none
+is on record) and then the ids through the mint, and when no token can be
+minted it stops with 78 before anything moves.
 
 A GitHub App's bot is recorded under its whole login, `<slug>[bot]`, and a
 person or an organisation under its login. An organisation and the bot of an

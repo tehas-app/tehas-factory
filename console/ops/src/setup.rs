@@ -2186,14 +2186,19 @@ fn the_upstream_pin(
 
 /// The project pin an upstream setup left to the first update, asked
 /// the way `the_upstream_pin` asks it and read from the settings this
-/// process loaded. The token the ids record minted is kept beside the
-/// cycle's: the pin reads GitHub behind it and asks no second mint while
-/// it lasts. `Err` is the one plain line naming what could not be had.
+/// process loaded, only when no pin is on record: a pin on record stands,
+/// and GitHub is not asked. The token the ids record minted is kept
+/// beside the cycle's: the pin reads GitHub behind it and asks no second
+/// mint while it lasts. `Err` is the one plain line naming what could not
+/// be had.
 pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
     crate::github::give_the_process_the_adapter_socket();
     let Ok(home) = std::env::var("TEHAS_HOME") else {
         return Err("TEHAS_HOME is not set".to_string());
     };
+    if id_on_record(Path::new(&home)).is_some() {
+        return Ok(());
+    }
     let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
     let token = crate::github::token_env().map_err(|code| {
         if code == crate::github::MINT_NO_HOST {

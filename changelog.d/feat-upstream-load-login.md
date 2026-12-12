@@ -43,10 +43,14 @@
 
 - With an upstream named and no adapter host answering yet, `tehas setup`
   says so in one line and goes on: the project pin and the ids of the
-  accounts wait for the first `tehas update`, which records both through
-  the mint. An update that reaches no host either moves nothing and stops
-  with 78, naming what to do: bring the adapter host up, or drop the
-  upstream setting. `bootstrap.sh plugins` writes, beside each caller's
+  accounts wait for the first `tehas update`. On the upstream path the
+  update records the project pin first, asking GitHub for it only when
+  none is on record, and then the ids, one mint serving both, so a pin
+  that cannot be read stops it before any id is written. An update that
+  gets no token minted moves nothing and stops with 78 in a line naming
+  the mint: no adapter host answers (bring the adapter host up, or drop
+  the upstream setting), or the mint was refused (fix what the refusal
+  names, then run the update again). `bootstrap.sh plugins` writes, beside each caller's
   drop in, `~/.config/tehas/adapter-sock.env` holding the adapter host's
   socket directory, and the host's `env.sh` exports it, so a person's
   commands mint through that socket too. `tehas setup` decides alone

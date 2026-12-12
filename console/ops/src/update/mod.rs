@@ -555,32 +555,42 @@ fn gate(asked: &Asked) -> u8 {
     }
 }
 
-/// The ids of the accounts, and on the upstream path the project pin an
-/// earlier setup left to this run.
 /// The ids of the accounts, and on the upstream path the project pin a
-/// setup left to this run when no adapter host answered then. The ids
-/// go first, as ever: their refusal stops the update. On the upstream
-/// path a mint that cannot be had is 78 with its own line naming the
-/// mint, never the 75 the command may pass on: the deferral was the
-/// setup's word for a host that was not up yet, and an update that
-/// cannot reach the host has nothing to move on. The direct path keeps
-/// its own ending: the record's line is the whole of it.
+/// setup left to this run when no adapter host answered then. The direct
+/// path keeps its own ending: the record's line is the whole of it. On
+/// the upstream path one mint serves both: the pin goes on record first,
+/// asked of GitHub only when none is on record, and the ids only after
+/// it, so a stop leaves neither. A mint that cannot be had is 78 with its
+/// own line naming the mint, never the 75 the command may pass on: the
+/// deferral was the setup's word for a host that was not up yet, and an
+/// update that cannot reach the host has nothing to move on.
 pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
-    let rc = crate::ids::record_here(accept);
-    if rc != 0 {
-        if rc == tehas_core::exit::ids::NO_MINT && crate::github::names_upstream() {
-            tell("tehas update: no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting");
-            return tehas_core::exit::SETTINGS;
-        }
-        return rc;
+    if !crate::github::names_upstream() {
+        return crate::ids::record_here(accept);
     }
-    if crate::github::names_upstream() {
-        if let Err(line) = crate::setup::record_the_upstream_pin() {
-            tell(&format!("tehas update: {line}: nothing moved"));
-            return tehas_core::exit::SETTINGS;
+    let ended = crate::ids::record_then(
+        accept,
+        &mut || match crate::setup::record_the_upstream_pin() {
+            Ok(()) => 0,
+            Err(line) => {
+                tell(&format!("tehas update: {line}: nothing moved"));
+                tehas_core::exit::SETTINGS
+            }
+        },
+    );
+    let why = match ended {
+        crate::ids::Ended::NoMint { reached: false } => {
+            "no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting"
         }
-    }
-    0
+        crate::ids::Ended::NoMint { reached: true } => {
+            "the mint was refused, so the ids of the accounts were not recorded and nothing moved: fix what the refusal above names, then run tehas update again"
+        }
+        ended => return ended.code(),
+    };
+    tell(&format!(
+        "tehas update: no token was minted through the upstream: {why}"
+    ));
+    tehas_core::exit::SETTINGS
 }
 
 /// The steps an earlier run was asked for and did not finish are still owed:

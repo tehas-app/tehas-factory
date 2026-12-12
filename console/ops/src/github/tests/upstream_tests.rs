@@ -2525,9 +2525,15 @@ fn the_update_gate_stops_at_78_naming_the_mint_when_no_token_comes() {
         rc, 78,
         "the update that cannot reach the mint ends 78: {said}"
     );
+    let line = said
+        .lines()
+        .find(|l| l.starts_with("tehas update:"))
+        .unwrap_or_default();
     assert!(
-        said.contains("mint") && said.contains("upstream"),
-        "the line names the mint: {said}"
+        line.starts_with(
+            "tehas update: no token was minted through the upstream: the mint was refused"
+        ) && line.contains("so the ids of the accounts were not recorded and nothing moved"),
+        "the update's line says the mint was refused: {said}"
     );
     let accounts =
         fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).expect("the accounts file");
@@ -2536,6 +2542,78 @@ fn the_update_gate_stops_at_78_naming_the_mint_when_no_token_comes() {
         .ok()
         .and_then(|v| v["id"].as_str().map(str::to_string));
     assert_eq!(shown, None, "no pin was recorded");
+}
+
+/// The update's ending when no adapter host is known: the socket file
+/// is not there, so no host was reached. Its line says so, not that the
+/// mint was refused, ends 78 and records neither ids nor pin.
+#[test]
+fn the_update_gate_says_no_adapter_host_answers_when_none_was_reached() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("gate-no-host");
+    fs::remove_file(run.d.join(".config/tehas/adapter-sock.env")).unwrap();
+    let (rc, said) = run.gate();
+    assert_eq!(rc, 78, "the update with no adapter host ends 78: {said}");
+    let line = said
+        .lines()
+        .find(|l| l.starts_with("tehas update:"))
+        .unwrap_or_default();
+    assert!(
+        line.starts_with(
+            "tehas update: no token was minted through the upstream: no adapter host answers"
+        ) && line.contains("so the ids of the accounts were not recorded and nothing moved"),
+        "the update's line says no host answers: {said}"
+    );
+    assert!(run.rig.ask().is_empty(), "no mint was asked");
+    let accounts =
+        fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).expect("the accounts file");
+    assert_eq!(accounts, "someone 7\n", "no ids were recorded: {accounts}");
+}
+
+/// The pin goes on record first and the ids only after it: when the
+/// pin's GitHub read fails the update ends 78, and neither the ids nor
+/// the pin are recorded, so its words that nothing moved are true.
+#[test]
+fn the_update_gate_records_no_ids_when_the_pin_cannot_be_read() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::reading_repositories("gate-pin-fails", 502);
+    let (rc, said) = run.gate();
+    assert_eq!(
+        rc, 78,
+        "the update whose pin cannot be read ends 78: {said}"
+    );
+    assert!(said.contains("nothing moved"), "{said}");
+    let accounts =
+        fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).expect("the accounts file");
+    assert_eq!(accounts, "someone 7\n", "no ids were recorded: {accounts}");
+    let shown = crate::store::call(&run.home, &tehas_core::verb::Verb::ProjectPinShow)
+        .ok()
+        .and_then(|v| v["id"].as_str().map(str::to_string));
+    assert_eq!(shown, None, "no pin was recorded");
+}
+
+/// With a pin on record the update asks GitHub for none: a repository
+/// read that would fail is never made, and the ids go on record.
+#[test]
+fn the_update_gate_reads_no_repository_with_a_pin_on_record() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::reading_repositories("gate-pin-kept", 502);
+    crate::store::call(
+        &run.home,
+        &tehas_core::verb::Verb::ProjectPin {
+            id: "123456".to_string(),
+        },
+    )
+    .expect("the pin is recorded");
+    let (rc, said) = run.gate();
+    assert_eq!(rc, 0, "the update went on past a kept pin: {said}");
+    assert_eq!(run.fake.count(REPOSITORIES), 0, "the repository was read");
+    let accounts =
+        fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).expect("the accounts file");
+    assert!(
+        accounts.contains("alice 1001"),
+        "the ids were recorded: {accounts}"
+    );
 }
 
 /// An answer token outside the charset the host itself answers with
@@ -2558,6 +2636,9 @@ fn an_answer_token_outside_the_host_charset_mints_nothing() {
         });
     }
 }
+
+/// The read of the repository's id behind a minted token.
+const REPOSITORIES: &str = "GET /installation/repositories?per_page=100&page=1";
 
 /// The settings of an `ids record` on the upstream path: a home whose
 /// accounts file holds none of the logins, the mint host answering the
@@ -2589,6 +2670,16 @@ impl IdsRun {
     }
 
     fn answering(name: &str, replies: Vec<Reply>) -> IdsRun {
+        IdsRun::built(name, replies, 200)
+    }
+
+    /// The same run with GitHub answering `status` to the read of the
+    /// repository behind the minted token.
+    fn reading_repositories(name: &str, status: u16) -> IdsRun {
+        IdsRun::built(name, vec![yes()], status)
+    }
+
+    fn built(name: &str, replies: Vec<Reply>, repositories: u16) -> IdsRun {
         let d = law_dir(name);
         let home = d.join("tehas");
         fs::create_dir_all(home.join("state")).unwrap();
@@ -2610,8 +2701,8 @@ impl IdsRun {
             INSTALLED,
             MINTED,
             (
-                "GET /installation/repositories?per_page=100&page=1",
-                200,
+                REPOSITORIES,
+                repositories,
                 r#"{"repositories":[{"full_name":"acme/widget","id":123456}]}"#,
             ),
         ]);

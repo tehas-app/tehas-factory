@@ -183,9 +183,10 @@ In order, stopping at the first step that fails:
    upstream path the id comes through a token minted through the
    upstream, not from the app; when no adapter host answers yet, the run
    says so in one line and leaves the pin and the ids of the accounts to
-   the first `tehas update`, which records both through the mint, and an
-   update that reaches no host either moves nothing and stops with 78
-   naming what to do. It prints
+   the first `tehas update`, which records the pin and then the ids
+   through the mint. An update that gets no token minted moves nothing
+   and stops with 78, its line saying whether no adapter host answers or
+   the mint was refused, and what to do. It prints
    the dashboard's address.
 
 A second run changes nothing that is right: a value that is there is kept, no
