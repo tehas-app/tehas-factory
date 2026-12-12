@@ -580,6 +580,7 @@ impl Stopped {
 /// Why reading a door frame ended: the peer is gone, the peer is quiet
 /// past its deadline, or the bytes are no frame of the door. None of the
 /// three ever reads as an answer.
+#[derive(Debug)]
 enum Bad {
     Closed,
     Wait,
@@ -1830,6 +1831,69 @@ mod tests {
         fs::create_dir_all(&dir).expect("the directory");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("the door's own mode");
         check_operator_dir(&dir).expect("the door's own 0700 directory is accepted");
+    }
+
+    /// One ask of the door through its own path, with a gift that is
+    /// no stream socket: the whole ask frame goes out first, then the
+    /// gift as `SCM_RIGHTS`, and the door's keyed answer comes back.
+    fn answer_to_gift(fd: BorrowedFd<'_>) -> Answer {
+        let (service, _keep) = law_service();
+        let (mut asker, mut door_end) = UnixStream::pair().expect("the ask's connection");
+        let mut ask = Ask::new(
+            "law".to_string(),
+            Vec::new(),
+            30_000,
+            r#"{"trigger":"gate"}"#.to_string(),
+            Roots::new(""),
+            Vec::new(),
+        );
+        ask.key = 7;
+        ask.id = 3;
+        write_ask(&mut asker, &ask).expect("the ask goes out");
+        gift(&asker, fd);
+        service.handle(&mut door_end);
+        // The door answers on the connection it read the ask from: the
+        // answer arrives on the asker's end, which stays open for it.
+        let (key, id, answer) = read_answer_at(&mut asker).expect("an answer comes back");
+        assert_eq!((key, id), (7, 3), "the answer does not echo its ask");
+        answer
+    }
+
+    /// The door judges the gift on its own ask path, not only at the
+    /// read: a pipe and a datagram are each refused by name before the
+    /// run is attempted.
+    #[test]
+    fn the_ask_path_refuses_a_pipe_gift_by_name() {
+        let (reader, writer) = rustix::pipe::pipe().expect("a pipe");
+        let answer = answer_to_gift(reader.as_fd());
+        match answer {
+            Answer::Refused(why) => assert_eq!(
+                why, DOOR_REFUSALS[3],
+                "the door refused the pipe gift for another reason"
+            ),
+            other => panic!("the door took a pipe gift as the run's channel: {other:?}"),
+        }
+        drop((reader, writer));
+    }
+
+    #[test]
+    fn the_ask_path_refuses_a_datagram_gift_by_name() {
+        let (_kept, gift_end) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::DGRAM,
+            rustix::net::SocketFlags::empty(),
+            None,
+        )
+        .expect("a datagram pair");
+        let answer = answer_to_gift(gift_end.as_fd());
+        match answer {
+            Answer::Refused(why) => assert_eq!(
+                why, DOOR_REFUSALS[3],
+                "the door refused the datagram gift for another reason"
+            ),
+            other => panic!("the door took a datagram gift as the run's channel: {other:?}"),
+        }
+        drop((_kept, gift_end));
     }
 
     /// The socket at `<var>/sock/op.sock` names the operator's place
