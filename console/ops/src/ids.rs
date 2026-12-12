@@ -38,10 +38,14 @@
 //! no GH_TOKEN, gh is given the app's token, made from its key as
 //! `tehasbot github-token` makes it. A first install runs this before the
 //! shim is in place, so gh has no other token. A token that cannot be had
-//! stops with 78.
+//! stops with 78, except on the upstream path and only there: when no
+//! token could be minted through the upstream the record ends with its
+//! own status 75, since the same command may pass once the mint host
+//! answers.
 //!
-//! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 78 as
-//! above or TEHAS_HOME unset or the file cannot be read or written.
+//! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 75
+//! when no token could be minted through the upstream, 78 as above or
+//! TEHAS_HOME unset or the file cannot be read or written.
 
 use crate::forge::CALL_BOUND;
 use std::collections::BTreeMap;
@@ -213,13 +217,16 @@ fn logins() -> Vec<String> {
 /// is used, and a token the person left in the environment is replaced,
 /// so every ask answers as the factory's own. On the direct path the
 /// App's credential is given, and a token of the person's own stands.
-/// The error is the one line saying what could not be had.
+/// The error is the exit status the refusal deserves and the one line
+/// saying what could not be had: a mint that could not be had through the
+/// upstream is 75, the same command may pass once the mint host answers;
+/// everything else is 78.
 fn give_gh_the_token(
     upstream: bool,
     mint: &mut dyn FnMut() -> Result<String, u8>,
     app: &mut dyn FnMut() -> Result<(), u8>,
     put: &mut dyn FnMut(&str, &str),
-) -> Result<(), String> {
+) -> Result<(), (u8, String)> {
     if upstream {
         return match mint() {
             Ok(token) => {
@@ -227,12 +234,18 @@ fn give_gh_the_token(
                 put("TEHAS_GH_TOKEN", &token);
                 Ok(())
             }
-            Err(_) => {
-                Err("no token minted through the upstream, so no user id was recorded".to_string())
-            }
+            Err(_) => Err((
+                tehas_core::exit::ids::NO_MINT,
+                "no token minted through the upstream, so no user id was recorded".to_string(),
+            )),
         };
     }
-    app().map_err(|_| "no GitHub token for the app, so no user id was recorded".to_string())
+    app().map_err(|_| {
+        (
+            tehas_core::exit::SETTINGS,
+            "no GitHub token for the app, so no user id was recorded".to_string(),
+        )
+    })
 }
 
 /// A login of the shape GitHub allows, with `[bot]` for an app: nothing that
@@ -358,14 +371,14 @@ pub fn record_here(accept: &[String]) -> u8 {
         };
         env::set_var("GH_CONFIG_DIR", &dir);
     }
-    if let Err(why) = give_gh_the_token(
+    if let Err((code, why)) = give_gh_the_token(
         upstream,
         &mut crate::github::token_env,
         &mut crate::github::give_gh_the_app,
         &mut |k, v| env::set_var(k, v),
     ) {
         eprintln!("tehas: ids record: {why}");
-        return 78;
+        return code;
     }
     // gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
     // first, and an install from a checkout has the person's own.
@@ -943,10 +956,11 @@ mod tests {
             (1, 0),
             "the direct path asks the App, not the mint"
         );
-        // A mint that cannot be had is the record's own line: nothing of
-        // the App's reaches gh, and the words name the upstream.
+        // A mint that cannot be had is the record's own line and its own
+        // status 75: nothing of the App's reaches gh, the words name the
+        // upstream, and the same command may pass once the host answers.
         let mut app_asks = 0;
-        let line = give_gh_the_token(
+        let (code, line) = give_gh_the_token(
             true,
             &mut || Err(78),
             &mut || {
@@ -957,10 +971,29 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(app_asks, 0, "the App was entered for a mint refused");
+        assert_eq!(
+            code,
+            tehas_core::exit::ids::NO_MINT,
+            "a mint that could not be had is the record's 75"
+        );
         assert!(
             line.contains("minted through the upstream")
                 && line.contains("no user id was recorded"),
             "{line}"
+        );
+        // Every other failure keeps 78: an App that gives no token on the
+        // direct path is a setting or a key that will not mend by waiting.
+        let (code, _) = give_gh_the_token(
+            false,
+            &mut || panic!("the direct path mints nothing"),
+            &mut || Err(78),
+            &mut |_, _| panic!("a refused App gives gh nothing"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            code,
+            tehas_core::exit::SETTINGS,
+            "an App that gives no token stays 78"
         );
     }
 

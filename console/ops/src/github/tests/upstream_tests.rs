@@ -2159,6 +2159,16 @@ struct IdsRun {
 
 impl IdsRun {
     fn new(name: &str) -> IdsRun {
+        IdsRun::answering(name, vec![yes()])
+    }
+
+    /// The same run with a mint host that refuses every ask: no token
+    /// can be minted through the upstream.
+    fn refusing(name: &str) -> IdsRun {
+        IdsRun::answering(name, Vec::new())
+    }
+
+    fn answering(name: &str, replies: Vec<Reply>) -> IdsRun {
         let d = law_dir(name);
         let home = d.join("tehas");
         fs::create_dir_all(home.join("state")).unwrap();
@@ -2172,7 +2182,7 @@ impl IdsRun {
         )
         .unwrap();
         let app = app_of(&d);
-        let (rig, sock) = rig_with(vec![yes()]);
+        let (rig, sock) = rig_with(replies);
         let fake = fake(&[SLUG, INSTALLED, MINTED]);
         IdsRun {
             d,
@@ -2315,5 +2325,31 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
     assert!(
         kept.contains("alice 1001") && kept.contains("bob 1002"),
         "the answered ids stand on record: {kept}"
+    );
+}
+
+/// With an upstream named a record whose token cannot be minted ends
+/// with its own status 75, not 78: the same command may pass once the
+/// mint host answers. The accounts file stays as it was, nothing is
+/// asked of the App, and the line says what could not be had.
+#[test]
+fn the_upstream_ids_record_ends_75_when_no_token_can_be_minted() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::refusing("ids-record-nomint");
+    let (rc, said) = run.record();
+    assert_eq!(rc, 75, "the refused mint ends with its own status: {said}");
+    assert!(
+        said.contains("no token minted through the upstream"),
+        "the line says what could not be had: {said}"
+    );
+    assert_eq!(
+        fs::read_to_string(run.home.join("state/account-ids")).unwrap(),
+        "someone 7\n",
+        "the file stays as it was"
+    );
+    assert_eq!(
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        0,
+        "the App was entered for a refused mint"
     );
 }

@@ -977,15 +977,28 @@ fi
 # GitHub user id, in state/account-ids: a label, tick, answer or comment counts
 # only from the recorded pair (console/ops/src/ids.rs). A login that does not
 # resolve, or whose id changed, stops the run before the first copy. With an
-# upstream named the record mints its token through the upstream, and this run
-# has not enabled the units the mint travels on yet: the ids then come with the
-# first update, which runs the record of its own (console/ops/src/update/mod.rs),
-# and the dispatcher authorises nothing until they are there
-# (console/core/src/accounts.rs).
+# upstream named the record mints its token through the upstream, and a first
+# install has not enabled the units the mint travels on yet: its one status 75,
+# no token could be minted, is then the record's word that the ids come with
+# the first update, which runs the record of its own
+# (console/ops/src/update/mod.rs), and the dispatcher authorises nothing until
+# they are there (console/core/src/accounts.rs). The first install is read as
+# first_install reads it, by the env.sh the copies have not reached yet; every
+# other failure, and a refused mint on an installed factory whose mint host
+# should answer, stops with 78.
 if [ "$check" != 1 ]; then
-  "$steps_console" ids record || case ${TEHAS_ADAPTER_UPSTREAM:-direct} in
-    direct) echo "tehas: nothing was installed" >&2; exit 78 ;;
-  esac
+  first_run=0
+  [ -f "$TEHAS_HOME/env.sh" ] || first_run=1
+  ids_rc=0
+  "$steps_console" ids record || ids_rc=$?
+  if [ "$ids_rc" != 0 ]; then
+    if [ "$ids_rc" = 75 ] && [ "$first_run" = 1 ] && [ -n "$(upstream_opts)" ]; then
+      echo "tehas: the ids of the accounts come with the first update, which records them"
+    else
+      echo "tehas: nothing was installed" >&2
+      exit 78
+    fi
+  fi
 fi
 
 # --- 3a. The dispatcher's lock ------------------------------------------------

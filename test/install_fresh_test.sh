@@ -67,6 +67,23 @@ t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
 # two calls the direct case pins, or the factory gets no dispatcher.
 t_eq "$(t_calls systemctl)" "--user daemon-reload
 --user enable --now tehas-dispatch.timer tehas-dispatch.path"
+# The record cannot mint through an upstream whose units are not up yet:
+# the first install says the ids come with the first update and goes on.
+t_contains "$t_out" "tehas: the ids of the accounts come with the first update, which records them"
+
+t_case "an installed upstream factory stops with 78 when no token can be minted, before the first copy"
+fresh
+instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
+# The home of a factory installed before: env.sh and the marker stand.
+mkdir -p "$th/state"
+: > "$th/env.sh"
+: > "$th/.tehas-home"
+t_run "$install"
+t_eq "$t_rc" 78
+t_contains "$t_out" "no token minted through the upstream"
+t_contains "$t_out" "tehas: nothing was installed"
+t_lacks "$t_out" "come with the first update"
+t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
 
 t_case "another update holding the lock stops a real run before it installs anything"
 fresh
