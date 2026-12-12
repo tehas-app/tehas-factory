@@ -439,9 +439,11 @@ mod tests {
         // runner call forms stays as a cheap early message too.
         // Exceptions and skips compare the path RELATIVE to test/,
         // exactly, so a file in a subfolder can never take one, and they
-        // name exactly what the ban skips. What the ban matches is text
-        // on each file (a quoted "vendor/fast-check" and the runner call
-        // forms), not a parse of its imports:
+        // name exactly what the ban skips. What the ban matches is a
+        // bare substring held in the file's WHOLE TEXT, its comments
+        // included: the text vendor/fast-check anywhere, quoted or not,
+        // and the runner call forms. It is a text match, not a parse of
+        // the file's imports:
         // "fast_check.mjs" (skipped): the helper, the one file that owns
         // the raw module and calls it, inside check().
         // "fast_check_test.mjs" (excepted): the helper's own test. It
