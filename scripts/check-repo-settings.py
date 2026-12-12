@@ -19,23 +19,9 @@ It checks:
   among the owners;
 - api/plugins-review-account, when it exists, holds a login and an
   immutable account id;
-- an active tag ruleset covers the plugin engine's tags,
-  refs/tags/engine-componentize-js-*, and restricts their creation,
-  update and deletion: the engine workflow runs as the tagged commit has
-  it, so its own checks of who tagged hold only when the tag itself is
-  restricted;
-- the environment `engine`, which the engine workflow publishes in,
-  exists, waits for a reviewer and admits the engine tags by a tag policy
-  of its own;
-- no branch ruleset, whatever its enforcement, reaches vX.Y branches by a
-  pattern rather than by their names: the engine workflow counts a vX.Y
-  branch whose rules protect it, and a pattern would protect a branch any
-  account that can push creates, at any commit;
 - with --bypass, and only then, what CI's own token cannot read: that no
-  branch ruleset names a bypass actor, that the tag rulesets which cover
-  the engine tags let only the admin role bypass them, and that the
-  environment `engine` holds no secret. The owner runs this with their
-  own login before a release. The default run says it did not check them.
+  branch ruleset names a bypass actor. The owner runs this with their own
+  login before a release. The default run says it did not check it.
 
 What review a merge needs is the owner's and the PM's call. This check
 never demands a code-owner or approving-review ruleset, and says nothing
@@ -47,10 +33,9 @@ Usage: check-repo-settings.py [--repo owner/name] [--base-url URL]
   --base-url  the code host's API, default https://api.github.com.
   --fixtures  read each answer from DIR/<path with / as _>.json instead of
               the network; for the tests, never on a host.
-  --bypass    check only the bypass actor lists and the secrets of the
-              environment `engine`, failing closed when one cannot be
-              read. The owner runs it before a release, with
-              GITHUB_TOKEN from their own gh login (README).
+  --bypass    check only the branch rulesets' bypass actor lists, failing
+              closed when one cannot be read. The owner runs it before a
+              release, with GITHUB_TOKEN from their own gh login (README).
 
 A token from GITHUB_TOKEN is sent when set. Exit 0 when every check holds,
 1 when one fails or an answer cannot be read: a rule nobody can read has
@@ -94,31 +79,6 @@ GATE_PATHS = [
     "api/engine/",
     "api/wit/",
 ]
-
-# The plugin engine's tags (.github/workflows/engine.yml), and two tags of
-# that shape a tag policy must admit.
-ENGINE_TAGS = "refs/tags/engine-componentize-js-*"
-ENGINE_TAG_SAMPLES = ["engine-componentize-js-0.23.0", "engine-componentize-js-0.23.0-1"]
-
-# The environment the engine publishes in: a person approves the run, and
-# it holds no secret. The release of tehas has an environment of its own,
-# which holds the signing key.
-ENGINE_ENVIRONMENT = "engine"
-
-# The only actor that may bypass a tag ruleset of the engine tags: the
-# repository's admin role.
-ADMIN_ROLE = ("RepositoryRole", 5)
-
-# A ref pattern of some prefix and then `*` or `**`. The prefix must be a
-# prefix of the engine tags' own, which hold no `?`, `[` or `{`, so a
-# prefix GitHub would read as a pattern never counts.
-PREFIX_GLOB = re.compile(r"([^*]*)(\*\*?)")
-
-# A ref pattern's glob characters, as GitHub reads them, and the fixed
-# part a pattern must leave out for it to take in no vX.Y branch: the
-# start of refs/heads/vX.Y, or a whole one.
-GLOB = re.compile(r"[*?\[{\\]")
-VXY_START = re.compile(r"refs/heads/v[0-9]*(\.[0-9]*)?")
 
 # The checks a pull request into the default branch must wait for.
 # repo-settings itself joins this list only once its workflow is on the
@@ -362,121 +322,6 @@ def well_formed(ruleset, rid):
         raise Unreadable(f"ruleset {rid}: its conditions are not an object")
 
 
-def covers_engine_tags(pattern):
-    """Whether a ruleset's ref pattern takes in every engine tag.
-
-    Only `~ALL`, or a fixed prefix of refs/tags/engine-componentize-js-
-    followed by `*` or `**`: GitHub reads `?`, `[...]` and a `*` that
-    stops at a slash otherwise than fnmatch does, so any other pattern is
-    not shown to cover them."""
-    if pattern == "~ALL":
-        return True
-    m = PREFIX_GLOB.fullmatch(pattern) if isinstance(pattern, str) else None
-    if not m:
-        return False
-    prefix, star = m.groups()
-    stem = ENGINE_TAGS[:-1]
-    return stem.startswith(prefix) and (star == "**" or "/" not in stem[len(prefix):])
-
-
-def reaches_vxy_by_pattern(pattern):
-    """Whether a branch ruleset's ref pattern may take in a vX.Y branch
-    other than by its exact name: `~ALL`, a pattern whose fixed part, up to
-    its first glob character, may begin refs/heads/vX.Y, or a pattern that
-    is not text. What follows the fixed part is taken to match anything."""
-    if pattern == "~ALL" or not isinstance(pattern, str):
-        return True
-    m = GLOB.search(pattern)
-    if not m:
-        return False
-    fixed = pattern[:m.start()]
-    return "refs/heads/v".startswith(fixed) or VXY_START.fullmatch(fixed) is not None
-
-
-def engine_tag_rulesets(source, repo, tag_ids):
-    """The failed checks of the engine tags, and the tag rulesets that
-    cover them: active, with no exclude, and together restricting their
-    creation, update and deletion."""
-    covering = []
-    try:
-        for rid in tag_ids:
-            full = source.get(f"/repos/{repo}/rulesets/{rid}")
-            if not isinstance(full, dict):
-                raise Unreadable(f"ruleset {rid} is not an object")
-            well_formed(full, rid)
-            if (full.get("enforcement") == "active" and not ref_name(full).get("exclude")
-                    and any(covers_engine_tags(p) for p in ref_name(full).get("include") or [])):
-                covering.append(full)
-    except (Unreadable, KeyError, TypeError, AttributeError) as e:
-        return [f"the tag rules cannot be read: {e}"], []
-    if not covering:
-        return [f"no active tag ruleset covers {ENGINE_TAGS}: any account that can push could cut an engine tag"], []
-    union = {x.get("type") for r in covering for x in r.get("rules") or []}
-    return [f"the engine tags {ENGINE_TAGS}: their {kind} is not restricted"
-            for kind in ("creation", "update", "deletion") if kind not in union], covering
-
-
-def admin_only_fails(ruleset):
-    """A tag ruleset of the engine tags lets only the admin role bypass it."""
-    who = f"the engine tags' ruleset {ruleset.get('name')!r}"
-    actors = ruleset.get("bypass_actors")
-    if not isinstance(actors, list) or not all(isinstance(a, dict) for a in actors):
-        return [f"{who}: the bypass actor list is not readable"]
-    others = [a for a in actors if (a.get("actor_type"), a.get("actor_id")) != ADMIN_ROLE]
-    return [f"{who}: bypass actors other than the admin role: {others}"] if others else []
-
-
-def engine_secret_fails(source, repo):
-    """The environment `engine` holds no secret: no engine run reads one."""
-    where = f"the environment {ENGINE_ENVIRONMENT!r}"
-    try:
-        listed = source.get(f"/repos/{repo}/environments/{ENGINE_ENVIRONMENT}/secrets", {"per_page": PAGE_SIZE})
-        secrets = listed.get("secrets") if isinstance(listed, dict) else None
-        if not isinstance(secrets, list) or not isinstance(listed.get("total_count"), int):
-            raise Unreadable(f"{where}: its secrets are not a list")
-    except (Unreadable, TypeError, AttributeError) as e:
-        return [f"the secrets of the environment cannot be read: {e}"]
-    if listed["total_count"] or secrets:
-        names = [s.get("name") if isinstance(s, dict) else s for s in secrets]
-        return [f"{where} holds {listed['total_count']} secrets, and no engine run needs one: {names}"]
-    return []
-
-
-def environment_fails(source, repo):
-    """The environment `engine` exists, waits for a reviewer and admits
-    the engine tags by a tag policy of its own."""
-    where = f"the environment {ENGINE_ENVIRONMENT!r}"
-    fails = []
-    try:
-        try:
-            env = source.get(f"/repos/{repo}/environments/{ENGINE_ENVIRONMENT}")
-        except Unreadable as e:
-            raise Unreadable(f"{where} is missing or unread: {e}") from e
-        if not isinstance(env, dict):
-            raise Unreadable(f"{where} is not an object")
-        rules = env.get("protection_rules") or []
-        if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
-            raise Unreadable(f"{where}: its protection rules are not a list of objects")
-        if not any(r.get("type") == "required_reviewers" and r.get("reviewers") for r in rules):
-            fails.append(f"{where} does not wait for a reviewer")
-        policy = env.get("deployment_branch_policy")
-        if not isinstance(policy, dict) or not policy.get("custom_branch_policies"):
-            return fails + [f"{where} has no tag policy of its own, so it does not admit the engine tags as such"]
-        listed = source.get(f"/repos/{repo}/environments/{ENGINE_ENVIRONMENT}/deployment-branch-policies",
-                            {"per_page": PAGE_SIZE})
-        policies = listed.get("branch_policies") if isinstance(listed, dict) else None
-        if not isinstance(policies, list) or not all(isinstance(p, dict) for p in policies):
-            raise Unreadable(f"{where}: its policies are not a list of objects")
-        if listed.get("total_count", len(policies)) != len(policies):
-            raise Unreadable(f"{where}: more policies than one page holds, which are unread")
-    except (Unreadable, KeyError, TypeError, AttributeError) as e:
-        return [f"the environment cannot be read: {e}"]
-    tags = [p.get("name") for p in policies if p.get("type") == "tag" and isinstance(p.get("name"), str)]
-    if not any(all(fnmatch.fnmatchcase(t, n) for t in ENGINE_TAG_SAMPLES) for n in tags):
-        fails.append(f"{where} admits no engine tag: its tag policies are {tags}")
-    return fails
-
-
 def check(settings, source, root, checked=None):
     """Return every failed check as one line of text.
 
@@ -494,13 +339,11 @@ def check(settings, source, root, checked=None):
         if len(listed) == PAGE_SIZE:
             raise Unreadable("a full page of rulesets: the page beyond is unread, so the rules are not shown to hold")
         rulesets = []
-        tag_ids = []
         for item in listed:
             if not isinstance(item, dict):
                 raise Unreadable(f"a ruleset entry is not an object: {item!r}")
             target = item.get("target")
             if target == "tag":
-                tag_ids.append(item.get("id"))
                 continue
             if target == "push":
                 continue
@@ -542,11 +385,6 @@ def check(settings, source, root, checked=None):
             bypass_free(r, f"ruleset {r.get('name')!r}")
             if checked is not None:
                 checked.append(r.get("name"))
-        tag_fails, covering = engine_tag_rulesets(source, repo, tag_ids)
-        fails.extend(tag_fails)
-        for r in covering:
-            fails.extend(admin_only_fails(r))
-        fails.extend(engine_secret_fails(source, repo))
         return fails
 
     active = [r for r in mine if r.get("enforcement") == "active"]
@@ -574,16 +412,6 @@ def check(settings, source, root, checked=None):
         for name in REQUIRED_CHECKS:
             if name not in checks_seen:
                 fails.append(f"the default branch: the check {name!r} is not required")
-
-    for r in rulesets:
-        for pattern in ref_name(r).get("include") or []:
-            if reaches_vxy_by_pattern(pattern):
-                fails.append(f"the branch ruleset {r.get('name')!r} reaches vX.Y branches by the pattern {pattern!r}, "
-                             "not by their names: a branch any account that can push creates under it, at any "
-                             "commit, would count as protected for an engine tag")
-
-    fails.extend(engine_tag_rulesets(source, repo, tag_ids)[0])
-    fails.extend(environment_fails(source, repo))
 
     try:
         entries = codeowners_entries(os.path.join(root, ".github", "CODEOWNERS"))
@@ -632,13 +460,11 @@ def main(argv=None):
     if fails:
         return 1
     if args.bypass:
-        print(f"ok    repo-settings --bypass: none of the {len(checked)} branch rulesets of {args.repo} names a bypass actor: {checked}; "
-              f"only the admin role bypasses the engine tags' rulesets; the environment {ENGINE_ENVIRONMENT!r} holds no secret")
+        print(f"ok    repo-settings --bypass: none of the {len(checked)} branch rulesets of {args.repo} names a bypass actor: {checked}")
         return 0
-    print(f"note  bypass actors and the secrets of the environment {ENGINE_ENVIRONMENT!r}: not checked here; "
+    print("note  the bypass actor lists of the branch rulesets: not checked here; "
           "the owner checks them before a release (--bypass)")
-    print(f"ok    repo-settings: {args.repo}: the default branch, the engine tags, the environment "
-          f"{ENGINE_ENVIRONMENT!r} and {len(GATE_PATHS)} gate paths hold their rules")
+    print(f"ok    repo-settings: {args.repo}: the default branch and {len(GATE_PATHS)} gate paths hold their rules")
     return 0
 
 

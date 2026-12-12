@@ -408,26 +408,8 @@ refuses an engine that imports anything but the plugin world, `wasi:random`,
 `wasi:clocks` and `wasi:io/poll`, or that does not export exactly the plugin
 world's driver, jco's script-loader and one parse of the shape
 `api/engine/engine.wit` gives (`cargo xtask engine-check`). A pull request
-that changes what the engine is built from still builds and checks it, and
+that changes what the engine is built from builds it, checks it, and
 publishes nothing.
-
-The workflow's tag path, which publishes a separate prerelease, is retiring.
-Until it is removed it runs on the push of a tag
-`engine-componentize-js-X.Y.Z`, where X.Y.Z is the
-`ENGINE_COMPONENTIZE_JS_VERSION` of `host/versions.env` (`-N` after it for a
-rebuild of the same release), pushed by an admin of the repository on a
-commit of `main` or of a `vX.Y` branch. It reads that branch's rules from
-GitHub and refuses the tag unless they block deletion and force pushes and
-require a pull request: any account that can push can create a branch named
-`vX.Y`, so the name alone proves nothing. It reads the branch by its full
-name, `refs/remotes/origin/<branch>`, and refuses the tag when a tag or
-another ref has a name that reads as the same branch, as a tag named
-`origin/main` would. A job of its own makes the build provenance of
-`tehas-engine-<sha256>.wasm`, its `.sha256` and what it imports (`.wit`)
-through GitHub's artifact attestations. The last job runs in the `engine`
-environment, so it waits until a person approves the run. No secret is used:
-the `engine` environment holds none, and the signing key of tehas stays in
-the `release` environment, which no engine run enters.
 
 Whoever moves the pin checks the engine's provenance first, with the whole
 command and the build tag and commit its provenance names:
@@ -449,19 +431,6 @@ to the engine's WIT moves `wit_sha256` in its own change and leaves the pin
 naming an older engine until the pin moves. The operator reads no pin yet;
 once it loads the engine, it checks it by its sha256 and its imports, never
 by `wit_sha256` alone.
-
-The workflow runs as the tagged commit has it, so its checks of the tag hold
-only because the tags are restricted: a tag ruleset limits the creation,
-update and deletion of `refs/tags/engine-componentize-js-*`, only the admin
-role may bypass it, and the `engine` environment admits those tags by a tag
-policy. `scripts/check-repo-settings.py` fails when the ruleset or the
-environment is missing, and when a branch ruleset reaches `vX.Y` branches by a
-pattern rather than by their names, since a pattern would protect a branch
-that any account that can push creates. Its `--bypass` run, which the owner
-makes, fails
-when another actor may bypass the ruleset or the environment holds a secret.
-With immutable releases on, a setting of the repository the owner turns on,
-the files of a published release cannot be replaced after it is published.
 
 ### Prereleases
 
