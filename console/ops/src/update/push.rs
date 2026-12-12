@@ -168,15 +168,20 @@ fn prove_of(home: &Path, tree: &Path, sh: &mut impl Shell, read_only: bool) -> P
 /// the cycle token comes from the adapter host and the `--check` ask
 /// has no route, so those words name the path instead (#4421 G2b).
 fn fix(repo: &str, upstream: bool) -> Vec<String> {
-    let check = if upstream {
-        "  With an upstream named the cycle token is minted through the adapter host: tehasbot github-token --cycle answers it or says the cause, and --check asks the App alone and has no route through an upstream; then run tehas update --check again.".to_string()
-    } else {
-        "  tehasbot github-token --cycle --check says what the token reaches; then run tehas update --check again.".to_string()
-    };
+    if upstream {
+        // The token is the upstream's mint: the words name the adapter
+        // host as where it is made, and the App they speak of is the
+        // upstream's own, installed where the upstream mints.
+        return vec![
+            format!("  The cycle token is minted through the adapter host, narrowed to {repo} with Contents and Pull requests write and Issues read."),
+            format!("  The upstream mints it from its own GitHub App, installed where the upstream mints: install that app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
+            "  With an upstream named the cycle token is minted through the adapter host: tehasbot github-token --cycle answers it or says the cause, and --check asks the App alone and has no route through an upstream; then run tehas update --check again.".to_string(),
+        ];
+    }
     vec![
         format!("  The cycle token is the GitHub App's, narrowed to {repo} with Contents and Pull requests write and Issues read."),
         format!("  Install the app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
-        check,
+        "  tehasbot github-token --cycle --check says what the token reaches; then run tehas update --check again.".to_string(),
     ]
 }
 
@@ -489,6 +494,24 @@ mod tests {
         assert!(
             up.last().unwrap().contains("tehas update --check"),
             "the words still end by sending the person to tehas update --check: {up:?}"
+        );
+        // The token is the upstream's mint: no line calls it the App's
+        // own, and the install line names the App that stands at the
+        // upstream, installed where the upstream mints.
+        assert!(
+            up.iter().all(|l| !l.contains("GitHub App's")),
+            "the upstream words call the token the App's: {up:?}"
+        );
+        assert!(
+            up.iter().any(|l| l.contains("The cycle token is minted through the adapter host")
+                && l.contains("narrowed to acme/widget")),
+            "the first line must name the upstream as where the token is minted: {up:?}"
+        );
+        assert!(
+            up.iter()
+                .any(|l| l.contains("install that app on acme/widget")
+                    && l.contains("where the upstream mints")),
+            "the install line must name the upstream's App: {up:?}"
         );
     }
 }
