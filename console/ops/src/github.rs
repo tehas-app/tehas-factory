@@ -930,7 +930,10 @@ pub(crate) fn adapter_sock_from_file() -> Option<String> {
 /// quotes taken off, as sourcing the file in a shell would.
 fn without_one_quote_pair(value: &str) -> &str {
     let bytes = value.as_bytes();
-    if bytes.len() >= 2 && (bytes[0] == b'"' || bytes[0] == b'\'') && bytes[0] == bytes[bytes.len() - 1] {
+    if bytes.len() >= 2
+        && (bytes[0] == b'"' || bytes[0] == b'\'')
+        && bytes[0] == bytes[bytes.len() - 1]
+    {
         return &value[1..value.len() - 1];
     }
     value
@@ -1584,7 +1587,7 @@ fn own_run_dir(dir: &Path) -> std::io::Result<PathBuf> {
                 ),
             ))
         }
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&dir)?,
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(dir)?,
         Ok(_) => {}
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
         Err(why) => return Err(why),

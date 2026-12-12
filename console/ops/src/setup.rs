@@ -1576,7 +1576,10 @@ fn program(vars: &Vars, name: impl AsRef<OsStr>) -> Command {
 fn tool(vars: &Vars, name: &str) -> Command {
     let mut command = program(vars, name);
     if load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM")) {
-        command.env("HOME", crate::github::git_home(Path::new(&vars.text("TEHAS_HOME"))));
+        command.env(
+            "HOME",
+            crate::github::git_home(Path::new(&vars.text("TEHAS_HOME"))),
+        );
     }
     command
 }

@@ -2451,10 +2451,12 @@ fn the_setup_run_stops_at_78_when_the_socket_directory_is_set_but_empty() {
         ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
         ("TEHAS_ADAPTER_SOCK_DIR", String::new()),
     ]);
-    assert_eq!(rc, 78, "an empty socket directory is a settings stop: {all:?}");
+    assert_eq!(
+        rc, 78,
+        "an empty socket directory is a settings stop: {all:?}"
+    );
     assert!(
-        all.iter()
-            .any(|l| l.contains("TEHAS_ADAPTER_SOCK_DIR")),
+        all.iter().any(|l| l.contains("TEHAS_ADAPTER_SOCK_DIR")),
         "the stop names the setting: {all:?}"
     );
     assert!(
