@@ -1015,7 +1015,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 self.refuse_last(Rule::Secret);
                 return Err(Error::RefusedAfterSend(Rule::Secret));
             }
-            let credentialed = attach.then(|| origin_id.as_str());
+            let credentialed = attach.then_some(origin_id.as_str());
             self.note_author(&url, &method, incoming.status, &incoming.body, credentialed);
             let headers = incoming
                 .headers
