@@ -1794,8 +1794,9 @@ mod tests {
             fs::create_dir_all(&dir).expect("the directory");
             fs::set_permissions(&dir, fs::Permissions::from_mode(mode))
                 .expect("the wrong mode stands");
-            let why = check_operator_dir(&dir)
-                .expect_err("a directory of the wrong mode is refused: the mode must be exactly 0700");
+            let why = check_operator_dir(&dir).expect_err(
+                "a directory of the wrong mode is refused: the mode must be exactly 0700",
+            );
             assert!(
                 why.contains("not 0700"),
                 "the refusal of mode {mode:o} does not name the mode: {why}"
@@ -1838,8 +1839,7 @@ mod tests {
         let keep = tempfile::tempdir().expect("a place for the socket");
         let sock_dir = keep.path().join("sock");
         fs::create_dir_all(&sock_dir).expect("the sock directory");
-        let listener =
-            UnixListener::bind(sock_dir.join("op.sock")).expect("the door's socket");
+        let listener = UnixListener::bind(sock_dir.join("op.sock")).expect("the door's socket");
         let op = operator_dir(&listener).expect("the socket names the operator's place");
         assert_eq!(
             op,
