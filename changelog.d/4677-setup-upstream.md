@@ -1,0 +1,3 @@
+### Changes
+
+- `tehas setup` takes the adapter host's upstream: `--upstream <url>` with `--upstream-spki "<pins>"`, `--upstream-cert <path>` and `--upstream-cert-key <path>`, or `--upstream direct` for none. Each value is checked by the rule its setting holds, the four lines are written to `instance.env`, and setup prints the `sudo <root-owned copy>/bootstrap.sh plugins <user> --repo <owner/name> ...` run that carries them onto the adapter host's unit, the same form `install.sh` prints. The two paths are checked as paths only and the files behind them are never opened: root owns them and setup runs as the person.

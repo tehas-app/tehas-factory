@@ -539,6 +539,17 @@ mod tests {
     }
 
     #[test]
+    fn an_update_restarts_no_gate_of_plugins_held_off() {
+        // A release holds plugins off: its switch on, with no test
+        // variable, restarts no gate.
+        let held = |name: &str| if name == "TEHAS_PLUGIN" { "on" } else { "" }.to_string();
+        let all = format!("units {}", UNITS.join(" "));
+        for source in ["env.sh", "systemd/tehas-clean.timer"] {
+            assert_eq!(steps_for_in(&lines(&[source]), &held), [all.as_str()]);
+        }
+    }
+
+    #[test]
     fn a_change_that_needs_no_follow_up_asks_for_none() {
         assert!(asked(&["libexec/dispatch", "docs/host.md", "lib/config.sh"]).is_empty());
         assert!(asked(&[

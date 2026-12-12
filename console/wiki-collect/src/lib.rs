@@ -31,9 +31,14 @@ pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
 pub fn head(dir: &Path, rev: &str) -> Option<Head> {
     let line = git(dir, &["log", "-1", "--format=%H%x00%cI", rev, "--"])?;
     let (commit, date) = line.trim().split_once('\0')?;
-    let describe = git(dir, &["describe", "--tags", "--always", commit])
-        .map(|d| d.trim().to_string())
-        .unwrap_or_else(|| commit[..8].to_string());
+    let describe = git(
+        dir,
+        &[
+            "describe", "--tags", "--always", "--match", "v[0-9]*", commit,
+        ],
+    )
+    .map(|d| d.trim().to_string())
+    .unwrap_or_else(|| commit[..8].to_string());
     Some(Head {
         commit: commit.to_string(),
         date: date.to_string(),
@@ -345,6 +350,20 @@ mod tests {
             fs::read_to_string(raw.join("changelog.md")).unwrap(),
             "# Changelog\n"
         );
+    }
+
+    #[test]
+    fn the_describe_line_names_the_newest_version_tag_and_no_other_tag() {
+        let d = TestDir::new("wiki-other-tag");
+        let r = d.join("repo");
+        fs::create_dir_all(&r).unwrap();
+        run(&r, &["init", "-q", "-b", "main"]);
+        run(&r, &["commit", "-q", "--allow-empty", "-m", "First"]);
+        run(&r, &["tag", "v1.2.0"]);
+        run(&r, &["commit", "-q", "--allow-empty", "-m", "Second"]);
+        run(&r, &["tag", "engine-x-0.1.0"]);
+        let h = head(&r, "HEAD").unwrap();
+        assert!(h.describe.starts_with("v1.2.0-1-g"), "{}", h.describe);
     }
 
     #[test]

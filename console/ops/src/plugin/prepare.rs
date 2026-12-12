@@ -102,7 +102,10 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
         ..Cmd::new("timeout", fetch::fetch(&repo, &pin.url, commit))
     });
     if !f.ok {
-        return Err(format!("the fetch of {commit} failed: {}", f.err));
+        return Err(format!(
+            "the fetch of {commit} failed: {}",
+            super::quoted(&f.err)
+        ));
     }
     if !has(x) {
         return Err(format!("the fetch did not bring the commit {commit}"));
@@ -119,13 +122,17 @@ fn blob(
     path: &str,
     max: u64,
 ) -> Result<Option<Vec<u8>>, String> {
+    let at = super::quoted(path);
     // The entry's mode, not `cat-file -t`, which calls a link a blob too.
     let listed = x.run(&git_local(
         repo,
         &["--literal-pathspecs", "ls-tree", "-z", commit, "--", path],
     ));
     if !listed.ok {
-        return Err(format!("{path} could not be listed: {}", listed.err));
+        return Err(format!(
+            "{at} could not be listed: {}",
+            super::quoted(&listed.err)
+        ));
     }
     let entry = listed.out.split(|b| *b == 0).find_map(|e| {
         let (meta, at) = std::str::from_utf8(e).ok()?.split_once('\t')?;
@@ -134,20 +141,23 @@ fn blob(
     match entry.as_deref() {
         None => return Ok(None),
         Some("100644" | "100755") => {}
-        Some(_) => return Err(format!("{path} is not a regular file")),
+        Some(_) => return Err(format!("{at} is not a regular file")),
     }
     let spec = format!("{commit}:{path}");
     let size = x.run(&git_local(repo, &["cat-file", "-s", &spec]));
     let n: u64 = size
         .text()
         .parse()
-        .map_err(|_| format!("the size of {path} could not be read"))?;
+        .map_err(|_| format!("the size of {at} could not be read"))?;
     if n > max {
-        return Err(format!("{path} is over {max} bytes"));
+        return Err(format!("{at} is over {max} bytes"));
     }
     let got = x.run(&git_local(repo, &["cat-file", "blob", &spec]));
     if !got.ok {
-        return Err(format!("{path} could not be read: {}", got.err));
+        return Err(format!(
+            "{at} could not be read: {}",
+            super::quoted(&got.err)
+        ));
     }
     Ok(Some(got.out))
 }
@@ -162,8 +172,8 @@ pub fn skill_file(
     path: &str,
 ) -> Result<skill::File, String> {
     let bytes = blob(x, &repo(home, name), commit, path, skill::BYTES_MAX as u64)?
-        .ok_or_else(|| format!("{path}: not in the commit"))?;
-    skill::read(&bytes).map_err(|why| format!("{path}: {why}"))
+        .ok_or_else(|| format!("{}: not in the commit", super::quoted(path)))?;
+    skill::read(&bytes).map_err(|why| format!("{}: {why}", super::quoted(path)))
 }
 
 /// A commit's manifest as read.
@@ -259,7 +269,10 @@ pub fn attributes_refusals<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
         .map(AsRef::as_ref)
         .filter(|p| p.rsplit('/').next() == Some(ATTRIBUTES))
         .map(|p| {
-            format!("{p}: a {ATTRIBUTES} file, which would change the files the build is given")
+            format!(
+                "{}: a {ATTRIBUTES} file, which would change the files the build is given",
+                super::quoted(p)
+            )
         })
         .collect()
 }
@@ -299,7 +312,8 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
             Err(why) => Some(why),
         };
         if let Some(why) = said {
-            r.refusals.push(format!("skill {path}: {why}"));
+            r.refusals
+                .push(format!("skill {}: {why}", super::quoted(path)));
         }
     }
     r.manifest = Some(m);
@@ -529,7 +543,7 @@ pub(super) mod tests {
         let s = prepare(&mut x, &home, &pin(C), None);
         assert_eq!(
             s.refusal.as_deref(),
-            Some(format!("the fetch of {C} failed: fatal: unable to access").as_str())
+            Some(format!("the fetch of {C} failed: \"fatal: unable to access\"").as_str())
         );
         let fetch = x.ran.iter().find(|l| l.contains("fetch --quiet")).unwrap();
         assert!(fetch.starts_with("timeout 600 git -C "), "{fetch}");
@@ -632,7 +646,7 @@ pub(super) mod tests {
             assert_eq!(
                 s.refusal,
                 Some(format!(
-                    "{at}: a .gitattributes file, which would change the files the build is given"
+                    "\"{at}\": a .gitattributes file, which would change the files the build is given"
                 ))
             );
             assert!(!x.ran_any("archive"));
@@ -670,7 +684,7 @@ pub(super) mod tests {
             let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
             assert_eq!(
                 s.refusal.as_deref(),
-                Some("skill skills/grill/SKILL.md: skills/grill/SKILL.md is not a regular file"),
+                Some("skill \"skills/grill/SKILL.md\": \"skills/grill/SKILL.md\" is not a regular file"),
                 "{mode}"
             );
             assert!(
@@ -737,7 +751,7 @@ pub(super) mod tests {
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(
             s.refusal.as_deref(),
-            Some("skill skills/grill/SKILL.md: a < before a letter, /, ! or ? may read as HTML: write it as &lt;, and a placeholder in braces, such as {name}")
+            Some("skill \"skills/grill/SKILL.md\": a < before a letter, /, ! or ? may read as HTML: write it as &lt;, and a placeholder in braces, such as {name}")
         );
         // #3371's fallback: a skill with no chats is ready and shows in no
         // chat; ops/src/plugin/skills.rs holds the listing's test.
@@ -773,14 +787,14 @@ pub(super) mod tests {
                 &[("tehas-plugin.json", &m), ("skills/grill/SKILL.md", text)],
             );
             let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
-            let want = format!("skill skills/grill/SKILL.md: {why}");
+            let want = format!("skill \"skills/grill/SKILL.md\": {why}");
             assert_eq!(s.refusal.as_deref(), Some(want.as_str()), "{name}");
         }
         let (home, mut x) = good("plugin-skills-gone", &[("tehas-plugin.json", &m)]);
         let s = prepare(&mut x, &home, &pin(C), Some(&granted("skill:grill")));
         assert_eq!(
             s.refusal.as_deref(),
-            Some("skill skills/grill/SKILL.md: not in the commit")
+            Some("skill \"skills/grill/SKILL.md\": not in the commit")
         );
     }
 
@@ -813,5 +827,34 @@ pub(super) mod tests {
         let (home, _) = good("plugin-remove", &[]);
         remove(&home, "floorplan").unwrap();
         assert!(!dir(&home, "floorplan").exists());
+    }
+
+    /// What a commit gives, a path of its tree and the fetch's words, shows
+    /// quoted, escaped and cut in a refusal.
+    #[test]
+    fn what_a_commit_gives_is_shown_cut() {
+        let long = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+        let mut got: Vec<String> = attributes_refusals(&[format!("{long}/.gitattributes")])
+            .iter()
+            .filter_map(|w| super::super::unruly(w))
+            .collect();
+        let (home, mut x) = good("plugin-long-fetch", &[]);
+        x.on("cat-file -e", fails("missing"));
+        x.on("fetch --quiet", fails(&long));
+        let s = prepare(&mut x, &home, &pin(C), None);
+        got.extend(super::super::unruly(s.refusal.as_deref().unwrap_or("")));
+        let dist = format!("dist/driver/{long}.js");
+        let m = manifest("");
+        let (home, mut x) = good(
+            "plugin-long-dist",
+            &[("tehas-plugin.json", &m), (&dist, "1;\n")],
+        );
+        x.on(
+            &format!("ls-tree -z {C} -- {dist}"),
+            ok(&format!("120000 blob {}\t{dist}\0", "e".repeat(40))),
+        );
+        let s = prepare(&mut x, &home, &pin(C), None);
+        got.extend(super::super::unruly(s.refusal.as_deref().unwrap_or("")));
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

@@ -78,7 +78,7 @@ mod checkout;
 mod files;
 pub(crate) mod findings;
 mod finish;
-mod host;
+pub(crate) mod host;
 #[cfg(test)]
 mod kit;
 mod leftovers;

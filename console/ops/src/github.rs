@@ -24,6 +24,15 @@
 //! the gh shim, the poll and `tehas-cycle renew` ask: `console run` loads the
 //! settings and comes here.
 //!
+//! The plugin gate is the one program whose lender comes here (spec
+//! 10.4, [`lender`]): on the upstream path the stamping lender, which
+//! lends no token and asks no mint whatever the settings hold, and on
+//! the direct path the adapter's reads (`Caller::AdapterRead`) minted
+//! on TEHAS_REPO with that narrowing, held in memory while they have
+//! at least 10 minutes left and never kept in a file. The other
+//! callers take the stamping lender, or none, from the adapter api
+//! directly: no port call of theirs asks this module for a token.
+//!
 //! --login prints the app's login, `<slug>[bot]`. The installation of the app
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
 //! kept in state/github/installation (`<owner> <id>`, looked up again for
@@ -206,16 +215,20 @@ fn slug_of(answer: &[u8]) -> Option<String> {
 impl App {
     /// The app the loaded settings name. The caller has required the names.
     fn loaded() -> App {
-        let var = |name| env::var(name).unwrap_or_default();
-        let key = env::var_os("TEHAS_GITHUB_APP_KEY")
+        App::loaded_with(&|name| env::var(name).ok())
+    }
+
+    /// The app the settings `lookup` gives name.
+    fn loaded_with(lookup: &dyn Fn(&str) -> Option<String>) -> App {
+        let key = lookup("TEHAS_GITHUB_APP_KEY")
             .filter(|k| !k.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env::var_os("HOME").unwrap_or_default())
+                PathBuf::from(lookup("HOME").unwrap_or_default())
                     .join(".config/tehas/github-app.pem")
             });
         App {
-            id: var("TEHAS_GITHUB_APP_ID"),
+            id: lookup("TEHAS_GITHUB_APP_ID").unwrap_or_default(),
             key,
         }
     }
@@ -580,65 +593,12 @@ fn wait_for(mut lock: File, wait: Duration) -> Option<Held> {
     }
 }
 
-/// Who asks for a token, and so the permissions it is minted with (#3338).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    /// The dispatcher, the cycle supervisor and the console: the host's own
-    /// token, the one the gh shim hands on. TEHAS_REPO with the app manifest's
-    /// permissions (`setup::manifest`), written and read.
-    Writer,
-    /// A cycle's container, a planning turn's and a dev session's: TEHAS_REPO
-    /// with what a cycle writes. It reads issues and never writes them or
-    /// their labels. On a read-only instance it writes nothing: the
-    /// container's gh and git configuration stop the writes a cycle means to
-    /// make, and the token stops any other request made with it.
-    Cycle,
-    /// The plugin gate's access questions, identity and access only (spec
-    /// 10.5): whether the repository is public and a collaborator's
-    /// permission, which GitHub answers under Metadata read.
-    Access,
-    /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
-    /// contents read and nothing written.
-    Release,
-}
-
-/// The host's own token's permissions, and so the app's: its manifest asks
-/// for these (`setup::manifest`), and the token for no more.
-const WRITER: &[(&str, &str)] = &[
-    ("contents", "write"),
-    ("issues", "write"),
-    ("pull_requests", "write"),
-    ("metadata", "read"),
-    ("actions", "read"),
-    ("checks", "read"),
-    ("statuses", "write"),
-];
-const CYCLE: &[(&str, &str)] = &[
-    ("contents", "write"),
-    ("pull_requests", "write"),
-    ("issues", "read"),
-];
-const CYCLE_READ_ONLY: &[(&str, &str)] = &[
-    ("contents", "read"),
-    ("pull_requests", "read"),
-    ("issues", "read"),
-];
-const ACCESS: &[(&str, &str)] = &[("metadata", "read")];
-const RELEASE: &[(&str, &str)] = &[("contents", "read")];
-
-impl Caller {
-    /// The caller's permissions; `read_only` is the instance's setting, which
-    /// only the cycle's token follows.
-    pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Caller::Writer => WRITER,
-            Caller::Cycle if read_only => CYCLE_READ_ONLY,
-            Caller::Cycle => CYCLE,
-            Caller::Access => ACCESS,
-            Caller::Release => RELEASE,
-        }
-    }
-}
+/// Who asks for a token, and so the permissions it is minted with
+/// (#3338), and the permission bound its socket stamps on every port
+/// call (10.4). The table stands beside the stamp, in the adapter API:
+/// the MCP server and the plugin gate may take that crate and may not
+/// take this one, and a bound and a mint must not read two tables.
+pub use tehas_adapter_api::stamp::Caller;
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
 /// and the permissions of one caller. Made only by `Narrowing::of`, and
@@ -1008,6 +968,122 @@ pub fn token_env() -> Result<String, u8> {
     token(&App::loaded(), &kept_in(false), &kept_in(false), &narrowing).ok_or(1)
 }
 
+/// What a lender asks of the app: GitHub's whole answer for a token of the
+/// narrowing, or None.
+type Mint = Box<dyn Fn(&Narrowing) -> Option<Vec<u8>> + Send + Sync>;
+
+/// One caller's lender over the app's mint: its narrowing, and the token
+/// last minted, held in memory alone and lent again while it has at least
+/// 10 minutes left, so the host's renewal, asked with less than nine
+/// minutes left, always gets a new one. After a failed mint it lends
+/// nothing, and asks no mint, for [`FAILED_WAIT`]. The lock is held only
+/// to read or store what is kept, never across a mint: two lends that find
+/// no fresh token may both mint, and the token that lasts longer is kept,
+/// whichever answers last. A mint that fails leaves a kept token in place.
+struct Minted {
+    narrowing: Narrowing,
+    mint: Mint,
+    now: Clock,
+    kept: std::sync::Mutex<Kept>,
+}
+
+/// What a lender keeps: the token last minted, and when a mint last failed.
+#[derive(Default)]
+struct Kept {
+    token: Option<tehas_ports::Token>,
+    failed: Option<i64>,
+}
+
+/// Seconds a failed mint is remembered, so a GitHub that cannot be
+/// reached, or an app not installed, costs each port call no round trip
+/// and its reason is said once.
+const FAILED_WAIT: i64 = 60;
+
+/// The lender's clock, in seconds since the epoch.
+type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
+
+impl Minted {
+    fn new(narrowing: Narrowing, mint: Mint) -> Minted {
+        Minted {
+            narrowing,
+            mint,
+            now: Box::new(time::now),
+            kept: std::sync::Mutex::new(Kept::default()),
+        }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl tehas_adapter_api::site::Lender for Minted {
+    fn lend(&self) -> Option<tehas_ports::Token> {
+        {
+            let now = (self.now)();
+            let kept = self.kept();
+            if let Some(t) = kept.token.as_ref().filter(|t| t.until.secs() >= now + LEFT) {
+                return Some(t.clone());
+            }
+            if kept.failed.is_some_and(|at| now < at + FAILED_WAIT) {
+                return None;
+            }
+        }
+        let minted = (self.mint)(&self.narrowing).and_then(|a| exchanged(&a, (self.now)()));
+        let mut kept = self.kept();
+        let Some((token, until)) = minted else {
+            kept.failed = Some((self.now)());
+            return None;
+        };
+        let token = tehas_ports::Token::new(
+            tehas_ports::Secret::new(&token),
+            tehas_ports::At::new(until),
+        );
+        if kept.token.as_ref().is_none_or(|t| until > t.until.secs()) {
+            kept.token = Some(token.clone());
+        }
+        kept.failed = None;
+        Some(token)
+    }
+}
+
+/// The plugin gate's lender, the one composition (spec 10.4): on the
+/// upstream path the stamping lender, which stamps the gate's read bound
+/// and the upstream's addresses, lends no token and asks no mint; on the
+/// direct path the adapter's reads, minted by ops with their own
+/// narrowing; None where the settings name no app, so nothing needs one.
+/// Both halves read the settings `lookup` gives: the stamp's choice and
+/// the mint's never come from two sources. The gate's program and the
+/// law below call this one function, so the law runs the composition the
+/// gate runs.
+pub fn lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
+        .or_else(|| lender_with(lookup, Caller::AdapterRead))
+}
+
+/// The minted half of [`lender`]: the adapter's reads with `caller`'s
+/// narrowing, minted from the app the settings `lookup` gives. The
+/// direct path's composition, where no upstream is named.
+fn lender_with(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    caller: Caller,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    let set = |name: &str| lookup(name).filter(|v| !v.is_empty());
+    if NEEDS.iter().any(|name| set(name).is_none()) {
+        return None;
+    }
+    let narrowing = Narrowing::of(&set("TEHAS_REPO")?, caller, read_only::on())?;
+    let app = App::loaded_with(lookup);
+    let dir = Home::new(PathBuf::from(set("TEHAS_HOME")?)).token_dir(TokenDir::App);
+    let mint: Mint = Box::new(move |n: &Narrowing| {
+        let installation = app.installation(n.repo(), &dir)?;
+        app.mint(&installation, n)
+    });
+    Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
+}
+
 /// The token of the update's read of tehas's own releases, when the instance
 /// names a release repository of its own (TEHAS_RELEASE_REPO, other than the
 /// one built in): Contents read on that repository alone, kept in
@@ -1137,6 +1213,9 @@ pub fn main(given: &[String]) -> u8 {
     say(&token);
     0
 }
+
+#[cfg(test)]
+mod lend_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1992,6 +2071,148 @@ mod tests {
         assert_eq!(f.count("POST /app/installations/77/access_tokens"), 1);
     }
 
+    // G1: with an upstream named the stamping lender stands where the
+    // app's would: it lends no token and asks no mint, even with the
+    // App's id and key in place. The mint goes through the App until a
+    // later change takes it upstream; the stamped port calls ask GitHub
+    // nothing, and there is no fallback to the mint. The law runs the
+    // gate's one lender function, so it holds the composition the gate
+    // runs and not one rebuilt beside it.
+    #[test]
+    fn an_upstream_named_asks_no_app_mint_even_with_the_app_present() {
+        let d = dir("stamp-no-mint");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("https://adapter.example.org".to_string()),
+            _ => None,
+        };
+        // The app's lender would be made: the upstream path must not
+        // reach it.
+        assert!(super::lender_with(&lookup, Caller::AdapterRead).is_some());
+        let keys = super::lender(&lookup).expect("the gate's lender is made");
+        let bound = keys.bound().expect("the gate stamps its read bound");
+        assert!(
+            bound.iter().all(|(_, level)| level == "read"),
+            "the gate is a reader: {bound:?}"
+        );
+        let f = fake(&[SLUG, MINTED]);
+        let got = against(&f, || keys.lend());
+        assert!(got.is_none(), "the upstream path lends no token");
+        assert_eq!(
+            f.count(MINTED.0),
+            0,
+            "no App mint is asked with an upstream named"
+        );
+    }
+
+    /// The gate's stamp choice and its mint choice read the one
+    /// `lookup`: with no upstream named the same settings make the mint,
+    /// and no stamping lender answers on the direct path.
+    #[test]
+    fn the_direct_composition_lends_the_mint_and_the_upstream_one_does_not() {
+        let d = dir("gate-lender-direct");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let base = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            _ => None,
+        };
+        // No upstream named: the mint's lender, not the stamp.
+        let direct = |name: &str| {
+            if name == "TEHAS_ADAPTER_UPSTREAM" {
+                Some("direct".to_string())
+            } else {
+                base(name)
+            }
+        };
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let keys = super::lender(&direct).expect("the settings make the mint's lender");
+        assert_eq!(keys.bound(), None, "the direct path stamps nothing");
+        let got = against(&f, || keys.lend());
+        assert!(got.is_some(), "the direct path keeps the mint's lender");
+        assert_eq!(
+            f.count(MINTED.0),
+            1,
+            "the factory's own token still goes through the App"
+        );
+    }
+
+    /// The gate's real direct composition lends exactly
+    /// what main's lender lent it: the App's mint and nothing else. No
+    /// bound, and no resolved entry, so a direct frame carries neither
+    /// (the bytes themselves are held at the site, in caller_laws). A
+    /// wrapper over the mint that stamped or resolved anything of its
+    /// own is red here.
+    #[test]
+    fn the_direct_gate_composition_lends_only_the_mint() {
+        let d = dir("gate-direct-plain");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        // The App's id and key are present and no upstream is named:
+        // the settings make the direct composition.
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
+            _ => None,
+        };
+        let keys = super::lender(&lookup).expect("the settings make the mint's lender");
+        assert_eq!(keys.bound(), None, "the direct composition stamps no bound");
+        assert!(
+            keys.resolved(None).is_empty(),
+            "the direct composition resolves nothing"
+        );
+        assert!(
+            keys.resolved(Some(Duration::from_millis(50))).is_empty(),
+            "nor with a clock to keep"
+        );
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let got = against(&f, || keys.lend());
+        assert!(got.is_some(), "the mint still answers on the direct path");
+        assert_eq!(
+            f.count(MINTED.0),
+            1,
+            "the factory's own token still goes through the App"
+        );
+    }
+
     #[test]
     fn login_is_the_slug_with_bot() {
         let d = dir("login");
@@ -2298,6 +2519,7 @@ mod tests {
             Caller::Cycle,
             Caller::Access,
             Caller::Release,
+            Caller::AdapterRead,
         ] {
             for read_only in [false, true] {
                 let n = Narrowing::of("acme/widget", caller, read_only).unwrap();
@@ -2372,6 +2594,29 @@ mod tests {
         }
     }
 
+    /// The adapter's reads, for the plugin gate's lender alone (10.4); the
+    /// MCP server and the other callers lend none. Contents, issues and
+    /// pull requests read, nothing written, whatever the instance's
+    /// read-only setting.
+    #[test]
+    fn the_adapter_read_caller_reads_contents_issues_and_pull_requests_alone() {
+        for read_only in [false, true] {
+            assert_eq!(
+                Caller::AdapterRead.permissions(read_only),
+                [
+                    ("contents", "read"),
+                    ("issues", "read"),
+                    ("pull_requests", "read")
+                ]
+            );
+            let n = Narrowing::of("acme/widget", Caller::AdapterRead, read_only).unwrap();
+            assert_eq!(
+                n.body(),
+                r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#
+            );
+        }
+    }
+
     // Recorded request bodies, no network: what each caller's mint sends.
     #[test]
     fn each_callers_mint_sends_its_narrowing_and_nothing_else() {
@@ -2407,6 +2652,40 @@ mod tests {
             assert_eq!(body["repositories"], serde_json::json!(["widget"]));
         }
         assert_eq!(f.count(ROUTE), callers.len());
+    }
+
+    /// A lender made of full settings mints the adapter's reads on
+    /// TEHAS_REPO, from the installation kept under TEHAS_HOME, and lends
+    /// the token GitHub gave.
+    #[test]
+    fn a_lender_of_full_settings_mints_the_adapter_reads_and_lends_the_token() {
+        let d = dir("lender-full");
+        let app = app_of(&d);
+        let kept = Home::new(d.path()).token_dir(TokenDir::App);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("installation"), "acme 77\n").unwrap();
+        let home = d.path().display().to_string();
+        let key = app.key.display().to_string();
+        let settings = move |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_GITHUB_APP_ID" => Some("5".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            _ => None,
+        };
+        let f = fake(&[MINTED]);
+        let lent = against(&f, || {
+            lender_with(&settings, Caller::AdapterRead)
+                .expect("a lender")
+                .lend()
+        });
+        assert_eq!(lent.expect("a token").secret.expose(), "ghs_new");
+        assert_eq!(
+            f.sent("POST /app/installations/77/access_tokens"),
+            [
+                r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#
+            ]
+        );
     }
 
     #[test]

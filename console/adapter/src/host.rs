@@ -22,12 +22,31 @@
 //! earlier of the caller's deadline, the view's, and the cap of a served
 //! call: a component that runs past it is cut there and its call answers
 //! the ports' timeout, with nothing sent where the gate made no request
-//! in the call and with the request maybe sent where it did. The
-//! `http` import answers from a gate with no granted origins: the
-//! adapter's settings, its upstream and its tokens come with each call
-//! once the selector lands (10.5, #3338), and until then every request
-//! the adapter asks for is refused as off its routes, which is the same
-//! answer the gate gives a request past its grant today. A remote answers
+//! in the call and with the request maybe sent where it did. Each entry
+//! begins the gate's call with that same bound, so a call begun within
+//! its margin sends nothing and every request of it keeps the margin
+//! (#4493). The gate's keys are the connection's desk: the token the
+//! caller lent with the port call in flight, renewed only inside it over
+//! the caller's own socket, and gone when the call ends (10.4, #3338).
+//! The `http` import answers from a gate granted the origins of the route
+//! table installed beside the component, `dist/routes.json` and
+//! `dist/operations.json` as the adapter's release carries them, loaded
+//! when the host starts (`Table`, tehas-app/tehas-factory#4569); a table
+//! the host refuses holds the adapter with its reason. An entry of a port
+//! method begins the gate with that method's call from the table, the
+//! instance's repository filling its owner and name and the call's typed
+//! arguments the rest:
+//! the shim names the port method each call enters and its typed values
+//! (`Given::bounded`), and the repository is `TEHAS_REPO`, as the host's
+//! config reads it. A table installed where the host is told no
+//! repository holds the adapter. An entry of no port method, and one of a
+//! method the table routes nothing of, begins the call of no route, so
+//! every request of it is refused as off its routes, the answer the gate
+//! gives a request past its grant. The wire is the upstream's where the
+//! host's settings name one (`egress::config`, 10.4, 10.5): each request
+//! leaves through it on a connection of its own, to an address core
+//! resolved for its name; with none named, the wire sends nothing, and
+//! neither path falls back to the other. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
 //! own origin rule (10.7); with no site named yet, no remote crosses.
 
@@ -37,22 +56,28 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
-use tehas_adapter_api::http::grant::{Grant, Limits, Origin};
-use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
-use tehas_adapter_api::http::Gate;
+use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
+use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Stamp, Wire};
+use tehas_adapter_api::http::{Begin, Gate};
+use tehas_adapter_api::lend::Desk;
+use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::operator::Unreached;
+use tehas_adapter_api::stamp::Caller;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
-use tehas_ports::{self as p, At, SameItem, Sent, Token};
+use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::config::Config;
+use crate::egress::config::Upstream;
 use crate::peer;
+
+include!("host/table.rs");
 
 /// The linear memory of one instance of the adapter, all of its memories
 /// together (10.9): a component growing past it is refused the growth,
@@ -99,6 +124,9 @@ impl Wire for NoWire {
     fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
         Err(Fault::Unavailable(Sent::No))
     }
+    fn upstream(&self) -> bool {
+        false
+    }
 }
 
 /// The gate's way out, whichever wire it is: [`NoWire`] in the host
@@ -110,19 +138,8 @@ impl Wire for Way {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.0.send(out)
     }
-}
-
-/// The keys, until core gives the host a way to mint: there are none, so
-/// no secret of the host's is one the gate watches for.
-struct NoKeys;
-
-impl Keys for NoKeys {
-    fn factory(&mut self, _: &str) -> Option<Token> {
-        None
-    }
-
-    fn secret_in(&self, _: &[u8]) -> bool {
-        false
+    fn upstream(&self) -> bool {
+        self.0.upstream()
     }
 }
 
@@ -137,7 +154,102 @@ fn limits() -> Limits {
         pass: 1000,
         redirects: 2,
         unsent: 64,
-        renew: Duration::from_secs(300),
+        // 10.4: a token is renewed while it has fewer than 10 minutes
+        // left, so the window is under 600 s, and a renewal is taken only
+        // where the new token clears it.
+        renew: Duration::from_secs(540),
+    }
+}
+
+/// The host's answer to the cycle mint port (tehas-factory #4421 G2a):
+/// the one request the host makes of its own upstream, made for the two
+/// sockets a cycle works on. The bound is never the frame's own
+/// entries: the frame carries which of the cycle's two tables to ask
+/// for. The host's peer check takes any process of the instance's
+/// login user, as on the direct path where that same user reads the
+/// App key: the instance group is admitted by the socket directory,
+/// not by that check. Any process of that user can choose the
+/// writable table through the frame, and nothing wider: the frame's
+/// choice is what such a peer controls, and the frame's own
+/// permission entries bind nothing. The
+/// token it hands back is the one the contract's checks kept whole;
+/// the host keeps no copy past handing it over the socket, and no
+/// token's bytes reach a line: the line names the host's own cause of a
+/// refusal, nothing of the answer.
+pub struct CycleMint {
+    upstream: Option<Upstream>,
+    repository: Option<String>,
+    log: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+impl CycleMint {
+    /// A minter for the host's wire: `upstream` is the host's, None on
+    /// the direct path, and `repository` the instance's own repository,
+    /// the one the answer may name.
+    pub fn new(upstream: Option<Upstream>, repository: Option<String>) -> Self {
+        CycleMint {
+            upstream,
+            repository,
+            log: Arc::new(|line| eprintln!("adapter: {line}")),
+        }
+    }
+
+    /// For a law: where the told lines go, instead of the host's log.
+    pub fn logged(mut self, log: impl Fn(String) + Send + Sync + 'static) -> Self {
+        self.log = Arc::new(log);
+        self
+    }
+}
+
+impl Minter for CycleMint {
+    fn cycle(&self, read_only: bool, stamp: &Stamp, until: Option<i64>) -> Result<p::Token, Fault> {
+        let Some(upstream) = &self.upstream else {
+            // The direct path's named refusal, the answer its own wire
+            // gives with no upstream to send through: nothing left the
+            // host, and no other frame of the connection changes. The
+            // end it makes has one owner, `mint::outcome`, which both
+            // this refusal and the served port's map through.
+            return Err(Fault::Unavailable(Sent::No));
+        };
+        // The one source of the bound: the cycle's own pair of tables.
+        // The frame's one bool picks between them, a choice every peer
+        // the host's check admits controls: the frame's permission
+        // entries are read nowhere, so no frame can ask wider than the
+        // writable table.
+        let bound: Vec<(String, String)> = Caller::Cycle
+            .permissions(read_only)
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        let now = SystemTime::now();
+        let now_secs = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        // The earlier of the frame's deadline and the cap of a served
+        // call (10.9), as every other call the host serves: a frame
+        // naming no deadline, or one far ahead, holds the host no
+        // longer than its own request limit, and a far one cannot
+        // overflow the clock.
+        let cap = now_secs + limits().request.as_secs() as i64;
+        let secs = until.map_or(cap, |u| u.min(cap));
+        let left = secs.saturating_sub(now_secs).max(1) as u64;
+        let ask = crate::egress::config::mint::Mint {
+            request: stamp.request,
+            bound: &bound,
+            resolved: &stamp.resolved,
+            until: UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64),
+            deadline: Instant::now() + Duration::from_secs(left),
+            answer: limits().answer,
+            repository: self.repository.as_deref(),
+        };
+        let got = upstream.mint(&ask);
+        if let Err(Fault::Upstream(_, cause)) = &got {
+            // The told line names the cause in the host's own words and
+            // nothing of the answer (10.7): no token's bytes are ever
+            // in it, as none are in any line of this host.
+            (self.log)(format!("mint: {cause}"));
+        }
+        got
     }
 }
 
@@ -145,7 +257,7 @@ fn limits() -> Limits {
 /// flight, the files of the write call in flight, the limits of the
 /// instance's memory, and the count of what its log has taken.
 pub struct Data {
-    gate: Gate<Way, NoKeys>,
+    gate: Gate<Way, Desk>,
     files: Files,
     limits: StoreLimits,
     /// The bytes the instance's linear memories have grown by, all of
@@ -175,28 +287,68 @@ pub struct Data {
     /// The hosts a remote may name: the site's own hosts, and the hosts
     /// of the grant's origins (10.7).
     hosts: Vec<String>,
+    /// The port call an entry begins the gate with where the table routes
+    /// nothing of its method.
+    call: Call,
+    /// The installed adapter's route table: each port method's call, the
+    /// origins of the grant and the instance's repository. None where no
+    /// table is installed.
+    table: Option<Arc<Table>>,
+    /// Whether the call in flight began within its margin: none of its
+    /// requests leaves, each answers the timeout, sent no (#4493).
+    late: bool,
+    /// The upstream path's cause the log told last: a line is written
+    /// only when it changes.
+    told: Option<Cause>,
+}
+
+/// The call an entry begins the gate with where the route table routes
+/// nothing of its method: the factory's credential, and no route.
+fn no_routes() -> Call {
+    Call {
+        method: "adapter".to_string(),
+        credential: Credential::Factory,
+        routes: Vec::new(),
+        writes: 0,
+    }
 }
 
 impl Data {
-    /// The data of a pass of `plugin` in the instance `instance`, with
-    /// `site_hosts` as the hosts its site serves: a remote crosses only
-    /// a URL whose host is one of them, or of a granted origin.
-    fn new(plugin: &str, instance: &str, site_hosts: &[String]) -> Result<Data, String> {
-        // The grant carries no origin yet: the selector brings the
-        // adapter's upstream with each call (#3338), and its hosts join
-        // here as its origins come.
-        Data::with_wire(plugin, instance, Vec::new(), Box::new(NoWire), site_hosts)
+    /// The data of a pass of `plugin` in the instance `instance`, under
+    /// the installed adapter's `table`, with `site_hosts` as the hosts its
+    /// site serves: a remote crosses only a URL whose host is one of them,
+    /// or of a granted origin. `desk` is the connection's, the gate's keys.
+    fn new(
+        plugin: &str,
+        instance: &str,
+        table: Option<Arc<Table>>,
+        site_hosts: &[String],
+        desk: Desk,
+        upstream: Option<&Upstream>,
+    ) -> Result<Data, String> {
+        // The table's origins are granted. The wire is the upstream's
+        // where the settings name one, and sends nothing where they name
+        // none: no fallback in either direction.
+        let wire = upstream.map_or_else(
+            || Box::new(NoWire) as Box<dyn Wire + Send>,
+            |u| Box::new(u.clone()),
+        );
+        Data::with_wire(plugin, instance, Vec::new(), table, wire, site_hosts, desk)
     }
 
-    /// As [`Data::new`], with the gate granted `origins` and sending
-    /// through `wire`.
+    /// As [`Data::new`], with the gate granted `origins` beside the
+    /// table's and sending through `wire`.
     fn with_wire(
         plugin: &str,
         instance: &str,
-        origins: Vec<Origin>,
+        mut origins: Vec<Origin>,
+        table: Option<Arc<Table>>,
         wire: Box<dyn Wire + Send>,
         site_hosts: &[String],
+        desk: Desk,
     ) -> Result<Data, String> {
+        origins.extend(table.iter().flat_map(|t| t.origins.iter().cloned()));
+        let repository = table.as_ref().and_then(|t| t.repository.clone());
         let grant = Grant::new(origins.clone(), &[], &[])?;
         let mut hosts: Vec<String> = site_hosts.to_vec();
         hosts.extend(
@@ -205,7 +357,15 @@ impl Data {
                 .filter_map(|o| o.url().host_str().map(str::to_string)),
         );
         Ok(Data {
-            gate: Gate::new(plugin, instance, grant, limits(), Way(wire), NoKeys),
+            gate: Gate::new(
+                plugin,
+                instance,
+                repository.as_deref(),
+                grant,
+                limits(),
+                Way(wire),
+                desk,
+            ),
             files: Files::default(),
             limits: StoreLimitsBuilder::new()
                 .memories(MEMORIES)
@@ -220,45 +380,57 @@ impl Data {
             until: None,
             asked: false,
             hosts,
+            call: no_routes(),
+            table,
+            late: false,
+            told: None,
         })
     }
-}
 
-/// The margin the host keeps between the end of a request and the time
-/// the call that made it must end by (10.9): a request that would end at
-/// the very end of its call is answered as a past-deadline one is, unsent
-/// and unanswered, so the call keeps its bound and the request that is
-/// made has time to end inside it.
-const REQUEST_MARGIN: i64 = 1;
+    /// The entry of a port call, bound to end by `end`: the gate's call of
+    /// the last entry ends, and this one begins with the call of the port
+    /// method `method` names from the table, its variables filled from
+    /// the call's typed values (`Table::call`), as the shim names them.
+    /// With no method named, or one the table routes nothing of, it begins
+    /// with no route, so every request of it is refused.
+    fn enter(&mut self, method: Option<(&str, Values<'_>)>, end: At) {
+        self.until = Some(end);
+        // What the last entry held, its token among it, goes.
+        self.gate.end();
+        let call = method
+            .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
+            .unwrap_or_else(|| self.call.clone());
+        let begun = self.gate.begin(call, instant_of(end), None);
+        self.late = matches!(begun, Err(Begin::Late));
+        // The call entering now has made no request yet.
+        self.asked = false;
+        // A growth of an earlier call has happened by now.
+        self.pending = None;
+    }
+}
 
 /// Whether this decision of the gate is a request that left the host: an
 /// answer came, or the bytes were out before the refusal or the failure
 /// (10.10). A request the gate refused, held or cut asked nothing of the
 /// wire, and keeps a late call's answer at `sent no`.
 fn left_host(decision: &Decision) -> bool {
-    matches!(
-        decision,
-        Decision::Answered
-            | Decision::RefusedAfterSend(_)
-            | Decision::Failed(
-                Fault::Timeout(Sent::Maybe) | Fault::Unavailable(Sent::Maybe) | Fault::TooLarge
-            )
-    )
+    match decision {
+        Decision::Answered | Decision::RefusedAfterSend(_) => true,
+        Decision::Failed(fault) => match fault {
+            Fault::Timeout(s) | Fault::Unavailable(s) | Fault::Upstream(s, _) => *s == Sent::Maybe,
+            Fault::TooLarge => true,
+        },
+        Decision::Refused(_) | Decision::Held => false,
+    }
 }
 
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
-        // A request of the call in flight asked past its time, or so near
-        // its end that it could not finish inside it, was not sent and
-        // never will be: the gate holds every request to the deadline the
-        // call began with, and past it the answer is the ports' timeout
-        // with nothing sent (10.9, the paging case of 10.3: a component
-        // that enters just before its deadline and then pages reads its
-        // first past-deadline request as unsent).
-        if self
-            .until
-            .is_some_and(|end| end.secs() <= now_secs().saturating_add(REQUEST_MARGIN))
-        {
+        // A call begun within its margin has no call in the gate: its
+        // requests answer the ports' timeout with nothing sent. One begun
+        // in time is held by the gate to the deadline it began with, the
+        // margin kept at each request (10.9, the paging case of 10.3).
+        if self.late {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
         let before = self.gate.records().len();
@@ -271,7 +443,29 @@ impl wh::Host for Data {
         {
             self.asked = true;
         }
+        for line in self.told(before) {
+            eprintln!("adapter[{}]: {line}", self.instance);
+        }
         out
+    }
+}
+
+impl Data {
+    /// The operator's lines of the upstream path's causes among the
+    /// gate's records from `from` on, one per change of cause, in the
+    /// host's own words: the port method and the origin's id, never a
+    /// query, a header value or a word the upstream wrote.
+    fn told(&mut self, from: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        for r in self.gate.records().get(from..).unwrap_or_default() {
+            if let Decision::Failed(Fault::Upstream(_, cause)) = r.decision {
+                if self.told != Some(cause) {
+                    self.told = Some(cause);
+                    lines.push(format!("{} {}: {cause}", r.call, r.origin));
+                }
+            }
+        }
+        lines
     }
 }
 
@@ -295,12 +489,11 @@ impl Given for Data {
         &mut self.files
     }
 
-    fn bounded(&mut self, end: At) {
-        self.until = Some(end);
-        // The call entering now has made no request yet.
-        self.asked = false;
-        // A growth of an earlier call has happened by now.
-        self.pending = None;
+    /// The shim names the port method it enters and the call's typed
+    /// values: the entry begins the gate with that method's call from the
+    /// table, to end by the same bound (`Data::enter`).
+    fn bounded(&mut self, end: At, call: Option<(&str, Values<'_>)>) {
+        self.enter(call, end);
     }
 
     fn made_request(&self) -> bool {
@@ -316,7 +509,17 @@ impl Given for Data {
     }
 }
 
+/// The instant the wall clock reads `at`, now where that has passed.
+fn instant_of(at: At) -> Instant {
+    let then = UNIX_EPOCH + Duration::from_secs(u64::try_from(at.secs()).unwrap_or(0));
+    Instant::now()
+        + then
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO)
+}
+
 /// The wall clock, seconds since the epoch.
+#[cfg(test)]
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -406,17 +609,92 @@ pub struct Runtime {
     /// remote crosses only a URL whose host is one of them, or of a
     /// granted origin (10.7).
     site_hosts: Vec<String>,
+    /// The installed adapter's route table, loaded: None where none is
+    /// installed beside the component.
+    table: Option<Arc<Table>>,
+}
+
+/// The route table beside `component`, at the path of its release's
+/// `dist/` there, and the operations beside it: None where no table is
+/// installed, or why the adapter is held: the instance's repository is
+/// not told (`repository_of`), a file is a link or past the cap vetting
+/// reads it to, or the table does not read or is refused (`Table::load`).
+/// The host has no signed vetted entry, so no routes hash to hold the file
+/// to: the entry is in the instance's state, which the unit hides
+/// (tehas-app/tehas-factory#4610).
+fn table_beside(component: &Path, repository: Option<&str>) -> Result<Option<Table>, String> {
+    use tehas_core::file::{read_regular, ReadError};
+    let dir = component.parent().unwrap_or(Path::new("/"));
+    let refused = |why: String| format!("the route table is refused: {why}");
+    let read = |name: &str| {
+        let cap = dist::read_max(name);
+        match read_regular(&dir.join(name), cap) {
+            Ok((bytes, _)) => Ok(Some(bytes)),
+            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(ReadError::Io(e)) => Err(refused(format!("{name} does not read: {e}"))),
+            Err(ReadError::NotRegular) => Err(refused(format!("{name} is not a regular file"))),
+            Err(ReadError::Replaced) => Err(refused(format!("{name} was replaced as it was read"))),
+            Err(ReadError::TooLarge) => {
+                Err(refused(format!("{name} is past its cap of {cap} bytes")))
+            }
+        }
+    };
+    let Some(routes) = read(routes::ROUTES)? else {
+        return Ok(None);
+    };
+    let repository = repository_of(repository)?;
+    let operations = read(operations::OPERATIONS)?;
+    Table::load(&routes, operations.as_deref(), None, Some(repository))
+        .map(Some)
+        .map_err(refused)
+}
+
+/// The instance's repository a route table is loaded for: the existing
+/// setting `TEHAS_REPO`, as the host's environment gives it
+/// (`Config::repo`). The table's calls name it, the owner and name of
+/// every persisted read among them (10.3: the repository is the host's),
+/// so a host with a table and none, or one that is not `owner/name`,
+/// holds the adapter with that reason, and nothing is sent.
+fn repository_of(repository: Option<&str>) -> Result<&str, String> {
+    match repository {
+        None => Err(
+            "TEHAS_REPO is not set: the route table's calls name the instance's repository"
+                .to_string(),
+        ),
+        Some(r) if !tehas_core::release::repo_ok(r) => {
+            Err(format!("TEHAS_REPO {r} is not owner/name"))
+        }
+        Some(r) => Ok(r),
+    }
 }
 
 impl Runtime {
     /// The runtime of the component at `component`, named `plugin` of the
     /// instance `instance` for the gate's records, whose site serves the
-    /// hosts `site_hosts`.
+    /// hosts `site_hosts`, for the instance whose repository, `owner/name`,
+    /// is `repository`: `TEHAS_REPO`, as the host's config reads it
+    /// (`Config::repo`).
     pub fn open(
         component: &Path,
         plugin: &str,
         instance: &str,
         site_hosts: &[String],
+        repository: Option<&str>,
+    ) -> Result<Runtime, String> {
+        Runtime::open_for(component, plugin, instance, site_hosts, repository)
+    }
+
+    /// [`Runtime::open`]. A route table installed beside the component is
+    /// loaded for `repository` before anything is served, and a table that
+    /// is refused, or one installed where the host is told no repository,
+    /// holds the adapter with its reason, as a component that does not
+    /// compile does: it is never served with no routes.
+    fn open_for(
+        component: &Path,
+        plugin: &str,
+        instance: &str,
+        site_hosts: &[String],
+        repository: Option<&str>,
     ) -> Result<Runtime, String> {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
@@ -445,6 +723,13 @@ impl Runtime {
             Ok(component) => (Some(Arc::new(component)), None),
             Err(why) => (None, Some(why)),
         };
+        let (made, why, table) = match why {
+            Some(why) => (made, Some(why), None),
+            None => match table_beside(component, repository) {
+                Ok(table) => (made, None, table.map(Arc::new)),
+                Err(held) => (None, Some(held), None),
+            },
+        };
         Ok(Runtime {
             engine,
             component: made,
@@ -452,6 +737,7 @@ impl Runtime {
             plugin: plugin.to_string(),
             instance: instance.to_string(),
             site_hosts: site_hosts.to_vec(),
+            table,
         })
     }
 
@@ -473,7 +759,11 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 
 /// One pass's instance of the adapter: its store, its imports linked, the
 /// host's links for the board the adapter leaves to the host.
-pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
+pub fn instance(
+    rt: &Runtime,
+    desk: &Desk,
+    upstream: Option<&Upstream>,
+) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
         .as_ref()
@@ -482,11 +772,19 @@ pub fn instance(rt: &Runtime) -> Result<Adapter<Data>, String> {
     link(&mut linker).map_err(|why| why.to_string())?;
     let store = Store::new(
         &rt.engine,
-        Data::new(&rt.plugin, &rt.instance, &rt.site_hosts)?,
+        Data::new(
+            &rt.plugin,
+            &rt.instance,
+            rt.table.clone(),
+            &rt.site_hosts,
+            desk.clone(),
+            upstream,
+        )?,
     );
-    // The adapter host reads no state store; the caller holds the pin over
-    // the socket.
-    Adapter::new(store, component, &linker, Arc::new(SameItem), None)
+    // The adapter host reads no state store: the links and the bot id are
+    // the caller's, carried with its calls and read through the desk, and
+    // the caller holds the pin over the socket.
+    Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
         .map_err(|why| format!("the adapter does not answer: {why}"))
 }
 
@@ -506,7 +804,22 @@ impl Drop for Slot {
 /// place bound of #4346 come before any frame is read.
 pub fn bind_and_serve_with(
     cfg: &Config,
-    make: impl Fn() -> Arc<dyn p::Site> + Send + Sync + 'static,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+) -> std::io::Result<Vec<JoinHandle<()>>> {
+    // The host's minter, made from its own settings: with no upstream
+    // it answers the mint port as the direct path does, and every other
+    // frame is byte equal to what this host answered before the port
+    // existed (#4421 G2a).
+    let mint = Arc::new(CycleMint::new(cfg.upstream.clone(), cfg.repo.clone()));
+    bind_and_serve_minting(cfg, make, mint)
+}
+
+/// As [`bind_and_serve_with`], with the host's mint made by the caller,
+/// so a law can watch the lines it tells.
+pub fn bind_and_serve_minting(
+    cfg: &Config,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+    mint: Arc<CycleMint>,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
     let make = Arc::new(make);
     // One count for the host, not one per socket: the cap of 10.9 is
@@ -517,11 +830,12 @@ pub fn bind_and_serve_with(
         let want = cfg.peer.clone();
         let group = cfg.group_text.clone();
         let make = make.clone();
+        let mint = mint.clone();
         let live = live.clone();
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
                 match stream {
-                    Ok(stream) => accept(stream, socket, &want, &group, &make, &live),
+                    Ok(stream) => accept(stream, socket, &want, &group, &make, &mint, &live),
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => return,
                 }
@@ -535,11 +849,14 @@ pub fn bind_and_serve_with(
 /// adapter per connection, or, where the adapter is held, a site that
 /// answers as a host that cannot be reached (10.7).
 pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
-    bind_and_serve_with(cfg, move || match instance(&rt) {
-        Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
-        Err(why) => Arc::new(Unreached {
-            why: format!("the adapter is held: {why}"),
-        }) as Arc<dyn p::Site>,
+    let upstream = cfg.upstream.clone();
+    bind_and_serve_with(cfg, move |desk| {
+        match instance(&rt, desk, upstream.as_ref()) {
+            Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
+            Err(why) => Arc::new(Unreached {
+                why: format!("the adapter is held: {why}"),
+            }) as Arc<dyn p::Site>,
+        }
     })
 }
 
@@ -552,9 +869,10 @@ fn accept<F>(
     want: &peer::Peer,
     group: &str,
     make: &Arc<F>,
+    mint: &Arc<CycleMint>,
     live: &Arc<AtomicUsize>,
 ) where
-    F: Fn() -> Arc<dyn p::Site> + Send + Sync + 'static,
+    F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
 {
     if let Err(why) = peer::check(&stream, want, group) {
         eprintln!("adapter: {} closed a connection: {why}", socket.name());
@@ -571,15 +889,32 @@ fn accept<F>(
     }
     let make = make.clone();
     let live = live.clone();
+    let mint = mint.clone();
     std::thread::spawn(move || {
         let _slot = Slot(live);
-        let site = make();
-        serve::answer(stream, socket, site.as_ref());
+        let desk = Desk::new(limits().renew);
+        let site = make(&desk);
+        serve::answer_with(stream, socket, site.as_ref(), &desk, Some(mint.as_ref()));
     });
 }
 
 #[cfg(test)]
 pub mod sent_tests;
+
+#[cfg(test)]
+mod deadline_tests;
+
+#[cfg(test)]
+mod table_tests;
+
+#[cfg(test)]
+mod loaded_tests;
+
+#[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
+mod plugin_laws_tests;
 
 #[cfg(test)]
 mod tests {
@@ -597,18 +932,215 @@ mod tests {
         }
     }
 
+    /// A wire that says whether it sends through an upstream, and sends
+    /// nothing.
+    struct Says(bool);
+
+    impl Wire for Says {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            Err(Fault::Unavailable(Sent::No))
+        }
+        fn upstream(&self) -> bool {
+            self.0
+        }
+    }
+
+    /// The gate's way out says what its wire says: a way that said less
+    /// would send the upstream's requests as direct ones.
+    #[test]
+    fn the_way_says_upstream_as_its_wire_does() {
+        for up in [true, false] {
+            assert_eq!(Way(Box::new(Says(up))).upstream(), up);
+            let d = Data::with_wire(
+                "p",
+                "i",
+                Vec::new(),
+                None,
+                Box::new(Says(up)),
+                &[],
+                Desk::new(limits().renew),
+            )
+            .expect("the data starts");
+            assert_eq!(d.gate.wire().upstream(), up);
+        }
+        assert!(!NoWire.upstream());
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
+        assert!(
+            !d.gate.wire().upstream(),
+            "the host's own wire sends direct"
+        );
+    }
+
+    /// A host whose settings name an upstream gives each pass a wire to
+    /// it, and one whose settings name none the wire that sends nothing:
+    /// neither falls back to the other.
+    #[test]
+    fn a_host_with_an_upstream_sends_through_it() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upstream");
+        let dir = std::env::temp_dir().join(format!("host-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        for (id, name) in [
+            ("upstream-cert", "client-long.pem"),
+            ("upstream-key", "client-long-key.pem"),
+        ] {
+            std::fs::copy(fixtures.join(name), dir.join(id)).expect("copied");
+        }
+        let pin = std::fs::read_to_string(fixtures.join("upstream-a.spki")).expect("a pin");
+        let (pin, creds) = (pin.trim().to_string(), dir.display().to_string());
+        let lookup = move |name: &str| match name {
+            "TEHAS_ADAPTER_UPSTREAM" => Some("https://upstream.test".to_string()),
+            "TEHAS_ADAPTER_UPSTREAM_SPKI" => Some(pin.clone()),
+            "CREDENTIALS_DIRECTORY" => Some(creds.clone()),
+            _ => None,
+        };
+        let up = crate::egress::config::load(&lookup);
+        let _ = std::fs::remove_dir_all(&dir);
+        let up = up.expect("the upstream loads").expect("an upstream");
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), Some(&up))
+            .expect("the data starts");
+        assert!(
+            d.gate.wire().upstream(),
+            "the pass sends through the upstream"
+        );
+        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
+        assert!(
+            !d.gate.wire().upstream(),
+            "no upstream, the wire sends nothing"
+        );
+    }
+
+    /// A wire that answers as its script says, and sends nothing.
+    struct Scripted(std::collections::VecDeque<Result<Incoming, Fault>>);
+
+    impl Wire for Scripted {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            self.0
+                .pop_front()
+                .unwrap_or(Err(Fault::Unavailable(Sent::No)))
+        }
+        fn upstream(&self) -> bool {
+            false
+        }
+    }
+
+    /// 10.7: the operator is told the upstream path's cause once per
+    /// change, as `call origin: cause` in the host's own words: never a
+    /// query, a value or a word the upstream wrote.
+    #[test]
+    fn the_host_tells_an_upstream_cause_once_per_change() {
+        /// A success, which the upstream's word makes no success.
+        const FINE: u16 = 200;
+        let down = || Err(Fault::Upstream(Sent::No, Cause::Down));
+        let worded = Ok(Incoming {
+            status: FINE,
+            headers: vec![("tehas-upstream-error".to_string(), "zzz-word".to_string())],
+            body: Vec::new(),
+            peer: None,
+        });
+        let script = vec![
+            down(),
+            down(),
+            Err(Fault::Upstream(Sent::No, Cause::KeyMismatch)),
+            down(),
+            worded,
+        ];
+        let granted = Origin::new("up", "https://up.example", false, &["GET"], Body::None)
+            .expect("the origin is exact");
+        let mut d = Data::with_wire(
+            "p",
+            "i",
+            vec![granted],
+            None,
+            Box::new(Scripted(script.into())),
+            &[],
+            Desk::new(limits().renew),
+        )
+        .expect("the data starts");
+        d.call = Call {
+            method: "tickets.list".to_string(),
+            credential: Credential::None,
+            routes: vec![tehas_adapter_api::http::grant::Route {
+                origin: "up".to_string(),
+                method: "GET".to_string(),
+                path: "/items".to_string(),
+                vars: Vec::new(),
+                query: vec![("q".to_string(), tehas_adapter_api::http::grant::Type::Ref)],
+                body: None,
+                write: false,
+                idempotent: true,
+                persisted: None,
+            }],
+            writes: 0,
+        };
+        d.bounded(At::new(now_secs() + 30), None);
+        let asked = || wh::Outbound {
+            origin: "up".to_string(),
+            method: "GET".to_string(),
+            path: "/items".to_string(),
+            args: Vec::new(),
+            query: vec![("q".to_string(), "secret".to_string())],
+            headers: Vec::new(),
+            body: None,
+        };
+        let mut lines = Vec::new();
+        for _ in 0..4 {
+            let before = d.gate.records().len();
+            let _ = wh::Host::request(&mut d.gate, asked());
+            lines.extend(d.told(before));
+        }
+        assert_eq!(
+            lines,
+            [
+                "tickets.list up: upstream down",
+                "tickets.list up: upstream key mismatch",
+                "tickets.list up: upstream down",
+            ]
+        );
+        let before = d.gate.records().len();
+        let _ = wh::Host::request(&mut d.gate, asked());
+        lines.extend(d.told(before));
+        // A fault carries no text of the upstream's: an answer that bore
+        // its word reaches no line but through a cause of the host's own.
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for line in &lines {
+            assert!(!line.contains("secret"), "{line}");
+            assert!(!line.contains("zzz-word"), "{line}");
+        }
+    }
+
+    /// 10.4: a token is renewed while it has fewer than ten minutes left,
+    /// and a token past the renewal window outlasts any one request.
+    #[test]
+    fn renewal_begins_with_fewer_than_ten_minutes_left() {
+        let l = limits();
+        assert!(l.renew < Duration::from_secs(600), "{:?}", l.renew);
+        assert!(l.renew > l.request + l.margin);
+    }
+
+    /// The host's caps and the gate's defaults renew a token at the same
+    /// time left, so a gate made with either renews as 10.4 says.
+    #[test]
+    fn the_hosts_renewal_time_is_the_gates_default() {
+        assert_eq!(limits().renew, Limits::default().renew);
+        assert_eq!(Limits::default().renew, Duration::from_secs(540));
+    }
+
     /// The margin law of 10.9, told without a clock race: a call with no
     /// more time left than a request needs asks its request nowhere, and
     /// one with time to spare puts it to the gate, which answers it on
     /// its own rules.
     #[test]
     fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
         // One second to its end: the margin each hop keeps, so a call
         // this short of its deadline sends nothing. The count is written
         // here, not from the constant, so the law moves when the margin
         // does.
-        d.bounded(At::new(now_secs() + 1));
+        d.bounded(At::new(now_secs() + 1), None);
         assert!(
             matches!(
                 wh::Host::request(&mut d, outbound()),
@@ -616,7 +1148,7 @@ mod tests {
             ),
             "a request with no more time than its own margin does not leave"
         );
-        d.bounded(At::new(now_secs() + 3));
+        d.bounded(At::new(now_secs() + 3), None);
         assert!(
             matches!(
                 wh::Host::request(&mut d, outbound()),
@@ -631,7 +1163,8 @@ mod tests {
     /// call made.
     #[test]
     fn a_failed_growth_takes_back_its_own_bytes_alone() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
+        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
         let page = 64 << 10;
         assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
         assert_eq!(d.mem_bytes, 10 * page);
@@ -643,7 +1176,7 @@ mod tests {
             .expect("told");
         assert_eq!(d.mem_bytes, 10 * page, "and only once");
         assert!(d.memory_growing(10 * page, 11 * page, None).expect("asked"));
-        d.bounded(At::new(now_secs() + 30));
+        d.bounded(At::new(now_secs() + 30), None);
         d.memory_grow_failed(wasmtime::Error::msg("no room"))
             .expect("told");
         assert_eq!(
@@ -658,12 +1191,13 @@ mod tests {
     /// clean as each call enters.
     #[test]
     fn the_count_of_requests_is_the_calls_own() {
-        let mut d = Data::new("p", "i", &[]).expect("the data starts");
-        d.bounded(At::new(now_secs() + 30));
+        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+            .expect("the data starts");
+        d.bounded(At::new(now_secs() + 30), None);
         assert!(wh::Host::request(&mut d, outbound()).is_err());
         assert!(!d.made_request(), "the gate refused; the host sent nothing");
         d.asked = true;
-        d.bounded(At::new(now_secs() + 30));
+        d.bounded(At::new(now_secs() + 30), None);
         assert!(!d.made_request(), "the entry count begins clean");
     }
 }

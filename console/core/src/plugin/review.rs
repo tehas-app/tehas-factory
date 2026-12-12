@@ -141,11 +141,12 @@ fn asks_of(m: &Value) -> Vec<String> {
 pub fn changes(old: &Value, new: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let (was, now) = (asks_of(old), asks_of(new));
+    let ask = |a: &str| super::shown(a, super::is_ask_shape(a));
     for a in now.iter().filter(|a| !was.contains(a)) {
-        out.push(format!("asks for {a}, which the pin does not"));
+        out.push(format!("asks for {}, which the pin does not", ask(a)));
     }
     for a in was.iter().filter(|a| !now.contains(a)) {
-        out.push(format!("no longer asks for {a}"));
+        out.push(format!("no longer asks for {}", ask(a)));
     }
     let empty = serde_json::Map::new();
     let (o, n) = (
@@ -156,10 +157,11 @@ pub fn changes(old: &Value, new: &Value) -> Vec<String> {
     keys.sort();
     keys.dedup();
     for k in keys {
+        let key = super::shown(k, super::is_key(k));
         match (o.get(k), n.get(k)) {
-            (Some(a), Some(b)) if a != b => out.push(format!("{k} changed")),
-            (Some(_), None) => out.push(format!("{k} is gone")),
-            (None, Some(_)) => out.push(format!("{k} is new")),
+            (Some(a), Some(b)) if a != b => out.push(format!("{key} changed")),
+            (Some(_), None) => out.push(format!("{key} is gone")),
+            (None, Some(_)) => out.push(format!("{key} is new")),
             _ => {}
         }
     }
@@ -284,5 +286,22 @@ mod tests {
             ]
         );
         assert!(changes(&old, &old).is_empty());
+    }
+
+    /// An ask and a key of a manifest show quoted and cut in what changed.
+    #[test]
+    fn what_changed_shows_a_manifest_s_words_cut() {
+        let long = format!("\u{1b}[2J\u{202e}{}\u{200b}", "x".repeat(200));
+        let old = json!({"asks": [long.clone()], long.clone(): 1});
+        let new = json!({"asks": [format!("view{long}")], format!("k{long}"): 1});
+        let said = changes(&old, &new);
+        let mut bad: Vec<String> = said
+            .iter()
+            .filter_map(|w| crate::plugin::unruly(w))
+            .collect();
+        if said.len() != 4 {
+            bad.push(format!("{said:?}"));
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 }

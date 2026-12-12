@@ -397,18 +397,19 @@ impl Stopped {
     }
 }
 
-/// The handle that answered `ask`, and its answer: the factory's at read
-/// scope, or the anonymous one when that says so (`anonymous_instead`).
+/// The actor whose handle answered `ask`, the handle and its answer: the
+/// factory's at read scope, or the anonymous one when that says so
+/// (`anonymous_instead`).
 fn first<T>(
     site: Releases,
     repo: &str,
     limit: Duration,
     mut ask: impl FnMut(&mut dyn CodeHost) -> Got<T>,
-) -> Result<(Box<dyn CodeHost + Send>, T), Stopped> {
+) -> Result<(Actor, Box<dyn CodeHost + Send>, T), Stopped> {
     let mut on = |by: &Actor| {
         site(by, repo, limit).and_then(|mut h| {
             let got = ask(&mut *h)?;
-            Ok((h, got))
+            Ok((by.clone(), h, got))
         })
     };
     match on(&READS) {
@@ -431,7 +432,7 @@ fn bound(seconds: u32) -> Duration {
 pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
     let repo = repo()?;
     match first(site, &repo, bound(API_LIMIT), |h| h.releases(ALL_MAX)) {
-        Ok((_, all)) => Ok(published_of(all.into_items())),
+        Ok((_, _, all)) => Ok(published_of(all.into_items())),
         Err(stopped) => {
             fault(&format!(
                 "could not list the releases of {repo}: {}",
@@ -482,8 +483,15 @@ fn fetch(site: Releases, tag: &str, dir: &Path, tarball: &str) -> bool {
 }
 
 /// Each of `names` of the release `tag` into `dir` through the code host,
-/// on the handle that answered the first (`first`); false, said, at the
-/// first that is not downloaded whole.
+/// as the actor that answered the first (`first`); false, said, at the
+/// first that is not downloaded whole. The factory's handle bounds each of
+/// its calls, so all the files are read on the one that answered. The
+/// anonymous handle's bound runs from when it is made, as the site's
+/// deadline, so each file after the first is read on an anonymous handle
+/// of its own, with `API_LIMIT`, the bound of a read of the release list,
+/// since a check file is a few hundred bytes: a slow tarball takes no time
+/// from its check files, and the whole download stays inside its 600
+/// seconds and 60 for each check file (tehas-app/tehas-factory#4427).
 fn download(site: Releases, repo: &str, tag: &str, dir: &Path, names: &[String]) -> bool {
     let Ok(at) = TagName::new(tag) else {
         fault(&format!("could not download {tag} of {repo}: not a tag"));
@@ -516,9 +524,9 @@ fn download(site: Releases, repo: &str, tag: &str, dir: &Path, names: &[String])
         ));
         false
     };
-    let mut handle = match first(site, repo, bound(DOWNLOAD_LIMIT), |h| one(h, name, file)) {
-        Ok((_, false)) => return unwritten(name),
-        Ok((handle, true)) => handle,
+    let (by, mut handle) = match first(site, repo, bound(DOWNLOAD_LIMIT), |h| one(h, name, file)) {
+        Ok((_, _, false)) => return unwritten(name),
+        Ok((by, handle, true)) => (by, handle),
         Err(stopped) => {
             fault(&format!(
                 "could not download {name} of {repo}: {}",
@@ -528,7 +536,12 @@ fn download(site: Releases, repo: &str, tag: &str, dir: &Path, names: &[String])
         }
     };
     for (name, file) in rest {
-        match one(&mut *handle, name, file) {
+        let got = if by == Actor::Anonymous {
+            site(&by, repo, bound(API_LIMIT)).and_then(|mut h| one(&mut *h, name, file))
+        } else {
+            one(&mut *handle, name, file)
+        };
+        match got {
             Ok(true) => {}
             Ok(false) => return unwritten(name),
             Err(why) => {
@@ -1683,6 +1696,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_release_that_carries_the_engine_and_the_front_unpacks_whole() {
+        // From v2.1.0-beta.3 the tarball holds them under libexec/; the
+        // update takes them as it takes any member of the release.
+        let d = dir("unpack-carried");
+        let carried = [
+            "libexec/engine/engine.wasm",
+            "libexec/engine/engine.wasm.wit",
+            "libexec/front/tehas-front",
+        ];
+        d.file("src/tehas-v1.2.0/VERSION", "v1.2.0\n");
+        for f in carried {
+            d.file(format!("src/tehas-v1.2.0/{f}"), f);
+        }
+        d.file("dl/.keep", "");
+        let (rc, said) = output(
+            Command::new("tar")
+                .args(["-czf", "../dl/t.tar.gz", "tehas-v1.2.0"])
+                .current_dir(d.0.join("src")),
+        );
+        assert_eq!(rc, 0, "{said}");
+        let home = d.0.join("home");
+        assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), "t.tar.gz"));
+        for f in carried {
+            let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
+            assert_eq!(got.ok().as_deref(), Some(f));
+        }
+    }
+
     // A download as a release gives it, a key on the host that is not the
     // release key, and a minisign that answers `rc` when it is handed the key
     // built into tehas and 1 for any other.
@@ -2103,6 +2145,8 @@ mod tests {
             }
         }
 
+        const ANON: Actor = Actor::Anonymous;
+
         fn written(d: &Path) -> bool {
             [
                 (NAMES[0], "tarball"),
@@ -2124,7 +2168,12 @@ mod tests {
             // of READS to another actor fails here.
             assert_eq!(
                 *asked.borrow(),
-                [Actor::Ours(Scope::Read), Actor::Anonymous],
+                [
+                    Actor::Ours(Scope::Read),
+                    Actor::Anonymous,
+                    Actor::Anonymous,
+                    Actor::Anonymous
+                ],
                 "the update must ask as the factory's account at read scope, then anonymously"
             );
             // The list too, when its first call answers signed out.
@@ -2142,8 +2191,8 @@ mod tests {
             let site = maker(Ours::Asked(CodeHostOp::Download, Fault::Forbidden), &asked);
             assert!(download(&site, "o/r", "v1.2.0", &d.0, &names()));
             assert!(written(&d.0));
-            // One anonymous handle for all three files.
-            assert_eq!(*asked.borrow(), [READS, Actor::Anonymous]);
+            // An anonymous handle of its own for each of the three files.
+            assert_eq!(*asked.borrow(), [READS, ANON, ANON, ANON]);
         }
 
         #[test]
@@ -2157,7 +2206,7 @@ mod tests {
             let site = maker(Ours::Made(no_gh), &asked);
             assert!(download(&site, "o/r", "v1.2.0", &d.0, &names()));
             assert!(written(&d.0));
-            assert_eq!(*asked.borrow(), [READS, Actor::Anonymous]);
+            assert_eq!(*asked.borrow(), [READS, ANON, ANON, ANON]);
             // Asked first, the same.
             let d = dir("release-fallback-unreachable-asked");
             let asked = RefCell::new(Vec::new());
@@ -2166,7 +2215,7 @@ mod tests {
                 &asked,
             );
             assert!(download(&site, "o/r", "v1.2.0", &d.0, &names()));
-            assert_eq!(*asked.borrow(), [READS, Actor::Anonymous]);
+            assert_eq!(*asked.borrow(), [READS, ANON, ANON, ANON]);
         }
 
         #[test]
@@ -2227,6 +2276,176 @@ mod tests {
                 why: Outcome::Refused(tehas_ports::Refusal::Unsupported),
             };
             assert!(!signed.line().contains("gh signed in"));
+        }
+    }
+
+    mod each_file_its_own_bound {
+        //! An anonymous update download on a slow link, on a clock the test
+        //! moves: the handle's bound runs from when it is made, as the
+        //! site's deadline does, and each file is read on a handle of its
+        //! own, so the time the tarball took is not taken from its check
+        //! files (tehas-app/tehas-factory#4427).
+
+        use super::*;
+        use std::num::NonZeroU32;
+        use std::sync::atomic::{AtomicI64, Ordering as Order};
+        use std::sync::{Arc, Mutex};
+        use tehas_ports::*;
+
+        /// The clock, and each file asked with the seconds its handle had
+        /// left when it was asked.
+        #[derive(Clone, Default)]
+        struct Slow {
+            now: Arc<AtomicI64>,
+            asked: Arc<Mutex<Vec<(String, i64)>>>,
+        }
+
+        /// A handle that ends at `until` on the clock of `slow`: a file is
+        /// given what is left, the tarball takes 595 seconds and a check
+        /// file 10 (a release read and a fetch on a slow link), and one
+        /// that needs more than is left runs out at the bound.
+        struct Timed {
+            slow: Slow,
+            until: i64,
+        }
+
+        fn no() -> Outcome {
+            Outcome::Refused(Refusal::Unsupported)
+        }
+
+        impl Reports for Timed {
+            fn take_reports(&mut self) -> Vec<Report> {
+                Vec::new()
+            }
+        }
+
+        impl Cites for Timed {
+            fn cite(&self, _: &Cite) -> String {
+                String::new()
+            }
+            fn link(&self, _: &Cite) -> Option<WebLink> {
+                None
+            }
+        }
+
+        impl CodeHost for Timed {
+            fn download(
+                &mut self,
+                _: &TagName,
+                file: &FileName,
+                _: u64,
+                into: &mut dyn std::io::Write,
+            ) -> Did {
+                let now = self.slow.now.load(Order::SeqCst);
+                let left = self.until.saturating_sub(now);
+                let name = file.as_str().to_string();
+                let takes = if name.ends_with(".tar.gz") { 595 } else { 10 };
+                self.slow.asked.lock().unwrap().push((name, left));
+                if takes > left {
+                    self.slow.now.store(self.until.max(now), Order::SeqCst);
+                    return Err(Outcome::Unavailable {
+                        why: Passing::Timeout,
+                        sent: Sent::Maybe,
+                    });
+                }
+                self.slow.now.fetch_add(takes, Order::SeqCst);
+                into.write_all(b"x").map_err(|_| no())
+            }
+            fn facts(&mut self) -> Got<Facts> {
+                Err(no())
+            }
+            fn branch(&mut self, _: &Branch) -> Got<Option<CommitId>> {
+                Err(no())
+            }
+            fn compare(&mut self, _: &CommitId, _: &CommitId) -> Got<Compared> {
+                Err(no())
+            }
+            fn file(&mut self, _: &RepoPath, _: &Rev, _: u64) -> Got<Vec<u8>> {
+                Err(no())
+            }
+            fn changes(&mut self, _: &ChangeFilter, _: Bound) -> Got<Whole<ChangeDigest>> {
+                Err(no())
+            }
+            fn change(&mut self, _: ChangeNo, _: Bound) -> Got<Change> {
+                Err(no())
+            }
+            fn changed_files(&mut self, _: ChangeNo, _: Bound) -> Got<Whole<ChangedFile>> {
+                Err(no())
+            }
+            fn activity(&mut self, _: ChangeNo, _: Window) -> Got<Took<ChangeEvent>> {
+                Err(no())
+            }
+            fn checks(&mut self, _: &CommitId, _: Option<&str>) -> Got<Checks> {
+                Err(no())
+            }
+            fn tags(&mut self, _: Bound) -> Got<Whole<Tag>> {
+                Err(no())
+            }
+            fn recent_tags(&mut self, _: NonZeroU32) -> Got<Took<Tag>> {
+                Err(no())
+            }
+            fn resolve_tag(&mut self, _: &TagName) -> Got<CommitId> {
+                Err(no())
+            }
+            fn releases(&mut self, _: Bound) -> Got<Whole<Release>> {
+                Err(no())
+            }
+            fn recent_releases(&mut self, _: NonZeroU32) -> Got<Took<Release>> {
+                Err(no())
+            }
+            fn latest_release(&mut self) -> Got<Option<Release>> {
+                Err(no())
+            }
+            fn release(&mut self, _: &TagName) -> Got<Release> {
+                Err(no())
+            }
+            fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {
+                Err(no())
+            }
+            fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+                Err(no())
+            }
+            fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<ChangeDelta> {
+                Err(no())
+            }
+            fn remote(&mut self, _: Access) -> Got<Remote> {
+                Err(no())
+            }
+        }
+
+        #[test]
+        fn a_tarball_that_takes_595_seconds_leaves_its_check_files_their_own_bound() {
+            let d = dir("release-download-slow");
+            let slow = Slow::default();
+            let site = |by: &Actor, repo: &str, limit: Duration| -> Got<Box<dyn CodeHost + Send>> {
+                assert_eq!(repo, "o/r");
+                if *by != Actor::Anonymous {
+                    return Err(Outcome::SignedOut);
+                }
+                let secs = i64::try_from(limit.as_secs()).unwrap();
+                let until = slow.now.load(Order::SeqCst) + secs;
+                Ok(Box::new(Timed {
+                    slow: slow.clone(),
+                    until,
+                }))
+            };
+            let names: Vec<String> = ["t.tar.gz", "t.tar.gz.sha256", "t.tar.gz.minisig"]
+                .iter()
+                .map(|n| n.to_string())
+                .collect();
+            let got = download(&site, "o/r", "v1.2.0", &d.0, &names);
+            let bounds = slow.asked.lock().unwrap().clone();
+            let check = i64::from(API_LIMIT);
+            assert_eq!(
+                bounds,
+                [
+                    ("t.tar.gz".to_string(), i64::from(DOWNLOAD_LIMIT)),
+                    ("t.tar.gz.sha256".to_string(), check),
+                    ("t.tar.gz.minisig".to_string(), check),
+                ],
+                "each check file is read with its own bound, not what the tarball left"
+            );
+            assert!(got, "the download is whole");
         }
     }
 }

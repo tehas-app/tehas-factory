@@ -41,7 +41,7 @@ sudo git clone <the platform repository> /opt/tehas   # root's own copy: see bel
 cd /opt/tehas
 sudo ./bootstrap.sh root boss     # 1. as root, naming the tehas user; runs step 2 as boss too
 sudo ./bootstrap.sh slice         # only if step 1 could not install the slice, or it changed
-sudo ./bootstrap.sh plugins boss  # after the first install.sh: the plugin users and units of boss's instance
+sudo ./bootstrap.sh plugins boss --repo <owner/name>  # after the first install.sh: the plugin users and units of boss's instance (and its upstream: see plugins)
 sudo ./bootstrap.sh dev boss alice   # optional: let the account alice type "tehas dev"
 sudo ./bootstrap.sh clock         # optional, for a host that is a VM: see below
 ```
@@ -109,10 +109,14 @@ umask, is. `--root-only` stops before step 2, for running it by hand later.
 Before step 2 it runs the `plugins` part below for the user's instance, and
 it checks that part whole before it installs the first package, so a part
 that would stop stops the run before anything is changed. It checks it again
-just before it makes it, after the slice. `--move <id> <path>` is the
-`plugins` part's.
+just before it makes it, after the slice. `--repo <owner/name>`,
+`--move <id> <path>` and the upstream options below are the `plugins`
+part's: without `--repo`, `root` keeps the repository the installed unit
+carries, and stops where there is none, as `plugins` does. A source of an
+upstream credential that `plugins` would refuse stops `root` before the
+first package too.
 
-### `plugins <user> [--move <id> <path>]`
+### `plugins <user> [--repo <owner/name>] [--move <id> <path>]`
 
 The system users and units that run plugins for the instance of `<user>`,
 apart from that user. `root` runs it too; run it alone after the first
@@ -123,8 +127,9 @@ hex digits of the SHA-256 of the instance directory's path. The id is taken
 the first time and kept in `/etc/tehas/instances/<id>`, which holds the path.
 From then on the record counts, not the hash. For each instance it makes:
 
-- the group `tehas-<id>`, with `<user>` in it. The services of `<user>` get
-  the group once its user manager starts again: after a reboot, or with
+- the group `tehas-<id>`, with `<user>` alone in it: every other member is
+  taken out on each run. The services of `<user>` get the group once its user
+  manager starts again: after a reboot, or with
   `sudo systemctl restart user@<uid>.service`;
 - the users `tehas-ad-<id>` and `tehas-op-<id>`, each with a group of its own
   name, no home and no login shell;
@@ -145,11 +150,106 @@ From then on the record counts, not the hash. For each instance it makes:
 - `/etc/sudoers.d/tehas-<id>`: `<user>` may start, stop and restart the
   adapter host and the operator, and start the fetch-only run, as one full
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
-  them through it.
+  them through it;
+- for each of `<user>`'s callers of the adapter host, `tehas-dispatch.service`,
+  `tehas-cycle@.service`, `tehas-mcp.service` and
+  `tehas-plugin-gate.service`, the drop in
+  `~/.config/systemd/user/<unit>.d/tehas-adapter.conf` with
+  `Environment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`, read and
+  written as `<user>`, never as root; one that bootstrap did not write, one
+  `<user>` cannot write, or a `tehas-adapter.conf.new` beside it that is not
+  a regular file, stops the run before any change. The write looks again:
+  one that bootstrap did not write and that came after that check is left
+  as it is, and the run stops there.
+
+`--repo` names the instance's repository, the `TEHAS_REPO` of its
+settings, which root does not read. The adapter host's unit carries it as
+`Environment=TEHAS_REPO=<owner/name>`: the host serves a route table's calls
+for that repository only, and holds the adapter when a table is installed and
+the unit gives it none. The value is held to `owner/name` before anything is
+written: one slash, and each side one or more ASCII letters, digits,
+dots, dashes and underscores, the rule the host and the settings hold
+`TEHAS_REPO` to. Any other value, such as one with a space, a newline, a
+quote, a `$`, a `%`, a `;`, a backslash or a second slash, stops the run and
+changes nothing. Without `--repo`, a run keeps the repository the
+instance's installed `tehas-ad-<id>.service` already carries, so only the
+first run, and the first after the change that brought `--repo`, needs it.
+Root reads that unit only when it is a regular file, not a link, owned by
+root and not writable by its group or others; it takes only its one
+`Environment=TEHAS_REPO=` line and holds the value to the same `owner/name`
+rule. A unit in any other state, or with no such line, more than one or a
+value of another shape, gives no repository, and the run stops before any
+change, names the command with `--repo` and says which of these it met. A
+`--repo` given wins over the unit. A user with no instance yet needs none.
+After the first install, `install.sh` prints the command with the
+instance's `TEHAS_REPO` filled in. A renamed repository means running
+`plugins` again with the new name; the unit is written again and restarted
+if it runs.
+
+The upstream of the adapter host is given the same way, as the instance's
+`TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+`TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, each
+option at most once:
+
+```
+sudo ./bootstrap.sh plugins boss --upstream https://adapter.example.org:8443 \
+  --upstream-spki "<pin>[ <pin>]" \
+  --upstream-cert /etc/tehas/upstream/boss/adapter.crt \
+  --upstream-cert-key /etc/tehas/upstream/boss/adapter.key
+sudo ./bootstrap.sh plugins boss --upstream direct   # no upstream
+```
+
+`--upstream` takes `direct` or an https address of a lower case host name
+and an optional port, with nothing after them and no IP address; an address
+needs the other three in the same run, and none of the three goes without
+it. `--upstream-spki` is one argument: one or two different sha256 pins of
+the upstream's server key, 64 lower case hex characters each, one space
+apart. `--upstream-cert` and `--upstream-cert-key` are absolute paths whose
+parts are ASCII letters, digits, dots, dashes and underscores, with no `..`
+and no empty part. These are the rules the settings hold the four to, so no
+value can carry a newline, a quote, a backslash, a `$` or a `%` into the
+unit. A value out of its form, an option given twice or a set that is not
+whole stops the run with 64 and changes nothing. `tehas setup` writes the
+four values to `instance.env` and prints this run with the instance's
+values ([tehas setup](/tools-setup#tehas-setup)).
+
+The unit then carries `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
+`Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
+`LoadCredential=upstream-cert:<cert path>` and
+`LoadCredential=upstream-key:<key path>`: systemd reads the two files as
+root when the unit starts and hands the adapter host copies it alone can
+read. `--upstream direct` takes the four lines out. Without an upstream
+option, a run keeps the four lines of the installed unit, read as the
+repository is read; a unit with some of them, or a value out of its form,
+stops the run. Every adapter host unit stops for good, with no restart, on
+78 and on 243, systemd's exit when it cannot load a credential.
+
+Keep the two files in `/etc/tehas/upstream/<user>/`: the directory root's
+and 0700, the key root's and 0600, the certificate root's and 0644 or 0600.
+Before any change, `root` and `plugins` walk each path as root, one part at
+a time from `/` as the kernel does, following every link where they meet it,
+a relative one from the directory that holds it, up to 40 links. They stop
+with 78, naming the path and what failed, when it does not end at a regular
+file root can read, when a link met on the way, a directory the walk passes
+through or the file it ends at is not root's, when such a directory or the
+file is one its group or others can write, or when the key's file has any
+bit for its group or others (0600 or stricter). So a link may point
+elsewhere, through more links, but each of them and each directory on the
+way is root's. Neither reads the files: only the paths.
+
+`install.sh` reads the four lines of the installed `tehas-ad-<id>.service`
+before it changes anything and stops with 78 when they differ from the
+instance's settings, `direct` and no line counting as no upstream. Its
+message names the line that differs and the `plugins` run with the
+instance's values. It reads the unit text, never the files; an instance
+with no record or no adapter host unit is not checked.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
 trim it, only from a regular file, at most 4096 bytes, within 10 seconds.
+A pointer file there that `<user>` can see but cannot read stops the run
+before any change. If `<user>` cannot search `~/.config/tehas`, the pointer
+reads as absent.
 
 It stops, before any change and naming what failed, when: the instance path
 is not a plain absolute path (letters, digits, `.`, `-`, `_` and `/` only);
@@ -159,7 +259,11 @@ or a directory it did not make for this instance); a record is malformed or
 two records name one path; another account than root can write
 `/var/lib/tehas/<id>` or a directory above it; or a plugin user could write
 `~/tehas/libexec` or a directory above it; or another account than root can
-change the unit templates in `host/plugins` or a directory above them. Run
+change the unit templates in `host/plugins` or a directory above them; or
+the instance is recorded, its view is gone and its sudo rule does not name
+`<user>` (or there is no rule), whether the instance directory is there or
+not. A directory made again is no proof the instance is `<user>`'s, so root
+clears the instance first, as below. Run
 again, it changes nothing, but for what it mends: a unit that is not enabled
 is enabled again, and a unit whose text changed is restarted if it runs.
 The units run the programs in `~/tehas/libexec` only; `install.sh` with
@@ -168,9 +272,73 @@ The units run the programs in `~/tehas/libexec` only; `install.sh` with
 A moved instance directory is refused: a path with no record, while a
 record names a path that is gone, stops the run. Record the move with
 `sudo ./bootstrap.sh plugins <user> --move <id> <path>`, which keeps the id,
-or remove the record when that instance is gone for good. The move is the
+or clear the instance as below when it is gone for good. The move is the
 instance of `<user>`'s, and its record is written only once every other check
-holds.
+holds. When the instance moves to another login user, the user it was made
+for before, and every other member but `<user>`, leave the group
+`tehas-<id>` at once in `/etc/group`, and bootstrap says so. Once all of
+them have left, bootstrap removes, as each of them, its drop ins
+`tehas-adapter.conf` that bootstrap wrote for the instance. It leaves one
+that bootstrap wrote for another instance without a word, and names each
+other one it leaves there. Root's time limit of 10 seconds holds each
+removal, and bootstrap reads what it did from a file of root's once it has
+ended. When a removal fails or does not end within that limit, bootstrap
+names that user's drop ins to remove by hand and goes on with the move. A
+daemon-reload of that user's user manager is then that user's to do. Its
+programs that run now keep the group `tehas-<id>` until they end, and until
+then they still reach the instance's `fetch` and `staged` directories under
+`/var/lib/tehas/<id>`; bootstrap ends none of them.
+`loginctl terminate-user <user>` ends its user manager and every session it
+has open. The programs of its login sessions (ssh, console, tmux or screen,
+nohup) run in session scopes, not under its user manager, so stopping
+`user@<uid>.service` alone ends none of them. Its cron and at jobs run outside
+its sessions, so `terminate-user` does not end them; a reboot does. A set group
+ID file of the group `tehas-<id>` that it made while it was a member gives the
+group to whoever runs it, past both: root finds those with
+`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print` and
+removes them.
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status` names a program
+that it finds still holding the group; a run that prints nothing does not
+prove that none does, since a program that keeps starting a copy of itself can
+fall out of the glob.
+They do not reach the adapter host's sockets once the run has restarted the
+units: the units carry the login user's uid, they are written again for the
+new user and restarted if they run, and the adapter host closes a connection
+from any other uid.
+
+To clear an instance that is gone for good, as root, with `<id>` its id and
+`<gid>` the number of its group (`getent group tehas-<id>`): first remove the
+rule `/etc/sudoers.d/tehas-<id>`, so no user can start a unit again;
+remove `tehas-adapter.conf` from `tehas-dispatch.service.d`,
+`tehas-cycle@.service.d`, `tehas-mcp.service.d` and
+`tehas-plugin-gate.service.d` under `~/.config/systemd/user` of the user it
+was made for, as that user, then a daemon-reload of that user's user manager
+(`systemctl --user daemon-reload`, as that user);
+`systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
+tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
+`/etc/systemd/system` and run `systemctl daemon-reload`;
+`rm -rf /var/lib/tehas/<id>`; take every member out of the group,
+`gpasswd -M '' tehas-<id>`, so no new login gets it;
+`userdel tehas-ad-<id>` and `userdel tehas-op-<id>`; end every program that
+still holds the group: `loginctl terminate-user <user>` for each user that was
+in it, and their cron and at jobs, or reboot; remove each set group ID file of
+the group
+(`find / -path /proc -prune -o -type f -gid <gid> -perm -2000 -print`);
+check that
+`grep -lE '^(Gid|Groups):.*\b<gid>\b' /proc/[0-9]*/task/[0-9]*/status`
+prints nothing; if it prints anything, a file name or an error, end what it
+names and run the find and this check again. A run that prints nothing does
+not prove that no program holds the group, since a program that keeps starting
+a copy of itself can fall out of the glob, so keep the group `tehas-<id>`,
+with no members, instead of running `groupdel`: a group that stays is never
+handed to a new group, and its gid then reaches nothing once
+`/var/lib/tehas/<id>` is gone; and last remove the record
+`/etc/tehas/instances/<id>`. The id of an instance comes from its path, so
+with the group kept, bootstrap refuses a new instance at the same path. To use
+that path again, root renames the kept group,
+`groupmod -n tehas-<id>-gone tehas-<id>`, which keeps its gid taken so it is
+never handed on, then runs bootstrap; or the user makes the instance at
+another path.
 
 ### `slice`
 

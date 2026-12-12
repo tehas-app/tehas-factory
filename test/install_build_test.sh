@@ -23,6 +23,7 @@ t_run "$install"
 t_eq "$t_rc" 0
 t_lacks "$(cat "$T/cargo.env")" "hidden-"
 t_contains "$(cat "$T/cargo.env")" "PLAIN=kept"
+t_contains "$(cat "$T/cargo.env")" "CC_x86_64_unknown_linux_musl=musl-gcc"
 t_stub_cargo
 t_env
 
