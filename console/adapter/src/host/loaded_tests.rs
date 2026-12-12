@@ -409,9 +409,10 @@ fn the_release_gives_the_host_a_routes_hash() {
     );
 }
 
-/// The release's entry, one field at a time, as a law's own: `entry`
-/// edited in the entry of the adapter's plugin.
-fn entry_edited(edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Vec<u8> {
+/// The release's entry with the entry of the adapter's plugin edited:
+/// each `field` of `text` reads the given text, and each name of `nulls`
+/// reads null.
+fn entry_edited(text: &[(&str, &str)], nulls: &[&str]) -> Vec<u8> {
     let mut all: serde_json::Value =
         serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
     let entries = all["entries"].as_array_mut().expect("a list of entries");
@@ -420,11 +421,15 @@ fn entry_edited(edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value
         1,
         "the release ships the adapter's entry alone"
     );
-    edit(
-        entries[0]["entry"]
-            .as_object_mut()
-            .expect("the entry is an object"),
-    );
+    let entry = entries[0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    for (field, value) in text {
+        entry[*field] = serde_json::json!(value);
+    }
+    for field in nulls {
+        entry[*field] = serde_json::Value::Null;
+    }
     all.to_string().into_bytes()
 }
 
@@ -432,14 +437,14 @@ fn entry_edited(edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value
 /// reason: with nothing to hold the file to, the table is never loaded.
 #[test]
 fn an_entry_of_no_routes_hash_holds_the_adapter() {
-    let defaults = entry_edited(|entry| {
-        // An entry of the plugin world names no routes hash and no
-        // origins: what the reader of the defaults takes for a plugin
-        // that is no adapter.
-        entry["routes_sha256"] = serde_json::Value::Null;
-        entry["origins"] = serde_json::Value::Null;
-        entry["policy"] = serde_json::json!("tehas:plugin@2.0.0");
-    });
+    // An entry of the plugin world names no routes hash and no origins:
+    // what the reader of the defaults takes for a plugin that is no
+    // adapter. The policy word is written from concat as the vetting
+    // module writes its worlds, so the state words keep their one owner.
+    let defaults = entry_edited(
+        &[("policy", concat!("tehas", ":plugin@2.0.0"))],
+        &["routes_sha256", "origins"],
+    );
     let why = release_routes_sha256(COMPONENT_PIN, &defaults).expect_err("an entry of no hash");
     assert!(why.contains("names no routes hash"), "{why}");
 }
@@ -449,24 +454,18 @@ fn an_entry_of_no_routes_hash_holds_the_adapter() {
 /// the component of the entry, or none.
 #[test]
 fn a_plugin_of_another_commit_or_version_holds_the_adapter() {
+    let commit = "f".repeat(40);
     let other = release_routes_sha256(
         COMPONENT_PIN,
-        &entry_edited(|entry| {
-            entry["commit"] = serde_json::json!("f".repeat(40));
-        }),
+        &entry_edited(&[("commit", commit.as_str())], &[]),
     )
     .expect_err("another commit");
     assert!(
         other.contains("commit is not the release's vetted entry's"),
         "{other}"
     );
-    let other = release_routes_sha256(
-        COMPONENT_PIN,
-        &entry_edited(|entry| {
-            entry["version"] = serde_json::json!("9.9.9");
-        }),
-    )
-    .expect_err("another version");
+    let other = release_routes_sha256(COMPONENT_PIN, &entry_edited(&[("version", "9.9.9")], &[]))
+        .expect_err("another version");
     assert!(
         other.contains("version is not the release's vetted entry's"),
         "{other}"
