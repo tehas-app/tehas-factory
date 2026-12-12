@@ -84,8 +84,8 @@ pub fn respond(clone: &Path, run: &str, rules: &Rules, request: &Request) -> Rep
         Request::Status => status(clone, run, rules),
         Request::Log { rev, path, max } => log(clone, run, rules, rev, path.as_deref(), *max),
         Request::Files { rev } => files(clone, run, rules, rev),
-        // The model row is no git call: one that reached here runs no
-        // git.
+        // The model row is no git call: its frames go to `modelcall`,
+        // and one that reached here runs no git.
         Request::Chat(_) => Err(failure(
             ErrorName::Refused,
             "model.chat is not a call of the git responder".to_string(),

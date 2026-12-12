@@ -17,7 +17,7 @@ use tehas_plugin_api::ctx::{Ctx, Trigger};
 use tehas_plugin_api::grant::{
     Access, EntryPath, Grant, Grants, Live, Name, RepoPath, Rev, RunPath, Sha,
 };
-use tehas_plugin_api::host::{open_path, Host};
+use tehas_plugin_api::host::{open_path, Host, MESSAGES_MAX, PROMPT_MAX};
 use tehas_plugin_api::port::{Fs, Git, Log, Model, Run, Wasm};
 
 use std::sync::Barrier;
@@ -670,20 +670,22 @@ fn loads_at_once_cannot_pass_the_module_cap() {
         .all(|&(loaded, calls)| calls == usize::from(loaded)));
 }
 
-/// Law: each model answer counts against `model:<tokens>`; a request asks
-/// at most what is left, and with nothing left the call fails budget
+/// Law: each model answer counts against `model:<tokens>`; the ask is
+/// sent whole and the whole call is held before the model is asked, so
+/// once an answer has spent the run's tokens the next call fails budget
 /// before the model is asked.
 #[test]
 fn model_answers_count_against_the_budget() {
     let mut h = host([Grant::Model { tokens: 100 }]);
     h.ports_mut().tokens_per_answer = 60;
-    assert!(answer(h.chat(chat(500))).is_ok());
+    // "hi" is two bytes: each call holds one token of prompt and its ask.
+    assert!(answer(h.chat(chat(60))).is_ok());
     assert_eq!(h.tokens_left(), 40);
-    assert!(answer(h.chat(chat(500))).is_ok());
+    assert!(answer(h.chat(chat(39))).is_ok());
     assert_eq!(h.tokens_left(), 0);
     let spent = answer(h.chat(chat(10)));
     assert!(matches!(spent, Err(Error::Budget(_))), "{spent:?}");
-    assert_eq!(h.ports().calls, ["model.chat 100", "model.chat 40"]);
+    assert_eq!(h.ports().calls, ["model.chat 60", "model.chat 39"]);
 }
 
 /// Law: a `run.module` child draws from the run's budgets: it sees only
@@ -694,7 +696,8 @@ fn a_run_module_child_sees_only_what_the_parent_left() {
     let grants = [Grant::Model { tokens: 100 }, Grant::Files { issues: 1 }];
     let mut parent = host(grants.clone());
     parent.ports_mut().tokens_per_answer = 60;
-    assert!(answer(parent.chat(chat(500))).is_ok());
+    // Each call holds one token of prompt ("hi") and its ask.
+    assert!(answer(parent.chat(chat(60))).is_ok());
     assert_eq!(
         answer(parent.read("/given/7/manifest.json".into())).map(drop),
         Ok(())
@@ -711,15 +714,15 @@ fn a_run_module_child_sees_only_what_the_parent_left() {
         answer(child.read("/given/7/files/a.png".into())).map(drop),
         Ok(())
     );
-    assert!(answer(child.chat(chat(500))).is_ok());
+    assert!(answer(child.chat(chat(39))).is_ok());
     assert_eq!(
         child.ports().calls,
-        ["fs.read /given/7/files/a.png", "model.chat 40"]
+        ["fs.read /given/7/files/a.png", "model.chat 39"]
     );
 
     assert_eq!(parent.tokens_left(), 10);
-    assert!(answer(parent.chat(chat(500))).is_ok());
-    let spent = answer(parent.chat(chat(500)));
+    assert!(answer(parent.chat(chat(9))).is_ok());
+    let spent = answer(parent.chat(chat(10)));
     assert!(matches!(spent, Err(Error::Budget(_))), "{spent:?}");
     assert_eq!(parent.tokens_left(), 0);
 }
@@ -789,6 +792,99 @@ fn a_git_path_is_never_a_pathspec_magic() {
     for path in ["a:b", "docs/:x", "README"] {
         assert!(RepoPath::parse(path).is_ok(), "{path:?}");
     }
+}
+
+/// Law: a prompt is bounded (the #3599 note): more than `MESSAGES_MAX`
+/// messages, or more than `PROMPT_MAX` bytes of them together, fails
+/// too-large; no message, no token asked, or a token ask over 16384
+/// fails refused, the last one naming the bound. The model is not asked
+/// and no token is spent.
+#[test]
+fn a_prompt_past_its_bounds_is_refused_before_the_model() {
+    // Enough for the whole of a prompt at the byte cap: its bytes over
+    // three, rounded up, plus the ten tokens asked.
+    let tokens = (PROMPT_MAX.div_ceil(3) + 10) as u32;
+    let mut h = host([Grant::Model { tokens }]);
+    let message = |content: &str| Message {
+        role: Role::User,
+        content: content.into(),
+    };
+    let half = "y".repeat(PROMPT_MAX / 2 + 1);
+    let split = ChatRequest {
+        messages: vec![message(&half), message(&half)],
+        max_tokens: 10,
+    };
+    assert!(matches!(answer(h.chat(split)), Err(Error::TooLarge(_))));
+    let many = ChatRequest {
+        messages: (0..=MESSAGES_MAX).map(|_| message("x")).collect(),
+        max_tokens: 10,
+    };
+    assert!(matches!(answer(h.chat(many)), Err(Error::TooLarge(_))));
+    let none = ChatRequest {
+        messages: Vec::new(),
+        max_tokens: 10,
+    };
+    assert!(is_refused(&answer(h.chat(none))));
+    assert!(is_refused(&answer(h.chat(chat(0)))));
+    let past = answer(h.chat(chat(16385)));
+    assert!(
+        matches!(&past, Err(Error::Refused(why)) if why.contains("16384")),
+        "{past:?}"
+    );
+    assert_eq!(h.ports().calls, Vec::<String>::new());
+    assert_eq!(h.tokens_left(), tokens);
+    let at_cap = ChatRequest {
+        messages: vec![message(&"z".repeat(PROMPT_MAX))],
+        max_tokens: 10,
+    };
+    assert!(answer(h.chat(at_cap)).is_ok());
+}
+
+/// Law: a model call holds the whole of itself before the model is
+/// asked: the prompt's bytes over three, rounded up, plus `max_tokens`,
+/// so calls that run at once cannot pass `model:<tokens>`; the ask is
+/// sent whole, a call over what is left is refused with nothing
+/// reserved, one exactly at it is let through, and the end gives back
+/// what the answer did not use, an answer that used none giving back all
+/// of it.
+#[test]
+fn a_model_call_reserves_its_ask_and_gives_back_what_it_did_not_use() {
+    let h = host([Grant::Model { tokens: 100 }]);
+    let budget = h.budget();
+    // "hi" is two bytes: the call holds one token of prompt and the ask.
+    let (first, reserved) = h.chat_rules(&chat(70)).expect("let through");
+    assert_eq!((first.max_tokens, reserved), (70, 71), "the ask was cut");
+    assert_eq!(h.tokens_left(), 29);
+    let over = h.chat_rules(&chat(29));
+    assert!(matches!(over, Err(Error::Budget(_))), "{over:?}");
+    assert_eq!(h.tokens_left(), 29, "a refused call reserved");
+    budget.settle_tokens(reserved, 20);
+    assert_eq!(h.tokens_left(), 80);
+    let (exactly, held) = h.chat_rules(&chat(79)).expect("exactly what is left");
+    assert_eq!((exactly.max_tokens, held), (79, 80));
+    assert_eq!(h.tokens_left(), 0);
+    budget.settle_tokens(held, 0);
+    assert_eq!(h.tokens_left(), 80, "an answer of none gave back none");
+}
+
+/// Law: the prompt's tokens are held before the call is sent, beside the
+/// ask: a run granted `model:100` cannot send a prompt of `PROMPT_MAX`
+/// bytes with an ask of one token. The call answers `budget` before the
+/// model is asked, asks no one and reserves nothing.
+#[test]
+fn a_prompt_beyond_the_run_is_budget_and_asks_no_one() {
+    let mut h = host([Grant::Model { tokens: 100 }]);
+    let big = ChatRequest {
+        messages: vec![Message {
+            role: Role::User,
+            content: "z".repeat(PROMPT_MAX),
+        }],
+        max_tokens: 1,
+    };
+    let call = answer(h.chat(big));
+    assert!(matches!(call, Err(Error::Budget(_))), "{call:?}");
+    assert_eq!(h.ports().calls, Vec::<String>::new());
+    assert_eq!(h.tokens_left(), 100, "the refused call reserved");
 }
 
 #[test]

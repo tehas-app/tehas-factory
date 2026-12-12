@@ -297,7 +297,9 @@ pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
 kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/_v/<kit version>/vendor/solid.js`, so a view written in Solid JSX and
 compiled by its builder runs on the kit. The gate serves the kit to a plugin
-with a 2.x view granted, and to a v1 plugin that asks for it.
+with a 2.x view granted, and to a v1 plugin that asks for it. A 2.x view's
+entry is an HTML page in the plugin's `dist/view/`, and the page loads the
+view's scripts.
 
 A view's files are served at two paths: their plain path, and the same
 path under `/_v/<version>/`, where the version is a digest of the view's
@@ -447,6 +449,33 @@ release ships the feature.
 
 [Plugins' views](/edge#plugins-views) has the matcher, the one-level form
 and the cache rule as you write them.
+
+**A plugin's code.**
+
+- Vetting refuses `eval`, `Function` and `constructor` in a plugin's own
+  code, and in a listed library its code reaches, but for the one library
+  the rules let through with `Function` and `constructor` by the sha256 of
+  each of its files, before anything runs
+  ([the rules](/tools-control#tehas-plugin)).
+  What a parse cannot see, the engine that runs a plugin's driver refuses
+  at run time: there `Function`, the async, generator and async generator
+  function constructors and `eval` throw `code compiled from a string at
+  run time, which the engine refuses`, and the timers take no string. A
+  view runs in the browser, where its policy blocks code built from a
+  string.
+- A plugin that builds code from a string at run time, with `Function`,
+  `eval` or the like, now fails where it does so: ship that code as written
+  in the module instead. Vetting takes only a string literal as what
+  `import()` imports, as before. The engine's loader now also refuses, when
+  it loads a module, an `import()` of anything but a string literal or a
+  template literal with no substitution. Write each specifier as a string
+  literal. Code that never compiles a string runs as before, with two
+  changes: in strict code an assignment to a function's `constructor`, or
+  to `Function` or `eval`, now throws a `TypeError`, because those slots
+  are locked; and `toString` of the function constructors and of `eval`
+  gives the text of the function that throws.
+- A vendored library that compiles templates or expressions from strings
+  must be given a precompiled form, or an option that compiles nothing.
 
 ### What the check reads of a manifest
 

@@ -83,6 +83,27 @@ impl Budget {
         self.spent().tokens_left
     }
 
+    /// The end of a model call that held `reserved` tokens before it was
+    /// asked, the tokens of its prompt and its ask together
+    /// (`crate::host::Host::chat_rules`): the answer's usage, the prompt
+    /// among it, replaces the hold, so a call that answers in time gives
+    /// back what it reserved and did not use, and what was used past the
+    /// reservation is spent too, down to none left. A call
+    /// that failed, or that the run stopped waiting for, keeps its
+    /// reservation spent: the caller settles a failed call with all of it
+    /// used, and never settles an abandoned one at all. A call that never
+    /// started is settled with none of it used, which gives the whole
+    /// reservation back. An answer with no usage figures keeps its whole
+    /// hold, the prompt's tokens beside the ask, and gives nothing back.
+    /// A call past the run's host call cap is refused
+    /// before its rules run, reserves nothing, and is never settled.
+    pub fn settle_tokens(&self, reserved: u32, used: u32) {
+        let mut spent = self.spent();
+        let back = reserved.saturating_sub(used);
+        let over = used.saturating_sub(reserved);
+        spent.tokens_left = spent.tokens_left.saturating_add(back).saturating_sub(over);
+    }
+
     /// The bytes the read pool still has.
     pub fn read_left(&self) -> usize {
         self.read_max.saturating_sub(self.spent().read_bytes)

@@ -379,8 +379,14 @@ fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&En
 fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) -> At {
     let end = cap(until);
     match entry {
-        Some(e) if !e.held => data.bounded(end, Some((e.method, &|name: &str| e.value(name)))),
-        _ => data.bounded(end, None),
+        Some(e) if !e.held => {
+            data.owner(e.bot);
+            data.bounded(end, Some((e.method, &|name: &str| e.value(name))));
+        }
+        _ => {
+            data.owner(None);
+            data.bounded(end, None);
+        }
     }
     end
 }
@@ -400,6 +406,10 @@ struct Entry {
     method: &'static str,
     values: Vec<(&'static str, Vec<String>)>,
     held: bool,
+    /// The factory's own account id, which only the comment edit brings:
+    /// the gate holds that call's write to the author GitHub named for
+    /// the comment the entry names (`Given::owner`).
+    bot: Option<NonZeroU64>,
 }
 
 impl Entry {
@@ -408,7 +418,15 @@ impl Entry {
             method,
             values,
             held: false,
+            bot: None,
         }
+    }
+
+    /// The entry of the comment edit, beside the factory's own account
+    /// id the handle was opened with.
+    fn own(mut self, bot: Option<NonZeroU64>) -> Entry {
+        self.bot = bot;
+        self
     }
 
     /// The entry with the route words of an argument of a shape of its
@@ -2812,7 +2830,8 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
         let entry = Entry::of(
             "blueprint-writes.edit_comment",
             vec![("id", as_text(id.as_str())), ("body", as_text(body))],
-        );
+        )
+        .own(self.writes.bot);
         // The factory edits its own comments alone, as in tree: the
         // handle is the factory's and knows the bot id, and the comment,
         // read first on the read side, is the factory's. Else nothing is
@@ -3925,10 +3944,14 @@ fn item_within(item: &WorkItem, ask: &BoardAsk) -> Got<()> {
 /// handle holds the same lists: its files to the bound of files, its
 /// siblings to the bound of siblings, the change itself counted where it
 /// is open, its activity to the window of activity. A list not asked holds
-/// none. Else it is `Unread(Cut)`.
+/// none: its closing blueprints none where the ask does not ask for them,
+/// whole where it does. Else it is `Unread(Cut)`.
 fn change_within(item: &ChangeItem, ask: &ChangeAsk) -> Got<()> {
     let files = item.files.as_ref().map_or(0, |f| f.items().len());
     at_most(files, ask.files.map_or(0, Bound::get))?;
+    if !ask.closing && !item.closing.is_empty() {
+        return Err(CUT);
+    }
     let itself = u32::from(matches!(item.change.state, ChangeState::Open));
     let siblings = ask.siblings.map_or(0, |b| b.get() - itself);
     at_most(item.siblings.len(), siblings)?;
