@@ -1286,20 +1286,26 @@ const NO_JSON: [&str; 223] = [
     "work/timeout/work-first.fail",
 ];
 
-/// The one answer with a resolved item of `nodes(ids:)`.
-const RESOLVED_IDS: [&str; 1] = ["edits/live/nodes.answer.json"];
+/// The one answer with a resolved item of `nodes(ids:)`, with the count
+/// of nodes the check holds in it, which its reason names.
+const RESOLVED_IDS: [(&str, usize); 1] = [("edits/live/nodes.answer.json", 1)];
 
 /// The own list reads held by a closing pull request of another
-/// repository that carries content.
-const CLOSER_PAGES: [&str; 7] = [
-    "closed/since-2026-02-02-Y3Vyc29yOjI=.json",
-    "closed/since-2026-02-02.json",
-    "numbers/foreign-closer/pull-25-closers.json",
-    "numbers/no-base-closer/pull-25-closers.json",
-    "numbers/refresh/pull-21-closers.json",
-    "work/closing-big/work-first.json",
-    "work/queue/work-first.json",
+/// repository that carries content, each with the count of nodes the
+/// check holds in it, which its reason names.
+const CLOSER_PAGES: [(&str, usize); 7] = [
+    ("closed/since-2026-02-02-Y3Vyc29yOjI=.json", 1),
+    ("closed/since-2026-02-02.json", 1),
+    ("numbers/foreign-closer/pull-25-closers.json", 1),
+    ("numbers/no-base-closer/pull-25-closers.json", 1),
+    ("numbers/refresh/pull-21-closers.json", 3),
+    ("work/closing-big/work-first.json", 1),
+    ("work/queue/work-first.json", 1),
 ];
+
+/// The recorded answers that replay byte equal: the walk proves exactly
+/// this many, no more and none fewer.
+const REPLAYED: usize = 471;
 
 /// The value of `key` in an object, once: the first entry of the name, as
 /// the strict reader kept a name that came twice.
@@ -1330,9 +1336,10 @@ fn recorded_repository(bytes: &[u8]) -> String {
 
 /// The recorded GraphQL answers of the factory's own tests, replayed as
 /// the shapes GitHub really gives, against the repository their own root
-/// names. Each either passes the host's request path byte equal, or is
-/// one of the named files above, refused whole with its kind's reason.
-/// The walk alone decides: no reading of the file votes on a refusal.
+/// names. Each either passes the host's request path byte equal,
+/// exactly `REPLAYED` of them do, or is one of the named files above,
+/// refused whole with exactly the reason named beside its name. The
+/// walk alone decides: no reading of the file votes on a refusal.
 #[test]
 fn every_recorded_graphql_answer_replays_through_the_host() {
     let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
@@ -1347,14 +1354,14 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
             .to_string();
         let repository = recorded_repository(&bytes);
         let why = refused_persisted_answer(&bytes, Some(repository.as_str()));
-        let listed = if NO_JSON.iter().any(|f| *f == name) {
-            1
-        } else if RESOLVED_IDS.iter().any(|f| *f == name) {
-            2
-        } else if CLOSER_PAGES.iter().any(|f| *f == name) {
-            3
+        let (listed, expect) = if NO_JSON.iter().any(|f| *f == name) {
+            (1, 0)
+        } else if let Some((_, n)) = RESOLVED_IDS.iter().find(|(f, _)| *f == name) {
+            (2, *n)
+        } else if let Some((_, n)) = CLOSER_PAGES.iter().find(|(f, _)| *f == name) {
+            (3, *n)
         } else {
-            0
+            (0, 0)
         };
         match (why, listed) {
             (Some(why), 1) => {
@@ -1365,7 +1372,11 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
                 held += 1;
             }
             (Some(why), 2) | (Some(why), 3) => {
-                assert!(why.contains("cannot be proved"), "{name}: {why}");
+                let want = format!(
+                    "the answer of a persisted read is held: {expect} {} of it cannot be proved the instance's",
+                    if expect == 1 { "node" } else { "nodes" }
+                );
+                assert_eq!(why, want, "{name}: held for another reason");
                 let err = through_host(&bytes)
                     .expect_err("the file that holds itself back is refused through the host");
                 assert!(
@@ -1386,7 +1397,7 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
             }
         }
     }
-    assert!(seen >= 60, "the recorded answers replay: {seen}");
+    assert_eq!(seen, REPLAYED, "the recorded answers replay: {seen}");
     assert_eq!(
         held,
         NO_JSON.len() + RESOLVED_IDS.len() + CLOSER_PAGES.len(),
