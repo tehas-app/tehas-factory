@@ -167,7 +167,10 @@ impl Area {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub id: String,
-    /// The view's entry in `dist/view/`.
+    /// The view's entry: an HTML page in `dist/view/`, which the host
+    /// frames as it is. A script entry is refused: a browser shows a
+    /// script framed this way as source text, so the page loads the
+    /// view's scripts (spec 2.2 table, revision 15).
     pub entry: String,
     pub open: Open,
     /// As written: a view in a group is in the group's area.
@@ -512,6 +515,25 @@ fn folder_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Opti
     }
     out.say(format!(
         "{field} {}: expected a file or a folder under {prefix}, of letters, digits and ._-, with no . or ..", json_shown(v.to_string())
+    ));
+    None
+}
+
+/// The page end of a view's entry: the last name ends `.html` with
+/// something beyond the extension. It runs only after [`file_path`], so
+/// an entry that is not a file under the prefix is refused once, and a
+/// script entry once more by this rule alone.
+fn view_page(s: String, field: &str, out: &mut Refusals) -> Option<String> {
+    let page = s.rsplit('/').next().is_some_and(|f| {
+        f.strip_suffix(".html")
+            .is_some_and(|stem| stem.chars().any(|c| c != '.'))
+    });
+    if page {
+        return Some(s);
+    }
+    out.say(format!(
+        "{field} {}: expected an HTML page under dist/view/, a .html file the host frames",
+        shown(&s, false)
     ));
     None
 }
@@ -1550,7 +1572,8 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
             Some(g.id.clone())
         });
         let entry = need(o, "entry", &at, out)
-            .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/view/", out));
+            .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/view/", out))
+            .and_then(|s| view_page(s, &format!("{at}.entry"), out));
         let open = need(o, "open", &at, out).and_then(|v| match v.as_str() {
             Some("dock") => Some(Open::Dock),
             Some("page") => Some(Open::Page),
@@ -2414,6 +2437,23 @@ mod tests {
             s["properties"]["views"]["maxItems"],
             json!(super::VIEWS_MAX)
         );
+        // A view's entry is an HTML page: the schema says `.html` with a
+        // name beyond the extension, and its description says it plain.
+        let entry = &s["properties"]["views"]["items"]["properties"]["entry"];
+        assert!(
+            entry["allOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["pattern"] == json!(r"[^/.][^/]*\.html$")),
+            "no pattern of the entry's allOf ends the name at .html: {}",
+            entry["allOf"]
+        );
+        assert!(
+            entry["description"].as_str().unwrap().contains("HTML page"),
+            "the entry's description does not say an HTML page: {}",
+            entry["description"]
+        );
         assert_eq!(
             s["properties"]["skills"]["maxItems"],
             json!(super::SKILLS_MAX)
@@ -2816,6 +2856,46 @@ mod tests {
                 {"id": "map", "entry": "dist/other/index.html", "open": "dock"}]),
                 ),
                 false,
+            ),
+            (
+                "a view whose entry is a script",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/map.js", "open": "dock"}]),
+                ),
+                false,
+            ),
+            (
+                "a view entry that is only the extension",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/.html", "open": "dock"}]),
+                ),
+                false,
+            ),
+            (
+                "a view entry in a folder, named only the extension",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/a/.html", "open": "dock"}]),
+                ),
+                false,
+            ),
+            (
+                "a view entry that is a page in a folder",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/map/index.html", "open": "dock"}]),
+                ),
+                true,
             ),
             (
                 "a view id with a capital",
@@ -3556,6 +3636,58 @@ mod tests {
             "no trailing /",
         );
         let _ = one;
+    }
+
+    /// A view's entry is an HTML page the host frames: a `.html` file
+    /// under `dist/view/` whose name is more than the extension. The page
+    /// check runs only after the path check, so each refusal is one line.
+    #[test]
+    fn a_view_entry_is_an_html_page_the_host_frames() {
+        // solid left out: with no view read it would say its own line.
+        let refused = |entry: &str| {
+            refuses(
+                &set(
+                    &without(&full(), "solid"),
+                    "views",
+                    json!([{"id": "map", "entry": entry, "open": "dock"}]),
+                ),
+                "expected an HTML page under dist/view/",
+            )
+        };
+        for entry in [
+            "dist/view/map.js",
+            "dist/view/.html",
+            "dist/view/a/.html",
+            "dist/view/map.htm",
+            "dist/view/map.xhtml",
+        ] {
+            let errs = refused(entry);
+            assert_eq!(errs.len(), 1, "{entry}: {errs:?}");
+        }
+        reads(&set(
+            &full(),
+            "views",
+            json!([
+                {"id": "map", "entry": "dist/view/map/index.html", "open": "dock"}]),
+        ));
+        reads(&set(
+            &full(),
+            "views",
+            json!([
+                {"id": "map", "entry": "dist/view/.map.html", "open": "dock"}]),
+        ));
+        // An entry outside dist/view/ stays the path check's: one line,
+        // not the page check's too.
+        let errs = refuses(
+            &set(
+                &without(&full(), "solid"),
+                "views",
+                json!([
+                    {"id": "map", "entry": "dist/other/map.js", "open": "dock"}]),
+            ),
+            "expected a file under dist/view/",
+        );
+        assert_eq!(errs.len(), 1, "{errs:?}");
     }
 
     /// A skill is a `.md` under `skills/`, in a folder of its own, asked as
