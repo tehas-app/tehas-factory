@@ -63,6 +63,18 @@ impl Upstream {
             // mint's own named cause, as any other refused answer
             // does, and no bytes of it are kept.
             Fault::TooLarge => Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+            // An answer whose bytes cannot be read is no answer either:
+            // a gzip body that does not inflate, a coding the host does
+            // not know, framing that does not hold, and a body that
+            // breaks or ends short after its head all come here as the
+            // host's catch-all `Other`, which is the mint's own cause
+            // for a mint the upstream did not give. An answer that
+            // carried an error header named its cause where it broke,
+            // and that named cause comes back as it is: the header
+            // names the cause on any status.
+            Fault::Upstream(Sent::Maybe, Cause::Other) => {
+                Fault::Upstream(Sent::Maybe, Cause::MintFailed)
+            }
             why => why,
         })?;
         // The request went out and an answer came: anything refused
@@ -75,7 +87,7 @@ impl Upstream {
 /// names the cause on any status; past it, anything but a 200, and any
 /// body that is not the contract's exact answer, is `MintFailed`.
 fn check(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Result<Token, Cause> {
-    if let Some(cause) = Cause::named(&answered.headers) {
+    if let Some(cause) = answer_cause(&answered.headers) {
         return Err(cause);
     }
     if answered.status != 200 {
@@ -114,6 +126,26 @@ fn check(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Result<Token, Ca
         _ => return Err(Cause::MintFailed),
     }
     Ok(Token::new(Secret::new(secret), At::new(until)))
+}
+
+/// The cause the answer's error header names, on this route alone read
+/// in the contract's own words beside the shared table: `mint` is the
+/// word for an answer the supplier did not give and `permissions` the
+/// word for a bound asked wider than the route takes, so each names
+/// the mint's own cause here. Anywhere else the shared table reads
+/// them as any word it does not know, and a call that mints nothing
+/// is never told of a mint. The header is the wire's, read here as the
+/// gate's edge reads it; these two words are the mint contract's, and
+/// are owned here.
+fn answer_cause(headers: &[(String, String)]) -> Option<Cause> {
+    let word = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
+        .map(|(_, v)| v.trim().to_ascii_lowercase());
+    match word.as_deref() {
+        Some("mint") | Some("permissions") => Some(Cause::MintFailed),
+        _ => Cause::named(headers),
+    }
 }
 
 /// The keys of an object, as they came: the checks beside [`keys_of`]

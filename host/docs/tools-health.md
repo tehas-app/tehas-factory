@@ -146,7 +146,14 @@ addresses, and writing no control character but the line break and the tab.
 Invisible format characters, direction overrides among them, are dropped
 before the mask looks, so they do not hide a token from it; any that remain
 and the Unicode line and paragraph separators are written as U+FFFD. An agent
-is named by its role. The mask catches accidents;
+is named by its role. A private key printed over several entries is masked
+in each: while a key's header has been written without its footer, the
+console writes each line shaped as a key's body as `***`. The key's footer is
+written as it is at the start of its line after white space and ends this, and
+so do 2048 lines without one; a footer with other words before it closes no
+key, and is written as `***` while one stands open. When the
+console starts, or opens its file again, it reads this from the last 256 KiB
+of the file. The mask catches accidents;
 it cannot stop an agent that sets out to print a secret another way, so treat
 the console of a published dashboard as public. A log line of over 1 MiB is
 left out, and the console says how many were. So is a line not yet ended
@@ -182,8 +189,10 @@ the host knows that an agent can print: each name and address in
 `PI_ENSEMBLE_HOST_ALIASES`, the hosts of the model provider's `baseUrl` and
 `backupBaseUrl` in `models.json`, and the bot's git email. The work script gives them with
 `--private`; a name shorter than 4 characters is left out, as it would mask
-ordinary words. They are names, not secrets: a token is never on a command
-line.
+ordinary words. A name that holds `*`, `[` or `]` is refused, and the
+command stops: those are the characters the mask writes. So is a name that
+is a piece of a private key's header or footer line, in any case. They are names,
+not secrets: a token is never on a command line.
 
 ## tehasbot health
 

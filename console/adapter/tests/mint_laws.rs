@@ -615,13 +615,23 @@ fn the_frames_own_entries_cannot_widen_a_mint() {
 }
 
 /// A stamp entry the wire cannot read refuses the call before the
-/// upstream is asked: the mint's authority is read, not guessed.
+/// upstream is asked: the mint's authority is read, not guessed. A
+/// bound of seventeen names is one past the sixteen the wire reads,
+/// and refuses like the rest, with nothing dialed.
 #[test]
 fn an_unreadable_stamp_refuses_before_the_upstream_is_asked() {
+    let wide: Vec<(String, Item)> = {
+        let names: Vec<String> = (0..17u8)
+            .map(|n| format!("perm{}", (b'a' + n) as char))
+            .collect();
+        let pairs: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "read")).collect();
+        vec![("permissions".to_string(), levels(&pairs))]
+    };
     let cases: Vec<Vec<(String, Item)>> = vec![
         vec![("permissions".to_string(), levels(&[("a,b", "read")]))],
         vec![("permissions".to_string(), levels(&[("Name", "read")]))],
         vec![("request".to_string(), Item::Bytes(vec![9; 17]))],
+        wide,
     ];
     for extra in cases {
         let (up, f) = Loopback::start(vec![good_answer(false)]);

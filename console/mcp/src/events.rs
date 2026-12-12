@@ -19,10 +19,18 @@
 //! and one inside a long line skips to the next.
 //!
 //! A private key printed into a log spans several lines, and a body line
-//! holds no marker the mask could see on its own. The block is therefore
-//! carried from line to line: a line that opens it hides the lines until the
-//! footer, and a read that starts inside one learns the block from the bytes
-//! before it. #4110.
+//! holds no marker the mask could see on its own. The keys are therefore
+//! carried from line to line by the core's `KeyState::step`: a header opens
+//! a key of its words, a footer at the line's start closes the last open key
+//! of its words, and the lines with a key standing open are no answer and no
+//! hash; a read that starts inside a key learns the state from the bytes
+//! before it. A key stands open at most 2048 lines after the latest header,
+//! so an answer unmutes past that, where the reader of one header once muted
+//! to the end. A line the step mutes gives the line mask of the answer no
+//! line: where a junction line closing one key and opening another is muted,
+//! its footer stands in no window, and a footer of another type can hold
+//! that mask open over the plain lines after it, to the end of the read.
+//! #4110.
 
 use crate::args::{Arg, Args, Shape};
 use crate::tools::{bad, ToolError};
@@ -35,8 +43,7 @@ use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::LazyLock;
-use tehas_core::mask::mask;
-use tehas_core::secret::{line_footer, open_block_label};
+use tehas_core::mask::{mask, mask_lines, KeyState};
 use tehas_core::time::from_iso;
 
 /// The logs, by the word an event names them with, and their file names.
@@ -264,32 +271,14 @@ struct Stream {
     last: usize,
 }
 
-/// One line of a log read against the block state: whether the line is a
-/// body line of a private key, which is no answer and no hash, with the
-/// state moved past the line either way. The state is the type words of the
-/// header that opened the block, so a footer of another type does not close
-/// it: the key runs on under the mask, as the core's rules answer. The
-/// shapes are the core's, beside the whole-string rule that hides a block
-/// seen whole. A footer line that also holds a header opens that block: the
-/// one statement of #4261 r1. #4110. #4056.
-fn fold(s: &str, in_block: &mut Option<String>) -> bool {
-    let s = s.strip_suffix('\r').unwrap_or(s);
-    match in_block {
-        Some(label) => {
-            if line_footer(s).is_some_and(|foot| foot == *label) {
-                *in_block = open_block_label(s);
-                false
-            } else {
-                true
-            }
-        }
-        None => match open_block_label(s) {
-            Some(label) => {
-                *in_block = Some(label);
-                false
-            }
-            None => false,
-        },
+// A log line as its speaker wrote it: the 20 character ISO time and the
+// space after it taken off, as the event's own text takes them off. The
+// state of `KeyState::step` reads the speaker's text, never a reader's
+// prefix.
+fn log_text(s: &str) -> &str {
+    match (s.get(..20), s.get(20..21)) {
+        (Some(t), Some(" ")) if from_iso(t).is_some() => &s[21..],
+        _ => s,
     }
 }
 
@@ -317,19 +306,19 @@ impl Stream {
         let mut budget = READ_MAX;
         let mut key = String::new();
         let mut skip = false;
-        // Whether a private key's block stands open where the reading is:
-        // carried through the lines read, and seeded from the bytes before
-        // each segment starts. #4110.
-        let mut in_block: Option<String> = None;
+        // The keys standing open where the reading is: carried through the
+        // lines read by the core's one step, and seeded from the bytes
+        // before each segment starts. #4110.
+        let mut state = KeyState::new();
         // The start of a line a rotated copy cut, and where it starts.
         let mut carry: Vec<u8> = Vec::new();
         let mut carry_at = None;
         for i in 0..self.segs.len() {
             let seg = &self.segs[i];
             let (from, old, len) = (seg.from, seg.old, seg.file.len);
-            // The bytes of this file before the read, folded for the block:
-            // a read that starts inside a key learns it here, its body
-            // lines holding no marker. #4110.
+            // The bytes of this file before the read, stepped for the keys:
+            // a read that starts inside a key learns the state here, its
+            // body lines holding no marker. #4110.
             let mut seen = from.saturating_sub(SEED_MAX);
             let mut cut: Vec<u8> = Vec::new();
             while seen < from {
@@ -337,14 +326,18 @@ impl Stream {
                 let mut raw = std::mem::take(&mut cut);
                 raw.extend_from_slice(&seg.file.read(seen, n)?);
                 let e = raw.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-                for line in raw[..e].split(|b| *b == b'\n') {
-                    fold(&String::from_utf8_lossy(line), &mut in_block);
+                // The empty piece the split of a chunk's last newline leaves
+                // is no line: the state steps each file line once.
+                if e > 0 {
+                    for line in raw[..e - 1].split(|b| *b == b'\n') {
+                        state.step(log_text(&String::from_utf8_lossy(line)));
+                    }
                 }
                 cut = raw[e..].to_vec();
                 seen += n;
             }
             // The bytes before a start inside a line go to the line the read
-            // drops; its fold above took their markers whole.
+            // drops; the step above took their markers whole.
             skip |= seg.skip;
             let n = len.saturating_sub(from).min(budget);
             let buf = seg.file.read(from, n)?;
@@ -371,7 +364,7 @@ impl Stream {
                     i,
                     from + (at + p + 1) as u64,
                     false,
-                    &mut in_block,
+                    &mut state,
                 );
                 at += p + 1;
                 if tail && self.lines.len() > keep {
@@ -385,7 +378,7 @@ impl Stream {
             // A line longer than a whole read gives its start, and the rest
             // is skipped, so a poll never stalls on it.
             if !full && !eof && at == 0 && n == READ_MAX && !skip && carry.is_empty() {
-                self.push(&buf, &mut key, i, from + n, true, &mut in_block);
+                self.push(&buf, &mut key, i, from + n, true, &mut state);
                 at = buf.len();
                 skip = true;
             }
@@ -412,6 +405,12 @@ impl Stream {
         Ok(())
     }
 
+    // The line answered as written: the core's step judges the speaker's
+    // text, its markers left to right, so a footer sharing its line with a
+    // header closes the first key and opens the next: the one statement of
+    // #4261 r1. The line of a body leaves no answer and no hash; a footer
+    // that ends the last open key is answered, as the reader of the window
+    // reads the block closed with it.
     fn push(
         &mut self,
         raw: &[u8],
@@ -419,15 +418,16 @@ impl Stream {
         seg: usize,
         end: u64,
         skip: bool,
-        in_block: &mut Option<String>,
+        state: &mut KeyState,
     ) {
         let s = String::from_utf8_lossy(raw);
         let s = s.strip_suffix('\r').unwrap_or(&s);
+        let body = state.step(log_text(s));
         let (time, text) = match (s.get(..20), s.get(20..21)) {
             (Some(t), Some(" ")) if from_iso(t).is_some() => (Some(t.to_string()), &s[21..]),
             _ => (None, s),
         };
-        if fold(text, in_block) || text.trim().is_empty() {
+        if body || text.trim().is_empty() {
             return;
         }
         if let Some(t) = &time {
@@ -605,12 +605,11 @@ struct Event {
     text: String,
 }
 
-fn event(s: &Stream, l: &Line) -> Event {
-    let text = mask(&l.text);
+fn event(s: &Stream, l: &Line, text: &str) -> Event {
     Event {
         time: l.time.clone(),
-        kind: kind_of(s.log, &text),
-        issue: issue_of(&text),
+        kind: kind_of(s.log, text),
+        issue: issue_of(text),
         log: s.log,
         text: text.chars().take(TEXT_CUT).collect(),
     }
@@ -696,9 +695,21 @@ pub(crate) fn call(logs: &Path, asked: &EventsArgs) -> Result<EventsAnswer, Tool
         }
     };
     let next = [streams[0].after(taken[0])?, streams[1].after(taken[1])?];
+    // Each stream's lines masked as one window by the line mask. The step
+    // has read the key state from the bytes before the window, so the window
+    // starts inside no key: a plain line ahead of it says so.
+    let masked: Vec<Vec<String>> = streams
+        .iter()
+        .map(|s| {
+            let window: Vec<String> = std::iter::once(".".to_string())
+                .chain(s.lines.iter().map(|l| l.text.clone()))
+                .collect();
+            mask_lines(&window).0.split_off(1)
+        })
+        .collect();
     let events: Vec<Event> = picked
         .iter()
-        .map(|(s, i)| event(&streams[*s], &streams[*s].lines[*i]))
+        .map(|(s, i)| event(&streams[*s], &streams[*s].lines[*i], &masked[*s][*i]))
         .collect();
     let gaps: Vec<&str> = streams.iter().filter(|s| s.gap).map(|s| s.log).collect();
     Ok(EventsAnswer {
@@ -738,6 +749,40 @@ pub fn tool() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_key_keeps_its_label_and_closes_with_its_own_footer() {
+        let rsa = "-----BEGIN RSA PRIVATE KEY-----";
+        let end = "-----END RSA PRIVATE KEY-----";
+        let ec = "-----BEGIN EC PRIVATE KEY-----";
+        let ec_end = "-----END EC PRIVATE KEY-----";
+        let body = "Zm9vYmFyYmF6cXV4cXV1eDE2";
+
+        let mut state = KeyState::new();
+        assert!(!state.step(rsa));
+        assert!(state.step(body));
+        assert!(state.step(ec));
+        assert!(state.step(body));
+        assert!(state.step(ec_end));
+        assert!(state.step(body), "the EC footer closed the RSA key");
+        assert!(!state.step(end));
+        assert!(!state.step(body));
+
+        let mut state = KeyState::new();
+        assert!(!state.step(rsa));
+        assert!(state.step(body));
+        assert!(state.step(rsa));
+        assert!(state.step(body));
+        // The footer of the inner key: the outer one stands, so the line
+        // stays silent too.
+        assert!(state.step(end));
+        assert!(
+            state.step(body),
+            "a footer of an inner key closed the outer one"
+        );
+        assert!(!state.step(end));
+        assert!(!state.step(body));
+    }
 
     #[test]
     fn every_decision_line_of_the_table_is_a_kind() {

@@ -46,7 +46,7 @@ use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_M
 /// The `User-Agent` of a request whose adapter named none: the upstream
 /// forwards the one it is given and adds none, and a supplier may refuse
 /// a request without one.
-pub(super) const AGENT: &str = "tehas-adapter";
+const AGENT: &str = "tehas-adapter";
 
 /// The longest port method the upstream is told of.
 const CALL_MAX: usize = 128;
@@ -108,7 +108,7 @@ impl Wire for Upstream {
 /// read to `cap`, on a runtime of its own that drops with it: the gate's
 /// calls go through here, and so does the cycle mint's request of the
 /// upstream (#4421 G2a).
-pub(super) fn answered(
+fn answered(
     inner: &Inner,
     request: Request<Full<Bytes>>,
     deadline: Instant,
@@ -144,7 +144,7 @@ pub(super) fn answered(
         MultiGzDecoder::new(answered.body.as_slice())
             .take(cap as u64 + 1)
             .read_to_end(&mut inflated)
-            .map_err(|_| Fault::Upstream(Sent::Maybe, Cause::Other))?;
+            .map_err(|_| unreadable(&headers))?;
         if inflated.len() > cap {
             return Err(Fault::TooLarge);
         }
@@ -282,36 +282,10 @@ async fn exchange(
         .await
         .map_err(|e| broke(&wrote, &e))?;
     let (parts, mut body) = answer.into_parts();
-    let other = Fault::Upstream(Sent::Maybe, Cause::Other);
-    if parts.status.is_informational()
-        || parts.version != Version::HTTP_11
-        || parts.headers.contains_key(hyper::header::UPGRADE)
-        || both.load(Ordering::SeqCst)
-    {
-        return Err(other);
-    }
-    let coding: Vec<&HeaderValue> = parts
-        .headers
-        .get_all(hyper::header::TRANSFER_ENCODING)
-        .iter()
-        .collect();
-    // A coding's name is read in any case (RFC 9112 7), as the HTTP
-    // library reads it.
-    let chunked = |v: &HeaderValue| v.as_bytes().eq_ignore_ascii_case(b"chunked");
-    if !(coding.is_empty() || coding.len() == 1 && chunked(coding[0])) {
-        return Err(other);
-    }
-    let encoding: Vec<&HeaderValue> = parts
-        .headers
-        .get_all(hyper::header::CONTENT_ENCODING)
-        .iter()
-        .collect();
-    let gzip = match encoding.as_slice() {
-        [] => false,
-        [one] if one.as_bytes().eq_ignore_ascii_case(b"identity") => false,
-        [one] if one.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
-        _ => return Err(other),
-    };
+    // The head came: the request's first byte reached the connection.
+    // The headers are kept before anything is made of the answer, so
+    // the error header can name its cause even where the answer fails
+    // to read.
     let headers = parts
         .headers
         .iter()
@@ -322,11 +296,44 @@ async fn exchange(
             );
             (k.as_str().to_string(), value)
         })
+        .collect::<Vec<_>>();
+    if parts.status.is_informational()
+        || parts.version != Version::HTTP_11
+        || parts.headers.contains_key(hyper::header::UPGRADE)
+        || both.load(Ordering::SeqCst)
+    {
+        return Err(unreadable(&headers));
+    }
+    let coding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::TRANSFER_ENCODING)
+        .iter()
         .collect();
+    // A coding's name is read in any case (RFC 9112 7), as the HTTP
+    // library reads it.
+    let chunked = |v: &HeaderValue| v.as_bytes().eq_ignore_ascii_case(b"chunked");
+    if !(coding.is_empty() || coding.len() == 1 && chunked(coding[0])) {
+        return Err(unreadable(&headers));
+    }
+    let encoding: Vec<&HeaderValue> = parts
+        .headers
+        .get_all(hyper::header::CONTENT_ENCODING)
+        .iter()
+        .collect();
+    let gzip = match encoding.as_slice() {
+        [] => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        [one] if one.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+        _ => return Err(unreadable(&headers)),
+    };
     let cap = cap as usize;
     let mut got: Vec<u8> = Vec::new();
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|e| broke(&wrote, &e))?;
+        // An answer whose body breaks after its head is an answer the
+        // host cannot read, not a connection lost: its error header
+        // names the cause, and an answer that named none is the host's
+        // own catch-all.
+        let frame = frame.map_err(|_| unreadable(&headers))?;
         if let Ok(data) = frame.into_data() {
             if got.len().saturating_add(data.len()) > cap {
                 return Err(Fault::TooLarge);
@@ -402,6 +409,15 @@ fn shaken(e: &io::Error) -> Fault {
         _ => Cause::Down,
     };
     Fault::Upstream(Sent::No, cause)
+}
+
+/// The fault of an answer whose head came and whose rest the host
+/// cannot read: the head came, so the request's first byte left and
+/// every such fault is `Sent::Maybe`. An error header names the cause
+/// on any status (10.4), read from the head that came; an answer the
+/// host cannot read that named none leaves the host's own catch-all.
+fn unreadable(headers: &[(String, String)]) -> Fault {
+    Fault::Upstream(Sent::Maybe, Cause::named(headers).unwrap_or(Cause::Other))
 }
 
 /// The fault of an exchange that broke: `Sent::Maybe` once a byte of the
@@ -623,7 +639,7 @@ fn mint_head(
 /// The `Tehas-Permissions` of an adapter's request: the bound core sent,
 /// `name:level` pairs split by one space in core's order, each name of
 /// lower case letters and underscores once, each level read or write.
-pub(super) fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
+fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
     let bound = bound.filter(|b| !b.is_empty())?;
     let mut pairs: Vec<String> = Vec::with_capacity(bound.len());
     for (at, (name, level)) in bound.iter().enumerate() {
