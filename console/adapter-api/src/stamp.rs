@@ -90,9 +90,11 @@ const ADAPTER_READ: &[(&str, &str)] = &[
 impl Caller {
     /// The caller's permissions; `read_only` is the instance's setting, which
     /// only the cycle's token follows. The mint port takes this one choice
-    /// from the frame: core, the only peer of the cycle's and the
-    /// console's sockets, picks between the cycle's two tables, and
-    /// nothing a frame holds can ask wider than the writable one.
+    /// from the frame: the host's peer check takes any process of the
+    /// instance's login user that holds the instance group, as on the
+    /// direct path where that same user reads the App key, and any
+    /// such process can pick either of the cycle's two tables through
+    /// the frame, never a permission wider than the writable one.
     pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
         match self {
             Caller::Writer => WRITER,

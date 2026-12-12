@@ -9,9 +9,11 @@
 //! The token crosses as the same two items a minted handle already
 //! carries: the secret as text and the expiry as seconds. The host
 //! builds the item here and core reads it back here, so the words of a
-//! token have one owner and never reach a line, a record or a `Debug`:
-//! [`Secret`] shows `Secret(..)` and the item is built from the exposed
-//! secret at this one edge.
+//! token have one owner: no log line, record or error of the host's own
+//! holds them, and [`Secret`] shows `Secret(..)`. The item is built
+//! from the exposed secret at this one edge. A frame `Item` derives
+//! `Debug`, so an end printed whole prints the token with it: only a
+//! law's own message does that, and nothing the host writes does.
 
 use crate::frame::Item;
 use crate::http::wire::Fault;
@@ -24,11 +26,15 @@ use tehas_ports::{At, Outcome, Passing, Secret, Sent, Token};
 /// failed with the fault the answer left.
 pub trait Minter: Send + Sync {
     /// The cycle's token, bound as asked: all of the cycle's permissions
-    /// with `read_only` false, the reading set with it true. Core is the
-    /// only peer of the cycle's and the console's sockets and makes this
-    /// choice between the cycle's two tables; no frame can reach wider
-    /// than the writable one, and the frame's own permission entries
-    /// bind nothing. `stamp` is what the frame carried: the request id
+    /// with `read_only` false, the reading set with it true. The frame
+    /// makes this choice between the cycle's two tables. The host's
+    /// peer check takes any process of the instance's login user that
+    /// holds the instance group, as on the direct path where that same
+    /// user reads the App key, so any such process can choose the
+    /// writable table through the frame, and nothing wider: the
+    /// frame's choice is what such a peer controls. No frame can reach
+    /// wider than the writable table, and the frame's own permission
+    /// entries bind nothing. `stamp` is what the frame carried: the request id
     /// and the resolved addresses, which the request of the upstream
     /// must name. `until` is the call's deadline in seconds when it
     /// carried one; None when it did not, and the host bounds the
