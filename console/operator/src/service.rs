@@ -77,19 +77,19 @@ const BODY_MAX: usize = 24 << 20;
 /// The largest component the door compiles. Past it the ask is refused:
 /// a dist module is held to its own bytes by the vetting, and 16 MiB
 /// leaves room past every vetted plugin.
-const COMPONENT_MAX: usize = 16 << 20;
+pub(crate) const COMPONENT_MAX: usize = 16 << 20;
 
 /// The longest plugin name and grant word.
-const NAME_MAX: usize = 64;
+pub(crate) const NAME_MAX: usize = 64;
 
 /// The most grants one ask may carry: the manifest's whole asks list.
-const GRANTS_MAX: usize = 32;
+pub(crate) const GRANTS_MAX: usize = 32;
 
 /// The longest ctx text: the schema's own room for the item's fields.
-const CTX_MAX: usize = 64 << 10;
+pub(crate) const CTX_MAX: usize = 64 << 10;
 
 /// The longest path one ask names.
-const PATH_MAX: usize = 1024;
+pub(crate) const PATH_MAX: usize = 1024;
 
 /// The most bytes of a run's returned answer. A whole gate answer is
 /// under 1 KiB (`tehas_core::plugin::gate`); past this the run failed.
@@ -268,18 +268,18 @@ pub struct Ask {
     /// to this ask and no other, and the asker compares it likewise.
     pub id: u32,
     /// The plugin's name: the name its one run at a time is kept to.
-    plugin: String,
+    pub(crate) plugin: String,
     /// The run's grants, as the typed values core hands a run.
-    grants: Vec<Grant>,
+    pub(crate) grants: Vec<Grant>,
     /// The run's time, in milliseconds, as the manifest's `timeout`.
     timeout_ms: u64,
     /// The run's ctx, as api/plugin-ctx.schema.json gives it.
-    ctx: String,
+    pub(crate) ctx: String,
     /// The run's directories: the narrow view core prepared and the
     /// run's own places.
-    roots: Roots,
+    pub(crate) roots: Roots,
     /// The plugin's compiled component.
-    component: Vec<u8>,
+    pub(crate) component: Vec<u8>,
 }
 
 impl Ask {
@@ -307,7 +307,7 @@ impl Ask {
     }
 
     /// The bytes of this ask as one door frame.
-    fn encode(&self) -> Result<Vec<u8>, &'static str> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, &'static str> {
         let mut body = Vec::new();
         bounded(&mut body, &self.plugin, NAME_MAX)?;
         if self.grants.len() > GRANTS_MAX {
@@ -331,7 +331,7 @@ impl Ask {
 
     /// The ask of one door frame's body, every length read against its
     /// cap before a byte of it is taken.
-    fn decode(body: &[u8]) -> Result<Ask, &'static str> {
+    pub(crate) fn decode(body: &[u8]) -> Result<Ask, &'static str> {
         let mut r = Reader::new(body);
         let plugin = r.text(NAME_MAX)?;
         let count = r.count(GRANTS_MAX)?;
@@ -572,7 +572,7 @@ impl Stopped {
 /// Why reading a door frame ended: the peer is gone, the peer is quiet
 /// past its deadline, or the bytes are no frame of the door. None of the
 /// three ever reads as an answer.
-enum Bad {
+pub(crate) enum Bad {
     Closed,
     Wait,
     Shape,
@@ -619,7 +619,7 @@ fn read_exact(stream: &mut UnixStream, buf: &mut [u8]) -> Result<(), Bad> {
 /// The whole ask of the next connection, head and body. Err says why
 /// there is none: the peer closed, went quiet, or wrote no ask of the
 /// door.
-fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
+pub(crate) fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
     let (kind, key, id, len) = read_head(stream)?;
     if kind != KIND_ASK {
         return Err(Bad::Shape);

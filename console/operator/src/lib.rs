@@ -43,6 +43,9 @@ pub mod cases;
 mod channel;
 mod deadline;
 mod files;
+#[cfg(any(feature = "fuzzing", test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod hostfns;
 mod imports;
 mod limits;
