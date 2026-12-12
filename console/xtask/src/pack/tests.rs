@@ -1031,11 +1031,13 @@ fn release_job(release: &str, name: &str) -> String {
     let start = release
         .find(&format!("\n  {name}:\n"))
         .unwrap_or_else(|| panic!("release.yml: no job {name}"));
+    // A job ends at a name of its own, two spaces in: a comment line is
+    // not a job, as in the shell test's extraction.
     let mut out = String::new();
     for line in release[start + 1..].lines().skip(1) {
         let job_key = line
             .strip_prefix("  ")
-            .is_some_and(|r| !r.starts_with(' ') && r.ends_with(':'));
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic()) && r.ends_with(':'));
         if job_key {
             break;
         }
@@ -1065,9 +1067,36 @@ fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() 
     let release = release_yml();
     let job = release_job(&release, COMPONENT_JOB);
     assert!(job.contains("runs-on: ubuntu-24.04\n"), "{job}");
-    assert!(
-        job.contains("permissions:\n      contents: read\n"),
+    // The permissions block whole: every line under the key, up to the next
+    // key of the job. Read-only contents is the whole of it.
+    let lines: Vec<&str> = job.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "    permissions:")
+        .unwrap_or_else(|| panic!("the component job has no permissions key:\n{job}"));
+    let block: Vec<&str> = lines[at + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("     "))
+        .copied()
+        .collect();
+    assert_eq!(
+        block,
+        ["      contents: read"],
         "the component job's permissions:\n{job}"
+    );
+    for line in job.lines() {
+        assert!(
+            !line.trim_end().ends_with(": write"),
+            "the component job asks to write:\n{job}"
+        );
+    }
+    assert!(
+        !job.contains("write-all"),
+        "the component job holds write-all:\n{job}"
+    );
+    assert!(
+        !job.contains("id-token"),
+        "the component job asks for an identity token:\n{job}"
     );
     for word in [
         "environment",
@@ -1157,10 +1186,21 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         step.contains(&format!("uses: actions/download-artifact@{sha}")),
         "the download is pinned to the full sha {sha}:\n{step}"
     );
-    assert!(step.contains(&format!("name: {ARTIFACT}\n")), "{step}");
-    assert!(
-        step.contains("path: ${{ runner.temp }}/component/dist/wasm\n"),
-        "the artifact lands where the pack reads it:\n{step}"
+    // The with: block holds the name and the path alone: no run-id, token,
+    // repository, pattern or merge-multiple. The path is where the pack reads.
+    let with: Vec<&str> = step
+        .lines()
+        .skip_while(|l| l.trim_end() != "        with:")
+        .skip(1)
+        .take_while(|l| l.starts_with("          "))
+        .collect();
+    assert_eq!(
+        with,
+        [
+            "          name: adapter-component",
+            "          path: ${{ runner.temp }}/component/dist/wasm"
+        ],
+        "the download step's with: block:\n{step}"
     );
     assert!(
         job.contains(&format!("--component \"{COMPONENT_AT}\"")),
@@ -1178,16 +1218,25 @@ fn the_release_checks_the_artifact_against_the_pin_before_the_pack() {
     let check = job
         .find(PINNAMED_STEP)
         .expect("the release job checks the artifact against the pin");
-    assert!(fetch < check, "the check runs before the download");
+    assert!(fetch < check, "the check runs after the download");
     let step = release_step(&job, PINNAMED_STEP);
     assert!(
         step.contains("component-sha256"),
         "the check reads the pin's component hash:\n{step}"
     );
     assert!(step.contains("sha256sum -c"), "{step}");
+    // The sum line ends at its -c -: a || after it would swallow a refusal.
+    let sum = step
+        .lines()
+        .find(|l| l.contains("sha256sum"))
+        .expect("the check step runs sha256sum");
+    assert!(
+        sum.trim_end().ends_with("| sha256sum -c -"),
+        "the sum check must not swallow its failure:\n{sum}"
+    );
     assert!(step.contains(COMPONENT_AT), "{step}");
     let pack = job.find(PACK_STEP).expect("the pack step");
-    assert!(check < pack, "the check runs after the pack");
+    assert!(check < pack, "the check runs before the pack");
 }
 
 // The front and the plugin engine: packed under libexec/, never installed.
