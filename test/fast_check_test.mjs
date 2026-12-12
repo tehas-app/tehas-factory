@@ -196,24 +196,22 @@ test("check() sets no global settings: they are its own", () => {
 // readConfigureGlobal hands out the live settings object, so these are the
 // settings a hand on the raw module can put there without any refused
 // call. A tampered value that reached the run would cut it below the asked
-// number and still report a pass. Each law sets the tamper, runs at both
-// numbers, and puts the globals back in the finally, so a failing law
-// leaves no tamper behind. check() must then either have run the predicate
-// exactly the asked number of times, or thrown. The tampered limits are 0
+// number. Each law sets the tamper, runs at both numbers, and puts the
+// globals back in the finally, so a failing law leaves no tamper behind.
+// The predicate must then have run exactly the asked number of times, and
+// check() must not have thrown: a run that threw was cut short by the
+// tamper as much as one that quietly ran less. The tampered limits are 0
 // on purpose: a leak then stops the run at once, instead of only when the
 // cases happen to be slow.
-function ranExactlyOrThrew(tamper, envValue, larger, asked) {
+function ranExactly(tamper, envValue, larger, asked) {
   const [property, seen] = counting();
-  let error = null;
   rawFc.configureGlobal(tamper);
   try {
     withEnv(envValue, () => check(property, larger));
-  } catch (e) {
-    error = e;
   } finally {
     rawFc.resetConfigureGlobal();
   }
-  if (error === null) assert.equal(seen.n, asked, `the predicate ran ${asked} times`);
+  assert.equal(seen.n, asked, `the predicate ran ${asked} times`);
 }
 
 const TAMPERS = [
@@ -229,8 +227,8 @@ const TAMPERS = [
 
 for (const [what, tamper] of TAMPERS) {
   test(`a tampered global setting (${what}) cannot shorten a check() at either number`, () => {
-    ranExactlyOrThrew(tamper, undefined, 250, PULL_REQUEST_RUNS);
-    ranExactlyOrThrew(tamper, "larger", 250, 250);
+    ranExactly(tamper, undefined, 250, PULL_REQUEST_RUNS);
+    ranExactly(tamper, "larger", 250, 250);
   });
 }
 
@@ -249,8 +247,8 @@ test("a global plugin that skips the predicate cannot shorten a check() at eithe
   }));
   try {
     skip = true;
-    ranExactlyOrThrew({}, undefined, 250, PULL_REQUEST_RUNS);
-    ranExactlyOrThrew({}, "larger", 250, 250);
+    ranExactly({}, undefined, 250, PULL_REQUEST_RUNS);
+    ranExactly({}, "larger", 250, 250);
   } finally {
     skip = false;
   }
