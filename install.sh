@@ -976,9 +976,15 @@ fi
 # Each login of TEHAS_ALLOWED_LABELERS and the millwright's, and its
 # GitHub user id, in state/account-ids: a label, tick, answer or comment counts
 # only from the recorded pair (console/ops/src/ids.rs). A login that does not
-# resolve, or whose id changed, stops the run before the first copy.
+# resolve, or whose id changed, stops the run before the first copy. With an
+# upstream named the record mints its token through the upstream, and this run
+# has not enabled the units the mint travels on yet: the ids then come with the
+# first update, which runs the record of its own (console/ops/src/update/mod.rs),
+# and the dispatcher authorises nothing until they are there
+# (console/core/src/accounts.rs).
 if [ "$check" != 1 ]; then
-  "$steps_console" ids record || { echo "tehas: nothing was installed" >&2; exit 78; }
+  "$steps_console" ids record \
+    || { [ -n "${TEHAS_ADAPTER_UPSTREAM:-}" ] || { echo "tehas: nothing was installed" >&2; exit 78; }; }
 fi
 
 # --- 3a. The dispatcher's lock ------------------------------------------------
