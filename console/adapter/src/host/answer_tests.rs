@@ -173,7 +173,7 @@ fn a_nodes_answer_with_an_id_of_another_repository_is_refused() {
 /// reach any account, and only the instance's owner's is the instance's.
 #[test]
 fn an_account_node_of_another_login_is_refused() {
-    let body = r#"{"data":{"user":{"id":"U_1","login":"mallory"}}}"#;
+    let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
     let (seen, mut d) = answered(body.as_bytes());
     enter(&mut d);
     let answer = wh::Host::request(&mut d, ask_graphql());
