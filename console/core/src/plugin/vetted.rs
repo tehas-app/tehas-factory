@@ -1836,19 +1836,18 @@ impl RepositoryAnswer {
     /// object, for the repository `asked`, and takes its `id`, the
     /// numeric repository id: a JSON integer, not a string, not a float
     /// and not negative, rendered in decimal as the blessed list holds
-    /// it. `asked` must be one owner, one
-    /// slash and one name; the answer must be an object in which no
-    /// object, at any depth, names a key twice, and whose `full_name`,
-    /// the code host's own name for the repository, is `asked` byte for
-    /// byte. An answer for another name is refused, naming both
-    /// spellings: that is another repository, a renamed one the code
-    /// host followed to its new name, or the same name in another case,
-    /// and an entry names its repository as the code host answers it. An
-    /// `id` that is no number, or a number that is no numeric repository
-    /// id, is refused, the reason naming the field. A key named twice is
-    /// refused, naming the key. An answer may carry a `node_id` or not:
-    /// it is not read for the id. No other field of the answer gives the
-    /// id.
+    /// it. `asked` must be one owner, one slash and one name; the answer
+    /// must be an object in which no object, at any depth, names a key
+    /// twice, and whose `full_name`, the code host's own name for the
+    /// repository, is `asked` byte for byte. An answer for another name
+    /// is refused, naming both spellings: that is another repository, a
+    /// renamed one the code host followed to its new name, or the same
+    /// name in another case, and an entry names its repository as the
+    /// code host answers it. An `id` that is no number, or a number that
+    /// is no numeric repository id, is refused, the reason naming the
+    /// field. A key named twice is refused, naming the key. An answer
+    /// may carry a `node_id` or not: it is not read for the id. No other
+    /// field of the answer gives the id.
     pub fn from_code_host(asked: &str, answer: &str) -> Result<RepositoryAnswer, String> {
         if !is_owner_and_name(asked) {
             return Err(format!(
