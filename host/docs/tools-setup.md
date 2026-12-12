@@ -34,7 +34,7 @@ exit 78, since the shell that sources the file would read it otherwise.
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
-| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them; one of the three without `--upstream`, or an option given twice, exits 64. The GitHub App is still required |
+| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the GitHub App step: it asks no App question, makes no App, writes no `TEHAS_GITHUB_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before |
 | `--upstream-spki "<pin>[ <pin>]"` | One or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space. Written to `TEHAS_ADAPTER_UPSTREAM_SPKI` double quoted, held to the setting's rule |
 | `--upstream-cert <path>` | The absolute path of the client certificate the adapter host presents to the upstream. Written to `TEHAS_ADAPTER_UPSTREAM_CERT`. The path is checked by the setting's rule and the file is never opened: root owns it and setup runs as the person |
 | `--upstream-cert-key <path>` | The absolute path of that certificate's key. Written to `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, checked as a path and never opened like the certificate |
@@ -60,7 +60,12 @@ adapter host's unit, as `install.sh` prints its later line:
 ([bootstrap.sh](/tools-releases#bootstrapsh)). A differing upstream line in
 `instance.env` is replaced only with `--force`, as for every other setting.
 
-With `--new-app`, after the endpoint check:
+With an upstream named this step is skipped: `--new-app`, `--app-id` and
+`--app-key-file` are not acted on, no key is installed and no App is made,
+and the run says the options are not used. The bot's login is then the
+`TEHAS_BOT_LOGIN` line the factory's manager writes in `instance.env`
+([adapter-upstream](/contract#adapter-upstream)). With `--new-app` on the app path,
+after the endpoint check:
 
 - It asks GitHub whether the owner is an organisation (`GET /users/<owner>`)
   and builds the app's manifest: Contents, Issues, Pull requests and Commit

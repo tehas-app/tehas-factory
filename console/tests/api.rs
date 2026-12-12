@@ -353,9 +353,9 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
         raw(r#".features | index("adapter-egress")"#, &r.out),
         "null"
     );
-    // The shipped words close the list, in the registry's order, and the
-    // word of the upstream's bot login closes the list; a release holds
-    // plugins off.
+    // The shipped words come next, in the registry's order, and the word
+    // of the upstream's bot login closes the list; a release holds plugins
+    // off.
     assert_eq!(
         raw(r#".features[-4:] | join(" ")"#, &r.out),
         "plugins adapter adapter-upstream adapter-upstream-login"
