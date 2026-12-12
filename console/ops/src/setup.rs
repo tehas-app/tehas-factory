@@ -1514,30 +1514,32 @@ struct Shell<'a> {
     uid: &'a str,
     bash: &'a str,
     /// The load's warning lines this run has said. The steps load twice,
-    /// and the run says each word of the load at most once.
+    /// and setup says each word of its own loads at most once; the
+    /// install.sh the run starts loads again on its own and says its own.
     said: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 impl Shell<'_> {
-    /// tehas_load || exit 78.
+    /// tehas_load || exit 78. A load that stops still says the warnings
+    /// it collected on the way, each once, before the stop's own line.
     fn load(&self, vars: &mut Vars) -> Result<(), Fail> {
         let mut warned = Vec::new();
-        settings::load_keeping_warnings(vars, self.uid, self.bash, &mut warned).map_err(
-            |line| {
-                eprintln!("tehas: {line}");
-                Stop(78)
-            },
-        )?;
+        let got = settings::load_keeping_warnings(vars, self.uid, self.bash, &mut warned);
         // The steps load twice: a word the load has said in this run is
         // not said again.
-        let mut said = self.said.borrow_mut();
-        for line in warned {
-            if said.insert(line.clone()) {
-                eprintln!("tehas: {line}");
-                record(&line);
+        {
+            let mut said = self.said.borrow_mut();
+            for line in warned {
+                if said.insert(line.clone()) {
+                    eprintln!("tehas: {line}");
+                    record(&line);
+                }
             }
         }
-        Ok(())
+        got.map_err(|line| {
+            eprintln!("tehas: {line}");
+            Stop(78)
+        })
     }
 }
 
@@ -3890,6 +3892,57 @@ mod tests {
         );
     }
 
+    /// A load that stops still says what it warned of on the way: the
+    /// warnings the load collected are said, each once, before the
+    /// stop's own line, so a refused load loses none of them.
+    #[test]
+    fn the_stopped_load_still_says_the_warnings_it_collected() {
+        let d = scratch("up-stop-said");
+        fs::write(
+            d.join("instance.env"),
+            format!(
+                "TEHAS_REPO=a/b\n\
+                 TEHAS_ALLOWED_LABELERS=alice\n\
+                 PI_ENSEMBLE_SUBAGENT_MODEL=m1\n\
+                 PI_ENSEMBLE_SUBAGENT_PROVIDER=main\n\
+                 TEHAS_NOT_A_SETTING=1\n\
+                 TEHAS_WORKSTREAMS=2\n\
+                 TEHAS_MAX_CYCLES=2\n\
+                 TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n\
+                 TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_A} {PIN_B}\"\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key\n"
+            ),
+        )
+        .unwrap();
+        let shell = Shell {
+            uid: "1000",
+            bash: "/bin/bash",
+            said: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+        };
+        let dir = d.path().as_os_str().as_bytes().to_vec();
+        let mut vars = Vars::new([
+            (b"HOME".to_vec(), dir.clone()),
+            (b"TEHAS_INSTANCE_DIR".to_vec(), dir),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        said_reset();
+        assert!(
+            matches!(shell.load(&mut vars), Err(Stop(78))),
+            "the pair above 1 stops the load"
+        );
+        let said = said_lines();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("TEHAS_NOT_A_SETTING") && l.contains("no setting tehas reads")),
+            "the warning collected before the stop is still said: {said:?}"
+        );
+    }
+
+    /// The upstream's four options for the laws that keep an App of the
+    /// App era beside them: the instance.env line and the installed key
+    /// that make a run a kept-App one, and the files the token cache and
+    /// the login keep where the run meets them.
     fn kept_app(d: &tehas_core::testdir::TestDir) -> PathBuf {
         fs::write(d.join("instance.env"), "TEHAS_GITHUB_APP_ID=7\n").unwrap();
         let config = d.join(".config/tehas");
