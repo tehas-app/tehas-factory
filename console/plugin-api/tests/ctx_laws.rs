@@ -282,22 +282,7 @@ fn a_serde_read_of_a_viewer_holds_the_read_bound() {
 /// or refused by both.
 #[test]
 fn a_serde_read_and_ctx_read_agree_on_every_login() {
-    let table: Vec<String> = vec![
-        String::new(),
-        "a".into(),
-        "octocat".into(),
-        "octocat[bot]".into(),
-        "octo cat".into(),
-        "oc\ntocat".into(),
-        "oc\u{7f}cat".into(),
-        "\u{0}".into(),
-        "ä".repeat(64),
-        "ä".repeat(65),
-        "a".repeat(64),
-        "a".repeat(65),
-        "a".repeat(200),
-    ];
-    for login in &table {
+    for login in &login_table() {
         let text = json!({"trigger": "press", "viewer": {"login": login}}).to_string();
         let serde = serde_json::from_str::<Ctx>(&text);
         let read = Ctx::read(&text);
@@ -306,6 +291,68 @@ fn a_serde_read_and_ctx_read_agree_on_every_login() {
             read.is_ok(),
             "{login:?}: serde {serde:?}, read {read:?}"
         );
+    }
+}
+
+/// The logins the reading laws walk: the shapes a read of a press meets,
+/// the length bound and the control-character bound included.
+fn login_table() -> Vec<String> {
+    vec![
+        String::new(),
+        "a".into(),
+        "octocat".into(),
+        "octocat[bot]".into(),
+        "octo cat".into(),
+        "oc\ntocat".into(),
+        "oc\u{7f}cat".into(),
+        "oc\u{85}cat".into(),
+        "\u{0}".into(),
+        "ä".repeat(64),
+        "ä".repeat(65),
+        "a".repeat(64),
+        "a".repeat(65),
+        "a".repeat(200),
+    ]
+}
+
+/// Whether `c` is one of the characters the pattern of `viewer.login`
+/// names: the Cc ranges U+0000 to U+001F and U+007F to U+009F.
+fn named(c: char) -> bool {
+    let cp = c as u32;
+    cp <= 0x1F || (0x7F..=0x9F).contains(&cp)
+}
+
+/// Law: the `viewer.login` rule of api/plugin-ctx.schema.json and
+/// `Ctx::read` agree on the login table: a login of the table fits the
+/// pattern and its bounds exactly when `Ctx::read` accepts it on length
+/// and control characters. The pattern text is pinned, and the two
+/// ranges it names are walked against `char::is_control` over U+0000 to
+/// U+00FF, so the law needs no regex engine: the pattern is the Cc set
+/// exactly.
+#[test]
+fn the_schema_login_pattern_and_the_reader_agree_on_the_login_table() {
+    let file = format!(
+        "{}/../../api/plugin-ctx.schema.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let schema = doc!(&text);
+    let login = &schema["properties"]["viewer"]["properties"]["login"];
+    assert_eq!(login["minLength"], json!(1), "the least login length");
+    assert_eq!(login["maxLength"], json!(64), "the greatest login length");
+    assert_eq!(
+        login["pattern"].as_str(),
+        Some("^[^\u{0}-\u{1F}\u{7F}-\u{9F}]*$"),
+        "the pattern of viewer.login names the Cc ranges"
+    );
+    for cp in 0u32..=0xFF {
+        let c = char::from_u32(cp).expect("a scalar value");
+        assert_eq!(c.is_control(), named(c), "U+{cp:04X}");
+    }
+    for login in &login_table() {
+        let fits = (1..=64).contains(&login.chars().count()) && !login.chars().any(named);
+        let text = json!({"trigger": "press", "viewer": {"login": login}}).to_string();
+        assert_eq!(Ctx::read(&text).is_ok(), fits, "{login:?}");
     }
 }
 
