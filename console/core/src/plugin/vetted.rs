@@ -46,8 +46,10 @@
 //!   that binding's taken grants (`BindingGrew`).
 //! - R6 Minor bump. An entry may not ask a grant that the highest taken
 //!   release of the same plugin below it on the same `<major>.<minor>`
-//!   did not ask. With no taken release below it on that line, there is
-//!   no limit. `GrantNeedsMinor` names that highest release. A grant
+//!   did not ask; a version carrying a pre-release is measured against
+//!   the highest taken release on its whole line. With no taken release
+//!   to measure against on that line, there is no limit. `GrantNeedsMinor`
+//!   names that highest release. A grant
 //!   dropped in a patch comes back only with a minor bump. Refused and
 //!   only seen rows never count here.
 //! - R7 Order. The memory after a list, and every answer after it, is the
@@ -373,9 +375,10 @@ pub struct Entry {
     /// The vetted commit: 40 hexadecimal characters.
     pub commit: String,
     /// The release the commit is: its tag without the `v`,
-    /// `<major>.<minor>.<patch>`, and the manifest's own `version` at the
-    /// commit. Named beside the commit, so a tag moved to another commit
-    /// is refused (tehas-app/tehas-factory#4145).
+    /// `<major>.<minor>.<patch>`, with at most one pre-release suffix
+    /// `-rc.N` or `-beta.N`, and, when it carries none, the manifest's
+    /// own `version` at the commit. Named beside the commit, so a tag
+    /// moved to another commit is refused (tehas-app/tehas-factory#4145).
     pub version: String,
     /// The sha256 of `dist/`, the hash an approval ties to.
     pub dist_sha256: String,
@@ -546,13 +549,65 @@ fn is_commit(s: &str) -> bool {
 /// `version` holds it, so every number fits 32 bits.
 const VERSION_DIGITS_MAX: usize = 9;
 
-/// A release's version, `<major>.<minor>.<patch>`, as the manifest's
-/// `version` and the tag without its `v` write it: whole numbers with no
-/// leading zero beyond a single 0, no `v` and no pre-release, so a version
-/// is written one way only. The one reader of a version here: the entry's
-/// check, the release memory and the tag against the manifest all ask it.
-fn version_parts(s: &str) -> Option<(u32, u32, u32)> {
-    let parts: Vec<&str> = s.split('.').collect();
+/// The pre-release kind of a version: the two words a version may carry.
+/// The ordering key of [`Version`] puts beta below rc, and both below a
+/// version that carries neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pre {
+    Beta(u32),
+    Rc(u32),
+}
+
+/// A release's version as [`version_parts`] reads it: three whole numbers
+/// and at most one pre-release. Ordered: a pre-release sorts below its
+/// release, beta below rc, and within a kind the number compares as a
+/// number, so rc.2 is below rc.10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    major: u32,
+    minor: u32,
+    patch: u32,
+    pre: Option<Pre>,
+}
+
+impl Version {
+    /// The ordering key: the three numbers, then the pre-release kind
+    /// below the release, beta below rc, and its number last.
+    fn order(&self) -> (u32, u32, u32, u8, u32) {
+        let (kind, n) = match self.pre {
+            Some(Pre::Beta(n)) => (0, n),
+            Some(Pre::Rc(n)) => (1, n),
+            None => (2, 0),
+        };
+        (self.major, self.minor, self.patch, kind, n)
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.order().cmp(&other.order())
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A release's version, `<major>.<minor>.<patch>`, with at most one
+/// pre-release suffix, `-rc.N` or `-beta.N`. Lower case only, and N is a
+/// whole number written by the same rule as the other parts. Nothing else
+/// is accepted: no other pre-release word, no second suffix, no `+build`
+/// and no `v`, so a version is written one way only. The one reader of a
+/// version here: the entry's check, the release memory and the tag against
+/// the manifest all ask it.
+fn version_parts(s: &str) -> Option<Version> {
+    let (numbers, pre) = match s.split_once('-') {
+        Some((v, p)) => (v, Some(p)),
+        None => (s, None),
+    };
+    let parts: Vec<&str> = numbers.split('.').collect();
     let [major, minor, patch] = parts.as_slice() else {
         return None;
     };
@@ -563,7 +618,27 @@ fn version_parts(s: &str) -> Option<(u32, u32, u32)> {
             && (p.len() == 1 || !p.starts_with('0'));
         ok.then(|| p.parse().ok()).flatten()
     };
-    Some((whole(major)?, whole(minor)?, whole(patch)?))
+    let (Some(major), Some(minor), Some(patch)) = (whole(major), whole(minor), whole(patch)) else {
+        return None;
+    };
+    let pre = match pre {
+        None => None,
+        Some(p) => {
+            let (word, n) = p.split_once('.')?;
+            let n = whole(n)?;
+            match word {
+                "beta" => Some(Pre::Beta(n)),
+                "rc" => Some(Pre::Rc(n)),
+                _ => return None,
+            }
+        }
+    };
+    Some(Version {
+        major,
+        minor,
+        patch,
+        pre,
+    })
 }
 
 /// A plugin name: a lower-case word, and the core's own limit.
@@ -780,13 +855,16 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
 }
 
 /// One entry of `api/plugins-default`: the vetted entry of one blessed
-/// plugin as the signed list held it at a named serial (10.8). The entry's
-/// shape has one owner, this module; the gate file draws it.
+/// plugin as this release ships it. The serial is the file's own: it
+/// starts at 1 and rises with every change to the file, and it names no
+/// signed list. The entry's shape has one owner, this module; the gate
+/// file draws it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefaultEntry {
     pub plugin: String,
-    /// The serial of the signed list whose entry this is.
+    /// The serial of the release's file this entry stands under: 1 or
+    /// up, rising with every change to the file.
     pub list_serial: Serial,
     pub entry: Entry,
 }
@@ -800,7 +878,9 @@ pub struct Defaults {
 }
 
 /// Read the release's default entries. They are gate material: closed
-/// objects, and every entry must stand as a list entry would.
+/// objects, every entry must stand as a list entry would, and no plugin
+/// and commit stands twice: the row that would read it never takes the
+/// first of two.
 pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
     let d: Defaults = serde_json::from_slice(bytes).map_err(|e| {
         format!(
@@ -811,6 +891,7 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
     if d.api != 1 {
         return Err(format!("the default entries' api is {}, not 1", d.api));
     }
+    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     for d in &d.entries {
         if !is_plugin_name(&d.plugin) {
             return Err(format!(
@@ -821,6 +902,12 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
         if d.list_serial < 1 {
             return Err(format!(
                 "the default entry of {} names no list serial",
+                super::shown(&d.plugin, true)
+            ));
+        }
+        if !seen.insert((d.plugin.as_str(), d.entry.commit.as_str())) {
+            return Err(format!(
+                "the default entry of {} at its commit is there twice",
                 super::shown(&d.plugin, true)
             ));
         }
@@ -868,9 +955,10 @@ pub enum ReleaseRefusal {
         now: String,
     },
     /// The entry asks grants that the highest release the host took of
-    /// the plugin before it on the same `<major>.<minor>` did not ask: a
-    /// new grant, or one a patch dropped, needs a minor bump (R6).
-    /// `prior` is that highest release.
+    /// the plugin did not ask: the one before it on the same
+    /// `<major>.<minor>`, or the highest on its whole line for a
+    /// pre-release version: a new grant, or one a patch dropped, needs a
+    /// minor bump (R6). `prior` is that highest release.
     GrantNeedsMinor {
         repo: String,
         version: String,
@@ -897,9 +985,12 @@ pub enum ReleaseRefusal {
 /// Whether `plugin`'s `entry` is a release the host takes, against every
 /// binding the record remembers (tehas-app/tehas-factory#4145). In this
 /// order: a moved tag (R2), another repository (R3), a grown binding
-/// (R5), a new grant without a minor bump (R6). Pure: the record and the
-/// entry in, the answer out. An entry whose version does not read has no
-/// place among the releases and is refused, naming every grant it asks.
+/// (R5), a new grant without a minor bump (R6). A version carrying a
+/// pre-release is measured against the highest taken release on its whole
+/// major.minor line; a plain version against the highest taken below it.
+/// Pure: the record and the entry in, the answer out. An entry whose
+/// version does not read has no place among the releases and is refused,
+/// naming every grant it asks.
 pub fn release_check(
     record: &AcceptedRecord,
     plugin: &str,
@@ -949,8 +1040,9 @@ struct Memory<'a> {
     lines: BTreeMap<(&'a str, u32, u32), Line<'a>>,
 }
 
-/// One line's taken releases: patch to version and the grants taken.
-type Line<'a> = BTreeMap<u32, (&'a str, BTreeSet<&'a str>)>;
+/// One line's taken releases: each version to the grants it was taken
+/// with, ordered by version.
+type Line<'a> = BTreeMap<Version, (&'a str, BTreeSet<&'a str>)>;
 
 impl<'a> Memory<'a> {
     fn of(releases: &'a [Release]) -> Memory<'a> {
@@ -976,11 +1068,11 @@ impl<'a> Memory<'a> {
                     &r.commit,
                 ))
                 .or_insert_with(|| r.grants.iter().map(String::as_str).collect());
-            if let Some((major, minor, patch)) = version_parts(&r.version) {
+            if let Some(v) = version_parts(&r.version) {
                 m.lines
-                    .entry((&r.plugin, major, minor))
+                    .entry((&r.plugin, v.major, v.minor))
                     .or_default()
-                    .entry(patch)
+                    .entry(v)
                     .or_insert_with(|| (&r.version, BTreeSet::new()))
                     .1
                     .extend(r.grants.iter().map(String::as_str));
@@ -1038,7 +1130,7 @@ fn release_refusal<'a>(
             });
         }
     }
-    let Some((major, minor, patch)) = version_parts(&entry.version) else {
+    let Some(v) = version_parts(&entry.version) else {
         return Some(ReleaseRefusal::GrantNeedsMinor {
             repo: entry.repo.clone(),
             version: entry.version.clone(),
@@ -1046,11 +1138,19 @@ fn release_refusal<'a>(
             grants: entry.grants.clone(),
         });
     };
-    let (_, (prior, asked)) = memory
-        .lines
-        .get(&(plugin, major, minor))?
-        .range(..patch)
-        .next_back()?;
+    let line = memory.lines.get(&(plugin, v.major, v.minor))?;
+    // A pre-release sorts below its release, so a release taken above it
+    // sits on the same side of the line: the measure for it is the
+    // highest taken release on the whole line, so a new commit cannot
+    // arrive as a pre-release of a taken patch and widen grants through
+    // the gap below that patch. A plain version keeps the highest taken
+    // release below it.
+    let highest = if v.pre.is_some() {
+        line.last_key_value()
+    } else {
+        line.range(..&v).next_back()
+    };
+    let (_, (prior, asked)) = highest?;
     let more: Vec<String> = entry
         .grants
         .iter()
@@ -2421,8 +2521,11 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
         return AutoApproval::Refused(AutoApprovalRefusal::Release(refusal));
     }
     let manifest = case.manifest_version;
-    let equal = version_parts(&e.version).is_some_and(|(major, minor, patch)| {
-        manifest.is_some_and(|m| (m.major, m.minor, m.patch) == (major, minor, patch))
+    // A manifest's version line carries no pre-release, so a version
+    // with one is never the manifest's.
+    let equal = version_parts(&e.version).is_some_and(|v| {
+        v.pre.is_none()
+            && manifest.is_some_and(|m| (m.major, m.minor, m.patch) == (v.major, v.minor, v.patch))
     });
     if !equal {
         return AutoApproval::Refused(AutoApprovalRefusal::VersionDiffers {
