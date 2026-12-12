@@ -31,6 +31,19 @@
 // of another repository, refuses the whole answer. The reason names the
 // count alone: no id value, no name of another repository and nothing
 // else of the answer reaches a line or the adapter.
+//
+// A node of another repository under `closedByPullRequestsReferences`
+// is a closing pull request of that repository, and content under it
+// refuses the whole page today. No reader of the factory shows a field
+// of such a closer beyond its coordinates, so the host cuts the node
+// down to them: its stub keys of scalars, its identity reduced to a
+// number and a name or kept as null, and nothing else of it. The rest
+// of the answer then passes, from the very bytes the origin answered.
+// Only the closer nodes themselves are cut: an issue of another
+// repository that lists its own closers is no closer, and any other
+// node the check cannot prove holds the whole answer as before. A cut
+// answer is read by the check again, and it is refused whole unless
+// that reading proves every node.
 
 use crate::egress::config::mint::{read, Number, Word};
 
@@ -73,6 +86,13 @@ const STUB_KEYS: [&str; 7] = [
 
 /// The keys an identity of a repository may carry.
 const IDENTITY_KEYS: [&str; 2] = ["databaseId", "nameWithOwner"];
+
+/// The one reference position whose nodes are closing pull requests:
+/// the only position the host cuts at. Its foreign nodes are cut to
+/// their coordinates rather than refused, and a node whose repository
+/// key is present but null, of a repository deleted or unseen, is
+/// treated as foreign and cut the same way.
+const CLOSER_POSITION: &str = "closedByPullRequestsReferences";
 
 /// The shape of a connection around a list of nodes, and of a count of
 /// them, named once beside the corpus: the keys are data the check is
@@ -212,7 +232,7 @@ fn own(entries: &[(String, Word)], here: Option<u64>, owner: &str, name: &str) -
 /// The count within one key and value of a proven object.
 fn own_entry(key: &str, value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
     if REFERENCE_KEYS.contains(&key) {
-        return reference(value, here, owner, name);
+        return reference(value, key == CLOSER_POSITION, here, owner, name);
     }
     if ACCOUNT_KEYS.contains(&key) {
         return account(value);
@@ -247,8 +267,10 @@ fn held_value(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize
 }
 
 /// The count within a reference position: a connection of nodes, a count
-/// of them, or the one node the position names.
-fn reference(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
+/// of them, or the one node the position names. `closer` says the
+/// position is the closers position of an instance issue, whose foreign
+/// nodes the host may cut to their coordinates.
+fn reference(value: &Word, closer: bool, here: Option<u64>, owner: &str, name: &str) -> usize {
     match value {
         Word::Null => 0,
         Word::Object(entries) => {
@@ -258,13 +280,13 @@ fn reference(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize 
                 match entries.iter().find(|(k, _)| k == "nodes").map(|(_, v)| v) {
                     Some(Word::Array(items)) => items
                         .iter()
-                        .map(|i| reference_node(i, here, owner, name))
+                        .map(|i| reference_node(i, closer, here, owner, name))
                         .sum(),
                     Some(Word::Null) | None => 0,
                     _ => 1,
                 }
             } else {
-                reference_node(value, here, owner, name)
+                reference_node(value, closer, here, owner, name)
             }
         }
         _ => 1,
@@ -276,8 +298,17 @@ fn reference(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize 
 /// is read under itself. A node of no identity at all is a commit or a
 /// typename, and no node. A foreign one passes as a stub of coordinates
 /// alone, each of them a scalar; a key beyond them, or one of them
-/// carrying an object or an array, is unproven.
-fn reference_node(item: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
+/// carrying an object or an array, is unproven. At the closers position
+/// the identity of a repository the instance cannot see arrives as
+/// null: such a closer is a foreign one for the stub, its null kept as
+/// its coordinates give it, and it is the host's to cut.
+fn reference_node(
+    item: &Word,
+    closer: bool,
+    here: Option<u64>,
+    owner: &str,
+    name: &str,
+) -> usize {
     let entries = match item {
         Word::Object(entries) => entries,
         Word::Null => return 0,
@@ -291,7 +322,9 @@ fn reference_node(item: &Word, here: Option<u64>, owner: &str, name: &str) -> us
         Some(_) => {
             let stub = entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()))
                 && entries.iter().all(|(k, v)| match k.as_str() {
-                    "repository" | "baseRepository" => stub_identity(v),
+                    "repository" | "baseRepository" => {
+                        stub_identity(v) || (closer && matches!(v, Word::Null))
+                    }
                     _ => scalar(v),
                 });
             if stub {
@@ -425,4 +458,623 @@ fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
         Word::Number(Number::Pos(n)) => Some(*n),
         _ => None,
     })
+}
+
+// ------------------------------------------------------------ the cut
+//
+// The check above counts; the cut below mends what it counted, and only
+// the foreign closers of an instance issue among it. The cut splices
+// the original bytes: the host has no JSON writer, and a `Word` keeps
+// neither a bool's value nor a number that is not a positive integer,
+// so a rewritten answer would lose what the answer said. What the cut
+// keeps is kept as it lay in the body, between the marks below, and the
+// bytes outside them are the answer's own. The span reading beside this
+// is the mint reader's mirror, held to it by a law; the mint's reader
+// is the check's one accepted reader and the cut changes none of it.
+
+/// What the host does with a persisted read's answer once the check has
+/// spoken. `Checked::Pass` hands on the bytes as they came,
+/// `Checked::Cut` the answer with every foreign closer of an instance
+/// issue spliced down to its coordinates, and `Checked::Refused` the
+/// whole answer back with the reason naming the count alone.
+#[derive(Debug)]
+pub(crate) enum Checked {
+    Pass,
+    Cut { body: Vec<u8>, cut: usize },
+    Refused { why: String },
+}
+
+/// The answer of a persisted read as the host hands it on: unchanged
+/// where the check proves every node; cut, and handed on cut, where
+/// the check refuses and the closers can be cut so that it proves every
+/// node of the cut body; and refused whole where no cut is open or the
+/// cut body still holds a node the check cannot prove. The reason
+/// names the count of the unproven nodes of the answer as it came, the
+/// same line the check names on its own.
+fn checked_persisted_answer(body: &[u8], repository: Option<&str>) -> Checked {
+    let why = match refused_persisted_answer(body, repository) {
+        None => return Checked::Pass,
+        Some(why) => why,
+    };
+    let (cut_body, cut) = match cut_plan(body, repository) {
+        Some(cut) => cut,
+        None => return Checked::Refused { why },
+    };
+    match refused_persisted_answer(&cut_body, repository) {
+        None => Checked::Cut {
+            body: cut_body,
+            cut,
+        },
+        Some(_) => Checked::Refused { why },
+    }
+}
+
+/// The marks of the cut within an answer: the byte span of each closer
+/// to cut and the bytes it keeps, in body order, spliced into the body.
+/// None where the answer cannot be read twice the same way, or holds no
+/// closer to cut: the answer is refused whole, as the check said.
+fn cut_plan(body: &[u8], repository: Option<&str>) -> Option<(Vec<u8>, usize)> {
+    let (owner, name) = repository?.split_once('/')?;
+    let top = read(body)?;
+    let spans = read_spans(body)?;
+    let mut marks: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    plan_answer(&top, &spans, owner, name, &mut marks)?;
+    if marks.is_empty() {
+        return None;
+    }
+    marks.sort_by_key(|(from, _, _)| *from);
+    let mut out = Vec::with_capacity(body.len());
+    let mut at = 0;
+    for (from, to, kept) in &marks {
+        if *from < at || to <= from {
+            return None;
+        }
+        out.extend_from_slice(&body[at..*from]);
+        out.extend_from_slice(kept);
+        at = *to;
+    }
+    out.extend_from_slice(&body[at..]);
+    Some((out, marks.len()))
+}
+
+/// The marks within one answer, walked as [`refused_persisted_answer`]
+/// walks it: the same keys under the same anchors, so a node the walk
+/// never sees is never cut. A disagreement between the word tree and
+/// the spans gives no marks at all.
+fn plan_answer(
+    top: &Word,
+    span: &Spanned,
+    owner: &str,
+    name: &str,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<()> {
+    let Word::Object(pairs) = top else {
+        return Some(());
+    };
+    let (_, w, e) = zip_obj(pairs, span)?.into_iter().find(|(k, _, _)| *k == "data")?;
+    plan_data(w, &e.value, owner, name, marks)
+}
+
+/// The data root, walked as [`held_root`] walks it: only the roots the
+/// request anchors hold a closer to cut.
+fn plan_data<'s>(
+    w: &Word,
+    s: &'s Spanned<'s>,
+    owner: &str,
+    name: &str,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<()> {
+    let Word::Object(pairs) = w else {
+        return Some(());
+    };
+    for (key, vw, ve) in zip_obj(pairs, s)? {
+        match key {
+            "repository" => {
+                if let Word::Object(rp) = vw {
+                    let repo = zip_obj(rp, &ve.value)?;
+                    let here = repo
+                        .iter()
+                        .find(|(k, _, _)| *k == "databaseId")
+                        .and_then(|(_, w, _)| match w {
+                            Word::Number(Number::Pos(n)) => Some(*n),
+                            _ => None,
+                        });
+                    for (k, kw, ke) in &repo {
+                        if matches!(*k, "repository" | "baseRepository" | "nameWithOwner") {
+                            continue;
+                        }
+                        plan_entry(k, kw, &ke.value, here, owner, name, marks)?;
+                    }
+                }
+            }
+            "search" => plan_own(vw, &ve.value, None, owner, name, marks)?,
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// One entry under a proven object, walked as [`own_entry`] walks it.
+fn plan_entry(
+    key: &str,
+    w: &Word,
+    s: &Spanned,
+    here: Option<u64>,
+    owner: &str,
+    name: &str,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<()> {
+    if REFERENCE_KEYS.contains(&key) {
+        return plan_reference(key == CLOSER_POSITION, w, s, here, owner, name, marks);
+    }
+    if ACCOUNT_KEYS.contains(&key) {
+        return Some(());
+    }
+    match key {
+        "repository" | "baseRepository" | "nameWithOwner" => Some(()),
+        _ => plan_value(w, s, here, owner, name, marks),
+    }
+}
+
+/// The value under a proven object, walked as [`held_value`] walks it.
+fn plan_value<'s>(
+    w: &Word,
+    s: &'s Spanned<'s>,
+    here: Option<u64>,
+    owner: &str,
+    name: &str,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<()> {
+    match w {
+        Word::Object(_) => plan_own(w, s, here, owner, name, marks),
+        Word::Array(items) => {
+            if items.len() != s.items.len() {
+                return None;
+            }
+            for (iw, is) in items.iter().zip(&s.items) {
+                plan_value(iw, is, here, owner, name, marks)?;
+            }
+            Some(())
+        }
+        _ => Some(()),
+    }
+}
+
+/// The entries of an object's word and its spans, entry by entry: None
+/// where the two readings of one body disagree, which is no cut.
+fn zip_obj<'w, 's>(
+    pairs: &'w [(String, Word)],
+    span: &'s Spanned<'s>,
+) -> Option<Vec<(&'w str, &'w Word, &'s SpanEntry<'s>)>> {
+    if pairs.len() != span.entries.len() {
+        return None;
+    }
+    pairs
+        .iter()
+        .zip(span.entries.iter())
+        .map(|((k, w), e)| (k == &e.key).then_some((k.as_str(), w, e)))
+        .collect()
+}
+
+/// A reference position, walked as [`reference`] walks it.
+fn plan_reference(
+    closer: bool,
+    w: &Word,
+    s: &Spanned,
+    here: Option<u64>,
+    owner: &str,
+    name: &str,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<()> {
+    let Word::Object(pairs) = w else {
+        return Some(());
+    };
+    let z = zip_obj(pairs, s)?;
+    let conn = connection_keys();
+    if z.iter().all(|(k, _, _)| conn.iter().any(|c| c == k)) {
+        if let Some((_, Word::Array(items), ne)) = z.iter().find(|(k, _, _)| *k == "nodes") {
+            if items.len() != ne.value.items.len() {
+                return None;
+            }
+            for (iw, is) in items.iter().zip(&ne.value.items) {
+                plan_reference_node(closer, iw, is, here, owner, name, marks)?;
+            }
+        }
+    } else {
+        plan_reference_node(closer, w, s, here, owner, name, marks)?;
+    }
+    Some(())
+}
+
+/// One node of a reference position, walked as [`reference_node`]
+/// walks it. An own node is walked under itself: its own closers, if it
+/// lists any, may cut. A foreign or null one at the closers position
+/// marks its cut, and only one whose identity is none at all, or a
+/// scalar, marks nothing: the check refuses it whole, as today.
+fn plan_reference_node(
+    closer: bool,
+    w: &Word,
+    s: &Spanned,
+    here: Option<u64>,
+    owner: &str,
+    name: &str,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<()> {
+    let Word::Object(entries) = w else {
+        return Some(());
+    };
+    let z = zip_obj(entries, s)?;
+    let Some((_, iv, _)) = z.iter().find(|(k, _, _)| *k == "repository" || *k == "baseRepository")
+    else {
+        return Some(());
+    };
+    if identity_owns(iv, here, owner, name) {
+        return plan_own(w, s, here, owner, name, marks);
+    }
+    if !closer || !matches!(iv, Word::Null | Word::Object(_)) {
+        return Some(());
+    }
+    if let Some(kept) = kept_bytes(&z, s) {
+        marks.push((s.from, s.to, kept));
+    }
+    Some(())
+}
+
+/// An own object, walked as [`own`] walks it.
+fn plan_own<'s>(
+    w: &Word,
+    s: &'s Spanned<'s>,
+    here: Option<u64>,
+    owner: &str,
+    name: &str,
+    marks: &mut Vec<(usize, usize, Vec<u8>)>,
+) -> Option<()> {
+    let Word::Object(pairs) = w else {
+        return Some(());
+    };
+    for (k, kw, ke) in zip_obj(pairs, s)? {
+        plan_entry(k, kw, &ke.value, here, owner, name, marks)?;
+    }
+    Some(())
+}
+
+/// The bytes a foreign closer node keeps: the original bytes of its
+/// coordinate entries alone, in the order they came, wrapped in braces;
+/// the identity of another repository keeps its number and name, each a
+/// scalar, and a null identity is kept as null. None where the node is
+/// no clean closer to cut, and the whole answer is refused instead: a
+/// key that came twice, a stub key carrying an object or an array, or
+/// two identity keys are no closer's coordinates.
+fn kept_bytes<'s>(z: &[(&str, &Word, &SpanEntry<'s>)], s: &'s Spanned<'s>) -> Option<Vec<u8>> {
+    for (i, (k, _, _)) in z.iter().enumerate() {
+        if z[i + 1..].iter().any(|(k2, _, _)| k2 == k) {
+            return None;
+        }
+    }
+    if z.iter()
+        .filter(|(k, _, _)| matches!(*k, "repository" | "baseRepository"))
+        .count()
+        > 1
+    {
+        return None;
+    }
+    let mut kept: Vec<Vec<u8>> = Vec::new();
+    for (k, w, e) in z {
+        match *k {
+            "repository" | "baseRepository" => match w {
+                Word::Null => kept.push(s.body[e.from..e.value.to].to_vec()),
+                Word::Object(inner) => {
+                    let iz = zip_obj(inner, &e.value)?;
+                    for (i, (k, _, _)) in iz.iter().enumerate() {
+                        if iz[i + 1..].iter().any(|(k2, _, _)| k2 == k) {
+                            return None;
+                        }
+                    }
+                    if iz.iter().all(|(k, w, _)| IDENTITY_KEYS.contains(k) && scalar(w)) {
+                        kept.push(s.body[e.from..e.value.to].to_vec());
+                        continue;
+                    }
+                    let mut id = s.body[e.from..e.value.from].to_vec();
+                    id.push(b'{');
+                    let mut first = true;
+                    for (k, w, ke) in &iz {
+                        if IDENTITY_KEYS.contains(k) && scalar(w) {
+                            if !first {
+                                id.push(b',');
+                            }
+                            first = false;
+                            id.extend_from_slice(&s.body[ke.from..ke.value.to]);
+                        }
+                    }
+                    id.push(b'}');
+                    kept.push(id);
+                }
+                _ => {}
+            },
+            key if STUB_KEYS.contains(&key) => {
+                if !scalar(w) {
+                    return None;
+                }
+                kept.push(s.body[e.from..e.value.to].to_vec());
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    out.push(b'{');
+    for (i, bytes) in kept.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(bytes);
+    }
+    out.push(b'}');
+    Some(out)
+}
+
+/// A value of the answer with the bytes it came from. The word tree of
+/// the same body is read by [`read`] alone; the spans let the cut keep
+/// the original bytes, and the plan walks the two together.
+struct Spanned<'a> {
+    body: &'a [u8],
+    from: usize,
+    to: usize,
+    entries: Vec<SpanEntry<'a>>,
+    items: Vec<Spanned<'a>>,
+}
+
+/// One entry of a spanned object: the key as text, where the entry
+/// began, and its value.
+struct SpanEntry<'a> {
+    key: String,
+    from: usize,
+    value: Spanned<'a>,
+}
+
+/// The deepest nesting the span reading takes, the mint reader's own.
+const SPAN_DEPTH_MAX: usize = 32;
+
+/// Read the whole body as one answer with the span of every value, or
+/// nothing: the mirror of the mint's [`read`], the same grammar and the
+/// same refusals, kept beside it and held to it by a law. The mint's
+/// reader stays the check's one accepted reader, untouched by the cut.
+fn read_spans(body: &[u8]) -> Option<Spanned<'_>> {
+    let mut at = SpanReader { body, at: 0 };
+    let value = at.value(0)?;
+    at.spaces();
+    (at.at == body.len()).then_some(value)
+}
+
+struct SpanReader<'a> {
+    body: &'a [u8],
+    at: usize,
+}
+
+impl<'a> SpanReader<'a> {
+    fn spaces(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.body.get(self.at).copied()
+    }
+
+    /// Whether the bytes here are `text` exactly, as the mint reader
+    /// reads a literal's word or a brace.
+    fn word(&mut self, text: &str) -> Option<()> {
+        self.body.get(self.at..self.at + text.len())?;
+        if self.body[self.at..self.at + text.len()] != *text.as_bytes() {
+            return None;
+        }
+        self.at += text.len();
+        Some(())
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Spanned<'a>> {
+        if depth > SPAN_DEPTH_MAX {
+            return None;
+        }
+        self.spaces();
+        let from = self.at;
+        let (entries, items) = match self.peek()? {
+            b'{' => (self.pairs(depth)?, Vec::new()),
+            b'[' => (Vec::new(), self.parts(depth)?),
+            b'"' => {
+                self.string()?;
+                (Vec::new(), Vec::new())
+            }
+            b't' => {
+                self.word("true")?;
+                (Vec::new(), Vec::new())
+            }
+            b'f' => {
+                self.word("false")?;
+                (Vec::new(), Vec::new())
+            }
+            b'n' => {
+                self.word("null")?;
+                (Vec::new(), Vec::new())
+            }
+            b'-' | b'0'..=b'9' => {
+                self.number()?;
+                (Vec::new(), Vec::new())
+            }
+            _ => return None,
+        };
+        Some(Spanned {
+            body: self.body,
+            from,
+            to: self.at,
+            entries,
+            items,
+        })
+    }
+
+    /// An object's entries, each with the byte where its key began.
+    fn pairs(&mut self, depth: usize) -> Option<Vec<SpanEntry<'a>>> {
+        self.word("{")?;
+        self.spaces();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+            return Some(Vec::new());
+        }
+        let mut entries = Vec::new();
+        loop {
+            self.spaces();
+            let from = self.at;
+            let key = self.string()?;
+            self.spaces();
+            self.word(":")?;
+            let value = self.value(depth + 1)?;
+            entries.push(SpanEntry { key, from, value });
+            self.spaces();
+            match self.peek()? {
+                b',' => self.at += 1,
+                b'}' => {
+                    self.at += 1;
+                    return Some(entries);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// An array's items.
+    fn parts(&mut self, depth: usize) -> Option<Vec<Spanned<'a>>> {
+        self.word("[")?;
+        self.spaces();
+        if self.peek() == Some(b']') {
+            self.at += 1;
+            return Some(Vec::new());
+        }
+        let mut items = Vec::new();
+        loop {
+            self.spaces();
+            items.push(self.value(depth + 1)?);
+            self.spaces();
+            match self.peek()? {
+                b',' => self.at += 1,
+                b']' => {
+                    self.at += 1;
+                    return Some(items);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// A string, read as the mint reader reads one: the text of a key,
+    /// the value of any string scanned past, cut keeping bytes alone.
+    fn string(&mut self) -> Option<String> {
+        self.word("\"")?;
+        let mut text = String::new();
+        loop {
+            let b = self.peek()?;
+            self.at += 1;
+            match b {
+                b'"' => return Some(text),
+                b'\\' => {
+                    let mark = self.peek()?;
+                    self.at += 1;
+                    match mark {
+                        b'"' | b'\\' | b'/' => text.push(mark as char),
+                        b'b' => text.push('\u{8}'),
+                        b'f' => text.push('\u{c}'),
+                        b'n' => text.push('\n'),
+                        b'r' => text.push('\r'),
+                        b't' => text.push('\t'),
+                        b'u' => {
+                            text.push(self.escaped()?);
+                        }
+                        _ => return None,
+                    }
+                }
+                _ if b < 0x20 => return None,
+                _ => {
+                    self.at -= 1;
+                    let start = self.at;
+                    while matches!(self.peek(), Some(b) if b != b'"' && b != b'\\' && b >= 0x20) {
+                        self.at += 1;
+                    }
+                    text.push_str(std::str::from_utf8(&self.body[start..self.at]).ok()?);
+                }
+            }
+        }
+    }
+
+    /// A `\uXXXX`, and a low surrogate beside a high one, as the mint
+    /// reader reads them: a lone surrogate is no character.
+    fn escaped(&mut self) -> Option<char> {
+        let high = self.hex4()?;
+        if (0xDC00..=0xDFFF).contains(&high) {
+            return None;
+        }
+        if !(0xD800..=0xDBFF).contains(&high) {
+            return char::from_u32(high as u32);
+        }
+        self.word("\\u")?;
+        let low = self.hex4()?;
+        if !(0xDC00..=0xDFFF).contains(&low) {
+            return None;
+        }
+        char::from_u32(0x1_0000 + ((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00))
+    }
+
+    fn hex4(&mut self) -> Option<u16> {
+        let part = self.body.get(self.at..self.at + 4)?;
+        let mut value: u16 = 0;
+        for &b in part {
+            let digit = match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                b'A'..=b'F' => b - b'A' + 10,
+                _ => return None,
+            };
+            value = value * 16 + u16::from(digit);
+        }
+        self.at += 4;
+        Some(value)
+    }
+
+    /// A number, read by the mint reader's grammar and scanned past.
+    fn number(&mut self) -> Option<()> {
+        if self.peek() == Some(b'-') {
+            self.at += 1;
+        }
+        match self.peek()? {
+            b'0' => self.at += 1,
+            b'1'..=b'9' => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.at += 1;
+                }
+            }
+            _ => return None,
+        }
+        if self.peek() == Some(b'.') {
+            self.at += 1;
+            let digits = self.at;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.at += 1;
+            }
+            if self.at == digits {
+                return None;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.at += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            let digits = self.at;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.at += 1;
+            }
+            if self.at == digits {
+                return None;
+            }
+        }
+        Some(())
+    }
 }

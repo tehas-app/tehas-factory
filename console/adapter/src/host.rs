@@ -469,21 +469,36 @@ impl wh::Host for Data {
             eprintln!("adapter[{}]: {line}", self.instance);
         }
         if persisted {
-            if let Ok(answer) = &out {
+            if let Ok(answer) = &mut out {
                 let repository = self.table.as_ref().and_then(|t| t.repository.clone());
-                if let Some(why) = refused_persisted_answer(&answer.body, repository.as_deref()) {
-                    // The whole answer goes: the adapter gets the refusal
-                    // and never the answer, and the line names the count
-                    // alone, no id and no name of another repository. The
-                    // refusal takes `secret`, the port's one rule for an
-                    // answer the host holds back, though the port's own
-                    // words for it are a secret the host keeps: the host
-                    // keeps a held answer back whatever its content was,
-                    // and the gate's record says refused as the adapter
-                    // was told.
-                    eprintln!("adapter[{}]: {why}", self.instance);
-                    self.gate.hold_answer(wh::Rule::Secret);
-                    out = Err(wh::Error::RefusedAfterSend(wh::Rule::Secret));
+                match checked_persisted_answer(&answer.body, repository.as_deref()) {
+                    Checked::Pass => {}
+                    Checked::Cut { body, cut } => {
+                        // The cut body is the answer's own bytes with
+                        // the foreign closers spliced down to their
+                        // coordinates: the line names the count of the
+                        // nodes cut and nothing else of the answer.
+                        eprintln!(
+                            "adapter[{}]: {cut} closing {} of another repository cut to its coordinates",
+                            self.instance,
+                            if cut == 1 { "pull request" } else { "pull requests" }
+                        );
+                        answer.body = body;
+                    }
+                    Checked::Refused { why } => {
+                        // The whole answer goes: the adapter gets the refusal
+                        // and never the answer, and the line names the count
+                        // alone, no id and no name of another repository. The
+                        // refusal takes `secret`, the port's one rule for an
+                        // answer the host holds back, though the port's own
+                        // words for it are a secret the host keeps: the host
+                        // keeps a held answer back whatever its content was,
+                        // and the gate's record says refused as the adapter
+                        // was told.
+                        eprintln!("adapter[{}]: {why}", self.instance);
+                        self.gate.hold_answer(wh::Rule::Secret);
+                        out = Err(wh::Error::RefusedAfterSend(wh::Rule::Secret));
+                    }
                 }
             }
         }
