@@ -637,6 +637,7 @@ flags=$(env | grep -E "^([A-Z0-9_]*RUSTFLAGS|CARGO_PROFILE_RELEASE_[A-Z0-9_]*)=.
 [ -z "${CARGO_CONFIG_FLAGS:-}" ] || [ -n "${CARGO_ENCODED_RUSTFLAGS+set}${RUSTFLAGS+set}" ] ||
   with="$with with configured $CARGO_CONFIG_FLAGS"
 echo "$art $pkg built from ${CONSOLE_BUILD:-source}$with" >"$CARGO_TARGET_DIR/${triple}release/$pkg"'
+  t_stub musl-gcc # install.sh asks for the static build's C compiler first
   # The store is run by install.sh, so what the stub builds for it is a program:
   # it records each call in t_calls store and says what the store says, or
   # fails with the store's own word when STORE_RC is set. STORE_BIN names a real
@@ -648,6 +649,7 @@ if [ "${STORE_RC:-0}" != 0 ]; then echo "store: corrupt the database: a stand-in
 case $1 in
   init) echo "store: made $TEHAS_HOME/state/tehas.db" ;;
   migrate) echo "store: $TEHAS_HOME/state/tehas.db at schema 1, backup $3/tehas-1-0.db" ;;
+  project-pin) echo '{"api":1,"verb":"project-pin","ok":true,"id":null,"changed":false}' ;;
 esac
 EOF
 }
@@ -657,7 +659,7 @@ t_console_source() {
   local member from=${2:-$T_ROOT}
   mkdir -p "$1/console"
   cp -R "$from/console/Cargo.toml" "$from/console/Cargo.lock" "$from/console/src" "$1/console/"
-  for member in adapter-api analytics attach core cycle describe dispatch front github host-feed items mcp mesh-feed operator ops plugin plugin-api plugin-gate ports store wiki-collect wiki-render xtask; do
+  for member in adapter adapter-api analytics attach core cycle describe dispatch front github host-feed items mcp mesh-feed operator ops plugin plugin-api plugin-gate ports store wiki-collect wiki-render xtask; do
     mkdir -p "$1/console/$member"
     cp -R "$from/console/$member/Cargo.toml" "$from/console/$member/src" "$1/console/$member/"
     [ ! -d "$from/console/$member/assets" ] || cp -R "$from/console/$member/assets" "$1/console/$member/"
@@ -1219,7 +1221,7 @@ t_run() {
   mkdir -p "$T/tmp"
   t_out=$(env -i "${jail[@]}" PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" TEHAS_HOME="$T/home/tehas" \
     T="$T" T_ROOT="$T_ROOT" CARGO_TARGET_DIR="$T/target" TEHAS_SETTINGS_CMD="$TEHAS_SETTINGS_CMD" \
-    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
+    TEHAS_TEST_STORE_ANSWERS="$T/store-answers" TEHAS_TEST_GH_STUB=1 TMPDIR="$T/tmp" "${instance_env[@]}" "${T_ENV[@]}" "${T_ENV_ALWAYS[@]}" \
     bash -c "$1" 2>&1)
   t_rc=$?
 }

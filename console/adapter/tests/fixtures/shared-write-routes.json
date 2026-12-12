@@ -1,0 +1,19 @@
+{
+  "mapping": 1,
+  "origins": [{"id": "api", "host": "api.example.com", "credential": "none"}],
+  "routes": [
+    {"operation": "issues.update", "kind": "rest", "origin": "api", "method": "PATCH", "path": "/repos/{owner}/{repo}/items/{no}", "pools": ["writes"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}, {"name": "no", "ty": "number", "source": "intent"}]},
+    {"operation": "issues.comment", "kind": "rest", "origin": "api", "method": "POST", "path": "/repos/{owner}/{repo}/items/{no}/notes", "pools": ["writes"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}, {"name": "no", "ty": "number", "source": "intent"}]},
+    {"operation": "issue_labels.add", "kind": "rest", "origin": "api", "method": "POST", "path": "/repos/{owner}/{repo}/items/{no}/marks", "pools": ["writes"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}, {"name": "no", "ty": "number", "source": "intent"}]},
+    {"operation": "issue_labels.remove", "kind": "rest", "origin": "api", "method": "DELETE", "path": "/repos/{owner}/{repo}/items/{no}/marks/{label}", "pools": ["writes"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}, {"name": "no", "ty": "number", "source": "intent"}, {"name": "label", "ty": "label", "source": "argument"}]}
+  ],
+  "methods": {
+    "ticket-writes.mark": {"credential": "none", "writes": 1, "intent": {"no": "number"}, "operations": ["issue_labels.add"]},
+    "ticket-writes.unmark": {"credential": "none", "writes": 1, "intent": {"no": "number"}, "operations": ["issue_labels.remove"]},
+    "ticket-writes.note": {"credential": "none", "writes": 1, "intent": {"no": "number"}, "operations": ["issues.comment"]},
+    "ticket-writes.close": {"credential": "none", "writes": 1, "intent": {"no": "number"}, "operations": ["issues.update"]},
+    "ticket-writes.edit": {"credential": "none", "writes": 1, "intent": {"no": "number"}, "operations": ["issues.update"]},
+    "blueprint-writes.comment": {"credential": "none", "writes": 1, "intent": {"no": "number"}, "operations": ["issues.comment"]},
+    "code-host-writes.mark_change": {"credential": "none", "writes": 1, "intent": {"no": "number"}, "operations": ["issue_labels.add"]}
+  }
+}

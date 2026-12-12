@@ -63,10 +63,11 @@ pub mod to {
         }
     }
 
+    /// The factory's own account is a bot to the world: a world's `ours`
+    /// never reads back (`from::account`), so none is written.
     pub fn account_kind(k: p::AccountKind) -> w::AccountKind {
         match k {
-            p::AccountKind::Ours => w::AccountKind::Ours,
-            p::AccountKind::Bot => w::AccountKind::Bot,
+            p::AccountKind::Ours | p::AccountKind::Bot => w::AccountKind::Bot,
             p::AccountKind::Person => w::AccountKind::Person,
             p::AccountKind::Unknown => w::AccountKind::Unknown,
         }
@@ -1217,10 +1218,67 @@ pub mod from {
         }
     }
 
-    pub fn account(a: w::Account) -> p::Account {
-        let mut out = p::Account::new(realm(a.realm), p::Login::new(a.login), account_kind(a.kind));
+    std::thread_local! {
+        /// The factory's own account id of the handle whose answer is read
+        /// on this thread, set by `bot` for that read alone.
+        static BOT: std::cell::Cell<Option<NonZeroU64>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The bot id `account` reads, set on this thread until the scope
+    /// drops; the one before comes back then.
+    pub(crate) struct BotScope(Option<NonZeroU64>);
+
+    /// Read the answers of this thread with `id` as the factory's own
+    /// account until the scope drops. None makes no account ours.
+    pub(crate) fn bot(id: Option<NonZeroU64>) -> BotScope {
+        BotScope(BOT.with(|b| b.replace(id)))
+    }
+
+    impl Drop for BotScope {
+        fn drop(&mut self) {
+            BOT.with(|b| b.set(self.0));
+        }
+    }
+
+    std::thread_local! {
+        /// Whether `account` met a component's `ours` in the batch read
+        /// on this thread.
+        static NAMED_OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The answers of a batch, each key as `read` gives it, unless one
+    /// names an account `ours`: that fails the whole answer, every key
+    /// `MALFORMED`, as it fails a list.
+    pub(crate) fn batch<K, R>(read: impl FnOnce() -> Vec<(K, p::Got<R>)>) -> Vec<(K, p::Got<R>)> {
+        let before = NAMED_OURS.with(|n| n.replace(false));
+        let read = read();
+        if !NAMED_OURS.with(|n| n.replace(before)) {
+            return read;
+        }
+        read.into_iter().map(|(k, _)| (k, Err(MALFORMED))).collect()
+    }
+
+    /// An account as the ports read it. The factory's own account is
+    /// the host's to judge: a bot whose id is the bot id of the read, in
+    /// its canonical decimal, is `Ours`, and nothing else is. A component
+    /// that names an account `ours` itself fails the answer.
+    pub fn account(a: w::Account) -> p::Got<p::Account> {
+        let bot = BOT.with(std::cell::Cell::get);
+        let kind = match a.kind {
+            w::AccountKind::Ours => {
+                NAMED_OURS.with(|n| n.set(true));
+                return Err(MALFORMED);
+            }
+            w::AccountKind::Bot
+                if bot.is_some_and(|b| a.id.as_deref() == Some(b.to_string().as_str())) =>
+            {
+                p::AccountKind::Ours
+            }
+            k => account_kind(k),
+        };
+        let mut out = p::Account::new(realm(a.realm), p::Login::new(a.login), kind);
         out.id = a.id.map(p::AccountId::new);
-        out
+        Ok(out)
     }
 
     pub fn standing(s: w::Standing) -> p::Standing {
@@ -1449,7 +1507,7 @@ pub mod from {
             web_link(v.link)?,
         );
         out.title = v.title;
-        out.author = v.author.map(account);
+        out.author = v.author.map(account).transpose()?;
         out.author_relation = v.author_relation.map(relation).transpose()?;
         out.from_fork = v.from_fork;
         out.draft = v.draft;
@@ -1468,13 +1526,13 @@ pub mod from {
         out.size = v.size.map(size).transpose()?;
         out.body = v.body;
         out.edited = v.edited.map(p::At::new);
-        out.editor = v.editor.map(account);
+        out.editor = v.editor.map(account).transpose()?;
         Ok(out)
     }
 
     pub fn change_event(v: w::ChangeEvent) -> p::Got<p::ChangeEvent> {
         let mut out = p::ChangeEvent::new(change_happened(v.what)?, p::At::new(v.at));
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.committed = v.committed.map(p::At::new);
         Ok(out)
     }
@@ -1525,7 +1583,7 @@ pub mod from {
     pub fn change_review(v: w::ChangeReview) -> p::Got<p::ChangeReview> {
         let mut out =
             p::ChangeReview::new(decimal(&v.id)?, p::At::new(v.at), v.body, web_link(v.link)?);
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         Ok(out)
     }
 
@@ -1534,7 +1592,7 @@ pub mod from {
             w::ChangeState::Open => p::ChangeState::Open,
             w::ChangeState::Merged(r) => p::ChangeState::Merged {
                 at: p::At::new(r.at),
-                by: r.by.map(account),
+                by: r.by.map(account).transpose()?,
                 commit: r
                     .commit
                     .map(|x| -> p::Got<_> { p::CommitId::new(x).map_err(|_| MALFORMED) })
@@ -1631,7 +1689,7 @@ pub mod from {
                 merged: r.merged,
             },
             w::Closer::Commit(a) => p::Closer::Commit(p::CommitId::new(a).map_err(|_| MALFORMED)?),
-            w::Closer::Account(a) => p::Closer::Account(account(a)),
+            w::Closer::Account(a) => p::Closer::Account(account(a)?),
             w::Closer::ChangeElsewhere(r) => p::Closer::change_elsewhere(
                 p::ProjectName::new(r.project),
                 p::ItemName::new(r.item),
@@ -1648,8 +1706,8 @@ pub mod from {
             p::Revision::new(v.revision),
             web_link(v.link)?,
         );
-        out.author = v.author.map(account);
-        out.editor = v.editor.map(account);
+        out.author = v.author.map(account).transpose()?;
+        out.editor = v.editor.map(account).transpose()?;
         out.edited = v.edited.map(p::At::new);
         out.body = v.body;
         out.markers = v
@@ -1692,7 +1750,7 @@ pub mod from {
 
     pub fn edit(v: w::Edit) -> p::Got<p::Edit> {
         let mut out = p::Edit::new(p::At::new(v.at));
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.after = v.after;
         out.markers = v
             .markers
@@ -1764,8 +1822,8 @@ pub mod from {
             w::Happened::Priority(a) => p::Happened::Priority(priority(a)?),
             w::Happened::BlockerAdded(a) => p::Happened::BlockerAdded(ref_item(a)?),
             w::Happened::BlockerRemoved(a) => p::Happened::BlockerRemoved(ref_item(a)?),
-            w::Happened::Assigned(a) => p::Happened::Assigned(account(a)),
-            w::Happened::Unassigned(a) => p::Happened::Unassigned(account(a)),
+            w::Happened::Assigned(a) => p::Happened::Assigned(account(a)?),
+            w::Happened::Unassigned(a) => p::Happened::Unassigned(account(a)?),
             w::Happened::Targeted(a) => p::Happened::Targeted(a.map(p::TargetId::new)),
             w::Happened::Retitled(r) => p::Happened::Retitled {
                 from: r.from,
@@ -2111,7 +2169,7 @@ pub mod from {
 
     pub fn review(v: w::Review) -> p::Got<p::Review> {
         let mut out = p::Review::new(verdict(v.verdict)?, p::At::new(v.at));
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.notes = v
             .notes
             .into_iter()
@@ -2123,7 +2181,7 @@ pub mod from {
     pub fn review_comment(v: w::ReviewComment) -> p::Got<p::ReviewComment> {
         let mut out =
             p::ReviewComment::new(decimal(&v.id)?, p::At::new(v.at), v.body, web_link(v.link)?);
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.edited = v.edited.map(p::At::new);
         out.path = v
             .path
@@ -2135,7 +2193,7 @@ pub mod from {
 
     pub fn review_note(v: w::ReviewNote) -> p::Got<p::ReviewNote> {
         let mut out = p::ReviewNote::default();
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.path = v
             .path
             .map(|x| -> p::Got<_> { p::RepoPath::new(x).map_err(|_| MALFORMED) })
@@ -2207,7 +2265,7 @@ pub mod from {
             .into_iter()
             .map(blocker)
             .collect::<p::Got<Vec<_>>>()?;
-        out.assignees = v.assignees.into_iter().map(account).collect();
+        out.assignees = list(v.assignees, account)?;
         out.markers = v
             .markers
             .into_iter()
@@ -2270,7 +2328,7 @@ pub mod from {
             .map(mark_held)
             .collect::<p::Got<Vec<_>>>()?;
         out.target = v.target.map(target_name).transpose()?;
-        out.author = v.author.map(account);
+        out.author = v.author.map(account).transpose()?;
         out.parent = v.parent.map(ref_ticket_key).transpose()?;
         // A stable id that breaks the rule, or a url that is no web link,
         // is an answer that cannot be read.
@@ -2295,7 +2353,7 @@ pub mod from {
 
     pub fn ticket_event(v: w::TicketEvent) -> p::Got<p::TicketEvent> {
         let mut out = p::TicketEvent::new(happened(v.what)?);
-        out.by = v.by.map(account);
+        out.by = v.by.map(account).transpose()?;
         out.at = v.at.map(p::At::new);
         out.mark_id = v.mark_id.map(p::MarkId::new);
         out.event_id = v.event_id.map(p::EventId::new);
@@ -2462,16 +2520,25 @@ mod tests {
             assert_eq!(from::realm(to::realm(r)), r);
         }
         for k in [
-            p::AccountKind::Ours,
             p::AccountKind::Bot,
             p::AccountKind::Person,
             p::AccountKind::Unknown,
         ] {
             let mut a = p::Account::new(p::Realm::Issues, p::Login::new("a"), k);
-            assert_eq!(from::account(to::account(&a)), a);
+            assert_eq!(from::account(to::account(&a)), Ok(a.clone()));
             a.id = Some(p::AccountId::new("1"));
-            assert_eq!(from::account(to::account(&a)), a);
+            assert_eq!(from::account(to::account(&a)), Ok(a));
         }
+        // Ours goes out as the bot it is, and reads back as ours only
+        // where the read knows the bot id.
+        let mut ours = p::Account::new(p::Realm::Issues, p::Login::new("a"), p::AccountKind::Ours);
+        ours.id = Some(p::AccountId::new("1"));
+        assert_eq!(to::account(&ours).kind, w::AccountKind::Bot);
+        let mut bot = ours.clone();
+        bot.kind = p::AccountKind::Bot;
+        assert_eq!(from::account(to::account(&ours)), Ok(bot));
+        let _bot = from::bot(std::num::NonZeroU64::new(1));
+        assert_eq!(from::account(to::account(&ours)), Ok(ours));
         for s in [
             p::Standing::None,
             p::Standing::Read,
@@ -2494,6 +2561,134 @@ mod tests {
             r.calls = 3;
             assert_eq!(from::report(to::report(&r)), r);
         }
+    }
+
+    fn world_account(kind: w::AccountKind, login: &str, id: Option<&str>) -> w::Account {
+        w::Account {
+            realm: w::Realm::CodeHost,
+            login: login.to_string(),
+            kind,
+            id: id.map(str::to_string),
+        }
+    }
+
+    fn kind_of(a: w::Account) -> p::Got<p::AccountKind> {
+        from::account(a).map(|a| a.kind)
+    }
+
+    fn bot_42() -> from::BotScope {
+        from::bot(std::num::NonZeroU64::new(42))
+    }
+
+    /// A component never names the factory's account itself: its `ours`
+    /// fails the answer, with a bot id or without.
+    #[test]
+    fn a_components_ours_is_refused() {
+        let ours = || world_account(w::AccountKind::Ours, "tehas-bot", Some("42"));
+        assert_eq!(kind_of(ours()), Err(from::MALFORMED));
+        let _bot = bot_42();
+        assert_eq!(kind_of(ours()), Err(from::MALFORMED));
+        let mut c = w::Comment {
+            id: "c1".to_string(),
+            author: Some(ours()),
+            body: String::new(),
+            created: 0,
+            edited: None,
+            editor: None,
+            markers: Vec::new(),
+            revision: "r1".to_string(),
+            raw: None,
+            link: "https://example.com/c1".to_string(),
+        };
+        assert_eq!(
+            from::comment(c.clone()),
+            Err(from::MALFORMED),
+            "the whole answer"
+        );
+        let ours_c = c.clone();
+        c.id = "c2".to_string();
+        c.author = Some(world_account(w::AccountKind::Bot, "tehas-bot", Some("42")));
+        assert!(from::comment(c.clone()).is_ok());
+        // A list read and a batch read fail whole, the c2 of the bot too.
+        let both = || vec![ours_c.clone(), c.clone()];
+        assert_eq!(from::whole(both(), from::comment), Err(from::MALFORMED));
+        let read = from::batch(|| {
+            let each = both().into_iter();
+            each.map(|c| (c.id.clone(), from::comment(c))).collect()
+        });
+        let m = || Err(from::MALFORMED);
+        assert_eq!(read, vec![("c1".into(), m()), ("c2".into(), m())]);
+    }
+
+    fn bot(login: &str, id: &str) -> w::Account {
+        world_account(w::AccountKind::Bot, login, Some(id))
+    }
+
+    #[test]
+    fn a_bot_with_the_bot_id_is_ours() {
+        let _bot = bot_42();
+        assert_eq!(kind_of(bot("tehas-bot", "42")), Ok(p::AccountKind::Ours));
+    }
+
+    #[test]
+    fn another_bot_stays_a_bot() {
+        let _bot = bot_42();
+        assert_eq!(kind_of(bot("other-bot", "43")), Ok(p::AccountKind::Bot));
+        let no_id = world_account(w::AccountKind::Bot, "tehas-bot", None);
+        assert_eq!(kind_of(no_id), Ok(p::AccountKind::Bot));
+    }
+
+    #[test]
+    fn a_person_with_the_bot_id_is_not_ours() {
+        let _bot = bot_42();
+        let person = world_account(w::AccountKind::Person, "someone", Some("42"));
+        assert_eq!(kind_of(person), Ok(p::AccountKind::Person));
+        let unknown = world_account(w::AccountKind::Unknown, "tehas-bot", Some("42"));
+        assert_eq!(kind_of(unknown), Ok(p::AccountKind::Unknown));
+    }
+
+    /// The login is no proof: the bot's login with another id is a bot.
+    #[test]
+    fn the_bots_login_with_another_id_is_not_ours() {
+        let _bot = bot_42();
+        assert_eq!(kind_of(bot("tehas-bot", "99")), Ok(p::AccountKind::Bot));
+    }
+
+    #[test]
+    fn an_id_not_in_canonical_decimal_is_not_ours() {
+        let _bot = bot_42();
+        for id in ["042", "+42", " 42", "42 ", "42.0", ""] {
+            assert_eq!(
+                kind_of(bot("tehas-bot", id)),
+                Ok(p::AccountKind::Bot),
+                "{id:?}"
+            );
+        }
+    }
+
+    /// With no bot id nothing is ours: none given, and none once the
+    /// read that had one is over.
+    #[test]
+    fn with_no_bot_id_nothing_is_ours() {
+        let bot = || bot("tehas-bot", "42");
+        assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "no read in flight");
+        {
+            let _none = from::bot(None);
+            assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "a read of none");
+        }
+        {
+            let _bot = bot_42();
+            assert_eq!(kind_of(bot()), Ok(p::AccountKind::Ours));
+            {
+                let _none = from::bot(None);
+                assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "nested");
+            }
+            assert_eq!(kind_of(bot()), Ok(p::AccountKind::Ours), "restored");
+        }
+        assert_eq!(kind_of(bot()), Ok(p::AccountKind::Bot), "after the read");
+        let _bot = bot_42();
+        let theirs = std::thread::spawn(move || kind_of(bot())).join().unwrap();
+        assert_eq!(theirs, Ok(p::AccountKind::Bot), "another thread");
     }
 
     fn sha(c: char) -> p::Sha256 {

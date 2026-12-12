@@ -141,7 +141,7 @@ t_stub docker 'case "$1" in
 esac'
 caps=$T_ROOT/test/fixtures/headless-1.0.0/capabilities.json
 reset() {
-  rm -f "$T"/calls/* "$fx"/*
+  rm -f "$T"/calls/* "${fx:?}"/*
   echo "$head" >"$fx/head"
   cp "$caps" "$fx/caps.json"
   # Each case starts with the checkout's versions.env and no instance files.

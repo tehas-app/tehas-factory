@@ -190,13 +190,14 @@ GitHub and an OpenAI-compatible model endpoint. `bootstrap.sh` supports Ubuntu
 As root:
 
 ```
-curl -fsSL https://github.com/tehas-app/tehas-factory/releases/latest/download/install | sudo sh -s -- boss
+curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- boss
 ```
 
-The installer downloads the newest release and checks the tarball against its
-`.sha256` and its minisign signature, with the key written in the installer,
-not one from the download. A download that fails either check is not unpacked.
-Then it runs that release's `bootstrap.sh root boss`: it makes the user when it
+get downloads the newest release and checks the tarball against its
+`.sha256` and its minisign signature, with the key written into get, not one
+from the download. A download that fails either check is not unpacked. get
+then runs the release's own installer, which runs that release's
+`bootstrap.sh root boss`: it makes the user when it
 is missing, installs the packages and Docker, adds the user to the `docker`
 group, turns lingering on, installs the slice, and installs the pinned tools as
 the user in the same run, so no logout is needed. The release ends up in
@@ -206,12 +207,19 @@ has what the machine needs.
 
 To install from files you downloaded yourself, for example on a host that
 cannot reach GitHub, pass their directory. The newest release's tag comes from
-`gh release view -R tehas-app/tehas-factory --json tagName`:
+`gh release view -R tehas-app/tehas-factory --json tagName`. Check the tarball
+with minisign and `host/release/minisign.pub` from the repository, then take
+the installer out of it:
 
 ```
-gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*' --pattern install -D /tmp/tehas-release
-sudo sh /tmp/tehas-release/install --version <tag> --from /tmp/tehas-release boss
+gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*' -D /tmp/tehas-release
+minisign -Vm /tmp/tehas-release/tehas-<tag>-linux-x86_64.tar.gz -p host/release/minisign.pub
+tar -xzf /tmp/tehas-release/tehas-<tag>-linux-x86_64.tar.gz -C /tmp --strip-components=3 tehas-<tag>/host/release/install
+sudo sh /tmp/install --version <tag> --from /tmp/tehas-release boss
 ```
+
+The installer checks the `.sha256` and the signature again before it unpacks
+anything.
 
 The tehas user ends up in the `docker` group, which makes it root-equivalent on
 the host. The boundary that matters is the sandbox: agents never get the Docker

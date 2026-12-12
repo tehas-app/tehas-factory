@@ -4,6 +4,9 @@
 //! sent, and nothing else went out.
 
 use std::collections::VecDeque;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
@@ -11,7 +14,9 @@ use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
 use tehas_adapter_api::http::grant::{
     Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var,
 };
-use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Keys, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{
+    Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
+};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_ports::{At, Secret, Sent, Token};
 
@@ -26,6 +31,8 @@ struct Seen {
     credential: Option<String>,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
+    /// When the gate told the wire to stop waiting.
+    deadline: Instant,
 }
 
 #[derive(Default)]
@@ -34,6 +41,8 @@ struct FakeWire {
     seen: Vec<Seen>,
     /// How long each request takes on the wire.
     pause: Duration,
+    /// Whether the wire is an upstream's.
+    upstream: bool,
 }
 
 impl Wire for FakeWire {
@@ -44,27 +53,86 @@ impl Wire for FakeWire {
             credential: out.credential.map(|t| t.secret.expose().to_string()),
             headers: out.headers.to_vec(),
             body: out.body.map(<[u8]>::to_vec),
+            deadline: out.deadline,
         });
         std::thread::sleep(self.pause);
         self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
     }
+    fn upstream(&self) -> bool {
+        self.upstream
+    }
 }
 
+/// Keys that mint a token when asked and keep it while it has the
+/// renewal time left, so one mint serves many requests: `asked` counts
+/// the mints. They watch for every token they gave.
 struct FakeKeys {
     tokens: VecDeque<Token>,
     asked: u32,
     secrets: Vec<Vec<u8>>,
+    /// How long each token takes to come.
+    pause: Duration,
+    /// When the gate said each token's request must leave by.
+    by: Vec<Instant>,
+    /// The token last minted.
+    kept: Option<Token>,
+    /// A token with less than this left is minted again.
+    renew: Duration,
+    /// Set, the keys have no token to give, kept or new.
+    gone: Arc<AtomicBool>,
+    /// Whether the keys watch for the tokens they mint.
+    watching: bool,
+    /// What core sent with the call beside its token.
+    stamp: Stamp,
+}
+
+impl FakeKeys {
+    fn new(tokens: Vec<Token>, renew: Duration) -> FakeKeys {
+        FakeKeys {
+            tokens: tokens.into(),
+            asked: 0,
+            secrets: vec![b"the-app-key".to_vec()],
+            pause: Duration::ZERO,
+            by: Vec::new(),
+            kept: None,
+            renew,
+            gone: Arc::new(AtomicBool::new(false)),
+            watching: true,
+            stamp: Stamp::default(),
+        }
+    }
 }
 
 impl Keys for FakeKeys {
-    fn factory(&mut self, _call: &str) -> Option<Token> {
+    fn factory(&mut self, _call: &str, by: Instant) -> Option<Token> {
+        if self.gone.load(Ordering::Relaxed) {
+            self.kept = None;
+            return None;
+        }
+        let renew = self.renew.as_secs() as i64;
+        if let Some(t) = self
+            .kept
+            .as_ref()
+            .filter(|t| t.until.secs() - now() >= renew)
+        {
+            return Some(t.clone());
+        }
         self.asked += 1;
-        self.tokens.pop_front()
+        self.by.push(by);
+        std::thread::sleep(self.pause);
+        self.kept = self.tokens.pop_front();
+        if let Some(t) = self.kept.as_ref().filter(|_| self.watching) {
+            self.secrets.push(t.secret.expose().as_bytes().to_vec());
+        }
+        self.kept.clone()
     }
     fn secret_in(&self, bytes: &[u8]) -> bool {
         self.secrets
             .iter()
             .any(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
+    }
+    fn stamp(&self) -> Stamp {
+        self.stamp.clone()
     }
 }
 
@@ -147,6 +215,7 @@ fn read_route() -> Route {
         body: None,
         write: false,
         idempotent: true,
+        persisted: None,
     }
 }
 
@@ -165,6 +234,7 @@ fn label_route() -> Route {
         body: Some(1024),
         write: true,
         idempotent: false,
+        persisted: None,
     }
 }
 
@@ -178,6 +248,7 @@ fn asset_route(origin: &str) -> Route {
         body: None,
         write: false,
         idempotent: true,
+        persisted: None,
     }
 }
 
@@ -207,19 +278,42 @@ fn gate_with(limits: Limits, tokens: Vec<Token>) -> Gate<FakeWire, FakeKeys> {
     Gate::new(
         "adapter",
         "tehas-tehas",
+        None,
         grant(),
         limits,
         FakeWire::default(),
-        FakeKeys {
-            tokens: tokens.into(),
-            asked: 0,
-            secrets: vec![b"the-app-key".to_vec()],
-        },
+        FakeKeys::new(tokens, limits.renew),
     )
 }
 
 fn gate() -> Gate<FakeWire, FakeKeys> {
     gate_with(Limits::default(), vec![token(FACTORY, 3600)])
+}
+
+/// A gate with the factory's token, on an upstream's wire with all that
+/// core sends beside the token, or on a direct one.
+fn gate_on(limits: Limits, upstream: bool) -> Gate<FakeWire, FakeKeys> {
+    let mut keys = FakeKeys::new(vec![token(FACTORY, 3600)], limits.renew);
+    if upstream {
+        let at: IpAddr = "192.0.2.7".parse().unwrap();
+        keys.stamp = Stamp {
+            request: Some([7; 16]),
+            bound: Some(vec![(s("issues"), s("write"))]),
+            resolved: vec![(s("api.example.com"), vec![at])],
+        };
+    }
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        grant(),
+        limits,
+        FakeWire {
+            upstream,
+            ..FakeWire::default()
+        },
+        keys,
+    )
 }
 
 fn soon() -> Instant {
@@ -362,6 +456,20 @@ fn a_persons_token_is_good_only_in_the_call_it_came_with() {
     let seen = &g.wire().seen;
     assert_eq!(seen[0].credential.as_deref(), Some(PERSON));
     assert_eq!(seen[1].credential.as_deref(), Some(FACTORY));
+}
+
+#[test]
+fn the_gate_asks_the_keys_at_each_request_and_keeps_no_token() {
+    // Keys that stop giving a token: the next request of the same call
+    // has none, though the one before had a valid one.
+    let mut g = gate();
+    let gone = g.keys().gone.clone();
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("7")).unwrap();
+    gone.store(true, Ordering::Relaxed);
+    assert_eq!(g.request(item("8")), Err(Error::Unavailable(WSent::No)));
+    assert_eq!(g.wire().seen.len(), 1, "nothing went with the old token");
+    assert_eq!(g.wire().seen[0].credential.as_deref(), Some(FACTORY));
 }
 
 #[test]
@@ -606,6 +714,404 @@ fn writes_stop_at_the_calls_number_and_after_a_maybe() {
     assert_eq!(g.wire().seen.len(), 1);
 }
 
+/// 5.4: a write that is not idempotent, answered past the answer's cap,
+/// the wire's or the gate's own, may have been made: it is sent maybe and
+/// never made again. An idempotent write is made again as before.
+#[test]
+fn a_write_answered_past_either_cap_is_maybe_and_never_made_again() {
+    let small = Limits {
+        answer: 8,
+        ..Limits::default()
+    };
+    let past = |wire: bool| {
+        if wire {
+            Err(Fault::TooLarge)
+        } else {
+            Ok(ok(b"past the cap of the gate"))
+        }
+    };
+    for (limits, wire) in [(Limits::default(), true), (small, false)] {
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(
+            call(Credential::Factory, vec![label_route()], 3),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(past(wire));
+        assert_eq!(g.request(label("a")), Err(Error::TooLarge), "wire {wire}");
+        assert_eq!(refused(g.request(label("a"))), Rule::Writes, "wire {wire}");
+        assert_eq!(
+            g.wire().seen.len(),
+            1,
+            "wire {wire}: the write was made once"
+        );
+
+        let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+        g.begin(
+            call(Credential::Factory, vec![lock_route()], 3),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.wire_mut().script.push_back(past(wire));
+        assert_eq!(g.request(lock("7")), Err(Error::TooLarge), "wire {wire}");
+        g.request(lock("7"))
+            .unwrap_or_else(|e| panic!("wire {wire}: the idempotent write goes again: {e:?}"));
+        assert_eq!(g.wire().seen.len(), 2, "wire {wire}");
+    }
+}
+
+/// One write sent and refused or failed after it left, as
+/// `a_write_refused_after_the_send_is_maybe_and_never_made_again` holds it.
+struct Gone {
+    name: &'static str,
+    limits: Limits,
+    pause: Duration,
+    writes: u32,
+    routes: Vec<Route>,
+    /// Whether the wire is an upstream's, core's stamp full.
+    upstream: bool,
+    req: fn() -> Outbound,
+    script: Vec<Result<Incoming, Fault>>,
+    want: Error,
+}
+
+/// 5.4: a write that is not idempotent, once its request left or may
+/// have, may have been made, whatever ends it but its answer: a redirect
+/// refused, an answer holding a secret, an answer past either cap, a fault
+/// of the wire sent maybe, an answer an upstream names its own error in,
+/// and every hop of a write redirected on a read method that is held,
+/// timed out or failed past the first. Each holds the write's routes, so
+/// the same write is refused and never made again. A write refused before
+/// it left, or that the wire never sent, is made again as before, and so
+/// is an idempotent write, even where a hop past it is one that is not.
+#[test]
+fn a_write_refused_after_the_send_is_maybe_and_never_made_again() {
+    let d = Limits::default();
+    let none = Duration::ZERO;
+    let unlock_route = || item_route("unlock", true, false);
+    let to = |n: u32| redirect_to(&format!("/spaces/acme/widgets/items/{n}/unlock"));
+    // A hop past the first onto a write route of its own, so that what
+    // ends it is the hop and not the route the first hop left on.
+    let close = |n: u32| redirect_to(&format!("/spaces/acme/widgets/items/{n}/close"));
+    let both = || vec![unlock_route(), item_route("close", true, false)];
+    let seven = || unlock("7");
+    let marked = || label("x");
+    let after = Error::RefusedAfterSend;
+    let cases = vec![
+        Gone {
+            name: "a write answered 303",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Ok(answer(
+                303,
+                &[("Location", "/spaces/acme/widgets/items/7/marks/x")],
+                b"",
+            ))],
+            want: after(Rule::Redirect),
+        },
+        Gone {
+            name: "a write redirected off the grant",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Ok(answer(
+                302,
+                &[("Location", "https://evil.example/x")],
+                b"",
+            ))],
+            want: after(Rule::Redirect),
+        },
+        Gone {
+            name: "a write answered with the factory's token",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Ok(ok(format!("{{\"t\":\"{FACTORY}\"}}").as_bytes()))],
+            want: after(Rule::Secret),
+        },
+        Gone {
+            name: "a write answered with a key the host keeps",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Ok(answer(200, &[("ETag", "the-app-key")], b""))],
+            want: after(Rule::Secret),
+        },
+        Gone {
+            name: "a write answered past the wire's cap",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Err(Fault::TooLarge)],
+            want: Error::TooLarge,
+        },
+        Gone {
+            name: "a write answered past the gate's cap",
+            limits: Limits { answer: 8, ..d },
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Ok(ok(b"past the cap of the gate"))],
+            want: Error::TooLarge,
+        },
+        Gone {
+            name: "a write the wire says may have left",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Err(Fault::Timeout(Sent::Maybe))],
+            want: Error::Timeout(WSent::Maybe),
+        },
+        Gone {
+            name: "a write the upstream answered with its own fault",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: false,
+            req: marked,
+            script: vec![Err(Fault::Upstream(Sent::No, Cause::Supplier))],
+            want: Error::Unavailable(WSent::Maybe),
+        },
+        Gone {
+            name: "a write an upstream answered with its error header",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: vec![label_route()],
+            upstream: true,
+            req: marked,
+            script: vec![Ok(answer(
+                502,
+                &[("Tehas-Upstream-Error", "supplier")],
+                b"",
+            ))],
+            want: Error::Unavailable(WSent::Maybe),
+        },
+        Gone {
+            name: "a write redirected past the redirects",
+            limits: Limits { redirects: 1, ..d },
+            pause: none,
+            writes: 5,
+            routes: both(),
+            upstream: false,
+            req: seven,
+            script: vec![close(8), close(9)],
+            want: after(Rule::Redirect),
+        },
+        Gone {
+            name: "a write redirected onto its route, writes to spare",
+            limits: d,
+            pause: none,
+            writes: 2,
+            routes: vec![unlock_route()],
+            upstream: false,
+            req: seven,
+            script: vec![to(8)],
+            want: after(Rule::Writes),
+        },
+        Gone {
+            name: "a write redirected past the deadline",
+            limits: Limits {
+                request: Duration::from_millis(50),
+                ..d
+            },
+            pause: Duration::from_millis(100),
+            writes: 5,
+            routes: both(),
+            upstream: false,
+            req: seven,
+            script: vec![close(8)],
+            want: Error::Timeout(WSent::Maybe),
+        },
+        Gone {
+            name: "a write redirected with no credential to send",
+            limits: Limits {
+                renew: Duration::from_secs(7200),
+                ..d
+            },
+            pause: none,
+            writes: 5,
+            routes: both(),
+            upstream: false,
+            req: seven,
+            script: vec![close(8)],
+            want: Error::Unavailable(WSent::Maybe),
+        },
+        Gone {
+            name: "a write redirected to a hop the wire could not send",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: both(),
+            upstream: false,
+            req: seven,
+            script: vec![close(8), Err(Fault::Unavailable(Sent::No))],
+            want: Error::Unavailable(WSent::Maybe),
+        },
+        Gone {
+            name: "a write redirected to a hop the wire timed out unsent",
+            limits: d,
+            pause: none,
+            writes: 5,
+            routes: both(),
+            upstream: false,
+            req: seven,
+            script: vec![close(8), Err(Fault::Timeout(Sent::No))],
+            want: Error::Timeout(WSent::Maybe),
+        },
+    ];
+    let mut again = Vec::new();
+    for c in cases {
+        let name = c.name;
+        let mut g = gate_on(c.limits, c.upstream);
+        g.begin(call(Credential::Factory, c.routes, c.writes), soon(), None)
+            .unwrap();
+        g.wire_mut().pause = c.pause;
+        g.wire_mut().script.extend(c.script);
+        assert_eq!(g.request((c.req)()), Err(c.want), "{name}");
+        let sent = g.wire().seen.len();
+        assert!(sent > 0, "{name}: the write left");
+        let second = g.request((c.req)());
+        if second != Err(Error::Refused(Rule::Writes)) || g.wire().seen.len() != sent {
+            again.push(format!("{name}: {second:?}"));
+        }
+    }
+    assert!(again.is_empty(), "made again: {again:#?}");
+
+    // Refused before it left, or never sent by the wire: made again.
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 5),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let mut big = label("x");
+    big.body = Some(vec![b'a'; 1025]);
+    assert_eq!(refused(g.request(big)), Rule::Body);
+    assert!(g.wire().seen.is_empty());
+    g.wire_mut()
+        .script
+        .push_back(Err(Fault::Unavailable(Sent::No)));
+    assert_eq!(g.request(label("x")), Err(Error::Unavailable(WSent::No)));
+    g.request(label("x"))
+        .unwrap_or_else(|e| panic!("a write that never left goes again: {e:?}"));
+    assert_eq!(g.wire().seen.len(), 2);
+
+    // An idempotent write refused after its send is made again.
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![lock_route()], 5),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(format!("{{\"t\":\"{FACTORY}\"}}").as_bytes())));
+    assert_eq!(after_send(g.request(lock("7"))), Rule::Secret);
+    g.request(lock("7"))
+        .unwrap_or_else(|e| panic!("the idempotent write goes again: {e:?}"));
+    assert_eq!(g.wire().seen.len(), 2);
+
+    // An idempotent write redirected onto one that is not: the hop that
+    // left holds its route, the first hop's holds nothing.
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![lock_route(), unlock_route()], 5),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.extend([
+        redirect_to("/spaces/acme/widgets/items/8/unlock"),
+        Ok(ok(format!("{{\"t\":\"{FACTORY}\"}}").as_bytes())),
+    ]);
+    assert_eq!(after_send(g.request(lock("7"))), Rule::Secret);
+    assert_eq!(g.wire().seen.len(), 2);
+    assert_eq!(refused(g.request(unlock("8"))), Rule::Writes);
+    assert_eq!(
+        g.wire().seen.len(),
+        2,
+        "the write the hop made is not made again"
+    );
+    g.request(lock("7"))
+        .unwrap_or_else(|e| panic!("the idempotent write goes again: {e:?}"));
+    assert_eq!(g.wire().seen.len(), 3);
+}
+
+/// 5.4 within one request: a write that is not idempotent on a read
+/// method, redirected onto a route one of its hops already left on, may
+/// already have been made. The hop is held and never sent, however many
+/// redirects the supplier answers, and the same write is not made again
+/// in the call.
+#[test]
+fn a_write_redirected_onto_a_route_it_left_on_is_sent_once() {
+    let mut g = gate();
+    g.begin(
+        call(
+            Credential::Factory,
+            vec![item_route("unlock", true, false)],
+            5,
+        ),
+        soon(),
+        None,
+    )
+    .unwrap();
+    let again = || redirect_to("/spaces/acme/widgets/items/7/unlock");
+    g.wire_mut()
+        .script
+        .extend([again(), again(), Ok(ok(b"{}"))]);
+    assert_eq!(after_send(g.request(unlock("7"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1, "the write left once");
+    assert_eq!(refused(g.request(unlock("7"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1, "and is not made again");
+
+    // A hop whose path two routes name is held where any of them, not the
+    // first alone, is a route the request left on.
+    let mut g = gate();
+    g.begin(
+        call(
+            Credential::Factory,
+            vec![
+                item_route("unlock", true, false),
+                item_route("{what}", true, false),
+            ],
+            5,
+        ),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.wire_mut().script.extend([again(), Ok(ok(b"{}"))]);
+    assert_eq!(after_send(g.request(what("7", "other"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1, "the write left once");
+}
+
 fn lock_route() -> Route {
     Route {
         origin: s("api"),
@@ -620,6 +1126,7 @@ fn lock_route() -> Route {
         body: None,
         write: true,
         idempotent: true,
+        persisted: None,
     }
 }
 
@@ -765,6 +1272,7 @@ fn item_route(last: &str, write: bool, idempotent: bool) -> Route {
         body: None,
         write,
         idempotent,
+        persisted: None,
     }
 }
 
@@ -1197,11 +1705,117 @@ fn requests_answered_unsent_cost_from_a_cap_of_their_own() {
 
 #[test]
 fn past_the_calls_deadline_nothing_is_sent() {
+    // Half a second left is inside the one second margin: the call does
+    // not begin, so no request of it can leave.
     let mut g = gate();
-    g.begin(reads(), Instant::now() + Duration::from_millis(500), None)
-        .unwrap();
-    assert_eq!(g.request(item("7")), Err(Error::Timeout(WSent::No)));
+    assert_eq!(
+        g.begin(reads(), Instant::now() + Duration::from_millis(500), None),
+        Err(Begin::Late)
+    );
+    assert_eq!(refused(g.request(item("7"))), Rule::NoCall);
     assert!(g.wire().seen.is_empty());
+}
+
+#[test]
+fn a_call_begun_at_or_past_its_deadline_less_the_margin_never_begins() {
+    // #4493: begin takes the call's deadline, and one begun at it, past
+    // it, or within the one second margin of it is refused before any
+    // byte leaves. A write call so refused reserves nothing.
+    let now = Instant::now();
+    for (what, deadline) in [
+        (
+            "past",
+            now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
+        ),
+        ("at", now),
+        ("inside the margin", now + Duration::from_millis(900)),
+    ] {
+        let mut g = gate();
+        let left = g.left();
+        assert_eq!(
+            g.begin(
+                call(Credential::Factory, vec![label_route()], 3),
+                deadline,
+                None
+            ),
+            Err(Begin::Late),
+            "{what}"
+        );
+        assert_eq!(g.left(), left, "{what}: no write was reserved");
+        assert_eq!(refused(g.request(label("bug"))), Rule::NoCall, "{what}");
+        assert!(g.wire().seen.is_empty(), "{what}: nothing left");
+        assert_eq!(g.keys_asked(), 0, "{what}: no token was asked for");
+    }
+    let mut g = gate();
+    g.begin(reads(), Instant::now() + Duration::from_secs(3), None)
+        .expect("a call with time past its margin begins");
+    g.request(item("7")).expect("and its request leaves");
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+#[test]
+fn each_hop_takes_what_remains_less_the_one_second_margin() {
+    // The deadline the wire is given is the call's, less one second: the
+    // margin this hop keeps before it hands the rest on.
+    let mut g = gate();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    g.begin(reads(), deadline, None).unwrap();
+    g.request(item("7")).unwrap();
+    assert_eq!(
+        g.wire().seen[0].deadline,
+        deadline - Duration::from_secs(1),
+        "the wire stops one second before the call does"
+    );
+}
+
+#[test]
+fn a_token_that_comes_past_the_margin_sends_nothing_and_answers_the_timeout() {
+    // The keys may wait on the caller for a renewal: the clock is read
+    // again once the token came, and a request whose time went while it
+    // waited is held, sent no.
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        grant(),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys {
+            secrets: Vec::new(),
+            pause: Duration::from_secs(2),
+            ..FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew)
+        },
+    );
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    g.begin(reads(), deadline, None).unwrap();
+    assert_eq!(g.request(item("7")), Err(Error::Timeout(WSent::No)));
+    assert!(g.wire().seen.is_empty(), "nothing left past the margin");
+    assert_eq!(g.keys_asked(), 1);
+    assert_eq!(
+        g.keys().by,
+        [deadline - Duration::from_secs(1)],
+        "the keys were told the request's own end"
+    );
+    assert_eq!(g.records()[0].decision, Decision::Held);
+}
+
+#[test]
+fn a_call_that_enters_just_before_its_deadline_and_pages_sends_nothing_past_it() {
+    // #4493, the gate's half: with the margin of 10.9, a call begun with
+    // a little more than its margin left sends its first page, and the
+    // page asked once the margin is reached answers the timeout, sent no.
+    let mut g = gate();
+    let deadline = Instant::now() + Duration::from_millis(1600);
+    g.begin(reads(), deadline, None)
+        .expect("the call begins in time");
+    g.request(item("1")).expect("the first page leaves");
+    std::thread::sleep(
+        (deadline - Duration::from_secs(1)).saturating_duration_since(Instant::now())
+            + Duration::from_millis(50),
+    );
+    assert_eq!(g.request(item("2")), Err(Error::Timeout(WSent::No)));
+    assert_eq!(g.wire().seen.len(), 1, "nothing left past the margin");
+    assert_eq!(g.records()[1].decision, Decision::Held);
 }
 
 #[test]
@@ -1246,6 +1860,43 @@ fn the_wires_faults_are_named_errors() {
     g.begin(reads(), soon(), None).unwrap();
     g.wire_mut().script.push_back(Ok(ok(b"12345")));
     assert_eq!(g.request(item("1")), Err(Error::TooLarge));
+}
+
+/// The gate checks the answer for the token of every hop of the request,
+/// not the last hop's alone, whatever its keys watch: keys that watch
+/// nothing and give each hop a token of its own still see an answer that
+/// carries the first hop's refused, after it was sent.
+#[test]
+fn an_answer_carrying_any_hops_token_is_refused_by_the_gate_itself() {
+    for leak in [&b"{\"leak\":\"hop-one\"}"[..], b"{\"leak\":\"hop-two\"}"] {
+        let mut keys = FakeKeys::new(
+            vec![token("hop-one", 3600), token("hop-two", 3600)],
+            Duration::from_secs(7200),
+        );
+        keys.watching = false;
+        keys.secrets.clear();
+        let mut g = Gate::new(
+            "adapter",
+            "tehas-tehas",
+            None,
+            grant(),
+            Limits::default(),
+            FakeWire::default(),
+            keys,
+        );
+        g.begin(reads(), soon(), None).unwrap();
+        g.wire_mut()
+            .script
+            .push_back(redirect_to("/spaces/acme/widgets/items/8"));
+        g.wire_mut().script.push_back(Ok(ok(leak)));
+        let got = g.request(item("7"));
+        assert!(
+            matches!(got, Err(Error::RefusedAfterSend(Rule::Secret))),
+            "{got:?}"
+        );
+        let sent: Vec<_> = g.wire().seen.iter().map(|s| s.credential.clone()).collect();
+        assert_eq!(sent, [Some(s("hop-one")), Some(s("hop-two"))]);
+    }
 }
 
 fn redirect_to(location: &str) -> Result<Incoming, Fault> {
@@ -1477,10 +2128,10 @@ fn a_post_answered_303_is_refused_after_the_send_and_sent_once() {
     let r = &g.records()[0];
     assert_eq!(r.decision, Decision::RefusedAfterSend(Rule::Redirect));
     assert_eq!((r.status, r.sent), (Some(303), 2));
-    // The adapter decides what comes next: the host holds nothing against
-    // the route, and sends again only when asked.
-    g.request(label("x")).unwrap();
-    assert_eq!(g.wire().seen.len(), 2);
+    // The write was answered: it may have been made, and is never made
+    // again (5.4).
+    assert_eq!(refused(g.request(label("x"))), Rule::Writes);
+    assert_eq!(g.wire().seen.len(), 1);
 }
 
 #[test]

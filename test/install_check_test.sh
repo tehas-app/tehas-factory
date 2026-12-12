@@ -106,13 +106,13 @@ t_case "a second run changes nothing"
 t_run "$install"
 t_contains "$t_out" "tehas is up to date"
 
-t_case "--check on a matching install reports six lines and exits 0"
+t_case "--check on a matching install says the adapter is left out, reports its lines and exits 0"
 # The follow-ups of the install above are taken as done, which is what running
 # tehas update does to the record. A host that still owes one is another case.
 rm -f "$th/state/update-pending"
 t_run "$install --check"
 t_eq "$t_rc" 0
-t_eq "$t_out" "Instance:     $T/instance OK
+t_eq "$t_out" "tehas: tehas-adapter is not installed: the adapter is on, but this tree carries no adapter component, which only a release carries"$'\n'"Instance:     $T/instance OK
 Dependencies: not checked (running inside the tests)
 Slice:        not checked (running inside the tests)
 Installed:    OK

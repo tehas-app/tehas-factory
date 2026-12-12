@@ -42,6 +42,8 @@ pub struct Writer {
     pub docker: String,
     /// The store's calls, journal and records.
     pub calls: Calls,
+    /// `Wiring::gh_on_host`: false where the site is the operator's.
+    pub gh_on_host: bool,
     /// The poll's row, from poll-begin: what each action names. 0 until the
     /// first write begins it.
     pub poll_at: i64,
@@ -72,7 +74,8 @@ pub struct Writer {
     /// at the end of `apply`.
     pub unposted: u32,
     /// The gh calls the ports' handles made, for the poll's cost: the
-    /// wiring's runner counts them (`forge::Counted`).
+    /// wiring's runner counts them (`forge::Counted`), and on the adapter
+    /// branch the handles count their own calls (`counted`).
     pub port_calls: Arc<AtomicU64>,
     /// The issues marked running this poll, for the poll's cost.
     pub starts: u32,
@@ -143,6 +146,11 @@ pub struct Wiring {
     /// why when it could not be resolved, and the claim then goes without
     /// an assignee.
     pub assignee: Option<Result<tehas_ports::AccountId, String>>,
+    /// Whether the poll runs gh and the App's token program on this host:
+    /// the built-in site. False where the site is the operator's: the poll
+    /// then reads the repository's name through the code host, runs no gh
+    /// and asks for no token.
+    pub gh_on_host: bool,
 }
 
 /// The wiring's word for a label as a mark, read through the map the host

@@ -10,8 +10,8 @@ repository: databaseId 1411216280, nameWithOwner tehas-app/tehas-factory.
 
 Captured on 2026-11-28 with `gh api graphql` against the real repository
 tehas-app/tehas-factory, from two independent accounts whose answers agreed
-byte for byte, per the PM ruling of 2026-11-28 to record the answer that
-today only hand-made consts give. The bytes are those answers exactly:
+byte for byte, to record the answer that today only hand-made consts
+give. The bytes are those answers exactly:
 91 bytes, no trailing newline, sha256
 e8bc4455449e9ecc02b036758fca4140ee3f19e5a2e3e80f3fb7fc0e4e8016e3.
 

@@ -101,14 +101,14 @@ t_run "$planted_fixture/install.sh"
 t_eq "$t_rc" 0
 t_eq "$(cd "$home" && find . -name 'zz-untracked.md' -o -name 'polyfill-zz.sh')" ""
 t_eq "$(install_list_report "$(sorted "$files")" "$(core_files)")" ""
-# The same tree with one tracked file taken out of the working tree: the build
-# leaves it out and still exits, so a file a person is mid-way through deleting
-# does not stop the fixture.
+# A tracked file a person is mid-way through deleting does not stop the build,
+# and a tag that is no version, above v1.2.0, is not the version it names.
 rm "$planted_fixture/lib/paths.sh" "$planted/lib/paths.sh"
+git -C "$planted" tag v1.2.0 && git -C "$planted" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m on && git -C "$planted" tag engine-x-0.1.0
 install_fixture "$planted" "$planted_fixture"
 t_eq "$t_rc" 0
 t_eq "$([ -e "$planted_fixture/lib/paths.sh" ] && echo there)" ""
-
+t_eq "$(cat "$planted_fixture/VERSION")" "v1.2.0+$(git -C "$planted" rev-parse --short=7 HEAD)"
 # The carry of a live pause, run by install.sh's main path before any unit
 # starts: the two cases say the control issue is paused through $T/gh-issue,
 # and each names the old setting itself: the carry reads the raw line, and

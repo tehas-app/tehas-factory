@@ -9,25 +9,47 @@
 //! socket does not serve is `Forbidden` before any handle opens (10.5). A
 //! handle answers only on its own port. Arguments that do not read are
 //! `Refused(Invalid)`; a method no port has is `Refused(Unsupported)`.
+//! The token handle a call lends is live on the connection's desk while
+//! the call runs and dropped when it ends (10.4, `lend`); one that does
+//! not read refuses the call. So are the links a board call carries
+//! (10.2): the adapter's `Join` reads them through `Desk::links`. So is
+//! the factory's own account id an open carries (`bot`), which the shim
+//! reads through `Desk::bot` as the handle opens. So is
+//! what core sends beside the token: the call's request id, the calling
+//! socket's permission bound and the addresses core resolved. One that
+//! does not read refuses the call, and a write level on a socket that
+//! serves no writes is `Forbidden`, before anything runs.
 
 use std::collections::HashMap;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
+use std::net::IpAddr;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
-use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use crate::caller::{end_of, CALL_WAIT};
+use crate::frame::{Body, Frame, Item, Kind};
+use crate::http::grant::Limits;
+use crate::http::wire::{self, Cause, Keys, Stamp};
+use crate::lend::{handle_of, links_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
+
+/// The host's wall clock, seconds since the epoch: the component keeps no
+/// clock of its own, so the call's deadline is read here and in the shim.
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
 
 /// The live connections one served socket holds at a time: past it a
 /// connection is closed on sight, so callers past their number cannot
@@ -37,6 +59,121 @@ const MAX_CONNECTIONS: usize = 16;
 /// The handles one connection may open: past it `open` is refused, so
 /// one caller cannot hold handles on the host without end (10.5).
 const MAX_HANDLES: usize = 32;
+
+/// The most permissions a call's bound names.
+const BOUND_ENTRIES: usize = 16;
+
+/// The most names a call's addresses are given for, and the most
+/// addresses of one name. The stamp's own resolver step caps its answer
+/// to the same number, so an answer is capped and never refused as
+/// unreadable.
+const RESOLVED_NAMES: usize = 8;
+pub(crate) const NAME_ADDRESSES: usize = 16;
+
+/// The factory's own account id a call carries (`bot`): a number, 0 being
+/// none, as the in tree bot drops it. Any other item is `Refused(Invalid)`.
+fn bot_of(body: &Body) -> Result<Option<std::num::NonZeroU64>, p::Outcome> {
+    match body.get("bot") {
+        None => Ok(None),
+        Some(item) => item
+            .int()
+            .and_then(|n| u64::try_from(n).ok())
+            .map(std::num::NonZeroU64::new)
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid)),
+    }
+}
+
+/// What core sent with a call beside its token, read from its frame: the
+/// call's request id, 16 bytes; the calling socket's permission bound, a
+/// map of at most 16 permissions, each `[a-z_]{1,40}`, to `read` or
+/// `write`; and the addresses core resolved, a map of at most 8 lower
+/// case names to at most 16 addresses each. An entry that does not read
+/// is `Refused(Invalid)`. The socket decides, never the frame text: a
+/// write level on a socket that serves no writes is `Forbidden`.
+fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
+    let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+    let request = match body.get("request") {
+        None => None,
+        Some(item) => Some(
+            item.bytes()
+                .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                .ok_or_else(invalid)?,
+        ),
+    };
+    let bound = match body.get("permissions") {
+        None => None,
+        Some(item) => Some(bound_of(&item).ok_or_else(invalid)?),
+    };
+    let resolved = match body.get("resolved") {
+        None => Vec::new(),
+        Some(item) => resolved_of(&item).ok_or_else(invalid)?,
+    };
+    let writes = sockets::serves(socket, Port::TicketWrites);
+    if !writes && bound.iter().flatten().any(|(_, level)| level != "read") {
+        return Err(p::Outcome::Forbidden);
+    }
+    Ok(Stamp {
+        request,
+        bound,
+        resolved,
+    })
+}
+
+/// The pairs of a bound's map, or None where it does not read.
+fn bound_of(item: &Item) -> Option<Vec<(String, String)>> {
+    let Item::Map(entries) = item else {
+        return None;
+    };
+    if entries.is_empty() || entries.len() > BOUND_ENTRIES {
+        return None;
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (name, level) in entries {
+        let named = (1..=40).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let level = level.text().filter(|l| matches!(*l, "read" | "write"))?;
+        if !named || pairs.iter().any(|(n, _)| n == name) {
+            return None;
+        }
+        pairs.push((name.clone(), level.to_string()));
+    }
+    Some(pairs)
+}
+
+/// The addresses of a call's map, by name, or None where it does not
+/// read. The unspecified address, a multicast one and the broadcast
+/// address are none an upstream answers at.
+fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
+    let Item::Map(entries) = item else {
+        return None;
+    };
+    if entries.is_empty() || entries.len() > RESOLVED_NAMES {
+        return None;
+    }
+    let mut out: Vec<(String, Vec<IpAddr>)> = Vec::new();
+    for (name, list) in entries {
+        let list = list.list()?;
+        if !wire::dns_name(name)
+            || out.iter().any(|(n, _)| n == name)
+            || list.is_empty()
+            || list.len() > NAME_ADDRESSES
+        {
+            return None;
+        }
+        let mut addresses = Vec::new();
+        for a in list {
+            // Judged and kept in its canonical form: an address of four
+            // written in six is the address of four.
+            let a: IpAddr = a.text()?.parse::<IpAddr>().ok()?.to_canonical();
+            if wire::unservable(a) {
+                return None;
+            }
+            addresses.push(a);
+        }
+        out.push((name.clone(), addresses));
+    }
+    Some(out)
+}
 
 /// One handle a connection opened, by its port.
 enum Open {
@@ -683,14 +820,20 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
     }
 }
 
-/// One connection's state: the frames each way, the handles it opened.
+/// One connection's state: its desk, which holds the frames each way and
+/// the token of the call in flight, and the handles it opened.
 struct Peer<'a> {
-    stream: UnixStream,
-    out: Direction,
-    in_bound: Direction,
-    calls: Calls,
+    desk: &'a Desk,
     socket: Socket,
     site: &'a dyn p::Site,
+    /// The host's minter for the mint port: some where the host has an
+    /// upstream to mint through, none on the direct path, where the port
+    /// answers the refusal the wire gives with no upstream (#4421 G2a).
+    minter: Option<&'a dyn crate::mint::Minter>,
+    /// The stamp of the call in flight, kept beside the peer so the mint
+    /// branch can name the request and the resolved addresses on the
+    /// call's upstream request.
+    stamp: Option<Stamp>,
     open: HashMap<u64, Open>,
     next: u64,
 }
@@ -700,59 +843,63 @@ impl Peer<'_> {
     /// caller that goes silent, at its first frame or mid-exchange, is
     /// closed rather than held (10.5).
     fn recv(&mut self, wait: Duration) -> Option<Frame> {
-        self.stream.set_read_timeout(Some(wait)).ok()?;
-        let mut head = [0u8; 4];
-        self.stream.read_exact(&mut head).ok()?;
-        let len = u32::from_be_bytes(head) as usize;
-        if len > frame::MAX_FRAME {
-            return None;
-        }
-        let mut buffer = vec![0u8; 4 + len];
-        buffer[..4].copy_from_slice(&head);
-        self.stream.read_exact(&mut buffer[4..]).ok()?;
-        let frame = frame::decode(&buffer).ok()?;
-        self.in_bound.take(&frame, &mut self.calls).ok()?;
-        Some(frame)
+        self.desk.recv(wait)
     }
 
     fn send(&mut self, kind: Kind, call: u64, body: Body) -> Option<()> {
-        let frame = Frame {
-            v: frame::PROTOCOL_V,
-            seq: self.out.next_seq(),
-            call,
-            kind,
-            body,
-        };
-        self.out.take(&frame, &mut self.calls).ok()?;
-        self.stream.write_all(&frame::encode(&frame)).ok()
+        self.desk.send(kind, call, body)
     }
 
-    /// The bytes of a stream as `chunk` frames, each within the profile's
-    /// bound, waiting for the caller's `ack` when the credit is spent.
     fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
-        for chunk in bytes.chunks(frame::MAX_CHUNK) {
-            while self.out.send_chunk(chunk.len()).is_err() {
-                let ack = self.recv(ANSWER_WAIT)?;
-                if ack.kind != Kind::Ack || ack.call != call {
-                    return None;
-                }
-                self.out.ack();
-            }
-            self.send(Kind::Chunk, call, Body::bytes(chunk.to_vec()))?;
+        self.desk.stream(call, bytes)
+    }
+
+    /// One call with the token it lent and the links it carried, if any,
+    /// and what core sent beside the token, live on the desk while it
+    /// runs and dropped when it ends, and the last cause the call failed
+    /// for on the upstream path. A token, links or stamp entry that does
+    /// not read refuses the call before anything runs.
+    fn lent(&mut self, call: u64, body: &Body) -> (Answer, Option<Cause>) {
+        let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+        let carried = match body.get("token") {
+            None => Ok(None),
+            Some(item) => handle_of(&item).map(Some).ok_or_else(invalid),
         }
-        // The last credit is owed before the end: every chunk is acked.
-        while self.out.unacked() > 0 {
-            let ack = self.recv(ANSWER_WAIT)?;
-            if ack.kind != Kind::Ack || ack.call != call {
-                return None;
-            }
-            self.out.ack();
-        }
-        Some(())
+        .and_then(|lent| match body.get("links") {
+            None => Ok((lent, None)),
+            Some(item) => links_of(&item).map(|l| (lent, Some(l))).ok_or_else(invalid),
+        })
+        .and_then(|(lent, links)| Ok((lent, links, bot_of(body)?)))
+        .and_then(|(lent, links, bot)| Ok((lent, links, bot, stamp_of(body, self.socket)?)));
+        let (lent, links, bot, stamp) = match carried {
+            Ok(carried) => carried,
+            Err(outcome) => return (Err(outcome), None),
+        };
+        self.stamp = Some(stamp.clone());
+        self.desk.open(call, lent, links, bot, stamp);
+        let answer = self.answer(body);
+        let cause = self.desk.close();
+        (answer, cause)
     }
 
     /// One call: its answer, from the site or the handle it names.
     fn answer(&mut self, body: &Body) -> Answer {
+        // 10.6: a call carries its clock keys with it, and they hold on
+        // the host's side as on the caller's: at or past the earlier of
+        // the two, the call is not made and answers the ports' timeout
+        // with nothing sent. One entered before it runs to that time and
+        // no further: the adapter host bounds the component with it.
+        let at = [body.int("until"), body.int("deadline")]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(p::At::new);
+        if at.is_some_and(|at| at.secs() <= now_secs()) {
+            return Err(p::Outcome::Unavailable {
+                why: p::Passing::Timeout,
+                sent: p::Sent::No,
+            });
+        }
         let port = body
             .text("port")
             .and_then(Port::parse)
@@ -765,8 +912,13 @@ impl Peer<'_> {
         if port == Port::Site {
             return self.site_call(&method, &args);
         }
+        if port == Port::Mint {
+            // The mint is no handle's port: it has no open and no
+            // handle, and its method is the cycle mint alone (#4421 G2a).
+            return self.mint(&method, &args, at);
+        }
         if method == "open" {
-            return self.open(port, body);
+            return self.open(port, body, at);
         }
         let handle = body
             .int("handle")
@@ -789,6 +941,41 @@ impl Peer<'_> {
             Open::CodeHostWrites(h) => code_host_writes(h.as_mut(), &method, &args, blobs.as_ref()),
             Open::Identity(h) => identity(h.as_mut(), &method, &args),
             Open::Board(h) => board(h.as_mut(), &method, &args),
+        }
+    }
+
+    /// The cycle mint (#4421 G2a): the host makes the one request of its
+    /// upstream and hands the token back over the socket. On the direct
+    /// path the host has no upstream and answers the port with the
+    /// refusal its wire gives with none: nothing else on the connection
+    /// changes, and the minted lender answers its ports as before.
+    fn mint(&self, method: &str, args: &Item, at: Option<p::At>) -> Answer {
+        if method != "cycle" {
+            return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        }
+        let Some(minter) = self.minter else {
+            // The direct path's named refusal: the same unsent end the
+            // host's own minter gives with no upstream, made by the one
+            // function that owns the mint's ends (#4421 G2a).
+            return Err(crate::mint::outcome(wire::Fault::Unavailable(p::Sent::No)));
+        };
+        let (read_only,): (bool,) = arg(args)?;
+        let stamp = self
+            .stamp
+            .as_ref()
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        match minter.cycle(read_only, stamp, at.map(|a| a.secs())) {
+            Ok(token) => Ok((crate::mint::item(&token), Vec::new())),
+            Err(fault) => {
+                if let wire::Fault::Upstream(_, cause) = &fault {
+                    // The named cause rides the unavailable end, as it
+                    // does for any request of the call that failed on
+                    // the upstream path (10.7).
+                    let mut keys = self.desk.clone();
+                    keys.failed(*cause);
+                }
+                Err(crate::mint::outcome(fault))
+            }
         }
     }
 
@@ -826,7 +1013,7 @@ impl Peer<'_> {
     /// call carries one, so the deadline holds on the host's side too.
     /// Past the bound of `MAX_HANDLES` on this connection an open is
     /// refused with nothing spent, never held on the host for ever.
-    fn open(&mut self, port: Port, body: &Body) -> Answer {
+    fn open(&mut self, port: Port, body: &Body, at: Option<p::At>) -> Answer {
         if self.open.len() >= MAX_HANDLES {
             return Err(p::Outcome::Unavailable {
                 why: p::Passing::Server,
@@ -839,9 +1026,9 @@ impl Peer<'_> {
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
         let caller = crate::cross::from::caller(body.text("caller").unwrap_or_default());
         let view;
-        let site: &dyn p::Site = match body.int("until") {
+        let site: &dyn p::Site = match at {
             Some(until) => {
-                view = self.site.until(p::At::new(until));
+                view = self.site.until(until);
                 view.as_ref()
             }
             None => self.site,
@@ -855,7 +1042,7 @@ impl Peer<'_> {
             Port::CodeHostWrites => Open::CodeHostWrites(site.code_host_writes(&by, caller)?),
             Port::Identity => Open::Identity(site.identity(&by, caller)?),
             Port::Board => Open::Board(site.board(&by, caller)?),
-            Port::Site => return Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+            Port::Site | Port::Mint => return Err(p::Outcome::Refused(p::Refusal::Unsupported)),
         };
         let handle = self.next;
         self.next += 1;
@@ -866,31 +1053,74 @@ impl Peer<'_> {
 
 /// Answer one caller's connection on `socket` from `site` until the caller
 /// closes it or breaks the profile, which closes it from this end.
-pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site) {
+pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site, desk: &Desk) {
+    answer_with(stream, socket, site, desk, None);
+}
+
+/// As [`answer`], with the host's `mint` for the cycle mint port: `Some`
+/// where the host has an upstream to mint through, `None` on the direct
+/// path, where the port answers the refusal the wire gives with no
+/// upstream and every other frame is byte equal to what `answer` gives
+/// (#4421 G2a).
+pub fn answer_with(
+    stream: UnixStream,
+    socket: Socket,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::mint::Minter>,
+) {
+    desk.attach(stream);
     let mut peer = Peer {
-        stream,
-        out: Direction::new(),
-        in_bound: Direction::new(),
-        calls: Calls::new(),
+        desk,
         socket,
         site,
+        minter: mint,
+        stamp: None,
         open: HashMap::new(),
         next: 0,
     };
-    while let Some(frame) = peer.recv(CALL_WAIT) {
-        if frame.kind != Kind::Call {
-            // Nothing but a call opens an exchange from the caller's end.
-            return;
-        }
-        let call = frame.call;
-        let sent = match peer.answer(&frame.body) {
-            Ok((item, bytes)) => peer.stream(call, &bytes).and_then(|()| {
-                peer.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
-            }),
-            Err(outcome) => peer.send(Kind::End, call, end_of(&outcome, None)),
-        };
-        if sent.is_none() {
-            return;
+    peer.serve();
+    // The handles go first, then the connection, whoever else holds the
+    // desk.
+    drop(peer);
+    desk.detach();
+}
+
+impl Peer<'_> {
+    /// The calls of the connection, one after another, until the caller
+    /// closes it or breaks the profile.
+    fn serve(&mut self) {
+        while let Some(frame) = self.recv(CALL_WAIT) {
+            if frame.kind != Kind::Call {
+                // Nothing but a call opens an exchange from the caller's end.
+                return;
+            }
+            let call = frame.call;
+            let (answer, cause) = self.lent(call, &frame.body);
+            if self.desk.broken() {
+                // A renewal left the connection out of step: closed,
+                // unanswered.
+                return;
+            }
+            let sent = match answer {
+                Ok((item, bytes)) => self.stream(call, &bytes).and_then(|()| {
+                    self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
+                }),
+                Err(outcome) => {
+                    // The upstream path's cause, in the host's own words,
+                    // rides an unavailable end alone (10.7). A timeout
+                    // ends unavailable too: it carries the call's last
+                    // upstream cause, if any, and none where no request
+                    // of the call failed on the upstream path.
+                    let cause = cause
+                        .filter(|_| matches!(outcome, p::Outcome::Unavailable { .. }))
+                        .map(|c| c.to_string());
+                    self.send(Kind::End, call, end_of(&outcome, cause.as_deref()))
+                }
+            };
+            if sent.is_none() {
+                return;
+            }
         }
     }
 }
@@ -908,10 +1138,22 @@ impl Served {
     /// one socket: past the bound a connection is closed on sight, so no
     /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
+        Served::start_with(dir, move |_: &Desk| site.clone())
+    }
+
+    /// As [`Served::start`], each connection answered from the site
+    /// `make` gives for its desk, as the adapter host makes one instance
+    /// for each connection: a site so made reads the links of each call
+    /// from that desk (`Desk::links`).
+    pub fn start_with(
+        dir: &Path,
+        make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+    ) -> io::Result<Served> {
+        let make: Arc<Make> = Arc::new(make);
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
-            let site = site.clone();
+            let make = make.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &site, live));
+            std::thread::spawn(move || accept(&listener, socket, &make, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -945,9 +1187,11 @@ impl Served {
         (operator::SOCK_DIR, &self.dir)
     }
 
-    /// The site of `socket`'s caller here, reached as a program reaches it.
+    /// The site of `socket`'s caller here, reached as a program reaches
+    /// it, with no id on record: it pins nothing of its own, and the
+    /// served site answers its writes as it would any caller's.
     pub fn site(&self, socket: Socket) -> Arc<dyn p::Site> {
-        operator::site_at(&self.dir, socket)
+        operator::site_at(&self.dir, socket, Ok(None))
     }
 
     /// The site of `socket`'s caller, holding the served directory for as
@@ -1030,12 +1274,10 @@ impl p::Site for ServedSite {
     }
 }
 
-fn accept(
-    listener: &UnixListener,
-    socket: Socket,
-    site: &Arc<dyn p::Site>,
-    live: Arc<AtomicUsize>,
-) {
+/// What makes the site of one connection from its desk.
+type Make = dyn Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync;
+
+fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<AtomicUsize>) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -1045,10 +1287,12 @@ fn accept(
                     live.fetch_sub(1, Ordering::Relaxed);
                     continue;
                 }
-                let site = site.clone();
+                let make = make.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
-                    answer(stream, socket, site.as_ref());
+                    let desk = Desk::new(Limits::default().renew);
+                    let site = make(&desk);
+                    answer(stream, socket, site.as_ref(), &desk);
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);

@@ -1032,6 +1032,23 @@ fn the_facts_name_githubs_spelling_where_the_project_moved() {
     assert_eq!(gh.facts().unwrap().name.as_str(), "ACME/Widget");
 }
 
+#[test]
+fn the_facts_give_the_projects_own_id() {
+    let with_id = REPO.replacen("{", "{\"id\":7001,", 1);
+    let (mut gh, _) = answering("acme/widget", &with_id);
+    assert_eq!(
+        gh.facts().unwrap().id.as_ref().map(|i| i.as_str()),
+        Some("7001"),
+        "the id a rename and a move keep, the one of the pin"
+    );
+}
+
+#[test]
+fn the_facts_give_no_id_where_the_answer_holds_none() {
+    let (mut gh, _) = answering("acme/widget", REPO);
+    assert_eq!(gh.facts().unwrap().id, None, "None pins nothing");
+}
+
 fn every_change() -> String {
     let at = here().join("tests/recorded/code-host/widget/changes-OPEN_CLOSED_MERGED.json");
     std::fs::read_to_string(at).unwrap()

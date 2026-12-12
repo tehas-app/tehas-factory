@@ -1,5 +1,5 @@
 //! engine-check: the check .github/workflows/engine.yml runs on the plugin
-//! engine it built, before the engine is attested and published.
+//! engine it built for a pull request.
 //!
 //! The engine imports the interfaces of the `tehas:plugin` world plus
 //! `wasi:random`, `wasi:clocks` and `wasi:io/poll`, and nothing else

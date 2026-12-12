@@ -37,8 +37,8 @@ use tehas_ports::{
     Access, AccountId, At, Author, BlueprintNo, Bound, Branch, Change, ChangeDelta, ChangeDigest,
     ChangeEvent, ChangeFilter, ChangeNo, ChangeReview, ChangeStates, ChangeToken, ChangedFile,
     Checks, CodeHost, Comment, CommitId, Compared, Cursor, Did, Facts, FileName, Got, Login, Mark,
-    Outcome, Pool, ProjectName, Ref, Release, Remote, RepoPath, Rev, ReviewComment, Tag, TagName,
-    Took, Unread, Whole, Window,
+    Outcome, Pool, ProjectId, ProjectName, Ref, Release, Remote, RepoPath, Rev, ReviewComment, Tag,
+    TagName, Took, Unread, Whole, Window,
 };
 
 impl CodeHost for GitHub {
@@ -349,7 +349,10 @@ impl GitHub {
 /// The facts of the repository's REST read. None for an answer that lacks
 /// a field every repository has. An internal repository is not public. The
 /// name is `repo`, the configured spelling, where GitHub's differs from it
-/// in case alone, and GitHub's where the project moved.
+/// in case alone, and GitHub's where the project moved. The id is the
+/// repository's own number, the one a rename and a move keep and a project
+/// made again under the same name has another of: the id of the pin
+/// (#3437), which GitHub answers for every repository.
 fn read_facts(out: &str, repo: &str) -> Option<Facts> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
     let flag = |k: &str| v.get(k).and_then(Value::as_bool);
@@ -364,6 +367,10 @@ fn read_facts(out: &str, repo: &str) -> Option<Facts> {
         ProjectName::new(name),
         Branch::new(text("default_branch")?).ok()?,
     );
+    facts.id = v
+        .get("id")
+        .and_then(Value::as_u64)
+        .map(|n| ProjectId::new(n.to_string()));
     facts.public = !flag("private")?;
     facts.tracker_on = flag("has_issues")?;
     facts.archived = flag("archived")?;

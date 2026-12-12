@@ -859,10 +859,16 @@ impl<'a> Poll<'a> {
             return Err(self.fail("ERROR: the name of the repository could not be read", 1));
         };
         if actual.to_lowercase() != c.repo.to_lowercase() {
-            let actual = or_unknown(&actual).to_string();
+            // The name is the site's: cut as the log cuts outside text.
+            let actual = tehas_core::text::trim(or_unknown(&actual));
+            let on = if s.repo_on_code_host {
+                "the code host"
+            } else {
+                "GitHub"
+            };
             return Err(self.fail(
                 format!(
-                    "ERROR: {} is now {actual} on GitHub: set TEHAS_REPO in {}/instance.env and the checkout's origin",
+                    "ERROR: {} is now {actual} on {on}: set TEHAS_REPO in {}/instance.env and the checkout's origin",
                     c.repo, c.instance_dir
                 ),
                 1,

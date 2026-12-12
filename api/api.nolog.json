@@ -37,14 +37,19 @@
     "cycle-ids",
     "questions",
     "events",
-    "config-set"
+    "config-set",
+    "plugins",
+    "adapter",
+    "adapter-upstream"
   ],
   "flags": {
     "lean": false,
     "plugins": false,
-    "adapter": false,
+    "adapter": true,
+    "adapter-upstream": true,
     "work-orders": false,
-    "remote-runner": false
+    "remote-runner": false,
+    "adapter-egress": false
   },
   "millwright": null,
   "poll": {

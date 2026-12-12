@@ -9,7 +9,8 @@
 //! names one repository and the permissions of the one who asks (`Caller`),
 //! and no mint asks for all the installation has. With no flag it is the
 //! host's own token, the gh shim's: TEHAS_REPO with the permissions of the
-//! app's manifest. --cycle is the cycle's token
+//! app's manifest, and with an upstream named the cycle's token
+//! minted through the port instead. --cycle is the cycle's token
 //! (#1814): made from the same app, narrowed to TEHAS_REPO alone with
 //! Contents and Pull requests write and Issues read, kept in state/github-cycle.
 //! --access is the plugin gate's, for its access questions alone (spec 10.5):
@@ -23,6 +24,29 @@
 //! (`renew_session`). A container is given one of those, never the app's own. `tehasbot github-token` is what
 //! the gh shim, the poll and `tehas-cycle renew` ask: `console run` loads the
 //! settings and comes here.
+//!
+//! The plugin gate is the one program whose lender comes here (spec
+//! 10.4, [`lender`]): on the upstream path the stamping lender, which
+//! lends no token and asks no mint whatever the settings hold, and on
+//! the direct path the adapter's reads (`Caller::AdapterRead`) minted
+//! on TEHAS_REPO with that narrowing, held in memory while they have
+//! at least 10 minutes left and never kept in a file. The other
+//! callers take the stamping lender, or none, from the adapter api
+//! directly: no port call of theirs asks this module for a token.
+//!
+//! With an upstream named (`TEHAS_ADAPTER_UPSTREAM`, #4421), the cycle's
+//! and the session's token are minted through the mint port the adapter
+//! host serves on the cycle's socket instead: core asks, the host asks
+//! the upstream, and the token comes back as the two items a minted
+//! handle carries. The no flag ask answers with the cycle's mint
+//! through the same port: the host gh and git's credential helper
+//! get the cycle's token, never more than its table.
+//! This path reads no App key and asks no App endpoint; the asks the
+//! App mints alone (--access, --release, --login and --check) have no
+//! route through an upstream and refuse with 78. Kept tokens of the two
+//! paths are marked apart, so neither hands out the other's; a token of
+//! this path stays in place until a good mint replaces it; and a
+//! refused mint is not asked again inside its minute.
 //!
 //! --login prints the app's login, `<slug>[bot]`. The installation of the app
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
@@ -46,18 +70,27 @@
 //!
 //! Exit: 0 a token, or a check that passed; 1 no token could be had, or the
 //! token does not reach TEHAS_REPO; 64 an argument it does not know; 78 the
-//! settings name no GitHub App.
+//! settings name no GitHub App, or an App-only ask with an upstream named.
 
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use tehas_adapter_api::caller::{Connection, End};
+use tehas_adapter_api::frame::Item;
+use tehas_adapter_api::http::wire::Cause;
+use tehas_adapter_api::operator;
+use tehas_adapter_api::site::Lender;
+use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_adapter_api::stamp::Stamped;
+use tehas_adapter_api::typed::encode;
 use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::lock::Held;
@@ -206,16 +239,20 @@ fn slug_of(answer: &[u8]) -> Option<String> {
 impl App {
     /// The app the loaded settings name. The caller has required the names.
     fn loaded() -> App {
-        let var = |name| env::var(name).unwrap_or_default();
-        let key = env::var_os("TEHAS_GITHUB_APP_KEY")
+        App::loaded_with(&|name| env::var(name).ok())
+    }
+
+    /// The app the settings `lookup` gives name.
+    fn loaded_with(lookup: &dyn Fn(&str) -> Option<String>) -> App {
+        let key = lookup("TEHAS_GITHUB_APP_KEY")
             .filter(|k| !k.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env::var_os("HOME").unwrap_or_default())
+                PathBuf::from(lookup("HOME").unwrap_or_default())
                     .join(".config/tehas/github-app.pem")
             });
         App {
-            id: var("TEHAS_GITHUB_APP_ID"),
+            id: lookup("TEHAS_GITHUB_APP_ID").unwrap_or_default(),
             key,
         }
     }
@@ -463,6 +500,16 @@ fn text(file: &Path) -> Option<String> {
 /// it may write, so a read-only instance does not hand it on.
 const READ_ONLY_MARK: &str = "token.read-only";
 
+/// Beside a narrowed token minted through the upstream. A token kept without
+/// it was minted by the App: neither path hands out the other's token.
+const UPSTREAM_MARK: &str = "token.upstream";
+
+/// Beside an upstream token, the time the mint was last refused. While that
+/// time is within [`FAILED_WAIT`] of now no mint is asked again, the
+/// renewer's next ask included: a failure costs each ask no round trip and
+/// says its reason once.
+const FAILED_FILE: &str = "mint.failed";
+
 /// The kept token, when it lasts until `by`. `read_only` is the instance's
 /// setting for a narrowed token, None for the app's own: a narrowed token is
 /// handed on only when it was made under the same setting.
@@ -491,12 +538,15 @@ fn exchanged(answer: &[u8], now: i64) -> Option<(String, i64)> {
     Some((token.to_string(), until))
 }
 
+/// A new file, opened with `O_NOFOLLOW`: a symlink planted at the name
+/// makes this fail instead of writing through the link.
 fn write_new(file: &Path, line: &str) -> bool {
     OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(file)
         .and_then(|mut f| writeln!(f, "{line}"))
         .is_ok()
@@ -512,6 +562,33 @@ fn keep_line(dir: &Path, name: &str, line: &str) -> bool {
         let _ = fs::remove_file(&new);
     }
     kept
+}
+
+/// The time written at `file`, when the file is a plain file of its own:
+/// `symlink_metadata` is read and never followed, the open carries
+/// `O_NOFOLLOW` and `O_NONBLOCK` so nothing swapped in between can be
+/// followed or can make this wait, and the read takes a few dozen bytes
+/// at most: the minute is a line of digits. A link, a pipe or a
+/// directory at the name, and anything that does not parse, give no
+/// time.
+fn failure_time(file: &Path) -> Option<i64> {
+    fs::symlink_metadata(file)
+        .ok()?
+        .file_type()
+        .is_file()
+        .then_some(())?;
+    let mut read = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)
+        .ok()?;
+    let mut buf = [0u8; 32];
+    let got = read.read(&mut buf).unwrap_or(0);
+    std::str::from_utf8(&buf[..got])
+        .ok()?
+        .trim()
+        .parse::<i64>()
+        .ok()
 }
 
 /// Keeps `login` as the app's login in `dir`, as a lookup would.
@@ -580,65 +657,12 @@ fn wait_for(mut lock: File, wait: Duration) -> Option<Held> {
     }
 }
 
-/// Who asks for a token, and so the permissions it is minted with (#3338).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    /// The dispatcher, the cycle supervisor and the console: the host's own
-    /// token, the one the gh shim hands on. TEHAS_REPO with the app manifest's
-    /// permissions (`setup::manifest`), written and read.
-    Writer,
-    /// A cycle's container, a planning turn's and a dev session's: TEHAS_REPO
-    /// with what a cycle writes. It reads issues and never writes them or
-    /// their labels. On a read-only instance it writes nothing: the
-    /// container's gh and git configuration stop the writes a cycle means to
-    /// make, and the token stops any other request made with it.
-    Cycle,
-    /// The plugin gate's access questions, identity and access only (spec
-    /// 10.5): whether the repository is public and a collaborator's
-    /// permission, which GitHub answers under Metadata read.
-    Access,
-    /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
-    /// contents read and nothing written.
-    Release,
-}
-
-/// The host's own token's permissions, and so the app's: its manifest asks
-/// for these (`setup::manifest`), and the token for no more.
-const WRITER: &[(&str, &str)] = &[
-    ("contents", "write"),
-    ("issues", "write"),
-    ("pull_requests", "write"),
-    ("metadata", "read"),
-    ("actions", "read"),
-    ("checks", "read"),
-    ("statuses", "write"),
-];
-const CYCLE: &[(&str, &str)] = &[
-    ("contents", "write"),
-    ("pull_requests", "write"),
-    ("issues", "read"),
-];
-const CYCLE_READ_ONLY: &[(&str, &str)] = &[
-    ("contents", "read"),
-    ("pull_requests", "read"),
-    ("issues", "read"),
-];
-const ACCESS: &[(&str, &str)] = &[("metadata", "read")];
-const RELEASE: &[(&str, &str)] = &[("contents", "read")];
-
-impl Caller {
-    /// The caller's permissions; `read_only` is the instance's setting, which
-    /// only the cycle's token follows.
-    pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Caller::Writer => WRITER,
-            Caller::Cycle if read_only => CYCLE_READ_ONLY,
-            Caller::Cycle => CYCLE,
-            Caller::Access => ACCESS,
-            Caller::Release => RELEASE,
-        }
-    }
-}
+/// Who asks for a token, and so the permissions it is minted with
+/// (#3338), and the permission bound its socket stamps on every port
+/// call (10.4). The table stands beside the stamp, in the adapter API:
+/// the MCP server and the plugin gate may take that crate and may not
+/// take this one, and a bound and a mint must not read two tables.
+pub use tehas_adapter_api::stamp::Caller;
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
 /// and the permissions of one caller. Made only by `Narrowing::of`, and
@@ -707,7 +731,7 @@ impl Narrowing {
 fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<String> {
     let read_only = narrowing.mark();
     let repo = narrowing.repo();
-    if let Some(token) = kept(dir, time::now() + LEFT, read_only) {
+    if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
         return Some(token);
     }
     if !app.readable() {
@@ -734,7 +758,7 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         return None;
     };
     // Another command may have made one while this one waited.
-    if let Some(token) = kept(dir, time::now() + LEFT, read_only) {
+    if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
         return Some(token);
     }
     let had_one = lookup.join("installation").exists();
@@ -753,6 +777,26 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         eprintln!("tehas: GitHub's answer for the app's token held no token and expiry");
         return None;
     };
+    // The token about to be kept is the App's. Only a kept token of the
+    // other path goes before it, under the lock, with its expiry and
+    // its mark: no reader on either path ever sees a token beside the
+    // other path's mark, and a mark that will not go is a failure that
+    // hands out no token. With no mark the old token stays where the
+    // container reads it until keep() moves the new one over it, so a
+    // renewal that cannot keep takes nothing away.
+    let mark = dir.join(UPSTREAM_MARK);
+    if fs::symlink_metadata(&mark).is_ok() {
+        for name in ["token", "token.expires"] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        if fs::remove_file(&mark).is_err() && mark.exists() {
+            eprintln!(
+                "tehas: the upstream's mark would not come down in {}",
+                dir.display()
+            );
+            return None;
+        }
+    }
     if !keep(dir, &token, until, read_only) {
         eprintln!(
             "tehas: the app's token could not be kept in {}",
@@ -764,6 +808,409 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         adopt(&login);
     }
     Some(token)
+}
+
+/// The kept token of the direct path: `kept`, and only while no upstream
+/// mark stands beside it. A token minted through the upstream is never
+/// handed out on the direct path.
+fn kept_direct(dir: &Path, by: i64, read_only: Option<bool>) -> Option<String> {
+    if dir.join(UPSTREAM_MARK).exists() {
+        return None;
+    }
+    kept(dir, by, read_only)
+}
+
+/// What is said when the ask is one the App answers alone and an
+/// upstream is named: with an upstream named the App is never asked, so
+/// the ask mints nothing and reads no key. The line names the thing
+/// asked under the shared `tehas:` prefix of [`refused_line`], never
+/// the command: the asking command prints its own words beside it. Each
+/// ask is worded for what it does: a mint says the App mints it alone,
+/// the check, which mints nothing and asks what a token reaches, says
+/// it asks the App alone, and the login, which reads the App's own
+/// name and mints nothing, says the App answers it alone.
+fn no_route(what: &str) -> u8 {
+    let why = if what == "--check" {
+        "it asks the GitHub App alone"
+    } else if what == "--login" {
+        "the GitHub App answers it alone"
+    } else {
+        "the GitHub App mints it alone"
+    };
+    eprintln!(
+        "tehas: {what} has no route through an upstream: {why}, and the App is asked on the direct path only"
+    );
+    78
+}
+
+/// Whether the settings name an upstream: the one reading the path is
+/// chosen by, `stamp::names_upstream` reached through [`Stamped::of`].
+/// A command that chooses between the App's token and the cycle's mint
+/// asks this instead of reading the setting itself (#4421).
+pub fn names_upstream() -> bool {
+    UpstreamMint::of(&env_lookup, law_resolve()).is_some()
+}
+
+/// The line of a mint the upstream refused: the thing asked, the path
+/// and the cause the host gave. Never the token.
+fn refused_line(what: &str, why: &str) -> String {
+    format!("tehas: the {what} was not minted through the upstream: {why}")
+}
+
+/// The settings as the mint reads them: the one upstream reader stays
+/// `Stamped::of`, which decides the path by the setting alone.
+fn env_lookup(name: &str) -> Option<String> {
+    env::var(name).ok()
+}
+
+/// The cycle's and the session's mint on the upstream path (#4421 G2b):
+/// the client of the mint port the host serves on the two sockets a cycle
+/// works on. Core asks, the host asks the upstream, and the token crosses
+/// back as the two items a minted handle carries. The no flag ask of the
+/// host answers with this mint too: it never yields more than the
+/// cycle's table. This path reads no App key, signs no JWT and
+/// asks no App endpoint; a refusal is one line naming the path and the
+/// cause the host gave in its own fixed words, never the token. The
+/// frame's bound is the cycle's own pairs from `Caller::permissions`, the
+/// one table the mint's body is built from: no bound is ever taken from a
+/// frame or a file, and the choice between the cycle's two tables is the
+/// `read_only` ask alone.
+struct UpstreamMint {
+    /// The stamping lender of the cycle's socket: its existence is the
+    /// path choice (none where the settings name no upstream), and it
+    /// resolves the upstream's addresses per ask, as every stamped call
+    /// does.
+    keys: Stamped,
+    /// The clock the kept token and the remembered failure count on.
+    now: Clock,
+}
+
+/// The resolver of the upstream's name, as `Stamped::of` takes it.
+type Resolve = std::sync::Arc<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
+
+// The law's resolver: a law of `upstream_tests` sets one so no test
+// asks the system's resolver. The command always runs with None, which
+// resolves as every stamped call does.
+#[cfg(test)]
+thread_local! {
+    static LAW_RESOLVE: std::sync::Mutex<Option<Resolve>> =
+        const { std::sync::Mutex::new(None) };
+}
+
+/// The resolver a new mint reads: a law's fake where one is set, else
+/// the system's.
+fn law_resolve() -> Option<Resolve> {
+    #[cfg(test)]
+    {
+        LAW_RESOLVE.with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+fn set_law_resolver(f: impl Fn(&str) -> Vec<IpAddr> + Send + Sync + 'static) {
+    LAW_RESOLVE.with(|slot| {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(f))
+    });
+}
+
+#[cfg(test)]
+fn clear_law_resolver() {
+    LAW_RESOLVE.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = None);
+}
+
+impl UpstreamMint {
+    /// The mint over the settings `lookup` gives: None on the direct
+    /// path. `resolve` is the resolver of the upstream's name: None for
+    /// the system's, Some for a law's fake, which sees no real DNS.
+    fn of(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        resolve: Option<Resolve>,
+    ) -> Option<UpstreamMint> {
+        let keys = Stamped::of(Socket::Cycle, lookup, resolve)?;
+        Some(UpstreamMint {
+            keys,
+            now: Box::new(time::now),
+        })
+    }
+
+    /// The token of a cycle or a session, kept in `dir` under the
+    /// upstream mark: the kept one while it has [`LEFT`] seconds left
+    /// under the instance's read-only setting, else one mint, asked
+    /// once. None with one line on standard error naming `what`, the
+    /// path and the cause, never the token.
+    fn token(
+        &self,
+        dir: &Path,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        read_only: bool,
+        what: &str,
+    ) -> Option<String> {
+        if let Some(token) = self.kept(dir, read_only) {
+            return Some(token);
+        }
+        let lock = fs::create_dir_all(dir).and_then(|()| {
+            OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(dir.join("lock"))
+        });
+        let lock = match lock {
+            Ok(lock) => lock,
+            Err(e) => {
+                eprintln!(
+                    "tehas: the upstream's token cannot be kept in {}: {e}",
+                    dir.display()
+                );
+                return None;
+            }
+        };
+        let Some(_held) = wait_for(lock, LOCK_WAIT) else {
+            eprintln!("tehas: another command is making the GitHub token");
+            return None;
+        };
+        // Another command may have minted one while this one waited.
+        if let Some(token) = self.kept(dir, read_only) {
+            return Some(token);
+        }
+        if self.recently_failed(dir) {
+            eprintln!(
+                "tehas: the {what} mint failed just now: none is asked again inside its minute"
+            );
+            return None;
+        }
+        // Only what could be handed out wrongly goes before the ask:
+        // a token of the other path (no upstream mark beside it), or
+        // one kept under the other read-only setting. A token of this
+        // path stays where the container reads it until keep()
+        // replaces it atomically on success, as on the direct path: a
+        // renewal that fails must not take a still-valid token away.
+        let other =
+            !dir.join(UPSTREAM_MARK).exists() || dir.join(READ_ONLY_MARK).exists() != read_only;
+        if other {
+            for name in ["token", "token.expires", READ_ONLY_MARK, UPSTREAM_MARK] {
+                let _ = fs::remove_file(dir.join(name));
+            }
+        }
+        let sock = match operator::sock_dir(lookup) {
+            Ok(sock) => sock,
+            Err(down) => {
+                eprintln!("tehas: the {what} has no host to ask: {}", down.why);
+                self.failed(dir);
+                return None;
+            }
+        };
+        match self.ask(&sock, read_only) {
+            Ok((token, until)) => {
+                if !keep_line(dir, UPSTREAM_MARK, "1") || !keep(dir, &token, until, Some(read_only))
+                {
+                    eprintln!(
+                        "tehas: the upstream's {what} could not be kept in {}",
+                        dir.display()
+                    );
+                    return None;
+                }
+                let _ = fs::remove_file(dir.join(FAILED_FILE));
+                Some(token)
+            }
+            Err(why) => {
+                eprintln!("{}", refused_line(what, &why));
+                self.failed(dir);
+                None
+            }
+        }
+    }
+
+    /// The kept token of this path alone: only a token kept under the
+    /// upstream mark is handed out here.
+    fn kept(&self, dir: &Path, read_only: bool) -> Option<String> {
+        if !dir.join(UPSTREAM_MARK).exists() {
+            return None;
+        }
+        kept(dir, (self.now)() + LEFT, Some(read_only))
+    }
+
+    /// Whether the last refusal was within [`FAILED_WAIT`] of now. Only
+    /// a time the clock has reached counts: a time ahead of it beyond
+    /// [`CLOCK_SLACK`], and one that does not parse, are no recent
+    /// failure, so no stored value can hold every mint off until a day
+    /// the clock may never reach. Only a plain file at the name is read
+    /// at all, and only its first bytes: see [`failure_time`]. The
+    /// subtraction is checked: the greatest of all times overflows
+    /// nothing.
+    fn recently_failed(&self, dir: &Path) -> bool {
+        let now = (self.now)();
+        failure_time(&dir.join(FAILED_FILE)).is_some_and(|at| {
+            now.checked_sub(at)
+                .is_some_and(|age| (-CLOCK_SLACK..FAILED_WAIT).contains(&age))
+        })
+    }
+
+    /// The time of a refusal, kept so that no ask inside the minute
+    /// renews the question: not the next command, and not the renewer.
+    /// Written to a temporary name and moved into place: a symlink
+    /// planted at the name is replaced, never followed into its target.
+    fn failed(&self, dir: &Path) {
+        // Anything other than a plain file at the name would make the
+        // move into place fail and the minute be lost, so it goes
+        // first: a link or a pipe by remove_file, an empty directory
+        // by remove_dir. A directory with contents stays, and is said
+        // once on standard error.
+        let at = dir.join(FAILED_FILE);
+        if let Ok(meta) = fs::symlink_metadata(&at) {
+            if !meta.file_type().is_file() {
+                let gone = if meta.file_type().is_dir() {
+                    fs::remove_dir(&at).is_ok()
+                } else {
+                    fs::remove_file(&at).is_ok()
+                };
+                if !gone && at.exists() {
+                    eprintln!(
+                        "tehas: the refusal minute could not replace what stands in {}",
+                        dir.display()
+                    );
+                }
+            }
+        }
+        let _ = keep_line(dir, FAILED_FILE, &(self.now)().to_string());
+    }
+
+    /// The one mint frame: the cycle's choice of its two tables, the
+    /// cycle's bound from the caller table, a fresh request id, and the
+    /// addresses resolved for the upstream on this ask. The token the
+    /// answer carries must be non-empty with its expiry ahead; an
+    /// answer that gives neither gives nothing.
+    fn ask(&self, sock: &Path, read_only: bool) -> Result<(String, i64), String> {
+        let mut conn = Connection::connect(sock, Socket::Cycle).map_err(|down| down.why)?;
+        let args = encode(&(read_only,)).map_err(|_| "its ask would not encode".to_string())?;
+        let mut frame = vec![
+            ("args".to_string(), args),
+            ("request".to_string(), Item::Bytes(request_id()?)),
+            ("permissions".to_string(), bound_item(read_only)),
+        ];
+        let resolved: Vec<(String, Item)> = self
+            .keys
+            .resolved(None)
+            .into_iter()
+            .map(|(name, addresses)| {
+                (
+                    name,
+                    Item::List(
+                        addresses
+                            .into_iter()
+                            .map(|a| Item::Text(a.to_string()))
+                            .collect(),
+                    ),
+                )
+            })
+            .collect();
+        if !resolved.is_empty() {
+            frame.push(("resolved".to_string(), Item::Map(resolved)));
+        }
+        let end = conn
+            .call(Port::Mint, "cycle", frame, None, None, &mut |_| None)
+            .map_err(|outcome| outcome.line().to_string())?;
+        match end {
+            End::Answer(item) if matches!(item, Item::Map(_)) => {
+                let token = item
+                    .get("token")
+                    .and_then(Item::text)
+                    .filter(|token| is_token(token))
+                    .ok_or("its answer held no token")?;
+                let until = item
+                    .get("until")
+                    .and_then(Item::int)
+                    .ok_or("its answer held no expiry ahead")?;
+                let now = (self.now)();
+                if until <= now {
+                    return Err("its answer held no expiry ahead".to_string());
+                }
+                // Only an expiry no kept reader could ever read back is
+                // no answer: GitHub sets its expiry at its own clock
+                // plus one hour, so a factory clock some minutes behind
+                // sees a little more than an hour left and is kept
+                // whole. A day ahead of this clock bounds any real
+                // drift; further than that is unreadable.
+                if !now
+                    .checked_add(MAX_ANSWER_AHEAD)
+                    .is_some_and(|cap| until <= cap)
+                {
+                    return Err("its answer held an expiry no reader could keep".to_string());
+                }
+                Ok((token.to_string(), until))
+            }
+            End::Answer(_) => Err("its answer was no token".to_string()),
+            End::Outcome(outcome, cause) => Err(cause
+                .as_deref()
+                .map(host_cause)
+                .unwrap_or_else(|| outcome.line().to_string())),
+        }
+    }
+}
+
+/// The host's fixed vocabulary for an upstream refusal: the words
+/// `wire::Cause` displays. A cause that rides an end must be one of
+/// these whole; any other words a host (or what stands behind it) put
+/// there print as [`UNKNOWN_CAUSE`], so no carriage return, no forged
+/// line and no escape of a hostile host reaches the journal.
+fn host_cause(cause: &str) -> String {
+    const CAUSES: [Cause; 13] = [
+        Cause::KeyMismatch,
+        Cause::CertificateMissing,
+        Cause::CertificateExpired,
+        Cause::CertificateRefused,
+        Cause::Down,
+        Cause::NoAddress,
+        Cause::Unformed,
+        Cause::Destination,
+        Cause::NotServed,
+        Cause::Busy,
+        Cause::Supplier,
+        Cause::MintFailed,
+        Cause::Other,
+    ];
+    if CAUSES.iter().any(|c| c.to_string() == cause) {
+        cause.to_string()
+    } else {
+        UNKNOWN_CAUSE.to_string()
+    }
+}
+
+/// What an unknown cause prints as: one fixed word, never the raw text.
+const UNKNOWN_CAUSE: &str = "the upstream refused the mint";
+
+/// Whether a token text is in the charset the host itself answers
+/// with (printable ASCII, no space): the same rule the mint's own
+/// answer is held to, so no control byte, newline or NUL enters a kept
+/// file, an environment or a printed line.
+fn is_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+/// The frame's bound: the pairs `Caller::permissions` gives the cycle,
+/// the one function both `Narrowing::body` and the mint port read, so
+/// the read-only and the writable ask ask the same on both paths.
+fn bound_item(read_only: bool) -> Item {
+    Item::Map(
+        Caller::Cycle
+            .permissions(read_only)
+            .iter()
+            .map(|(name, level)| (name.to_string(), Item::Text(level.to_string())))
+            .collect(),
+    )
+}
+
+/// The request id of the mint frame: 16 bytes of the system's random
+/// source. A factory-class request that names no id is held unformed.
+fn request_id() -> Result<Vec<u8>, String> {
+    let mut id = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut id))
+        .map_err(|_| "no request id could be read".to_string())?;
+    Ok(id.to_vec())
 }
 
 fn say(line: &str) {
@@ -780,8 +1227,9 @@ const MAX_PAGES: usize = 100;
 /// repository the token reaches as one it does not, and stop the pages.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    /// The page names the repository.
-    Found,
+    /// The page names the repository, with the id GitHub gives it of its
+    /// own: the one setup records (#3437).
+    Found(String),
     /// The page does not name it and no page follows.
     NotHere,
     /// The page is full and does not name it: the next page has to be read.
@@ -790,7 +1238,10 @@ enum Answer {
     Unreadable,
 }
 
-/// What one page of the installation's repositories says about `repo`.
+/// What one page of the installation's repositories says about `repo`. A
+/// page that names it without the id it has of its own is unreadable too:
+/// the id is what the read is for, and an answer missing a field every
+/// repository has cannot be trusted in either direction.
 fn reaches(answer: &[u8], repo: &str) -> Answer {
     let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
         return Answer::Unreadable;
@@ -798,8 +1249,11 @@ fn reaches(answer: &[u8], repo: &str) -> Answer {
     let Some(all) = answer["repositories"].as_array() else {
         return Answer::Unreadable;
     };
-    if all.iter().any(|r| r["full_name"] == repo) {
-        return Answer::Found;
+    if let Some(found) = all.iter().find(|r| r["full_name"] == repo) {
+        return match found["id"].as_u64() {
+            Some(id) => Answer::Found(id.to_string()),
+            None => Answer::Unreadable,
+        };
     }
     if all.len() < PER_PAGE {
         return Answer::NotHere;
@@ -808,14 +1262,15 @@ fn reaches(answer: &[u8], repo: &str) -> Answer {
 }
 
 /// What the pages of one read answer together: the first page that speaks
-/// wins, `Some(true)` on Found and `Some(false)` on NotHere; None when a
-/// page is unreadable, when its call failed, or when no page answers and
-/// the limit passes. Pure: the pages come as already read.
-fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
+/// wins, `Some(Some(id))` on Found with the repository's own id,
+/// `Some(None)` on NotHere; None when a page is unreadable, when its call
+/// failed, or when no page answers and the limit passes. Pure: the pages
+/// come as already read.
+fn listed(pages: impl Iterator<Item = Option<Answer>>) -> Option<Option<String>> {
     for page in pages {
         match page? {
-            Answer::Found => return Some(true),
-            Answer::NotHere => return Some(false),
+            Answer::Found(id) => return Some(Some(id)),
+            Answer::NotHere => return Some(None),
             Answer::NextPage => {}
             Answer::Unreadable => return None,
         }
@@ -823,17 +1278,38 @@ fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
     None
 }
 
-/// Whether the token's installation reaches `repo`, read page by page; None
-/// when a page cannot be read, its call fails, or the page limit is passed
-/// without an answer.
-fn reaches_any(token: &str, repo: &str) -> Option<bool> {
-    settles((1..=MAX_PAGES).map(|page| {
+/// Whether `repo` is among the pages: `settles` asks `listed` and keeps
+/// only the direction of the answer.
+fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
+    listed(pages).map(|found| found.is_some())
+}
+
+/// The pages of the installation's repositories, as far as the limit: each
+/// answered page says what it says about `repo`, a failed call nothing.
+fn pages<'a>(token: &'a str, repo: &'a str) -> impl Iterator<Item = Option<Answer>> + 'a {
+    (1..=MAX_PAGES).map(move |page| {
         let url = format!(
             "{}/installation/repositories?per_page={PER_PAGE}&page={page}",
             api()
         );
         curl(token, &[], &url).map(|body| reaches(&body, repo))
-    }))
+    })
+}
+
+/// Whether the token's installation reaches `repo`, read page by page; None
+/// when a page cannot be read, its call fails, or the page limit is passed
+/// without an answer.
+fn reaches_any(token: &str, repo: &str) -> Option<bool> {
+    settles(pages(token, repo))
+}
+
+/// The id GitHub gives `repo` of its own, from the token's installation's
+/// repository list, kept for the pin of every write (#3437, `store
+/// project-pin`): Some where a page lists the repository with its id, None
+/// where no page lists it, Err's line when no page answers.
+pub fn repository_id(token: &str, repo: &str) -> Result<Option<String>, String> {
+    listed(pages(token, repo))
+        .ok_or_else(|| "the token could not list its repositories".to_string())
 }
 
 fn check(app: &App, dir: &Path, lookup: &Path, token: &str, repo: &str) -> u8 {
@@ -910,6 +1386,10 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
 
 const NEEDS: [&str; 3] = ["TEHAS_HOME", "TEHAS_GITHUB_APP_ID", "TEHAS_REPO"];
 
+/// The settings the upstream path requires: the App ID, and with it the
+/// key, is needed only where the App path is chosen (#4421 G2b).
+const NEEDS_WITHOUT_APP: [&str; 2] = ["TEHAS_HOME", "TEHAS_REPO"];
+
 fn kept_in(cycle: bool) -> PathBuf {
     token_dir(if cycle {
         TokenDir::Cycle
@@ -968,8 +1448,30 @@ fn home_dir(dir: &str) -> PathBuf {
 
 /// The one token path of a host command: a token with at least 10 minutes
 /// left, for the command to put in its environment as GH_TOKEN. The error is
-/// the exit status, the reason already said on standard error.
+/// the exit status, the reason already said on standard error. With an
+/// upstream named the ask is answered with the cycle's mint through the
+/// port: the writable cycle table, or the read only table
+/// when the instance is read only, from the one `Caller::permissions`
+/// source, kept in the cycle's own directory so the shim's ask and
+/// `--cycle` share one token. It never yields more than the cycle's
+/// table, and the App is never entered.
 pub fn token_env() -> Result<String, u8> {
+    if let Some(mint) = UpstreamMint::of(&env_lookup, law_resolve()) {
+        settings::require(&NEEDS_WITHOUT_APP)?;
+        let repo = env::var("TEHAS_REPO").unwrap_or_default();
+        if Narrowing::of(&repo, Caller::Cycle, read_only::on()).is_none() {
+            eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
+            return Err(78);
+        }
+        return mint
+            .token(
+                &token_dir(TokenDir::Cycle),
+                &env_lookup,
+                read_only::on(),
+                "cycle token",
+            )
+            .ok_or(1);
+    }
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let Some(narrowing) = Narrowing::of(&repo, Caller::Writer, read_only::on()) else {
@@ -977,6 +1479,134 @@ pub fn token_env() -> Result<String, u8> {
         return Err(78);
     };
     token(&App::loaded(), &kept_in(false), &kept_in(false), &narrowing).ok_or(1)
+}
+
+/// What a lender asks of the app: GitHub's whole answer for a token of the
+/// narrowing, or None.
+type Mint = Box<dyn Fn(&Narrowing) -> Option<Vec<u8>> + Send + Sync>;
+
+/// One caller's lender over the app's mint: its narrowing, and the token
+/// last minted, held in memory alone and lent again while it has at least
+/// 10 minutes left, so the host's renewal, asked with less than nine
+/// minutes left, always gets a new one. After a failed mint it lends
+/// nothing, and asks no mint, for [`FAILED_WAIT`]. The lock is held only
+/// to read or store what is kept, never across a mint: two lends that find
+/// no fresh token may both mint, and the token that lasts longer is kept,
+/// whichever answers last. A mint that fails leaves a kept token in place.
+struct Minted {
+    narrowing: Narrowing,
+    mint: Mint,
+    now: Clock,
+    kept: std::sync::Mutex<Kept>,
+}
+
+/// What a lender keeps: the token last minted, and when a mint last failed.
+#[derive(Default)]
+struct Kept {
+    token: Option<tehas_ports::Token>,
+    failed: Option<i64>,
+}
+
+/// Seconds a failed mint is remembered, so a GitHub that cannot be
+/// reached, or an app not installed, costs each port call no round trip
+/// and its reason is said once.
+const FAILED_WAIT: i64 = 60;
+
+/// Seconds of slack for a clock that steps: a kept refusal time ahead
+/// of now by no more than this is still read as now, and one further
+/// ahead is no recent failure at all.
+const CLOCK_SLACK: i64 = 30;
+
+/// How far ahead of this clock an answer's expiry may stand and still
+/// be a token some reader could keep: GitHub sets it one hour past its
+/// own clock, so a factory clock a little behind sees a little more. A
+/// day bounds any real drift; an answer further ahead is refused as
+/// unreadable.
+const MAX_ANSWER_AHEAD: i64 = 86_400;
+
+/// The lender's clock, in seconds since the epoch.
+type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
+
+impl Minted {
+    fn new(narrowing: Narrowing, mint: Mint) -> Minted {
+        Minted {
+            narrowing,
+            mint,
+            now: Box::new(time::now),
+            kept: std::sync::Mutex::new(Kept::default()),
+        }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl tehas_adapter_api::site::Lender for Minted {
+    fn lend(&self) -> Option<tehas_ports::Token> {
+        {
+            let now = (self.now)();
+            let kept = self.kept();
+            if let Some(t) = kept.token.as_ref().filter(|t| t.until.secs() >= now + LEFT) {
+                return Some(t.clone());
+            }
+            if kept.failed.is_some_and(|at| now < at + FAILED_WAIT) {
+                return None;
+            }
+        }
+        let minted = (self.mint)(&self.narrowing).and_then(|a| exchanged(&a, (self.now)()));
+        let mut kept = self.kept();
+        let Some((token, until)) = minted else {
+            kept.failed = Some((self.now)());
+            return None;
+        };
+        let token = tehas_ports::Token::new(
+            tehas_ports::Secret::new(&token),
+            tehas_ports::At::new(until),
+        );
+        if kept.token.as_ref().is_none_or(|t| until > t.until.secs()) {
+            kept.token = Some(token.clone());
+        }
+        kept.failed = None;
+        Some(token)
+    }
+}
+
+/// The plugin gate's lender, the one composition (spec 10.4): on the
+/// upstream path the stamping lender, which stamps the gate's read bound
+/// and the upstream's addresses, lends no token and asks no mint; on the
+/// direct path the adapter's reads, minted by ops with their own
+/// narrowing; None where the settings name no app, so nothing needs one.
+/// Both halves read the settings `lookup` gives: the stamp's choice and
+/// the mint's never come from two sources. The gate's program and the
+/// law below call this one function, so the law runs the composition the
+/// gate runs.
+pub fn lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
+        .or_else(|| lender_with(lookup, Caller::AdapterRead))
+}
+
+/// The minted half of [`lender`]: the adapter's reads with `caller`'s
+/// narrowing, minted from the app the settings `lookup` gives. The
+/// direct path's composition, where no upstream is named.
+fn lender_with(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    caller: Caller,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    let set = |name: &str| lookup(name).filter(|v| !v.is_empty());
+    if NEEDS.iter().any(|name| set(name).is_none()) {
+        return None;
+    }
+    let narrowing = Narrowing::of(&set("TEHAS_REPO")?, caller, read_only::on())?;
+    let app = App::loaded_with(lookup);
+    let dir = Home::new(PathBuf::from(set("TEHAS_HOME")?)).token_dir(TokenDir::App);
+    let mint: Mint = Box::new(move |n: &Narrowing| {
+        let installation = app.installation(n.repo(), &dir)?;
+        app.mint(&installation, n)
+    });
+    Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
 }
 
 /// The token of the update's read of tehas's own releases, when the instance
@@ -988,6 +1618,11 @@ pub fn token_env() -> Result<String, u8> {
 /// the host finds, as before, and a private release repository it cannot
 /// read says so.
 pub fn release_token() -> Option<String> {
+    if UpstreamMint::of(&env_lookup, law_resolve()).is_some() {
+        // The release read is an App ask: with an upstream named it has
+        // no route, and the read goes through the gh the host finds.
+        return None;
+    }
     if NEEDS
         .iter()
         .any(|name| env::var_os(name).is_none_or(|v| v.is_empty()))
@@ -1025,24 +1660,67 @@ pub fn give_gh_the_app() -> Result<(), u8> {
     Ok(())
 }
 
+/// Give this process the two tokens a planning turn's or a dev session's
+/// container is started with, the one owner of that pair. With an
+/// upstream named the App is asked nothing: the host's own name comes
+/// down and the session's mint through the port is all the container is
+/// given. Without one the App's token stands in `GH_TOKEN` and the
+/// narrowed one in the container's name. `who` names the asking command
+/// in the lines said on standard error; `Err` is the status whose reason
+/// was said there.
+pub fn give_session_tokens(who: &str) -> Result<(), u8> {
+    if names_upstream() {
+        // With an upstream named the App is asked nothing: the session's
+        // mint below is all the session is given, and the host's ask
+        // answers with the cycle's mint alone.
+        env::remove_var("GH_TOKEN");
+    } else {
+        let token = token_env().inspect_err(|_| {
+            eprintln!("{who}: no GitHub token for the app");
+        })?;
+        if token.is_empty() {
+            eprintln!("{who}: GH_TOKEN is not set (source ~/tehas/env.sh)");
+            return Err(64);
+        }
+        env::set_var("GH_TOKEN", token);
+    }
+    // What the container is given instead: the narrowed one, which reads
+    // issues. The command keeps the app's own for what it writes itself.
+    env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
+    let narrowed = session_token_env().inspect_err(|_| {
+        eprintln!("{who}: no narrowed GitHub token for the app");
+    })?;
+    env::set_var(tehas_core::sandbox::CYCLE_TOKEN, narrowed);
+    // The container reads it from its directory for as long as it runs.
+    renew_session();
+    Ok(())
+}
+
 /// The narrowed token of a planning turn's or a dev session's container, kept
 /// in state/github-session: the product repository, Contents and Pull
 /// requests write, Issues read. The command keeps the app's own token (see
 /// `token_env`) for what it writes to the tracker itself.
-pub fn session_token_env() -> Result<String, u8> {
-    settings::require(&NEEDS)?;
+fn session_token_env() -> Result<String, u8> {
+    let mint = UpstreamMint::of(&env_lookup, law_resolve());
+    let needs: &[&str] = if mint.is_some() {
+        &NEEDS_WITHOUT_APP
+    } else {
+        &NEEDS
+    };
+    settings::require(needs)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let Some(narrowing) = Narrowing::of(&repo, Caller::Cycle, read_only::on()) else {
         eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
         return Err(78);
     };
-    token(
-        &App::loaded(),
-        &token_dir(TokenDir::Session),
-        &kept_in(false),
-        &narrowing,
-    )
-    .ok_or(1)
+    let session = token_dir(TokenDir::Session);
+    if let Some(mint) = mint {
+        let _ = narrowing;
+        return mint
+            .token(&session, &env_lookup, read_only::on(), "session token")
+            .ok_or(1);
+    }
+    token(&App::loaded(), &session, &kept_in(false), &narrowing).ok_or(1)
 }
 
 /// Keeps state/github-session fresh for the rest of this process, as
@@ -1051,7 +1729,7 @@ pub fn session_token_env() -> Result<String, u8> {
 /// `renew::every` reads it, the first one period after the start, and
 /// `renew::RETRY` seconds after a failed ask. A planning turn and a dev session
 /// run their container in this process, so the thread ends with them.
-pub fn renew_session() {
+fn renew_session() {
     static NEVER: AtomicBool = AtomicBool::new(false);
     let every = renew::every(&env::var("TEHAS_GITHUB_RENEW_EVERY").unwrap_or_default());
     let cmd = home_dir("bin/tehasbot");
@@ -1078,7 +1756,33 @@ pub fn main(given: &[String]) -> u8 {
         Ok(ask) => ask,
         Err(rc) => return rc,
     };
-    if let Err(rc) = settings::require(&NEEDS) {
+    // The path is chosen once, by the one reader of the upstream
+    // setting: with an upstream named, --cycle, --session and the no
+    // flag ask mint through the port, and every ask the App mints
+    // alone refuses: never the App path with an upstream named.
+    let mint = UpstreamMint::of(&env_lookup, law_resolve());
+    if mint.is_some() {
+        let what = if ask.check {
+            "--check"
+        } else if ask.access {
+            "--access"
+        } else if ask.release {
+            "--release"
+        } else if ask.login {
+            "--login"
+        } else {
+            ""
+        };
+        if !what.is_empty() {
+            return no_route(what);
+        }
+    }
+    let needs: &[&str] = if mint.is_some() {
+        &NEEDS_WITHOUT_APP
+    } else {
+        &NEEDS
+    };
+    if let Err(rc) = settings::require(needs) {
         return rc;
     }
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -1091,6 +1795,26 @@ pub fn main(given: &[String]) -> u8 {
         }
     };
     let (dir, lookup) = (token_dir(dir), token_dir(lookup));
+    if let Some(mint) = mint {
+        // Only --cycle, --session and the no flag ask reach here; the
+        // asks the App mints alone refused above. Their token is the
+        // cycle's, kept in its own directory as the App path keeps it:
+        // the no flag ask is answered as --cycle is, so the shim's ask
+        // and the cycle's share one mint.
+        let (what, dir) = if ask.session {
+            ("session token", TokenDir::Session)
+        } else {
+            ("cycle token", TokenDir::Cycle)
+        };
+        let _ = narrowing;
+        match mint.token(&token_dir(dir), &env_lookup, read_only::on(), what) {
+            Some(token) => {
+                say(&token);
+                return 0;
+            }
+            None => return 1,
+        }
+    }
     let app = App::loaded();
     if ask.login {
         let Some(login) = app.login(&lookup) else {
@@ -1110,10 +1834,23 @@ pub fn main(given: &[String]) -> u8 {
 }
 
 #[cfg(test)]
+mod lend_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    /// The process's settings (`TEHAS_GITHUB_API` and the rest) belong to
+    /// one law at a time: every law that reads them through a running
+    /// `main` or a mint holds this. A law elsewhere that must read the
+    /// environment takes a child of the test binary instead, as the laws
+    /// of [`crate::holds`] do: nothing crosses this module for it.
+    static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(test)]
+    mod upstream_tests;
 
     /// The cycle's body on `repo`, as it was made before the callers had a
     /// table.
@@ -1281,13 +2018,37 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_is_found_by_its_whole_name() {
-        let answer = br#"{"repositories":[{"full_name":"acme/widget"}]}"#;
-        assert_eq!(reaches(answer, "acme/widget"), Answer::Found);
+    fn the_repository_is_found_by_its_whole_name_and_gives_its_id() {
+        let answer = br#"{"repositories":[{"id":123456,"full_name":"acme/widget"}]}"#;
+        assert_eq!(
+            reaches(answer, "acme/widget"),
+            Answer::Found("123456".to_string())
+        );
         assert_eq!(reaches(answer, "acme/other"), Answer::NotHere);
         assert_eq!(
             reaches(br#"{"repositories":[]}"#, "acme/widget"),
             Answer::NotHere
+        );
+    }
+
+    /// A page that names the repository but holds no id of its own is
+    /// unreadable: the id is what the read is for, and it is not a
+    /// statement that the repository is not there.
+    #[test]
+    fn a_found_repository_without_its_id_says_nothing() {
+        assert_eq!(
+            reaches(
+                br#"{"repositories":[{"full_name":"acme/widget"}]}"#,
+                "acme/widget"
+            ),
+            Answer::Unreadable
+        );
+        assert_eq!(
+            reaches(
+                br#"{"repositories":[{"id":"123456","full_name":"acme/widget"}]}"#,
+                "acme/widget"
+            ),
+            Answer::Unreadable
         );
     }
 
@@ -1312,11 +2073,11 @@ mod tests {
     #[test]
     fn a_full_page_without_the_repository_asks_for_the_next() {
         let names: Vec<_> = (0..PER_PAGE)
-            .map(|i| serde_json::json!({ "full_name": format!("acme/r{i}") }))
+            .map(|i| serde_json::json!({ "full_name": format!("acme/r{i}"), "id": i }))
             .collect();
         let page = serde_json::to_vec(&serde_json::json!({ "repositories": names })).unwrap();
         assert_eq!(reaches(&page, "acme/widget"), Answer::NextPage);
-        assert_eq!(reaches(&page, "acme/r42"), Answer::Found);
+        assert_eq!(reaches(&page, "acme/r42"), Answer::Found("42".to_string()));
     }
 
     /// The pages of one read settle on their own, without a network: the
@@ -1330,7 +2091,7 @@ mod tests {
             None
         );
         assert_eq!(
-            settles(vec![Some(Answer::NextPage), Some(Answer::Found)].into_iter()),
+            settles(vec![Some(Answer::NextPage), Some(Answer::Found("7".to_string()))].into_iter()),
             Some(true)
         );
         assert_eq!(
@@ -1342,6 +2103,29 @@ mod tests {
             settles((0..MAX_PAGES).map(|_| Some(Answer::NextPage))),
             None
         );
+    }
+
+    /// The pages settle on their answer and keep the id of the one that is
+    /// there: the listing answers Some(Some(id)) on Found, Some(None) on
+    /// NotHere, and None where no page answers.
+    #[test]
+    fn the_pages_list_the_id_or_the_absence() {
+        assert_eq!(
+            listed(vec![Some(Answer::NextPage), Some(Answer::Found("7".to_string()))].into_iter()),
+            Some(Some("7".to_string()))
+        );
+        assert_eq!(listed(vec![Some(Answer::NotHere)].into_iter()), Some(None));
+        assert_eq!(
+            listed(
+                vec![
+                    Some(Answer::Unreadable),
+                    Some(Answer::Found("7".to_string()))
+                ]
+                .into_iter()
+            ),
+            None
+        );
+        assert_eq!(listed((0..MAX_PAGES).map(|_| Some(Answer::NextPage))), None);
     }
 
     #[test]
@@ -1596,9 +2380,6 @@ mod tests {
                 .count()
         }
     }
-
-    // TEHAS_GITHUB_API is the process's: one test at a time holds it.
-    static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn app_of(d: &TestDir) -> App {
         let key = d.join("app.pem");
@@ -1916,6 +2697,148 @@ mod tests {
         assert_eq!(f.count("POST /app/installations/77/access_tokens"), 1);
     }
 
+    // G1: with an upstream named the stamping lender stands where the
+    // app's would: it lends no token and asks no mint, even with the
+    // App's id and key in place. The mint goes through the App until a
+    // later change takes it upstream; the stamped port calls ask GitHub
+    // nothing, and there is no fallback to the mint. The law runs the
+    // gate's one lender function, so it holds the composition the gate
+    // runs and not one rebuilt beside it.
+    #[test]
+    fn an_upstream_named_asks_no_app_mint_even_with_the_app_present() {
+        let d = dir("stamp-no-mint");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("https://adapter.example.org".to_string()),
+            _ => None,
+        };
+        // The app's lender would be made: the upstream path must not
+        // reach it.
+        assert!(super::lender_with(&lookup, Caller::AdapterRead).is_some());
+        let keys = super::lender(&lookup).expect("the gate's lender is made");
+        let bound = keys.bound().expect("the gate stamps its read bound");
+        assert!(
+            bound.iter().all(|(_, level)| level == "read"),
+            "the gate is a reader: {bound:?}"
+        );
+        let f = fake(&[SLUG, MINTED]);
+        let got = against(&f, || keys.lend());
+        assert!(got.is_none(), "the upstream path lends no token");
+        assert_eq!(
+            f.count(MINTED.0),
+            0,
+            "no App mint is asked with an upstream named"
+        );
+    }
+
+    /// The gate's stamp choice and its mint choice read the one
+    /// `lookup`: with no upstream named the same settings make the mint,
+    /// and no stamping lender answers on the direct path.
+    #[test]
+    fn the_direct_composition_lends_the_mint_and_the_upstream_one_does_not() {
+        let d = dir("gate-lender-direct");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let base = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            _ => None,
+        };
+        // No upstream named: the mint's lender, not the stamp.
+        let direct = |name: &str| {
+            if name == "TEHAS_ADAPTER_UPSTREAM" {
+                Some("direct".to_string())
+            } else {
+                base(name)
+            }
+        };
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let keys = super::lender(&direct).expect("the settings make the mint's lender");
+        assert_eq!(keys.bound(), None, "the direct path stamps nothing");
+        let got = against(&f, || keys.lend());
+        assert!(got.is_some(), "the direct path keeps the mint's lender");
+        assert_eq!(
+            f.count(MINTED.0),
+            1,
+            "the factory's own token still goes through the App"
+        );
+    }
+
+    /// The gate's real direct composition lends exactly
+    /// what main's lender lent it: the App's mint and nothing else. No
+    /// bound, and no resolved entry, so a direct frame carries neither
+    /// (the bytes themselves are held at the site, in caller_laws). A
+    /// wrapper over the mint that stamped or resolved anything of its
+    /// own is red here.
+    #[test]
+    fn the_direct_gate_composition_lends_only_the_mint() {
+        let d = dir("gate-direct-plain");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        // The App's id and key are present and no upstream is named:
+        // the settings make the direct composition.
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
+            _ => None,
+        };
+        let keys = super::lender(&lookup).expect("the settings make the mint's lender");
+        assert_eq!(keys.bound(), None, "the direct composition stamps no bound");
+        assert!(
+            keys.resolved(None).is_empty(),
+            "the direct composition resolves nothing"
+        );
+        assert!(
+            keys.resolved(Some(Duration::from_millis(50))).is_empty(),
+            "nor with a clock to keep"
+        );
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let got = against(&f, || keys.lend());
+        assert!(got.is_some(), "the mint still answers on the direct path");
+        assert_eq!(
+            f.count(MINTED.0),
+            1,
+            "the factory's own token still goes through the App"
+        );
+    }
+
     #[test]
     fn login_is_the_slug_with_bot() {
         let d = dir("login");
@@ -2222,6 +3145,7 @@ mod tests {
             Caller::Cycle,
             Caller::Access,
             Caller::Release,
+            Caller::AdapterRead,
         ] {
             for read_only in [false, true] {
                 let n = Narrowing::of("acme/widget", caller, read_only).unwrap();
@@ -2296,6 +3220,29 @@ mod tests {
         }
     }
 
+    /// The adapter's reads, for the plugin gate's lender alone (10.4); the
+    /// MCP server and the other callers lend none. Contents, issues and
+    /// pull requests read, nothing written, whatever the instance's
+    /// read-only setting.
+    #[test]
+    fn the_adapter_read_caller_reads_contents_issues_and_pull_requests_alone() {
+        for read_only in [false, true] {
+            assert_eq!(
+                Caller::AdapterRead.permissions(read_only),
+                [
+                    ("contents", "read"),
+                    ("issues", "read"),
+                    ("pull_requests", "read")
+                ]
+            );
+            let n = Narrowing::of("acme/widget", Caller::AdapterRead, read_only).unwrap();
+            assert_eq!(
+                n.body(),
+                r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#
+            );
+        }
+    }
+
     // Recorded request bodies, no network: what each caller's mint sends.
     #[test]
     fn each_callers_mint_sends_its_narrowing_and_nothing_else() {
@@ -2331,6 +3278,40 @@ mod tests {
             assert_eq!(body["repositories"], serde_json::json!(["widget"]));
         }
         assert_eq!(f.count(ROUTE), callers.len());
+    }
+
+    /// A lender made of full settings mints the adapter's reads on
+    /// TEHAS_REPO, from the installation kept under TEHAS_HOME, and lends
+    /// the token GitHub gave.
+    #[test]
+    fn a_lender_of_full_settings_mints_the_adapter_reads_and_lends_the_token() {
+        let d = dir("lender-full");
+        let app = app_of(&d);
+        let kept = Home::new(d.path()).token_dir(TokenDir::App);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("installation"), "acme 77\n").unwrap();
+        let home = d.path().display().to_string();
+        let key = app.key.display().to_string();
+        let settings = move |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_GITHUB_APP_ID" => Some("5".to_string()),
+            "TEHAS_GITHUB_APP_KEY" => Some(key.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            _ => None,
+        };
+        let f = fake(&[MINTED]);
+        let lent = against(&f, || {
+            lender_with(&settings, Caller::AdapterRead)
+                .expect("a lender")
+                .lend()
+        });
+        assert_eq!(lent.expect("a token").secret.expose(), "ghs_new");
+        assert_eq!(
+            f.sent("POST /app/installations/77/access_tokens"),
+            [
+                r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#
+            ]
+        );
     }
 
     #[test]

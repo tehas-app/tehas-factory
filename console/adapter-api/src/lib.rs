@@ -31,6 +31,8 @@
 //!   socket directory, and its caller socket in it.
 //! - `http`: `http.request`, the host function an adapter reaches the
 //!   network by, in `api/adapter/http.wit`.
+//! - `lend`: the tokens core lends the host with each port call (10.4),
+//!   the gate's keys while that call is in flight.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
@@ -44,11 +46,31 @@ pub mod cross;
 pub mod frame;
 pub mod http;
 pub mod imports;
+pub mod lend;
+pub mod mint;
 pub mod operator;
 pub mod serve;
 pub mod shim;
 pub mod site;
 pub mod sockets;
+pub mod stamp;
 pub mod typed;
 
 pub use shim::Adapter;
+
+use tehas_ports::{Facts, Got, Outcome, ProjectId, Unread};
+
+/// The refusal of a write whose project's id is not the one on record
+/// (#3437), as the ports' `laws::pin` name it.
+const PIN_REFUSED: Outcome = Outcome::Unread(Unread::Inconsistent);
+
+/// The pin's one rule, held by the shim and by the caller's site alike: a
+/// write, or a push remote, goes only where the project's id `facts` give
+/// is `id`, the one on record.
+fn pin_holds(id: &ProjectId, facts: &Facts) -> Got<()> {
+    if facts.id.as_ref() == Some(id) {
+        Ok(())
+    } else {
+        Err(PIN_REFUSED)
+    }
+}

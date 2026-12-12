@@ -234,18 +234,16 @@ fn anon_of(world: fake::World) -> Box<super::AnonHost> {
     Box::new(move |_| fake::FakeSite::new(&world).code_host(&Actor::Anonymous, Caller::new("pins")))
 }
 
-/// PATH with the directory of a `curl` stub in front for as long as the
-/// guard lives. Each stub call keeps its arguments as one line in `log`,
-/// answers `url_prefix` with `body` itself, and lets any other call go to
-/// the real curl: the other tests of this crate read with curl too, and
-/// their curl must stay the real one.
+/// A `curl` stub the test's world runs by its path: the PATH every other
+/// test of this crate spawns by is never changed. Each stub call keeps its
+/// arguments as one line in `log` and answers `url_prefix` with `body`;
+/// any other call fails.
 struct StubbedCurl {
     /// Keeps the stub's directory alive: the guard removes it when it drops.
     _dir: TestDir,
-    old: Option<String>,
     /// The log line of each call, for the test to read.
     pub log: PathBuf,
-    /// The stub, for the error words when it does not answer.
+    /// The stub, which the world runs.
     stub: PathBuf,
 }
 
@@ -253,21 +251,16 @@ impl StubbedCurl {
     fn new(url_prefix: &str, body: &str) -> StubbedCurl {
         let dir = TestDir::short();
         let log = dir.join("curl.log");
-        let real = std::env::split_paths(&std::env::var("PATH").unwrap_or_default())
-            .map(|d| d.join("curl"))
-            .find(|p| p.is_file())
-            .expect("curl is on PATH: the gate needs it");
         let script = format!(
             "#!/bin/sh\n\
              {{ sep=\"\"; for a in \"$@\"; do printf '%s%s' \"$sep\" \"$a\"; sep=\" \"; done; printf '\\n'; }} >> '{}'\n\
              for a in \"$@\"; do\n\
              \tcase $a in {url_prefix}*) printf '%s' '{body}'; exit 0 ;; esac\n\
              done\n\
-             exec '{real}' \"$@\"\n",
+             exit 7\n",
             log.display(),
             url_prefix = url_prefix,
             body = body,
-            real = real.display(),
         );
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).expect("the stub bin");
@@ -275,21 +268,20 @@ impl StubbedCurl {
         // The executable is made by `install` in a child, never opened for
         // writing by this process: tehas_core::testing says why.
         tehas_core::testing::write_exe(&stub, script).expect("the stub");
-        let old = std::env::var("PATH").ok();
-        std::env::set_var(
-            "PATH",
-            format!("{}:{}", bin.display(), old.as_deref().unwrap_or("")),
-        );
         StubbedCurl {
             _dir: dir,
-            old,
             log,
             stub,
         }
     }
 
-    /// Words for a read the stub should have answered: the mode of the
-    /// stub and the PATH, so a miss says what it was.
+    /// The stub's path, as the world runs it.
+    fn path(&self) -> &str {
+        self.stub.to_str().expect("a UTF-8 stub path")
+    }
+
+    /// Words for a read the stub should have answered: the stub and its
+    /// mode, so a miss says what it was.
     pub fn said(&self, e: &str) -> String {
         let mode = fs::metadata(&self.stub)
             .map(|m| {
@@ -299,11 +291,7 @@ impl StubbedCurl {
                 )
             })
             .unwrap_or_else(|e| format!("gone: {e}"));
-        format!(
-            "{e}; stub {} mode {mode}; PATH {}",
-            self.stub.display(),
-            std::env::var("PATH").unwrap_or_default()
-        )
+        format!("{e}; stub {} mode {mode}", self.stub.display())
     }
 
     /// The kept lines of calls whose arguments name `needle`.
@@ -316,15 +304,6 @@ impl StubbedCurl {
     }
 }
 
-impl Drop for StubbedCurl {
-    fn drop(&mut self) {
-        match &self.old {
-            Some(p) => std::env::set_var("PATH", p),
-            None => std::env::remove_var("PATH"),
-        }
-    }
-}
-
 #[test]
 fn the_pins_curl_carries_no_credential_and_the_reads_go_on_the_port() {
     // The real Curl world, as main builds it: a closure of the wiring's
@@ -333,7 +312,10 @@ fn the_pins_curl_carries_no_credential_and_the_reads_go_on_the_port() {
     // this test would fail.
     let stub = StubbedCurl::new("https://pins-stub.invalid/", "pinned body");
     let host = anon_of(gh_releases(&["v2.1.0"]));
-    let world = super::Curl { anon: &*host };
+    let world = super::Curl {
+        anon: &*host,
+        curl: stub.path(),
+    };
     let url = "https://pins-stub.invalid/tool/tool.tgz";
     let got = world
         .get(url)
@@ -370,7 +352,10 @@ fn the_pins_curl_carries_no_credential_and_the_reads_go_on_the_port() {
 fn a_refused_read_is_said_with_the_project_and_the_refusal_words() {
     // The wiring answers Err when it cannot make an anonymous reader at
     // all; the pins say it in our words, naming the project.
-    let world = super::Curl { anon: &no_host };
+    let world = super::Curl {
+        anon: &no_host,
+        curl: "curl",
+    };
     assert_eq!(
         world.gh_releases("cli/cli").unwrap_err(),
         "cannot read cli/cli: refused: not supported here"
@@ -388,14 +373,20 @@ fn an_answer_over_the_bound_fails_closed_with_the_bound_words() {
     let many: Vec<String> = (0..=ALL_MAX.get()).map(|i| format!("1.0.{i}")).collect();
     let names: Vec<&str> = many.iter().map(String::as_str).collect();
     let host = anon_of(gh_tags(&names));
-    let world = super::Curl { anon: &*host };
+    let world = super::Curl {
+        anon: &*host,
+        curl: "curl",
+    };
     assert_eq!(
         world.gh_tags("rust-lang/rustup").unwrap_err(),
         "cannot read rust-lang/rustup: the answer is longer than its bound"
     );
     let over = gh_releases(&many.iter().map(String::as_str).collect::<Vec<_>>());
     let host = anon_of(over);
-    let world = super::Curl { anon: &*host };
+    let world = super::Curl {
+        anon: &*host,
+        curl: "curl",
+    };
     assert_eq!(
         world.gh_releases("cli/cli").unwrap_err(),
         "cannot read cli/cli: the answer is longer than its bound"
@@ -403,13 +394,66 @@ fn an_answer_over_the_bound_fails_closed_with_the_bound_words() {
     // Up to the bound the whole list is read.
     let some: Vec<&str> = names[..ALL_MAX.get() as usize].to_vec();
     let host = anon_of(gh_tags(&some));
-    let world = super::Curl { anon: &*host };
+    let world = super::Curl {
+        anon: &*host,
+        curl: "curl",
+    };
     assert_eq!(
         world
             .gh_tags("rust-lang/rustup")
             .expect("1000 are read")
             .len(),
         1000
+    );
+}
+
+/// The pins' words for a read of cli/cli that the anonymous handle
+/// answers with `fault`.
+fn said_of(fault: fake::Fault) -> String {
+    let faulty = fake::Faulty::new(fake::FakeSite::new(&gh_releases(&["v2.1.0"])))
+        .on(fake::Op::CodeHost(fake::CodeHostOp::Releases), fault);
+    let anon = move |_: &str| faulty.code_host(&Actor::Anonymous, Caller::new("pins"));
+    let world = super::Curl {
+        anon: &anon,
+        curl: "curl",
+    };
+    world.gh_releases("cli/cli").unwrap_err()
+}
+
+/// Every limit on an anonymous read is said in the same words, which hold
+/// for each shape the handle answers `Spent` with: a spent budget with
+/// GitHub's reset, the floor of a 429 with no rate headers, a secondary
+/// limit's `retry-after` with a budget left, and a far reset held to the
+/// hour. None of them is said as a spent budget that resets, and none as a
+/// timeout (tehas-app/tehas-factory#4427).
+#[test]
+fn any_limit_on_an_anonymous_read_is_said_in_neutral_words() {
+    for (until, at) in [
+        (1_796_917_347, "2026-12-10T15:42:27Z"),
+        (1_795_530_060, "2026-11-24T14:21:00Z"),
+        (1_795_530_030, "2026-11-24T14:20:30Z"),
+        (1_795_533_600, "2026-11-24T15:20:00Z"),
+    ] {
+        let spent = fake::Fault::Spent {
+            pool: tehas_ports::Pool::Calls,
+            until: tehas_ports::At::new(until),
+        };
+        assert_eq!(
+            said_of(spent),
+            format!(
+                "cannot read cli/cli: GitHub limits reads from this address \
+                 with no credential; try again after {at}"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_read_that_timed_out_is_said_as_a_timeout() {
+    let late = fake::Fault::TimeoutMaybe { applied: false };
+    assert_eq!(
+        said_of(late),
+        "cannot read cli/cli: timed out; it may have been sent"
     );
 }
 

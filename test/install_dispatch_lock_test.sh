@@ -41,7 +41,7 @@ fresh
 instance
 t_run "$install"
 t_eq "$t_rc" 0
-t_eq "$(t_calls store | cut -d' ' -f1 | tr '\n' ' ')" "init "
+t_eq "$(t_calls store | cut -d' ' -f1 | tr '\n' ' ')" "init project-pin " # labels reads the pin of its write handle
 t_eq "$(cat "$th/.tehas-home")" "tehas"
 t_eq "$(flock -n "$th/state/dispatch.lock" true && echo free)" "free"
 
@@ -49,7 +49,7 @@ t_case "a second run asks the store for nothing but its database"
 t_run "$install"
 t_eq "$t_rc" 0
 # The stand-in store makes no database, so the second run makes it again.
-t_eq "$(t_calls store | cut -d' ' -f1-2 | tr '\n' ' ')" "init --version init --version "
+t_eq "$(t_calls store | cut -d' ' -f1-2 | tr '\n' ' ')" "init --version project-pin --show init --version "
 
 if real_store "a store older than v1.4 wrote stops the run before anything is copied"; then
   if ! command -v sqlite3 >/dev/null 2>&1; then

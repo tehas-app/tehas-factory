@@ -15,6 +15,7 @@
 
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::Path;
 use tehas_core::file::base64;
 use tehas_core::plugin::page::{self, Part};
@@ -284,10 +285,12 @@ pub fn placed(doc: &[u8], at: usize, map: &str) -> Vec<u8> {
     [&doc[..at], block.as_bytes(), &doc[at..]].concat()
 }
 
-/// The policy of a document whose blocks are `b`, framed by the view itself
-/// and the dashboard at `dashboard` (`https://<TEHAS_DOMAIN>`).
+/// The policy of the gate's own pages, whose blocks are `b`, framed by the
+/// view itself and the dashboard at `dashboard` (`https://<TEHAS_DOMAIN>`).
+/// It keeps `connect-src 'self'`: the sign-in polls its session at the top
+/// level. A view's page gets [`around`].
 pub fn policy(b: &Blocks, dashboard: &str) -> String {
-    around(&sources(b), dashboard)
+    directives(&sources(b), dashboard, "'self'")
 }
 
 /// The script and style sources of a document whose blocks are `b`: the
@@ -308,25 +311,38 @@ pub fn sources(b: &Blocks) -> String {
     )
 }
 
-/// The policy of a document of the script and style sources `sources`.
-pub fn around(sources: &str, dashboard: &str) -> String {
+/// The directives of a page of the script and style sources `sources`,
+/// which may connect to `connect`.
+fn directives(sources: &str, dashboard: &str, connect: &str) -> String {
     format!(
         "default-src 'none'; {sources}; style-src-attr 'unsafe-inline'; \
-         img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+         img-src 'self' data:; font-src 'self' data:; connect-src {connect}; frame-src 'self'; \
          frame-ancestors 'self' {dashboard}; form-action 'self'; base-uri 'none'; \
          object-src 'none'; worker-src 'none'; manifest-src 'none'"
     )
 }
 
-/// The policy of a page with no kept policy: no inline script or style,
-/// a style attribute among them, nothing from another origin, and
+/// The policy of a view's page of the script and style sources `sources`.
+/// It connects nowhere, its own origin among them: a view talks only over
+/// its port. Its `sandbox allow-scripts` makes its origin opaque wherever it
+/// is shown, in the dock's frame or in a tab of its own (`open: "page"`), so
+/// it holds no cookie and no storage of the plugin's origin.
+pub fn around(sources: &str, dashboard: &str) -> String {
+    format!(
+        "{}; sandbox allow-scripts",
+        directives(sources, dashboard, "'none'")
+    )
+}
+
+/// The policy of a view's page with no kept policy: no inline script or
+/// style, a style attribute among them, nothing from another origin, and
 /// `sandbox` with no token, under which a browser runs no script, the
 /// page's own files among them, and follows no meta refresh. The policy
 /// still names the view's own style sheets, images, fonts and frames,
-/// and `connect-src 'self'` and `form-action 'self'`, which the sandbox
-/// leaves no script and no form to use.
+/// and `form-action 'self'`, which the sandbox leaves no form to use, and
+/// connects nowhere, as [`around`].
 pub fn strictest(dashboard: &str) -> String {
-    let p = policy(&Blocks::default(), dashboard)
+    let p = directives(&sources(&Blocks::default()), dashboard, "'none'")
         .replace("style-src-attr 'unsafe-inline'", "style-src-attr 'none'");
     format!("{p}; sandbox")
 }
@@ -416,8 +432,10 @@ pub fn past(view: &Path, rel: &Path) -> bool {
 /// Works out the policy of the pages of the view at `view` and keeps
 /// each in `_tehas/policy/`, as [`record`] gives it, the pages read with
 /// the import map `map` and without, to [`PAGE_KEPT`] a page and
-/// [`VIEW_KEPT`] in all. Returns how many pages it kept.
-pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
+/// [`VIEW_KEPT`] in all. Returns what it wrote under `_tehas`, which
+/// put_view takes: each path, `/` between segments, `None` for a
+/// directory and the sha256 hex of a file's bytes.
+pub fn keep(view: &Path, map: &str) -> std::io::Result<BTreeMap<String, Option<String>>> {
     keep_within(view, map, PAGE_KEPT, VIEW_KEPT)
 }
 
@@ -428,22 +446,45 @@ pub fn keep(view: &Path, map: &str) -> std::io::Result<usize> {
 /// kept is not worked again. A page over `page_most` is passed over; once
 /// the next page would pass `view_most`, it and every page after it of at
 /// most `page_most` are marked [`past`] in `_tehas/past/`, unread.
+///
+/// `view` is a refresh's out, which the plugin wrote: a `_tehas` of any
+/// kind already in it is refused before anything is written. keep makes
+/// `_tehas` and every file in it new, and reads no page through a link.
+/// A keep refused part way can leave a part of `_tehas` in `view`, which
+/// a keep after refuses: a refresh builds a fresh out each time and never
+/// runs keep again on an out a failed run left.
 pub fn keep_within(
     view: &Path,
     map: &str,
     page_most: u64,
     view_most: u64,
-) -> std::io::Result<usize> {
-    use std::io::Read;
-    let to = view.join(KEPT);
-    std::fs::create_dir_all(&to)?;
-    let marks = view.join(PAST);
-    let mark = |path: &Path| -> std::io::Result<()> {
-        let rel = path.strip_prefix(view).unwrap_or(path);
-        std::fs::create_dir_all(&marks)?;
-        std::fs::write(marks.join(past_name(rel)), b"")
+) -> std::io::Result<BTreeMap<String, Option<String>>> {
+    use tehas_core::file::{read_regular, ReadError};
+    let own = view.join("_tehas");
+    if std::fs::symlink_metadata(&own).is_ok() {
+        return Err(std::io::Error::other("_tehas is already in the view"));
+    }
+    let (to, marks) = (view.join(KEPT), view.join(PAST));
+    let mut wrote = BTreeMap::new();
+    for dir in [&own, &to, &marks] {
+        std::fs::create_dir(dir)?;
+    }
+    let under = |dir: &str| dir.trim_start_matches("_tehas/").to_string();
+    for dir in [KEPT, PAST] {
+        wrote.insert(under(dir), None);
+    }
+    let mut new = |dir: &str, name: String, text: &[u8]| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(view.join(dir).join(&name))?
+            .write_all(text)?;
+        let at = format!("{}/{name}", under(dir));
+        wrote.insert(at, Some(sha256_hex(text)));
+        std::io::Result::Ok(())
     };
-    let mut n = 0;
+    let mut done = std::collections::HashSet::new();
     let mut read = 0u64;
     let mut over = false;
     let mut todo = vec![view.to_path_buf()];
@@ -468,34 +509,104 @@ pub fn keep_within(
             if len > page_most {
                 continue;
             }
+            let rel = path.strip_prefix(view).unwrap_or(&path);
             over = over || read + len > view_most;
             if over {
-                mark(&path)?;
+                new(PAST, past_name(rel), b"")?;
                 continue;
             }
-            let mut doc = Vec::new();
-            std::fs::File::open(&path)?
-                .take(page_most + 1)
-                .read_to_end(&mut doc)?;
-            read += doc.len() as u64;
-            if doc.len() as u64 > page_most || read > view_most {
+            let doc = match read_regular(&path, page_most) {
+                Ok((doc, _)) => Some(doc),
+                Err(ReadError::TooLarge) => None,
+                Err(ReadError::Io(e)) => return Err(e),
+                Err(_) => {
+                    return Err(std::io::Error::other(format!(
+                        "{} is not a file",
+                        rel.display()
+                    )))
+                }
+            };
+            read += doc.as_ref().map_or(page_most + 1, |d| d.len() as u64);
+            let Some(doc) = doc.filter(|_| read <= view_most) else {
                 over = true;
-                mark(&path)?;
+                new(PAST, past_name(rel), b"")?;
+                continue;
+            };
+            let sum = sha256_hex(&doc);
+            if !done.insert(sum.clone()) {
                 continue;
             }
-            let file = to.join(sha256_hex(&doc));
-            if std::fs::symlink_metadata(&file).is_ok() {
-                continue;
-            }
-            std::fs::write(&file, record(&doc, map))?;
-            n += 1;
+            new(KEPT, sum, record(&doc, map).as_bytes())?;
         }
         todo.extend(dirs.into_iter().rev());
     }
-    Ok(n)
+    Ok(wrote)
 }
 
 /// The policy of what is not a page: nothing runs, nothing loads.
 pub fn file_policy(dashboard: &str) -> String {
     format!("default-src 'none'; frame-ancestors 'self' {dashboard}; sandbox")
+}
+
+#[cfg(test)]
+mod view_policy_tests {
+    use super::*;
+
+    const D: &str = "https://example.org";
+
+    /// The policy test/browser/plugin-view-check.mjs serves a view with is
+    /// this one, whole: both read it from one file, with the page's one
+    /// script and the dashboard filled in.
+    #[test]
+    fn the_browser_check_serves_the_view_s_policy_as_the_gate_makes_it() {
+        let file = include_str!("../../../../test/fixtures/plugin-view-policy.txt");
+        let script = hash(b"{}");
+        let want = file
+            .trim_end()
+            .replace("{script}", &script)
+            .replace("{dashboard}", D);
+        let b = Blocks {
+            scripts: vec![script],
+            styles: Vec::new(),
+        };
+        assert_eq!(around(&sources(&b), D), want);
+    }
+
+    /// A view's page reaches no origin of its own, its own among them, and
+    /// runs with an opaque origin wherever it is shown: in the dock's frame
+    /// or in a tab of its own.
+    #[test]
+    fn a_view_s_page_connects_nowhere_and_runs_opaque() {
+        let p = around("script-src 'self'; style-src 'self'", D);
+        assert!(p.contains("; connect-src 'none';"), "{p}");
+        assert!(!p.contains("connect-src 'self'"), "{p}");
+        assert!(p.ends_with("; sandbox allow-scripts"), "{p}");
+        assert_eq!(p.matches("sandbox").count(), 1, "{p}");
+    }
+
+    /// The strictest runs nothing, so its one sandbox has no token.
+    #[test]
+    fn the_strictest_connects_nowhere_and_runs_nothing() {
+        let p = strictest(D);
+        assert!(p.contains("; connect-src 'none';"), "{p}");
+        assert!(p.ends_with("; sandbox"), "{p}");
+        assert_eq!(p.matches("sandbox").count(), 1, "{p}");
+    }
+
+    /// The gate's own pages keep their policy: the sign-in polls its
+    /// session at the top level.
+    #[test]
+    fn the_gate_s_own_pages_keep_their_policy() {
+        assert_eq!(
+            policy(&Blocks::default(), D),
+            "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; \
+             img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+             frame-ancestors 'self' https://example.org; form-action 'self'; base-uri 'none'; \
+             object-src 'none'; worker-src 'none'; manifest-src 'none'"
+        );
+        assert_eq!(
+            file_policy(D),
+            "default-src 'none'; frame-ancestors 'self' https://example.org; sandbox"
+        );
+    }
 }

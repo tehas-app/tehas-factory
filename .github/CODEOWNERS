@@ -22,6 +22,7 @@ scripts/check_repo_settings_test.py @janit
 scripts/merge-train.py @janit
 scripts/merge_train_test.py @janit
 tools/engine/build.mjs @janit
+tools/engine/laws.mjs @janit
 tools/engine/package-lock.json @janit
 tools/engine/package.json @janit
 api/engine/ @janit

@@ -12,8 +12,8 @@
 //! TUF and log clients stay off, featurewise).
 
 use super::{
-    match_identity, parse, AllowedIdentity, Now, SigningIdentity, VerifyFailure, VerifyOutcome,
-    VettedListVerifier,
+    match_identity, parse, AllowedIdentity, Now, SigningIdentity, Verified, VerifyFailure,
+    VerifyOutcome, VettedListVerifier,
 };
 use sigstore_trust_root::TrustedRoot;
 use sigstore_types::Bundle;
@@ -92,11 +92,7 @@ impl VettedListVerifier for SigstoreVerifier {
         match parse(list) {
             Ok(parsed) => {
                 let serial = parsed.serial;
-                VerifyOutcome::Accepted {
-                    list: parsed,
-                    serial,
-                    signer,
-                }
+                VerifyOutcome::Accepted(Verified::sealed(parsed, serial, signer))
             }
             Err(why) => VerifyOutcome::Rejected(VerifyFailure::Schema(why)),
         }

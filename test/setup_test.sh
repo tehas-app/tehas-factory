@@ -81,6 +81,7 @@ case "$*" in
   done
   echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
 */app) printf "%s\n" "$in" >>"$T/calls/app-auth"; printf "%s\n" "${APP_ANSWER:-{\"slug\":\"tehas-app\"\}}"; exit 0 ;;
+*/installation/repositories*) printf "{\"repositories\":[{\"id\":123456,\"full_name\":\"acme/widget\"}]}\n"; exit 0 ;; # the id setup records (#3437)
 esac
 case $in in
 */app-manifests/*)
@@ -105,6 +106,8 @@ stub_all() {
 }
 fresh() {
   rm -rf "$cfg" "$T/home/.gitconfig" "$T/home/tehas/repos" "$T/home/tehas/state"
+  # The real store beside its database, as install.sh leaves them (#3437).
+  t_store_home "$T/home/tehas"
   stub_all
 }
 
@@ -496,6 +499,8 @@ t_eq "$(ls "$T"/home/tehas/state/github{,-release}/installation 2>/dev/null)" ""
 
 t_case "an app not installed on the repository stops with 1, names it and the link, and writes nothing"
 fresh
+# The store's database is the harness's, laid by fresh: the run adds nothing.
+before=$(ls -A "$T/home/tehas/state" 2>/dev/null)
 T_ENV=(APP_REPOS=acme/other)
 run_setup "${app_args[@]}" --no-build
 T_ENV=()
@@ -503,7 +508,8 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "the GitHub App is not installed on acme/widget; install it at https://github.com/apps/tehas-app/installations/new"
 t_contains "$t_out" "nothing was written"
 t_eq "$([ -e "$cfg" ] && echo written)" ""
-t_eq "$([ -e "$T/home/tehas/state" ] && echo written)" ""
+t_eq "$(ls -A "$T/home/tehas/state" 2>/dev/null)" "$before"
+t_eq "$(TEHAS_HOME="$T/home/tehas" "$T/home/tehas/libexec/store" project-pin --show | jq -r .id)" "null" # the run recorded no id
 t_lacks "$(t_calls gh)" "issue create"
 
 t_case "another repository the instance names that the app does not reach is named with the link"

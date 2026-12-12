@@ -138,6 +138,7 @@ pub fn fill(
             (Some(Var::Intent(v)), _) => v.as_str(),
             (Some(Var::Adapter(ty)), Some(g)) if typed(g, *ty) => g,
             (Some(Var::Adapter(_)), _) => return Err(Unfilled::Value),
+            (Some(Var::Argument(..) | Var::Arguments(..)), _) => return Err(Unfilled::Host),
         };
         out.push_str(&segment_of(value).ok_or(Unfilled::Value)?);
     }
@@ -170,7 +171,7 @@ pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
             match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
                 Some(Var::Instance(v) | Var::Intent(v)) => got == *v,
                 Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
-                None => false,
+                Some(Var::Argument(..) | Var::Arguments(..)) | None => false,
             }
         })
 }
@@ -210,7 +211,7 @@ pub fn segment_of(value: &str) -> Option<String> {
 /// Whether a type may fill a path segment: text and a branch name may not
 /// (a `ref` holds `/`), so they travel as a query value or in a body.
 pub fn segment_type(ty: Type) -> bool {
-    !matches!(ty, Type::Text(_) | Type::Ref)
+    !matches!(ty, Type::Text(_) | Type::Ref | Type::Bool)
 }
 
 /// Whether `value` is of the type `ty` (spec 10.1's typed values).
@@ -237,6 +238,7 @@ pub fn typed(value: &str, ty: Type) -> bool {
         Type::Login => login(value),
         Type::Datetime => datetime(value),
         Type::Text(max) => value.len() <= max as usize && !value.chars().any(char::is_control),
+        Type::Bool => value == "true" || value == "false",
     }
 }
 

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Tests for host/release/install, the installer a release publishes: the key it
-# checks with is the repository's, a download that fails a check puts nothing
-# in the user's home, and a good one is placed as versions/<version> with
-# current pointing at it after bootstrap.sh root ran. id, getent and chown are
-# stubs, so nothing runs as root; minisign is a stub that accepts a signature
-# file saying "signed".
+# Tests for host/release/install, the installer a release carries, and for
+# host/release/get, the script that fetches a release and runs it: the key the
+# two check with is the repository's, a failed check puts nothing in the user's
+# home and runs no installer, and a good tarball, engine and front included, is
+# placed as versions/<version> with current at it after bootstrap.sh root ran.
+# id, getent and chown are stubs; minisign accepts a signature file saying
+# "signed"; the curl of get's cases copies the three files of the release from
+# the test's own directory, so no case reaches the network.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -34,11 +36,11 @@ make_release() { # [machine]
   local src=$T/src/tehas-$v name
   name=$(asset_for "${1:-$(uname -m)}") || return 1
   rm -rf "$T/src" "$rel"
-  mkdir -p "$src/bin" "$rel"
+  mkdir -p "$src/bin" "$src/libexec/engine" "$src/libexec/front" "$rel"
   echo "$v" >"$src/VERSION"
-  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nexit "${BOOT_RC:-0}"\n' "$T" >"$src/bootstrap.sh"
+  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nprintf "%%s\\n" "$@" >"%s/calls/bootstrap-args"\nexit "${BOOT_RC:-0}"\n' "$T" "$T" >"$src/bootstrap.sh"
   chmod +x "$src/bootstrap.sh"
-  echo tehas >"$src/bin/tehas"
+  for f in bin/tehas libexec/engine/engine.wasm libexec/front/tehas-front; do echo tehas >"$src/$f"; done
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
   (cd "$rel" && sha256sum "$name" >"$name.sha256")
   echo signed >"$rel/$name.minisig"
@@ -56,9 +58,20 @@ for a in "$@"; do [ "$prev" != -x ] || x=$a; prev=$a; done
 [ "$(cat "$x")" = signed ]'
 }
 
-t_case "the key the installer checks with is host/release/minisign.pub"
-embedded=$(sed -n "/^pubkey='/,/'\$/p" "$installer" | sed "s/^pubkey='//; s/'\$//")
-t_eq "$embedded" "$(cat "$T_ROOT/host/release/minisign.pub")"
+t_case "the key the installer and get check with is host/release/minisign.pub"
+key=$(cat "$T_ROOT/host/release/minisign.pub")
+for script in "$installer" "$T_ROOT/host/release/get"; do
+  embedded=$(sed -n "/^pubkey='/,/'\$/p" "$script" | sed "s/^pubkey='//; s/'\$//")
+  t_eq "$embedded" "$key"
+done
+
+t_case "the manual's minisign command carries the base64 line of host/release/minisign.pub"
+t_eq "$(grep -m1 -o 'RWSK[A-Za-z0-9+/=]*' "$T_ROOT/host/docs/tools-releases.md")" "$(sed -n 2p "$T_ROOT/host/release/minisign.pub")"
+
+t_case "no tracked file outside the changelog and the audits names the loose installer"
+# The address is split so the law's own file holds no match for it.
+loose='releases/latest/down'"load/install"
+t_eq "$(git -C "$T_ROOT" grep -l "$loose" -- ':!CHANGELOG.md' ':!changelog.d' ':!docs/audits' || true)" ""
 
 t_case "a good release is placed in the user's home after bootstrap.sh root"
 make_release
@@ -68,10 +81,48 @@ t_eq "$t_rc" 0
 t_eq "$(t_calls bootstrap)" "bootstrap root bob"
 t_eq "$(readlink "$bob/tehas/current")" versions/v1.0.0
 t_eq "$(cat "$bob/tehas/versions/v1.0.0/VERSION")" v1.0.0
+t_eq "$(cat "$bob/tehas/versions/v1.0.0/libexec/"{engine/engine.wasm,front/tehas-front} | tr '\n' ' ')" "tehas tehas "
 t_eq "$(cat "$bob/tehas/state/release-history")" v1.0.0
 t_contains "$(t_calls chown)" "-h bob:staff $bob/tehas/current"
 t_contains "$(t_calls minisign)" "-m "
 t_contains "$t_out" "now run, as bob: ~/tehas/current/bin/tehas setup"
+
+t_case "the upstream options reach bootstrap.sh root unchanged, the pins one argument"
+P1=$(printf 'a%.0s' {1..64}) P2=$(printf 'b%.0s' {1..64})
+stubs
+t_run "sh '$installer' --from '$rel' --version v1.0.0 --upstream-cert-key /etc/tehas/upstream/bob/a.key --upstream https://adapter.example.org:8443 --upstream-spki '$P1 $P2' --upstream-cert /etc/tehas/upstream/bob/a.crt bob"
+t_eq "$t_rc:$(cat "$T/calls/bootstrap-args")" "0:root
+bob
+--upstream
+https://adapter.example.org:8443
+--upstream-spki
+$P1 $P2
+--upstream-cert
+/etc/tehas/upstream/bob/a.crt
+--upstream-cert-key
+/etc/tehas/upstream/bob/a.key"
+stubs
+t_run "sh '$installer' --from '$rel' --version v1.0.0 --upstream direct bob"
+t_eq "$t_rc:$(t_calls bootstrap)" "0:bootstrap root bob --upstream direct"
+
+t_case "an upstream option out of its form or set, twice, or with --no-bootstrap is usage, before any download"
+ok="--upstream https://a.org --upstream-spki $P1 --upstream-cert /e/c.pem --upstream-cert-key /e/k.pem"
+upargs() { local u=https://a.org p=$P1 c=/e/c.pem k=/e/k.pem; case $1 in --upstream) u=$2 ;; --upstream-spki) p=$2 ;; --upstream-cert) c=$2 ;; *) k=$2 ;; esac; printf -- '--upstream %q --upstream-spki %q --upstream-cert %q --upstream-cert-key %q' "$u" "$p" "$c" "$k"; } # <option> <value>: the four, that one replaced
+for bad in "--upstream:http://a.org" "--upstream:https://A.org" "--upstream:https://192.0.2.1" "--upstream:https://a.0x1f" "--upstream:https://0x1f" "--upstream:https://a.org:" "--upstream:https://a.org:65536" "--upstream:https://a.org/" "--upstream-spki:${P1^^}" "--upstream-spki:$P1 $P1" "--upstream-cert:/e/../c" "--upstream-cert:/e//c" "--upstream-cert-key:/e/%h" "--upstream-cert-key:/e/a
+b" "--upstream-cert-key:e/k"; do
+  stubs
+  t_run "sh '$installer' --from '$rel' --version v1.0.0 $(upargs "${bad%%:*}" "${bad#*:}") bob"
+  t_eq "$t_rc:$(t_calls bootstrap)$(t_calls minisign)" "64:"
+  t_contains "$t_out" "${bad%%:*} takes "
+done
+t_contains "$t_out" "expected an absolute path"
+n="needs --upstream-spki, --upstream-cert and --upstream-cert-key"
+for args in "--upstream direct --upstream direct|--upstream is given twice" "--upstream direct --upstream-cert /e/c.pem|takes no other upstream option" "--upstream-spki $P1|go with --upstream <https address>" "${ok% --upstream-cert-key*}|$n" "${ok/--upstream-spki $P1 /}|$n" "$ok --no-bootstrap|--no-bootstrap leaves out" "--no-bootstrap --upstream direct|--no-bootstrap leaves out"; do
+  stubs
+  t_run "sh '$installer' --from '$rel' --version v1.0.0 ${args%|*} bob"
+  t_eq "$t_rc:$(t_calls bootstrap)$(t_calls minisign)" "64:"
+  t_contains "$t_out" "${args#*|}"
+done
 
 t_case "--no-bootstrap places the release and runs no bootstrap.sh"
 stubs
@@ -158,6 +209,119 @@ for machine in riscv64 aarch64 arm64; do
   t_lacks "$t_out" "matches its .sha256"
   t_eq "$(t_calls bootstrap)" ""
   t_eq "$(ls -A "$bob")" ""
+done
+
+# get. The three files of the release are served by a curl stub that copies
+# them from the test's directory, and the tarball holds a stub installer that
+# records the arguments get hands it in $T/calls/handed.
+get=$T_ROOT/host/release/get
+
+make_get_release() { # the release of get's cases: the tarball carries the stub installer
+  local v=${VER:-v1.0.0} name src
+  src=$T/src/tehas-$v
+  name=$(asset_for) || return 1
+  rm -rf "$T/src" "$rel"
+  mkdir -p "$src/host/release" "$rel"
+  echo "$v" >"$src/VERSION"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/calls/handed"\nexit "${HANDED_RC:-0}"\n' "$T" >"$src/host/release/install"
+  chmod 755 "$src/host/release/install"
+  tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
+  (cd "$rel" && sha256sum "$name" >"$name.sha256")
+  echo signed >"$rel/$name.minisig"
+}
+
+get_stubs() { # curl answers a GET by copying the named file from $T/release
+  stubs
+  t_stub curl 'o="" prev=""
+for a in "$@"; do [ "$prev" != -o ] || o=$a; prev=$a; done
+[ -n "$o" ] || exit 2
+f=${a##*/}
+[ -f "$T/release/$f" ] || exit 22
+cp "$T/release/$f" "$o"'
+}
+
+t_case "get refuses a tarball that does not match its .sha256, and no installer runs"
+make_get_release
+get_stubs
+name=$(asset_for)
+echo tampered >>"$rel/$name"
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "does not match its .sha256"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses a .minisig it does not accept, and no installer runs"
+make_get_release
+get_stubs
+name=$(asset_for)
+echo forged >"$rel/$name.minisig"
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "is not signed by the tehas release key"
+t_eq "$(t_calls handed)" ""
+
+t_case "get hands the checked release to the tarball's installer, with --from, --version and the passed arguments"
+make_get_release
+get_stubs
+t_run "sh '$get' --version v1.0.0 --no-bootstrap boss"
+t_eq "$t_rc" 0
+t_contains "$t_out" "matches its .sha256 and its signature"
+handed=$(t_calls handed)
+t_contains "$handed" "--from $T/tmp/tehas-get."
+t_contains "$handed" "--version v1.0.0 --no-bootstrap boss"
+
+# A tar listing is split on spaces, so an owner name with a space shifts its
+# fields: what must stand is the extracted path, a regular file and no link,
+# even when a later member of the same name replaced the installer with one.
+make_get_link_release() { # the release of get's cases, with a link member of the installer's name after the regular one
+  local v=${VER:-v1.0.0} name
+  name=$(asset_for) || return 1
+  make_get_release
+  tar -cf "$T/get-link.tar" -C "$T/src" "tehas-$v"
+  ln -sf /etc/hostname "$T/src/tehas-$v/host/release/install"
+  tar --append --owner='a b' -f "$T/get-link.tar" -C "$T/src" "tehas-$v/host/release/install"
+  gzip -c "$T/get-link.tar" >"$rel/$name"
+  (cd "$rel" && sha256sum "$name" >"$name.sha256")
+}
+
+t_case "a signed tarball whose installer member is followed by a link of the same name is refused, and no installer runs"
+make_get_link_release
+get_stubs
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "holds no regular installer"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses a tarball with no installer member, and no installer runs"
+make_get_release
+name=$(asset_for)
+rm "$T/src/tehas-v1.0.0/host/release/install"
+tar -czf "$rel/$name" -C "$T/src" "tehas-v1.0.0"
+(cd "$rel" && sha256sum "$name" >"$name.sha256")
+get_stubs
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "could not unpack the installer"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses a .sha256 that names another file, and no installer runs"
+make_get_release
+name=$(asset_for)
+{ read -r h _; printf '%s  %s\n' "$h" other.tar.gz; } <"$rel/$name.sha256" >"$rel/next"
+mv "$rel/next" "$rel/$name.sha256"
+get_stubs
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "does not name $name"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses --from in any form before any download, and the fake curl records nothing"
+for a in --from '--from=/tmp/dir'; do
+  get_stubs
+  t_run "sh '$get' --version v1.0.0 $a boss"
+  t_eq "$t_rc" 64
+  t_contains "$t_out" "belongs to the release installer"
+  t_eq "$(t_calls curl)" ""
 done
 
 t_done

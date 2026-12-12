@@ -439,7 +439,7 @@ by the sha256 of their `sha256sum` lines, stop the start with
 GitHub is asked, as above, so no cycle starts without the files a person
 filed. A file that is not there records no id, and its lines give nothing.
 No plugin files records yet:
-plugins are still being built.
+a release holds plugins off.
 
 When the record has a `retry_context`, `tehas work` writes it to
 `comments.json` in the same directory and names it in the manifest as

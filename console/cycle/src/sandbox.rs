@@ -50,7 +50,8 @@ fn crash_document(v: &runner::RunResult) -> bool {
 /// What the whole output of one offline `work-classic` turn in an image says of it.
 ///
 /// A `step-started` line counts wherever it stands, read as a cycle's log
-/// reader reads it (`runner::stable`): a line of other text is a warning a tool
+/// reader reads it (`runner::stable`): bare, as pi-rukas 0.16 writes it, or
+/// inside a `log` line, as 1.0 does. A line of other text is a warning a tool
 /// wrote to the same descriptor. A crash is read only from a document that is
 /// the whole output, one line or printed indented, so a crash document after
 /// `docker: command not found` answers nothing.
@@ -76,13 +77,14 @@ fn smoke_verdict(text: &str) -> Smoke {
 /// its own, since it runs outside tehas.slice. The turn makes a commit in
 /// `/tmp`, asks the runner for issue 1 with its NDJSON (stderr) and its result
 /// (stdout) on one stream, and `sed` ends the stream at the first `step-started`
-/// line, so the turn stops there rather than reach a step that needs a model.
+/// line, bare or with its quotes escaped inside a `log` line, so the turn stops
+/// there rather than reach a step that needs a model.
 fn smoke_run(image: &str) -> Vec<String> {
     let turn = format!(
         "cd /tmp && git init -q r && cd r \
  && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m x \
  && timeout 20 /opt/pi-rukas/bin/pi-rukas-headless {} 1 --json 2>&1 \
- | sed '/\"kind\":\"step-started\"/q'",
+ | sed -e '/\"kind\":\"step-started\"/q' -e '/\\\\\"kind\\\\\":\\\\\"step-started/q'",
         Driver::Classic.verb()
     );
     [
@@ -373,6 +375,9 @@ pub fn main(args: &[String]) -> Option<i32> {
 mod tests {
     use super::*;
 
+    const CUT_1_0: &str = include_str!("../../../test/fixtures/smoke-started-1.0.txt");
+    const STREAM_1_0: &str = include_str!("../../../test/fixtures/run-1.0-stream.txt");
+
     fn started(step: &str) -> String {
         format!("{{\"v\":1,\"kind\":\"step-started\",\"event\":{{\"step\":\"{step}\"}}}}\n")
     }
@@ -516,6 +521,12 @@ mod tests {
         assert!(
             turn.contains(
                 "timeout 20 /opt/pi-rukas/bin/pi-rukas-headless work-classic 1 --json 2>&1 | sed "
+            ),
+            "{turn}"
+        );
+        assert!(
+            turn.ends_with(
+                r#"| sed -e '/"kind":"step-started"/q' -e '/\\"kind\\":\\"step-started/q'"#
             ),
             "{turn}"
         );
@@ -667,5 +678,38 @@ mod tests {
     fn the_shared_fixture_is_a_started_run() {
         let fixture = include_str!("../../../test/fixtures/smoke-started.json");
         assert_eq!(smoke_verdict(fixture), Smoke::Started);
+    }
+
+    #[test]
+    fn a_1_0_runner_that_wraps_its_events_in_log_lines_is_a_started_run() {
+        assert_eq!(smoke_verdict(CUT_1_0), Smoke::Started);
+        assert_eq!(smoke_verdict(STREAM_1_0), Smoke::Started);
+    }
+
+    #[test]
+    fn the_turns_sed_stops_after_the_first_step_started_in_either_form() {
+        let words = smoke_run("img");
+        let sed = words[14].rsplit("| ").next().unwrap();
+        let old = include_str!("../../../test/fixtures/smoke-started.json");
+        for head in [CUT_1_0, old] {
+            let input = format!("warning\n{STREAM_1_0}{old}");
+            let input = input.replacen(CUT_1_0, head, 1);
+            let mut cmd = Command::new("bash");
+            cmd.args(["-c", sed])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped());
+            let mut child = cmd.spawn().unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("warning\n{head}")
+            );
+        }
     }
 }

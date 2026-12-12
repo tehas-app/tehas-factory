@@ -42,7 +42,9 @@ pub enum Socket {
     PluginGate,
 }
 
-/// A handle the world exports, named by the handle it makes (10.2).
+/// A port the host serves: a handle the world exports, named by the
+/// handle it makes, or the cycle's mint, served on the cycle's and the
+/// console's sockets alone and no handle at all (10.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Port {
     /// The site itself: `realms`, `meter`, `mark-name`, `marker-text`,
@@ -64,6 +66,14 @@ pub enum Port {
     Identity,
     /// The joined reads.
     Board,
+    /// The cycle mint: the host is asked to mint the cycle's token
+    /// through the upstream (tehas-factory #4421 G2a). No handle and
+    /// no site method: it is served on the cycle's and the console's
+    /// sockets alone, whose peer is any process of the instance's
+    /// login user, and never under `site`, which the MCP server and
+    /// the plugin gate also hold. No caller on a read socket can ask
+    /// the host for a token.
+    Mint,
 }
 
 impl Port {
@@ -81,6 +91,7 @@ impl Port {
             "code-host-writes" => Port::CodeHostWrites,
             "identity" => Port::Identity,
             "board" => Port::Board,
+            "mint" => Port::Mint,
             _ => return None,
         })
     }
@@ -97,6 +108,7 @@ impl Port {
             Port::CodeHostWrites => "code-host-writes",
             Port::Identity => "identity",
             Port::Board => "board",
+            Port::Mint => "mint",
         }
     }
 }
@@ -135,10 +147,13 @@ impl Socket {
 /// gate holds none of).
 pub fn serves(socket: Socket, port: Port) -> bool {
     match socket {
-        Socket::Dispatch | Socket::Cycle | Socket::Console => true,
+        Socket::Cycle | Socket::Console => true,
+        // The mint is no dispatcher's port: only the two sockets a cycle
+        // works on serve it (10.5, #4421 G2a).
+        Socket::Dispatch => port != Port::Mint,
         Socket::Mcp => !matches!(
             port,
-            Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites
+            Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites | Port::Mint
         ),
         Socket::PluginGate => matches!(port, Port::Site | Port::Identity),
     }

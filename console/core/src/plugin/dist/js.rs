@@ -129,7 +129,11 @@ fn read_as(text: &str, kind: SourceType, library: bool, refused: Refused) -> Res
     let parsed = Parser::new(&alloc, text, kind).parse();
     if let Some(error) = parsed.diagnostics.first() {
         let at = error.labels.first().map_or(0, |l| l.offset());
-        return Err(format!("line {}: {}", line_of(text, at), error.message));
+        return Err(format!(
+            "line {}: {}",
+            line_of(text, at),
+            super::super::shown(&error.message, false)
+        ));
     }
     if parsed.fatal_error {
         return Err("line 1: the parser stopped".to_string());
@@ -143,7 +147,11 @@ fn read_as(text: &str, kind: SourceType, library: bool, refused: Refused) -> Res
         .build(program);
     if let Some(error) = checked.diagnostics.errors().next() {
         let at = error.labels.first().map_or(0, |l| l.offset());
-        return Err(format!("line {}: {}", line_of(text, at), error.message));
+        return Err(format!(
+            "line {}: {}",
+            line_of(text, at),
+            super::super::shown(&error.message, false)
+        ));
     }
     let mut walker = Walker {
         text,
@@ -682,7 +690,7 @@ mod tests {
     fn a_with_statement_is_refused() {
         assert_eq!(
             read("let a = 1;\nwith (a) { b(); }"),
-            Err("line 2: 'with' statements are not allowed".to_string())
+            Err(r#"line 2: "\'with\' statements are not allowed""#.to_string())
         );
     }
 
@@ -963,5 +971,24 @@ mod tests {
         .filter(|code| read(code).is_ok())
         .collect::<Vec<_>>();
         assert!(read_ok.is_empty(), "read with no error: {read_ok:#?}");
+    }
+
+    /// The parser's words copy a name of the file: a refusal shows them
+    /// quoted, every character that does not print escaped, and cut.
+    #[test]
+    fn a_parser_s_words_are_quoted_and_cut() {
+        let name = format!("a\u{200d}\u{200c}{}", "b".repeat(3000));
+        let mut got = Vec::new();
+        for code in [
+            format!("let {name} = 1;\nlet {name} = 2;\n"),
+            format!("export {{ {name} }};\n"),
+            format!("class C {{ #{name}; #{name}; }}\n"),
+        ] {
+            match read(&code) {
+                Ok(_) => got.push(format!("read: {}", &code[..12])),
+                Err(why) => got.extend(super::super::super::unruly(&why)),
+            }
+        }
+        assert!(got.is_empty(), "{got:#?}");
     }
 }

@@ -842,6 +842,132 @@ fn just_after_a_rotation_the_last_events_include_the_copy() {
     assert_eq!(texts(&drain(&env.dirs, &mut after, None)), ["wait #3: y"]);
 }
 
+// The events reader and the console writer on one input: every body line
+// muted by both. Not equality of every line: the writer answers a plain
+// line of another speaker that this read's line mask holds open over it.
+#[test]
+fn the_writer_and_the_events_read_mute_the_same_body_lines() {
+    let env = Env::new("l5-same");
+    let lines = [
+        "key -----BEGIN RSA PRIVATE KEY-----",
+        "xcLGBF8aB3kQ7rT9pLm2",
+        "-----END RSA PRIVATE KEY-----BEGIN EC PRIVATE KEY-----",
+        "mQEMA1zR9tK2pL7xG4bQ",
+        "-----END EC PRIVATE KEY-----",
+        "wait #9: the plain line after",
+    ];
+    env.append("dispatch.log", &format!("{}\n", lines.join("\n")));
+    let mut state = tehas_core::mask::KeyState::new();
+    for (i, muted) in [false, true, true, true, false, false]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(state.step(lines[i]), muted, "line {i}: {:?}", lines[i]);
+    }
+    let a = poll(&env.dirs, None, None);
+    let raw = a.raw.to_string();
+    assert!(!raw.contains("xcLGBF8aB3kQ7rT"), "{raw}");
+    assert!(!raw.contains("mQEMA1zR9tK2pL"), "{raw}");
+    // The muted junction line is no line of the window the line mask reads,
+    // so its EC footer never closes the RSA header the mask saw, and the
+    // plain line stays muted.
+    assert!(!raw.contains("the plain line after"), "{raw}");
+}
+
+// The bound of the open key: more than 2048 lines after the latest header
+// the read answers again, where a key kept open to the end of the log muted
+// every line after its one header. #4110.
+#[test]
+fn an_open_key_unmutes_2048_lines_after_its_header() {
+    // That header is answered first, so the poll that reads the key's long
+    // tail starts its window past it: the lines the step unmutes are
+    // answered as the plain lines they are.
+    let env = Env::new("l5-bound");
+    env.append(
+        "dispatch.log",
+        &line(T0, "key -----BEGIN RSA PRIVATE KEY-----"),
+    );
+    let mut after = poll(&env.dirs, None, None).next;
+    let mut d = String::new();
+    let mut body = Vec::new();
+    for i in 1..=2060 {
+        let t = format!("plain {i} keeps counting");
+        d.push_str(&format!("{t}\n"));
+        body.push(t);
+    }
+    env.append("dispatch.log", &d);
+    let mut got: Vec<String> = Vec::new();
+    for _ in 0..50 {
+        let a = poll(&env.dirs, Some(&after), Some(EVENTS_MAX));
+        let empty = a.events.is_empty();
+        let more = a.raw["more"] == true;
+        after = a.next;
+        got.extend(a.events.into_iter().map(|(_, t)| t));
+        if empty && !more {
+            break;
+        }
+    }
+    let answered = |i: usize| got.contains(&body[i - 1]);
+    for i in 1..=2047 {
+        assert!(!answered(i), "line {i} answered before the bound");
+    }
+    // The clear happens at its line: the 2048th line after its header is
+    // judged with no key open.
+    assert!(answered(2048), "line 2048 still muted");
+    assert!(answered(2050), "line 2050 still muted");
+    assert!(
+        got.contains(&body[2050]),
+        "line 2050 still muted: {} answered",
+        got.len()
+    );
+}
+
+// A poll that starts after a footer learns the state from the bytes before
+// it, and the step reads each of them without its time: a footer at its
+// own text's start closes the key in the seed as it does in the read. The
+// second key of the same type opens after it, and one footer closes one
+// key, so the line after both keys is an event. #4110.
+#[test]
+fn a_seed_after_a_footer_closes_the_key_it_opens_the_next() {
+    let env = Env::new("l5-seed");
+    let body_a = format!("xcLGBF8{}", "aB3kQ7rT".repeat(8));
+    let body_b = format!("mQEMA1{}", "zR9tK2pL".repeat(8));
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n{}\n",
+            line(T0, "key -----BEGIN RSA PRIVATE KEY-----"),
+            body_a,
+            line(T0 + 1, "-----END RSA PRIVATE KEY-----"),
+        ),
+    );
+    let a = poll(&env.dirs, None, None);
+    let mut after = a.next;
+    env.append(
+        "dispatch.log",
+        &format!(
+            "{}\n{}\n{}\n{}\n",
+            line(T0 + 2, "agent -----BEGIN RSA PRIVATE KEY-----"),
+            body_b,
+            line(T0 + 3, "-----END RSA PRIVATE KEY-----"),
+            line(T0 + 4, "wait #9: both keys closed"),
+        ),
+    );
+    let seen = drain(&env.dirs, &mut after, None);
+    let t: Vec<&str> = seen.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        t.iter().any(|t| t.contains("both keys closed")),
+        "the seed kept the first key open: {t:?}"
+    );
+    let raw = seen
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(!raw.contains("aB3kQ7rT"), "{raw}");
+    assert!(!raw.contains("zR9tK2pL"), "{raw}");
+}
+
 #[test]
 fn a_link_is_not_followed() {
     let env = Env::new("link");

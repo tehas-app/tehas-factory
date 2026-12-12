@@ -7,7 +7,9 @@ const ID_MAX: usize = 32;
 const URL_MAX: usize = 512;
 
 /// The words of the sandbox an outside page is framed in, as the dock of
-/// `host/fun/dock.js` frames one.
+/// `host/fun/dock.js` frames one (its `OUTSIDE`). A plugin's view is not an
+/// outside page: the kit's `<tehas-plugin-view>` frames it with scripts
+/// alone, so its origin is opaque.
 pub const SANDBOX: &str =
     "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox";
 
@@ -127,10 +129,15 @@ mod tests {
     fn the_sandbox_lets_the_page_run_but_never_move_this_one() {
         assert!(SANDBOX.contains("allow-scripts"));
         assert!(!SANDBOX.contains("allow-top-navigation"));
+        // The dock frames an outside page with this sandbox, and only an
+        // outside page: a plugin's view is the kit element's.
         let dock = include_str!("../../../host/fun/dock.js");
         assert!(
-            dock.contains(&format!("\"{SANDBOX}\"")),
+            dock.contains(&format!("const OUTSIDE = \"{SANDBOX}\";")),
             "dock.js frames otherwise"
         );
+        assert_eq!(dock.matches(SANDBOX).count(), 1, "dock.js frames otherwise");
+        let view = include_str!("../../../host/fun/kit/plugin-view.js");
+        assert!(view.contains("export const SANDBOX = \"allow-scripts\";"));
     }
 }

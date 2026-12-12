@@ -37,11 +37,13 @@ case "$*" in
 # The log holds each argument from its last space on, a trimmed view the
 # test reads for the page's query alone; this match is what holds the
 # request to GitHub's path, as it sees all of curl's arguments.
+# GitHub answers each repository with the id it has of its own, and the
+# reach read wants the id of the one it names (#3437).
 *installation/repositories*page=2*) printf '%s\n' "${*##* }" >>"$T/calls/pages"
-  printf "{\"repositories\":[{\"full_name\":\"acme/widget\"}]}" ;;
+  printf "{\"repositories\":[{\"id\":123456,\"full_name\":\"acme/widget\"}]}" ;;
 *installation/repositories*) if [ -n "${REPOS_PAGED:-}" ]; then
   printf "{\"repositories\":[%s]}" "$(seq -f "{\"full_name\":\"acme/r%g\"}" 1 100 | paste -sd,)"
-  else printf "{\"repositories\":[{\"full_name\":\"acme/widget\"}]}"; fi ;;
+  else printf "{\"repositories\":[{\"id\":123456,\"full_name\":\"acme/widget\"}]}"; fi ;;
 esac"#;
 
 /// gh as the real one stands on a first install: signed out without

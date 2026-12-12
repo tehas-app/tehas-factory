@@ -17,6 +17,7 @@ fn tehas_cycle(home: &Path, args: &[&str]) -> Output {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("TEHAS_HOME", home)
+        .env("TEHAS_TEST_GH_STUB", "1")
         .output()
         .unwrap()
 }

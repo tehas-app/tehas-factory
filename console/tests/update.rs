@@ -981,7 +981,7 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
         .lines()
         .filter_map(|l| l.strip_prefix("label create "))
         .filter_map(|r| r.split_once(' '))
-        .filter_map(|(_, rest)| rest.strip_prefix("--repo "))
+        .filter_map(|(_, rest)| rest.strip_prefix("--repo="))
         .map(|r| r.split(' ').next().unwrap())
         .collect();
     assert_eq!(
