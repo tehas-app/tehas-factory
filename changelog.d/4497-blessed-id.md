@@ -3,10 +3,12 @@
 - A blessed id counts only as the code host's answer for the repository
   the vetted entry names. The seam that answers whether a plugin is
   blessed now takes the code host's answer for a repository in place of
-  a bare id. Its one constructor takes the id from the answer's
-  `node_id` alone and ties it to the repository asked and to the code
-  host's own `full_name` for it, byte for byte; the gate call site
-  carries the duty that the answer is its own read of the code host. A
+  a bare id. Its one constructor takes the numeric repository id the
+  code host answers as `id`, a JSON integer, and a `node_id` is not
+  read. It ties the id to the repository asked and to the code host's
+  own `full_name` for it, byte for byte; the gate call site carries
+  the duty that the answer is its own read of the code host. A case is
+  built only through the seam and cannot be changed after it. A
   vetted entry names its repository as the code host answers it: an
   answer for another name, a renamed repository's new name or another
   case is refused, naming both spellings. A plugin is blessed only when
