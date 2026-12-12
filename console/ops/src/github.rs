@@ -1104,11 +1104,17 @@ impl UpstreamMint {
                 if until <= now {
                     return Err("its answer held no expiry ahead".to_string());
                 }
-                // An expiry further ahead than the longest token the
-                // upstream may give is no answer: kept() could not read
-                // it back, and each ask would mint anew beside it.
-                if now.checked_add(MAX_MINT_LIFE).is_none_or(|cap| until > cap) {
-                    return Err("its answer held an expiry past the longest mint".to_string());
+                // Only an expiry no kept reader could ever read back is
+                // no answer: GitHub sets its expiry at its own clock
+                // plus one hour, so a factory clock some minutes behind
+                // sees a little more than an hour left and is kept
+                // whole. A day ahead of this clock bounds any real
+                // drift; further than that is unreadable.
+                if !now
+                    .checked_add(MAX_ANSWER_AHEAD)
+                    .is_some_and(|cap| until <= cap)
+                {
+                    return Err("its answer held an expiry no reader could keep".to_string());
                 }
                 Ok((token.to_string(), until))
             }
@@ -1487,10 +1493,12 @@ const FAILED_WAIT: i64 = 60;
 /// ahead is no recent failure at all.
 const CLOCK_SLACK: i64 = 30;
 
-/// The longest token the upstream may give: GitHub's installation
-/// tokens last one hour, and the slack covers a clock a little apart.
-/// An answer whose expiry is further ahead is refused as unreadable.
-const MAX_MINT_LIFE: i64 = 3600 + CLOCK_SLACK;
+/// How far ahead of this clock an answer's expiry may stand and still
+/// be a token some reader could keep: GitHub sets it one hour past its
+/// own clock, so a factory clock a little behind sees a little more. A
+/// day bounds any real drift; an answer further ahead is refused as
+/// unreadable.
+const MAX_ANSWER_AHEAD: i64 = 86_400;
 
 /// The lender's clock, in seconds since the epoch.
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;

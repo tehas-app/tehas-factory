@@ -1106,7 +1106,9 @@ fn an_expiry_no_reader_could_keep_is_no_answer() {
                     "{far}: the answer was not kept"
                 );
                 assert_eq!(
-                    fs::read_to_string(kept.join("token.expires")).unwrap().trim(),
+                    fs::read_to_string(kept.join("token.expires"))
+                        .unwrap()
+                        .trim(),
                     far.to_string(),
                     "{far}: the answer was not kept with its own expiry"
                 );
