@@ -9,9 +9,9 @@
 //! next poll starts the issue under the rules every start passes, and nothing
 //! starts here. `--clear` takes back an approval no cycle has used.
 //!
-//! The issue is read on the tickets port, the handle the wiring in main.rs
-//! makes: the command runs no gh of its own, and where no site serves the
-//! port it refuses instead of asking GitHub some other way.
+//! The issue is read on the tickets port with the handle the command's
+//! opener hands it: the command runs no gh of its own, and where no site
+//! serves the port it refuses instead of asking GitHub some other way.
 //!
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.
@@ -24,7 +24,7 @@
 use crate::store;
 use serde_json::{json, Value};
 use std::env;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::approval::{body_sum, title_sum};
@@ -34,9 +34,9 @@ use tehas_ports::{Depth, Item, Outcome, TicketState, Tickets};
 
 const USAGE: &str = "usage: tehas start <issue> [--clear] [--json]";
 
-/// The bound of one call of the issue read: the `timeout 20 gh` run this
-/// read replaced gave the one call twenty seconds, and each port call is
-/// held to the same.
+/// The bound of one call of the issue read, the poll's model: a read is a
+/// few calls, each held to twenty seconds. The `timeout 20 gh` run this
+/// read replaced gave its one call the same bound.
 const READ_BOUND: Duration = Duration::from_secs(20);
 
 /// The account and the how of the row: no GitHub login gave it.
@@ -111,13 +111,12 @@ fn home() -> Option<PathBuf> {
     from("TEHAS_HOME").or_else(|| from("HOME"))
 }
 
-/// The depth of a read whose own text is what the approval binds: the text
-/// whole, as a cut one would give the row the wrong base (the poll reads an
-/// issue the same way).
+/// The depth of the approval's read. The port answers `raw` whole at every
+/// depth and the row's sums are taken from it, so the depth that asks no
+/// history window gives the same base the approval binds: the read wants a
+/// title and the text, and the approval reads no note and no event.
 fn whole_read() -> Depth {
-    Depth::Last {
-        notes: NonZeroU32::new(1).expect("1 is no zero"),
-    }
+    Depth::Cut { notes: 0 }
 }
 
 /// The issue as the tickets port answers it: the sums of the text and title
@@ -533,6 +532,48 @@ mod tests {
         assert_eq!(title, title_sum(Some("A title")));
     }
 
+    /// The read hands its opener the bound of one call, twenty seconds:
+    /// the poll's model, a read being a few calls each held to the bound.
+    #[test]
+    fn the_opener_is_handed_the_twenty_second_bound() {
+        let seen = std::cell::Cell::new(Duration::from_secs(0));
+        let (rc, line) = read_site(Some(REPO.to_string()), |_repo, bound| {
+            seen.set(bound);
+            None
+        })
+        .err()
+        .expect("no opener answers a handle");
+        assert_eq!(rc, exit::FAILED);
+        assert!(line.contains("no site serves the tickets port"), "{line}");
+        assert_eq!(
+            seen.get(),
+            Duration::from_secs(20),
+            "the bound of one call of the read"
+        );
+    }
+
+    /// The approval's read asks no history window: it binds the sums of the
+    /// raw text, which the port answers whole at every depth.
+    #[test]
+    fn the_approval_read_asks_no_history_window() {
+        assert_eq!(whole_read(), Depth::Cut { notes: 0 });
+    }
+
+    /// The base the row binds is the raw text whole, past any cut a depth
+    /// gives the reader's text: a text longer than the cut answers its own
+    /// sum, not the sum of its first two hundred characters.
+    #[test]
+    fn the_row_base_is_the_raw_whole_past_any_depth_cut() {
+        let long = (0..60)
+            .map(|i| format!("line {i} of the text"))
+            .collect::<Vec<String>>()
+            .join("\n");
+        let world = World::new().ticket(12, |t| t.title("A title").text("Words.").raw(&long));
+        let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
+        let (body, _) = issue_of(tickets.as_mut(), REPO, 12).unwrap();
+        assert_eq!(body, body_sum(&long));
+    }
+
     /// The site has no ticket of that number: not read, with the reason.
     #[test]
     fn an_issue_the_site_has_no_ticket_for_is_no_issue_of_ours() {
@@ -576,7 +617,10 @@ mod tests {
     }
 
     /// A port error says the read did not answer, in our words, with the
-    /// status a start gives up on.
+    /// status a start gives up on. The fake's 5xx says the request may have
+    /// been sent; a failed read is one the site never got on the real path,
+    /// where the words are the plain "the site failed". The full line the
+    /// real adapter prints for a 502 is pinned by test/start_test.sh.
     #[test]
     fn a_site_that_fails_the_read_is_said_as_no_answer() {
         let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
@@ -585,9 +629,9 @@ mod tests {
                 .expect("the site serves the port");
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(
-            line,
-            "GitHub did not answer for #12: the site failed; it may have been sent"
+        assert!(
+            line.starts_with("GitHub did not answer for #12: ") && line.contains("the site failed"),
+            "{line}"
         );
 
         let mut tickets = faulty(&world, TicketsOp::Ticket, Fault::Malformed)(REPO, READ_BOUND)
