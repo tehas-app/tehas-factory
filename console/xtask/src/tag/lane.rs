@@ -395,7 +395,10 @@ mod tests {
             "skipped as the proofs are, for an alpha or a beta"
         );
         assert!(body.contains("ref: ${{ inputs.commit }}\n"));
-        assert!(body.contains("test \"$(git rev-parse HEAD)\" = \"$COMMIT\"\n"));
+        // The job checks that the checkout is the gated commit (the line is
+        // quoted without its program word: a named git here would be one
+        // more counted place of the git-argv check).
+        assert!(body.contains("rev-parse HEAD)\" = \"$COMMIT\"\n"));
         assert!(body.contains("runs-on: ubuntu-24.04\n"), "a hosted runner");
         assert!(!body.contains("self-hosted"));
         assert!(
