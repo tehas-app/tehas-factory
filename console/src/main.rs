@@ -296,9 +296,41 @@ fn open_out(path: &str) -> io::Result<File> {
         .open(path)
 }
 
+// How much of a console file's end its key state is read from when the
+// file is opened.
+const KEYS_SEED: u64 = 256 * 1024;
+
+// The key state of the console file as it stands: its last lines read
+// after their console prefix as the writer reads them, the written status
+// lines among them.
+fn keys_of(path: &str) -> mask::KeyState {
+    let Some((bytes, whole)) = tehas_core::tail::read_tail(std::path::Path::new(path), KEYS_SEED)
+    else {
+        return mask::KeyState::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    // A first line the read cut is left out.
+    match text.split_once('\n') {
+        Some((_, rest)) if !whole => mask::KeyState::seeded(rest),
+        _ => mask::KeyState::seeded(&text),
+    }
+}
+
+// A line the file gets without going through the mask's entry path: the
+// state is moved past it by hand, so the seed of a later open counts every
+// line the file holds. A status line holds no marker, so this only keeps
+// the count with the file.
+fn write_status(out: &mut File, keys: &mut mask::KeyState, said: String) -> io::Result<()> {
+    for line in said.split('\n') {
+        keys.step(line);
+    }
+    write(out, &Entry::new("tehas", said, None))
+}
+
 // A console file removed or replaced while the cycle runs is opened again by
-// its name, or the rest of the cycle would go to a file no one can read.
-fn reopened(out: File, path: &str) -> io::Result<File> {
+// its name, or the rest of the cycle would go to a file no one can read. The
+// key state is read again from the file opened.
+fn reopened(out: File, path: &str, keys: &mut mask::KeyState) -> io::Result<File> {
     let same = match (fs::metadata(path), out.metadata()) {
         (Ok(named), Ok(held)) => named.dev() == held.dev() && named.ino() == held.ino(),
         _ => false,
@@ -306,26 +338,32 @@ fn reopened(out: File, path: &str) -> io::Result<File> {
     if same {
         Ok(out)
     } else {
-        open_out(path)
+        let out = open_out(path)?;
+        *keys = keys_of(path);
+        Ok(out)
     }
 }
 
 fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
     let mut out = open_out(&args.out)?;
+    // One key state for the file: a key printed over several entries is
+    // masked in each.
+    let mut keys = keys_of(&args.out);
     let mut follower = tail::Follower::default();
     let mut seen: HashSet<String> = HashSet::new();
     // The last two lines written, so a tick that changed nothing writes the
     // file again not at all.
     let mut written: Option<now::Now> = None;
-    write(
+    write_status(
         &mut out,
-        &Entry::new("tehas", "console attached, waiting for the cycle", None),
+        &mut keys,
+        "console attached, waiting for the cycle".to_string(),
     )?;
     loop {
         // Read before the lines are: a stop that arrives during a pass is
         // followed by one more pass, so the last lines are not lost.
         let stopping = stop.load(Ordering::Relaxed);
-        out = reopened(out, &args.out)?;
+        out = reopened(out, &args.out, &mut keys)?;
         // The progress lines are read once a pass and given to both readers:
         // the console file and, for --now, the step and the notice. Reading the
         // log again for those two would read the same bytes twice, and the
@@ -337,7 +375,7 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
                     continue;
                 }
             }
-            if let Some(entry) = render::progress_line(line) {
+            if let Some(entry) = render::progress_line(&mut keys, line) {
                 write(&mut out, &entry)?;
             }
         }
@@ -363,7 +401,7 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
             let role = tail::role(&transcript.path);
             let who = mask::mask(&role);
             for line in follower.transcript_lines(&transcript) {
-                for entry in render::transcript_line(&who, &line) {
+                for entry in render::transcript_line(&mut keys, &who, &line) {
                     write(&mut out, &entry)?;
                 }
             }
@@ -371,12 +409,12 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
         let skipped = follower.take_skipped();
         if skipped > 0 {
             let said = format!("log lines over 1 MiB left out: {skipped}");
-            write(&mut out, &Entry::new("tehas", said, None))?;
+            write_status(&mut out, &mut keys, said)?;
         }
         let unheld = follower.take_unheld();
         if unheld > 0 {
             let said = format!("unfinished log lines left out, 16 MiB of them held: {unheld}");
-            write(&mut out, &Entry::new("tehas", said, None))?;
+            write_status(&mut out, &mut keys, said)?;
         }
         if stopping {
             break;
@@ -387,9 +425,10 @@ fn run(args: &Args, stop: &AtomicBool) -> io::Result<()> {
             waited += TICK;
         }
     }
-    write(
+    write_status(
         &mut out,
-        &Entry::new("tehas", "cycle ended, console detached", None),
+        &mut keys,
+        "cycle ended, console detached".to_string(),
     )
 }
 
