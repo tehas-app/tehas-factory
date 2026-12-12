@@ -102,11 +102,12 @@ t_eq "$(grep -h ^InaccessiblePaths= "$etc"/systemd/system/*.service | tr ' =' '\
 t_eq "$(grep -c '^LimitCORE=0$\|^MemorySwapMax=0$' "$unit")" 2
 t_contains "$(cat "$etc/systemd/system/tehas-op-$a.service")" "PrivateNetwork=yes"
 t_contains "$(cat "$etc/systemd/system/tehas-af-$a.service")" "ReadOnlyPaths=$var/tehas/$a/fetch"
-for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done; t_contains "$t_out" "alice's dispatcher
+for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done
+t_contains "$t_out" "alice's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
 # The person's file beside the credential file carries the same socket
 # directory, marked the same way: host/env.sh exports from it, so alice's
 # own commands reach the adapter host the way her units do.
-t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/tehas/adapter-sock.env")" "$(printf 'mark\nTEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^Environment=TEHAS_ADAPTER_SOCK_DIR=//p' "$etc/systemd/system/tehas-ad-$a.service" | head -n 1)")", cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
+t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/tehas/adapter-sock.env")" "$(printf 'mark\nTEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"
 # The adapter host's units carry the login uid: their ProtectHome and
 # InaccessiblePaths hide the instance directory the host could otherwise
 # take it from, so the render is where the host learns its callers.
