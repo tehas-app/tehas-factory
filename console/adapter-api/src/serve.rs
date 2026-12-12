@@ -954,10 +954,10 @@ impl Peer<'_> {
             return Err(p::Outcome::Refused(p::Refusal::Unsupported));
         }
         let Some(minter) = self.minter else {
-            return Err(p::Outcome::Unavailable {
-                why: p::Passing::Unreachable,
-                sent: p::Sent::No,
-            });
+            // The direct path's named refusal: the same unsent end the
+            // host's own minter gives with no upstream, made by the one
+            // function that owns the mint's ends (#4421 G2a).
+            return Err(crate::mint::outcome(wire::Fault::Unavailable(p::Sent::No)));
         };
         let (read_only,): (bool,) = arg(args)?;
         let stamp = self

@@ -60,7 +60,10 @@ pub(crate) fn of(item: &Item) -> Option<Token> {
 /// end, and an end names why the request reached nowhere, whether
 /// anything was sent, and whether to look again. The cause a named
 /// upstream fault carries rode to the caller with the desk, as with any
-/// request through the gate.
+/// request through the gate. This one function is the owner of the
+/// mint's ends, the direct path's named refusal among them: the host's
+/// minter and the served port both map their fault here, so the two
+/// cannot answer the same frame with two different ends.
 pub(crate) fn outcome(fault: Fault) -> Outcome {
     match fault {
         Fault::Timeout(s) => Outcome::Unavailable {

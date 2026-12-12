@@ -200,7 +200,9 @@ impl Minter for CycleMint {
         let Some(upstream) = &self.upstream else {
             // The direct path's named refusal, the answer its own wire
             // gives with no upstream to send through: nothing left the
-            // host, and no other frame of the connection changes.
+            // host, and no other frame of the connection changes. The
+            // end it makes has one owner, `mint::outcome`, which both
+            // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
         // The one source of the bound: the cycle's own pair of tables.
