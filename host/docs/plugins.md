@@ -629,7 +629,7 @@ entry. The entry binds:
 | --- | --- |
 | `repo` | The plugin's repository, owner and name. |
 | `commit` | The vetted commit. |
-| `version` | The release the commit is: its tag without the `v`, as `1.2.0`, equal to the manifest's `version` at the commit. |
+| `version` | The release the commit is: its tag without the `v`, `x.y.z` with at most one `-beta.N` or `-rc.N`. A pre-release entry need not equal the manifest's `version` at the commit: the manifest may hold none. |
 | `dist_sha256`, `manifest_sha256` | The hashes of `dist/` and of the manifest. |
 | `routes_sha256`, `origins` | An adapter's route table hash and its origins; an ordinary plugin has neither. |
 | `vendor`, `wasm` | Each library with its upstream, and each module, hashed and rebuilt. |
@@ -659,8 +659,11 @@ rules. A host will apply them once it fetches a list.
   repository, version and commit asking a grant beyond those is refused.
 - **A new grant is at least a minor bump.** An entry may not ask a grant
   that the highest taken release of the same plugin below it on the same
-  `<major>.<minor>` did not ask. With no taken release below it on that
-  line, there is no limit. The refusal names that highest release. So
+  `<major>.<minor>` did not ask. A pre-release sorts below its release,
+  beta below rc, and is measured against the highest taken release on its
+  whole line, taken above or below its own version. With no taken release
+  to measure against on that line, there is no limit. The refusal names
+  that highest release. So
   `1.2.1` may ask less than `1.2.0`, but a grant `1.2.1` dropped comes
   back only with a minor bump: `1.2.2` may not ask it again, `1.3.0` or
   `2.0.0` may. A grant new to the line waits the same way. A release that

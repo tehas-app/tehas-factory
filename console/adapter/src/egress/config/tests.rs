@@ -667,6 +667,10 @@ enum Act {
     Slow(Vec<u8>, Duration),
     /// Resets the connection.
     Reset,
+    /// Answers these bytes, lets them reach the client, then resets the
+    /// connection without closing its record neatly: the head and the
+    /// bytes it sent came, the answer did not end.
+    AnswerThenReset(Vec<u8>),
     /// Answers these bytes again and again, until the client lets go.
     Flood(Vec<u8>),
 }
@@ -835,6 +839,14 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
             {}
         }
         Act::Reset => {
+            let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
+        }
+        Act::AnswerThenReset(bytes) => {
+            let _ = stream.write_all(&bytes);
+            let _ = stream.flush();
+            // The reset waits for the bytes to reach the client: an
+            // answer that broke mid body, not one that never came.
+            std::thread::sleep(Duration::from_millis(200));
             let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
         }
     }
@@ -2209,4 +2221,1170 @@ fn a_redirect_is_returned_not_followed() {
     )));
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(f.accepts(), 1, "nothing followed it");
+}
+
+// ---------------------------------------------------------------------------
+// The cycle mint out through the upstream (tehas-factory #4421 G2a): the
+// one request the host makes of its own. Its route and headers, and the
+// strict reading of its answer, one law per input class the contract
+// names; a body that fails any check gives no token and reaches no
+// fault, line or `Debug`.
+
+use super::mint;
+use tehas_adapter_api::stamp::Caller;
+
+/// The factory's own repository: the one the answer may name.
+const REPO: &str = "acme/web";
+
+/// The token a good answer carries, and the marker no fault, line or
+/// `Debug` of the mint may hold.
+const TOKEN: &str = "ghs-PLANTED-ANSWER-BYTES";
+
+/// An expiry far ahead of every law's clock, and its seconds.
+const FUTURE: &str = "2999-12-31T23:59:59Z";
+const FUTURE_SECS: i64 = 32_503_679_999;
+
+/// The mint's deadline as the laws write it, so its header is one text.
+const UNTIL: u64 = 2_000_000_000;
+
+/// The cycle's bound as the caller's table gives it, the one source the
+/// request's permissions and the answer's ceiling read from.
+fn cycle_bound(read_only: bool) -> Vec<(String, String)> {
+    Caller::Cycle
+        .permissions(read_only)
+        .iter()
+        .map(|(name, level)| (name.to_string(), level.to_string()))
+        .collect()
+}
+
+/// The answer's permissions, within the bound asked, with `metadata` at
+/// read beside them.
+fn perms_within(read_only: bool) -> String {
+    let mut parts: Vec<String> = cycle_bound(read_only)
+        .iter()
+        .map(|(name, level)| format!("\"{name}\": \"{level}\""))
+        .collect();
+    parts.push("\"metadata\": \"read\"".to_string());
+    format!("{{{}}}", parts.join(", "))
+}
+
+/// One answer's body: four keys of the contract, written as they came.
+fn mint_body(token: &str, expires: &str, perms: &str, repos: &str) -> String {
+    format!("{{\"token\": {token}, \"expires_at\": {expires}, \"permissions\": {perms}, \"repositories\": {repos}}}")
+}
+
+/// The body of an answer that is the contract's whole.
+fn good_body(read_only: bool) -> String {
+    mint_body(
+        &format!("\"{TOKEN}\""),
+        &format!("\"{FUTURE}\""),
+        &perms_within(read_only),
+        &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+    )
+}
+
+/// The contract's four keys, with one more added before the last brace:
+/// the fifth key a whole answer does not have.
+fn with_fifth(body: &str, key: &str, value: &str) -> String {
+    let mut whole = body.to_string();
+    whole.pop();
+    whole.push_str(&format!(", \"{key}\": {value}}}"));
+    whole
+}
+
+/// The mint of a law, through the laws' upstream, on `bound`, the
+/// factory's own repository and the contract's whole answer cap.
+fn mint_of(f: &Fake, bound: &[(String, String)]) -> Result<Token, Fault> {
+    mint_at(f, bound, 1 << 20)
+}
+
+fn mint_at(f: &Fake, bound: &[(String, String)], answer: u32) -> Result<Token, Fault> {
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    mint_with(f, bound, &resolved, answer)
+}
+
+fn mint_with(
+    f: &Fake,
+    bound: &[(String, String)],
+    resolved: &[(String, Vec<IpAddr>)],
+    answer: u32,
+) -> Result<Token, Fault> {
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound,
+        resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer,
+        repository: Some(REPO),
+    };
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    up.mint(&ask)
+}
+
+/// The mint's failure alone: a token has no equality, by design, so the
+/// laws say what came failed and read a minted token's parts beside it.
+fn mint_fault(f: &Fake, bound: &[(String, String)]) -> Fault {
+    match mint_of(f, bound) {
+        Err(why) => why,
+        Ok(token) => panic!("minted {:#?}", token.secret.expose()),
+    }
+}
+
+/// The mint's request, byte for byte: the core route, the POST of no
+/// body, the client's own header order with the bound asked, and none
+/// of the names the mint is not: no credential, no idempotency key, no
+/// port method. A request of the host's own still says whose host it
+/// is, in the order every other request of this client keeps.
+#[test]
+fn the_mint_request_is_the_core_route_with_the_bound_alone() {
+    for read_only in [false, true] {
+        let bound = cycle_bound(read_only);
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(
+                FINE,
+                &[],
+                good_body(read_only).as_bytes(),
+            ))],
+        );
+        let got = mint_of(&f, &bound).expect("the contract's answer mints");
+        assert_eq!(got.secret.expose(), TOKEN);
+        assert_eq!(got.until.secs(), FUTURE_SECS);
+        let joined = bound
+            .iter()
+            .map(|(n, l)| format!("{n}:{l}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let id = "09".repeat(16);
+        let want = format!(
+            "POST /v1/mint/cycle HTTP/1.1\r\n\
+             host: {NAME}:{}\r\n\
+             tehas-request-id: {id}\r\n\
+             tehas-deadline: {}\r\n\
+             tehas-permissions: {joined}\r\n\
+             user-agent: tehas-adapter\r\n\
+             accept-encoding: gzip\r\n\
+             connection: close\r\n\
+             content-length: 0\r\n\
+             \r\n",
+            f.port,
+            tehas_core::time::iso(UNTIL as i64)
+        );
+        assert_eq!(read_by(&f), want, "read_only {read_only}");
+        assert_eq!(f.accepts(), 1, "the mint asked the upstream once");
+    }
+}
+
+/// The mint asks the bound of the caller's table and nothing else: the
+/// writable cycle's three pairs and the reading cycle's three, as the
+/// one source writes them, in its order; and none of the names a mint
+/// has no part in.
+#[test]
+fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
+    for (read_only, want) in [
+        (false, "contents:write pull_requests:write issues:read"),
+        (true, "contents:read pull_requests:read issues:read"),
+    ] {
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(
+                FINE,
+                &[],
+                good_body(read_only).as_bytes(),
+            ))],
+        );
+        mint_of(&f, &cycle_bound(read_only)).expect("minted");
+        let saw = read_by(&f);
+        assert!(
+            saw.contains(&format!("tehas-permissions: {want}\r\n")),
+            "{want}: {saw}"
+        );
+        assert!(!saw.contains("authorization"), "no credential: {saw}");
+        assert!(
+            !saw.contains("idempotency-key"),
+            "no idempotency key: {saw}"
+        );
+        assert!(
+            !saw.contains("tehas-port-method"),
+            "the mint is no port call: {saw}"
+        );
+        assert!(!saw.contains("cookie"), "no hop name crosses: {saw}");
+    }
+}
+
+/// Every answer that is not the contract's exact four keys mints
+/// nothing, and no bytes of it reach the fault. Each row is one input
+/// class the contract names, and each says the same: `MintFailed`, and
+/// nothing of what came.
+#[test]
+fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
+    let p = perms_within(false);
+    let e = format!("{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}");
+    let q = |s: &str| format!("\"{s}\"");
+    let t = || q(TOKEN);
+    let answer = |body: String| answer_bytes(FINE, &[], body.as_bytes());
+    let whole = |token: &str, expires: &str, perms: &str, repos: &str| {
+        answer(mint_body(token, expires, perms, repos))
+    };
+    let one_repo = |what: &str| format!("[{}]", e.replacen("123456789", what, 1));
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a token of a number",
+            whole("12345", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a token null",
+            whole("null", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a token true",
+            whole("true", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "an empty token",
+            whole("\"\"", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a token of a space",
+            whole("\"ghs tok\"", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a token of a CR",
+            whole("\"ghs\\rtok\"", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a token of an LF",
+            whole("\"ghs\\ntok\"", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a token of a tab",
+            whole("\"ghs\\ttok\"", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a token not ASCII",
+            whole("\"ghsé\"", &q(FUTURE), &p, &format!("[{e}]")),
+        ),
+        (
+            "a key that came twice",
+            answer(mint_body(&t(), &q(FUTURE), &p, &format!("[{e}]")).replacen(
+                "{\"token\"",
+                "{\"token\": \"first\", \"token\"",
+                1,
+            )),
+        ),
+        (
+            "a fifth key",
+            answer(with_fifth(
+                &good_body(false),
+                "repository_selection",
+                "\"all\"",
+            )),
+        ),
+        (
+            "an installation beside it",
+            answer(with_fifth(&good_body(false), "installation", "7")),
+        ),
+        (
+            "no token at all",
+            answer(format!(
+                "{{\"expires_at\": {}, \"permissions\": {p}, \"repositories\": [{e}]}}",
+                q(FUTURE)
+            )),
+        ),
+        (
+            "no expiry",
+            answer(format!(
+                "{{\"token\": {}, \"permissions\": {p}, \"repositories\": [{e}]}}",
+                t()
+            )),
+        ),
+        (
+            "no permissions",
+            answer(format!(
+                "{{\"token\": {}, \"expires_at\": {}, \"repositories\": [{e}]}}",
+                t(),
+                q(FUTURE)
+            )),
+        ),
+        (
+            "no repositories",
+            answer(format!(
+                "{{\"token\": {}, \"expires_at\": {}, \"permissions\": {p}}}",
+                t(),
+                q(FUTURE)
+            )),
+        ),
+        (
+            "an expiry of a number",
+            whole(&t(), "99999999999", &p, &format!("[{e}]")),
+        ),
+        ("an expiry null", whole(&t(), "null", &p, &format!("[{e}]"))),
+        (
+            "an expiry already past",
+            whole(&t(), &q("2000-01-01T00:00:00Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "a month thirteen",
+            whole(&t(), &q("2999-13-01T00:00:00Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "a February thirtieth",
+            whole(&t(), &q("2999-02-30T00:00:00Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "a space for the T",
+            whole(&t(), &q("2999-12-31 23:59:59Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an offset for the Z",
+            whole(&t(), &q("2999-12-31T23:59:59+00:00"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an hour twenty four",
+            whole(&t(), &q("2999-12-31T24:00:00Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "a second sixty",
+            whole(&t(), &q("2999-12-31T23:59:60Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "a Z left out",
+            whole(&t(), &q("2999-12-31T23:59:59"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an expiry of nothing",
+            whole(&t(), &q(""), &p, &format!("[{e}]")),
+        ),
+        (
+            "an expiry of a year alone",
+            whole(&t(), &q("2026"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an expiry of a date alone",
+            whole(&t(), &q("2026-12-11"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an expiry one byte short",
+            whole(&t(), &q("2999-12-31T23:59:5Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an id with a point and no digit",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1.")),
+        ),
+        (
+            "an id with an exponent and no digit",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1e")),
+        ),
+        (
+            "an id with a signed exponent and no digit",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1e+")),
+        ),
+        (
+            "an id of a fraction with an exponent",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1.5e3")),
+        ),
+        (
+            "a permission of admin",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p.replacen("\"contents\": \"write\"", "\"contents\": \"admin\"", 1),
+                &format!("[{e}]"),
+            ),
+        ),
+        (
+            "a permission not asked",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p.replacen("{", "{ \"actions\": \"read\",", 1),
+                &format!("[{e}]"),
+            ),
+        ),
+        (
+            "metadata at write",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p.replacen("\"metadata\": \"read\"", "\"metadata\": \"write\"", 1),
+                &format!("[{e}]"),
+            ),
+        ),
+        (
+            "no permission at all",
+            whole(&t(), &q(FUTURE), "{}", &format!("[{e}]")),
+        ),
+        (
+            "permissions of no object",
+            whole(&t(), &q(FUTURE), "\"read\"", &format!("[{e}]")),
+        ),
+        (
+            "a permission name twice",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p.replacen("{", "{ \"contents\": \"read\",", 1),
+                &format!("[{e}]"),
+            ),
+        ),
+        ("no repository", whole(&t(), &q(FUTURE), &p, "[]")),
+        (
+            "two repositories",
+            whole(&t(), &q(FUTURE), &p, &format!("[{e}, {e}]")),
+        ),
+        (
+            "a fourth key of a repository",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p,
+                &format!("[{}]", e.replacen("}", ", \"private\": true}", 1)),
+            ),
+        ),
+        (
+            "a repository key twice",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p,
+                &format!(
+                    "[{}]",
+                    e.replacen("\"id\": 123456789", "\"id\": 1, \"id\": 123456789", 1)
+                ),
+            ),
+        ),
+        ("an id of zero", whole(&t(), &q(FUTURE), &p, &one_repo("0"))),
+        (
+            "an id of minus five",
+            whole(&t(), &q(FUTURE), &p, &one_repo("-5")),
+        ),
+        (
+            "an id of text",
+            whole(&t(), &q(FUTURE), &p, &one_repo("\"123456789\"")),
+        ),
+        (
+            "an id of a fraction",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1.5")),
+        ),
+        (
+            "a full name of another repository",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p,
+                &format!("[{}]", e.replacen(REPO, "someone/web", 1)),
+            ),
+        ),
+        (
+            "a name that is not the tail",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p,
+                &format!(
+                    "[{}]",
+                    e.replacen("\"name\": \"web\"", "\"name\": \"site\"", 1)
+                ),
+            ),
+        ),
+        (
+            "a full name of two owners",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p,
+                &format!("[{}]", e.replacen(REPO, "acme/x/web", 1)),
+            ),
+        ),
+        (
+            "a full name with no owner",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &p,
+                &format!("[{}]", e.replacen(REPO, "web", 1)),
+            ),
+        ),
+        ("repositories of no array", whole(&t(), &q(FUTURE), &p, &e)),
+        ("a body that is no JSON", answer_bytes(FINE, &[], b"no")),
+        ("a body of nothing", answer_bytes(FINE, &[], b"")),
+        (
+            "a body of an array",
+            answer_bytes(FINE, &[], format!("[{}]", good_body(false)).as_bytes()),
+        ),
+        (
+            "a body that trails",
+            answer_bytes(FINE, &[], format!("{}x", good_body(false)).as_bytes()),
+        ),
+    ];
+    let bound = cycle_bound(false);
+    for (what, body) in cases {
+        let f = fake(A, vec![Act::Answer(body)]);
+        let got = mint_of(&f, &bound);
+        let why = match got {
+            Err(why) => why,
+            Ok(token) => panic!("{what}: minted {:#?}", token.secret.expose()),
+        };
+        assert_eq!(
+            why,
+            Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+            "{what}"
+        );
+        let text = format!("{why:?}");
+        assert!(
+            !text.contains("ghs") && !text.contains("PLANTED") && !text.contains("expires_at"),
+            "{what}: the fault holds the answer: {text}"
+        );
+    }
+}
+
+/// A read-only cycle mints no write: the answer's permissions are read
+/// against the bound asked, and a level above it, at any name, refuses.
+#[test]
+fn an_answer_wider_than_the_bound_asked_mints_nothing() {
+    let bound = cycle_bound(true);
+    let wider = mint_body(
+        &format!("\"{TOKEN}\""),
+        &format!("\"{FUTURE}\""),
+        "{ \"contents\": \"write\", \"pull_requests\": \"read\", \"issues\": \"read\", \"metadata\": \"read\" }",
+        &format!("[{{\"id\": 1, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+    );
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(FINE, &[], wider.as_bytes()))],
+    );
+    assert_eq!(
+        mint_fault(&f, &bound),
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "a write the reading bound does not ask"
+    );
+}
+
+/// The upstream's own word names the cause on any status, a whole 200
+/// answer beside it: the header decides before the status and the body,
+/// and the token it would have carried crosses no socket.
+#[test]
+fn the_error_header_names_its_cause_on_any_status() {
+    let cases = [
+        ("busy", FINE, Cause::Busy),
+        ("not-served", UNSERVED, Cause::NotServed),
+        ("destination", FOUND, Cause::Destination),
+        ("protocol", FORM, Cause::Unformed),
+        ("timeout", GATEWAY, Cause::Supplier),
+        ("a word no one knows", FINE, Cause::Other),
+        ("mint", GATEWAY, Cause::MintFailed),
+        ("permissions", DESTINATION, Cause::MintFailed),
+    ];
+    for (word, status, want) in cases {
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(
+                status,
+                &[("tehas-upstream-error", word)],
+                good_body(false).as_bytes(),
+            ))],
+        );
+        let got = mint_of(&f, &cycle_bound(false));
+        let why = match got {
+            Err(why) => why,
+            Ok(token) => panic!("{word} on {status} minted {:#?}", token.secret.expose()),
+        };
+        assert_eq!(
+            why,
+            Fault::Upstream(Sent::Maybe, want),
+            "{word} on {status}"
+        );
+        assert!(!format!("{why:?}").contains("PLANTED"), "{why:?}");
+    }
+}
+
+/// Anything but a 200 is no mint of its own, not even a whole answer
+/// carried under it: the mint's own cause, and never the answer. A
+/// redirect is no answer to follow either: the place it names is never
+/// dialled.
+#[test]
+fn a_status_that_is_not_a_mint_of_its_own_mints_nothing() {
+    for (status, headers) in [
+        (EMPTY, Vec::new()),
+        (FOUND, vec![("location", "https://elsewhere.test/next")]),
+        (UNCHANGED, Vec::new()),
+        (FORM, Vec::new()),
+        (GATEWAY, Vec::new()),
+        (UNSERVED, Vec::new()),
+    ] {
+        for body in [String::new(), good_body(false)] {
+            let f = fake(
+                A,
+                vec![Act::Answer(answer_bytes(
+                    status,
+                    &headers.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>(),
+                    body.as_bytes(),
+                ))],
+            );
+            assert_eq!(
+                mint_fault(&f, &cycle_bound(false)),
+                Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+                "{status} with a body of {} bytes",
+                body.len()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(f.accepts(), 1, "{status}: nothing was followed or retried");
+        }
+    }
+}
+
+/// An answer past the host's cap is no answer at all: it leaves the
+/// mint's own named cause, as any refused answer does, and its bytes
+/// never reached the reading or leave the fault.
+#[test]
+fn an_answer_past_the_cap_mints_nothing() {
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(
+            FINE,
+            &[],
+            good_body(false).as_bytes(),
+        ))],
+    );
+    let why =
+        mint_at(&f, &cycle_bound(false), 64).expect_err("a body past the cap leaves no token");
+    assert_eq!(why, Fault::Upstream(Sent::Maybe, Cause::MintFailed));
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+}
+
+/// A 200 whose gzip body does not inflate is an answer that cannot be
+/// read, and so the mint's own refused answer: the mint's own named
+/// cause, no token, and nothing of the body in the fault.
+#[test]
+fn a_gzip_body_that_does_not_inflate_mints_nothing() {
+    let junk = format!("PLANTED-not-gzip-{}", "x".repeat(64));
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(
+            FINE,
+            &[("content-encoding", "gzip")],
+            junk.as_bytes(),
+        ))],
+    );
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "a body that will not inflate is the mint's own cause, not the host's"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// A 200 in an encoding the host does not know is no answer to read:
+/// the mint's own named cause, no token, and nothing of the body in
+/// the fault. The request asked `gzip` alone: what came in another
+/// coding is refused as the mint's own failure to answer.
+#[test]
+fn an_answer_in_an_unknown_encoding_mints_nothing() {
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(
+            FINE,
+            &[("content-encoding", "br")],
+            good_body(false).as_bytes(),
+        ))],
+    );
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "an unreadable coding is the mint's own cause, not the host's"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// A 200 whose body ends short of the length its head promised is an
+/// answer that cannot be read, not a connection lost: the mint's own
+/// named cause, no token, and nothing of the body in the fault.
+#[test]
+fn a_two_hundred_whose_body_ends_early_mints_nothing() {
+    let short = format!(
+        "HTTP/1.1 {FINE} x\r\ncontent-length: 400\r\n\r\n\"token\": \"{TOKEN}\", \"expires_at\":"
+    );
+    let f = fake(A, vec![Act::Answer(short.into_bytes())]);
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "a body that ends short of its length is the mint's own cause, not the host's"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// A connection that breaks in the middle of an answer is an answer
+/// that cannot be read, not a connection that never was: the mint's
+/// own named cause, no token, and nothing of the body in the fault.
+#[test]
+fn a_reset_in_the_middle_of_an_answer_mints_nothing() {
+    let mut bytes = format!("HTTP/1.1 {FINE} x\r\ncontent-length: 400\r\n\r\n").into_bytes();
+    bytes.extend_from_slice(format!("\"token\": \"{TOKEN}\"").as_bytes());
+    let f = fake(A, vec![Act::AnswerThenReset(bytes)]);
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "an answer broken mid body is the mint's own cause, not a lost connection"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// The answer's error header names the cause on any status, and it is
+/// read before the body fails: an answer the host cannot read that
+/// carried a named cause leaves that cause, neither the mint's own nor
+/// the host's catch-all. A body that does not inflate, and an encoding
+/// the host does not know, each under its named word.
+#[test]
+fn the_error_header_names_its_cause_over_an_answer_that_cannot_be_read() {
+    let junk = format!("PLANTED-not-gzip-{}", "x".repeat(64));
+    let refused = |word: &str, encoding: &str, body: &[u8], want: Cause| {
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(
+                UNSERVED,
+                &[
+                    ("tehas-upstream-error", word),
+                    ("content-encoding", encoding),
+                ],
+                body,
+            ))],
+        );
+        let why = mint_fault(&f, &cycle_bound(false));
+        assert_eq!(
+            why,
+            Fault::Upstream(Sent::Maybe, want),
+            "{word} in an answer of {encoding}"
+        );
+        assert!(
+            !format!("{why:?}").contains("PLANTED"),
+            "the fault holds no answer: {why:?}"
+        );
+    };
+    refused(
+        "not-served",
+        "br",
+        good_body(false).as_bytes(),
+        Cause::NotServed,
+    );
+    refused("busy", "gzip", junk.as_bytes(), Cause::Busy);
+}
+
+/// The contract's words for a mint that did not happen name the mint's
+/// own cause on the mint's route alone: an adapter call of another
+/// class answered with the word `mint` or `permissions` leaves the
+/// host's catch-all, as any word the shared table does not know, and
+/// not a mint failure of a call that mints nothing.
+#[test]
+fn the_mint_words_name_only_the_mint_route() {
+    for word in ["mint", "permissions"] {
+        let act = Act::Answer(answer_bytes(
+            UNSERVED,
+            &[("tehas-upstream-error", word)],
+            b"{}",
+        ));
+        let f = fake(A, vec![act]);
+        let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
+        let got = g.request(outbound("GET")).map(|_| ());
+        assert_eq!(got, Err(WError::Unavailable(WSent::Maybe)), "{word}");
+        assert_eq!(
+            last(&g),
+            Decision::Failed(Fault::Upstream(Sent::Maybe, Cause::Other)),
+            "{word}"
+        );
+        assert_eq!(
+            g.keys().failed,
+            vec![Cause::Other],
+            "{word} names no mint of this call"
+        );
+    }
+}
+
+/// The mint dials what core resolved and nothing else: no name of the
+/// URL, no second address, no fallback. Where core named none, no
+/// socket opens at all.
+#[test]
+fn the_mint_dials_only_what_core_resolved() {
+    let f = fake(A, vec![fine(); 2]);
+    let none: Vec<(String, Vec<IpAddr>)> = Vec::new();
+    assert_eq!(
+        mint_with(&f, &cycle_bound(false), &none, 1 << 20).expect_err("no name, no dial"),
+        Fault::Upstream(Sent::No, Cause::NoAddress)
+    );
+    let other = vec![("elsewhere.test".to_string(), vec![IpAddr::V4(HERE)])];
+    assert_eq!(
+        mint_with(&f, &cycle_bound(false), &other, 1 << 20)
+            .expect_err("another name's address is no address of the upstream"),
+        Fault::Upstream(Sent::No, Cause::NoAddress)
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(f.accepts(), 0, "neither asked a connection");
+}
+
+/// A bound that cannot be a header is refused before a socket opens, so
+/// no text of anyone's can ever stand a header up: a name with a comma,
+/// a space, a CR, a capital, forty one bytes or twice; a level that is
+/// neither word; a bound of nothing. Each: unformed, sent no, no
+/// connection, no header made from it.
+#[test]
+fn a_bound_that_cannot_be_a_header_is_refused_before_connect() {
+    for (what, bound) in [
+        (
+            "a name of a comma and a space",
+            vec![("contents, x".to_string(), "read".to_string())],
+        ),
+        (
+            "a name with a CR and a second header",
+            vec![(
+                "contents\r\nx-idempotency-key".to_string(),
+                "read".to_string(),
+            )],
+        ),
+        (
+            "a name of capitals",
+            vec![("Contents".to_string(), "read".to_string())],
+        ),
+        (
+            "a name of forty one",
+            vec![("a".repeat(41), "read".to_string())],
+        ),
+        (
+            "a level that is no word",
+            vec![("contents".to_string(), "admin".to_string())],
+        ),
+        (
+            "a name twice",
+            vec![
+                ("contents".to_string(), "read".to_string()),
+                ("contents".to_string(), "write".to_string()),
+            ],
+        ),
+        ("a bound of nothing", Vec::new()),
+    ] {
+        let f = fake(A, vec![fine()]);
+        assert_eq!(
+            mint_fault(&f, &bound),
+            Fault::Upstream(Sent::No, Cause::Unformed),
+            "{what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            f.accepts(),
+            0,
+            "{what}: no socket opened, so no header was made"
+        );
+    }
+}
+
+/// A deadline already gone is a timeout sent no: the mint that would
+/// leave too late to be taken never leaves and opens no socket.
+#[test]
+fn a_mint_whose_deadline_is_gone_never_leaves() {
+    let f = fake(A, vec![fine()]);
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: SystemTime::now() - Duration::from_secs(1),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        repository: Some(REPO),
+    };
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    assert_eq!(
+        up.mint(&ask).expect_err("no token"),
+        Fault::Timeout(Sent::No)
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(f.accepts(), 0, "nothing was sent");
+}
+
+/// The upstream on a key none of the pins is mints nothing, and the
+/// request's first byte never left: the pin is read before the dial.
+#[test]
+fn a_mint_to_a_wrong_key_is_key_mismatch_sent_no() {
+    let f = fake(
+        Side {
+            cert: "upstream-c",
+            ..A
+        },
+        vec![Act::Answer(answer_bytes(
+            FINE,
+            &[],
+            good_body(false).as_bytes(),
+        ))],
+    );
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        repository: Some(REPO),
+    };
+    assert_eq!(
+        up.mint(&ask).expect_err("no token"),
+        Fault::Upstream(Sent::No, Cause::KeyMismatch)
+    );
+    assert!(f.plain().is_empty(), "no application byte left");
+}
+
+/// The upstream that will not take the factory's client certificate
+/// mints nothing: the handshake is what ends the pass, and no answer
+/// was ever read.
+#[test]
+fn a_client_the_upstream_will_not_take_mints_nothing() {
+    let f = fake(A, vec![fine()]);
+    let up = upstream_on(f.port, &["upstream-a"], "client-other", today);
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        repository: Some(REPO),
+    };
+    let got = up.mint(&ask);
+    assert!(
+        matches!(got, Err(Fault::Upstream(_, Cause::CertificateRefused))),
+        "{got:?}"
+    );
+}
+
+/// An upstream that is down mints nothing, unsent: the mint asks its
+/// one thing of the one address, and it is not there.
+#[test]
+fn a_down_upstream_mints_nothing_unsent() {
+    let closed = TcpListener::bind((HERE, 0)).expect("a port to leave closed");
+    let port = closed.local_addr().expect("an address").port();
+    drop(closed);
+    let up = upstream_on(port, &["upstream-a"], "client-long", today);
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        repository: Some(REPO),
+    };
+    assert_eq!(
+        up.mint(&ask).expect_err("no token"),
+        Fault::Upstream(Sent::No, Cause::Down)
+    );
+}
+
+/// An upstream that answers too slowly is ended at the deadline: the
+/// request had left, the half answer mints nothing, and its bytes reach
+/// no fault.
+#[test]
+fn a_slow_mint_answer_ends_at_the_deadline() {
+    let f = fake(
+        A,
+        vec![Act::Slow(
+            answer_bytes(FINE, &[], good_body(false).as_bytes()),
+            Duration::from_millis(50),
+        )],
+    );
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_millis(200),
+        answer: 1 << 20,
+        repository: Some(REPO),
+    };
+    let got = up.mint(&ask);
+    assert!(
+        matches!(got, Err(Fault::Timeout(Sent::Maybe))),
+        "{got:?}: the half answer mints nothing"
+    );
+    assert!(!format!("{got:?}").contains("PLANTED"), "{got:?}");
+}
+
+/// The factory with no repository on record mints nothing: the answer
+/// may name only the factory's own repository, and a host that knows no
+/// repository can never be told one.
+#[test]
+fn a_host_with_no_repository_mints_nothing() {
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(
+            FINE,
+            &[],
+            good_body(false).as_bytes(),
+        ))],
+    );
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        repository: None,
+    };
+    assert_eq!(
+        up.mint(&ask).expect_err("no token"),
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed)
+    );
+}
+
+/// The answer check on its own bytes: the contract's whole answer cut
+/// at every length, and the whole answer with one byte turned into a
+/// quote, a backslash and a non-ASCII byte, at every position. Each
+/// body ends as a refusal or the token, never a panic: no byte of an
+/// answer, however broken, takes the check's index past what it holds.
+#[test]
+fn the_answer_check_never_panics_on_a_malformed_answer() {
+    let bytes = good_body(false).into_bytes();
+    let bound = cycle_bound(false);
+    let mut bodies: Vec<Vec<u8>> = (0..=bytes.len()).map(|at| bytes[..at].to_vec()).collect();
+    for at in 0..bytes.len() {
+        for mark in [b'"', b'\\', 0xe9] {
+            let mut one = bytes.clone();
+            one[at] = mark;
+            bodies.push(one);
+        }
+    }
+    // An expiry of any other length, inside a body that still reads:
+    // short, empty and one byte long are what a loose check indexes.
+    for cut in 0..=FUTURE.len() {
+        let expiry = if cut == FUTURE.len() {
+            format!("{FUTURE}x")
+        } else {
+            FUTURE[..cut].to_string()
+        };
+        let body = mint_body(
+            &format!("\"{TOKEN}\""),
+            &format!("\"{expiry}\""),
+            &perms_within(false),
+            &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+        );
+        bodies.push(body.into_bytes());
+    }
+    for body in bodies {
+        let f = fake(A, vec![Act::Answer(answer_bytes(FINE, &[], &body))]);
+        match mint_of(&f, &bound) {
+            Ok(token) => {
+                assert_eq!(token.secret.expose(), TOKEN, "only the whole answer mints")
+            }
+            Err(why) => {
+                assert!(
+                    matches!(why, Fault::Upstream(Sent::Maybe, _)),
+                    "a body that came is refused by the upstream's own cause: {why:?}"
+                );
+                assert!(
+                    !format!("{why:?}").contains("PLANTED"),
+                    "the fault holds no answer: {why:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A clock standing the day the contract's example answer was written,
+/// inside the fixtures' dates and before the example's expiry: the one
+/// time that example is an answer still in the future.
+fn before_the_example() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_947_200)
+}
+
+/// The contract's own example answer, as its words write it, is the
+/// mint's whole: taken, with that token and that expiry, for a cycle's
+/// writable bound.
+#[test]
+fn the_contract_example_answer_is_accepted() {
+    let example = r#"{"token": "ghs_example", "expires_at": "2026-12-11T13:00:00Z", "permissions": {"contents": "write", "pull_requests": "write", "issues": "read", "metadata": "read"}, "repositories": [{"id": 123456789, "name": "web", "full_name": "acme/web"}]}"#;
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(FINE, &[], example.as_bytes()))],
+    );
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        repository: Some(REPO),
+    };
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", before_the_example);
+    let got = up.mint(&ask).expect("the contract's example mints");
+    assert_eq!(got.secret.expose(), "ghs_example");
+    assert_eq!(got.until.secs(), 1_796_994_000);
+}
+
+/// The answer's one repository is the factory's own, case apart: the
+/// owner written in another case is the same repository, and the answer
+/// is whole.
+#[test]
+fn an_answer_naming_the_repository_in_another_case_is_accepted() {
+    let body = mint_body(
+        &format!("\"{TOKEN}\""),
+        &format!("\"{FUTURE}\""),
+        &perms_within(false),
+        "[{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"ACME/web\"}]",
+    );
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
+    );
+    let got = mint_of(&f, &cycle_bound(false)).expect("case is not difference");
+    assert_eq!(got.secret.expose(), TOKEN);
+}
+
+/// An answer may ask less than the bound asked: levels below the ones
+/// the bound holds are the upstream narrowing its own token, which the
+/// mint takes at any name.
+#[test]
+fn an_answer_below_the_asked_level_is_accepted() {
+    let body = mint_body(
+        &format!("\"{TOKEN}\""),
+        &format!("\"{FUTURE}\""),
+        "{ \"contents\": \"read\", \"pull_requests\": \"read\", \"issues\": \"read\", \"metadata\": \"read\" }",
+        &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+    );
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
+    );
+    let got = mint_of(&f, &cycle_bound(false)).expect("narrower is still within");
+    assert_eq!(got.secret.expose(), TOKEN);
 }

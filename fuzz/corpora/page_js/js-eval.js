@@ -1,0 +1,1 @@
+eval("2+2"); new Function("return 1");

@@ -8,7 +8,7 @@
 //! are read; a line it marks `unstable` gives no entry.
 
 use serde_json::Value;
-use tehas_core::mask::{is_format, mask};
+use tehas_core::mask::{is_format, mask, KeyState};
 
 /// One entry of the console: who speaks, what they said and, when the line
 /// carried a time, the second of the UTC day it was said.
@@ -68,13 +68,19 @@ pub fn format(entry: &Entry, now: u32) -> String {
 }
 
 /// The first `lines` lines and `chars` characters of a text, marked when
-/// something was left out.
+/// something was left out. A cut by characters falls at the end of a line,
+/// so every line kept is kept whole; only a first line longer than the cut
+/// is cut inside.
 fn clip(s: &str, chars: usize, lines: usize) -> String {
     let head = s.split('\n').take(lines).collect::<Vec<_>>().join("\n");
     let end = head
         .char_indices()
         .nth(chars)
         .map_or(head.len(), |(i, _)| i);
+    let end = match head[end..].chars().next() {
+        Some(c) if c != '\n' => head[..end].rfind('\n').unwrap_or(end),
+        _ => end,
+    };
     let kept = &head[..end];
     if kept.len() < s.len() {
         format!("{}\n[...]", kept.trim_end())
@@ -85,9 +91,16 @@ fn clip(s: &str, chars: usize, lines: usize) -> String {
 
 // The start of a text as an entry holds it. Masked before it is cut: a
 // secret cut in two is too short for the mask to know, and its first half
-// would be written.
-fn start(s: &str, chars: usize, lines: usize) -> String {
-    clip(&mask(s), chars, lines)
+// would be written. The file's key state masks it, so a key printed over
+// several entries is masked in each.
+fn start(keys: &mut KeyState, s: &str, chars: usize, lines: usize) -> String {
+    let text = clip(&keys.mask_entry(s), chars, lines);
+    if text.ends_with("[...]") {
+        // The cut gives the file a line the mask never read: the state is
+        // moved past it too, so a later seed counts every file line.
+        keys.step("[...]");
+    }
+    text
 }
 
 /// The second of the UTC day in a timestamp, in the two forms the logs hold:
@@ -118,8 +131,8 @@ fn text(v: &Value) -> String {
 }
 
 // A name from the lifecycle on one line, cut as other text is.
-fn short(v: &Value) -> String {
-    start(&text(v), 200, 1).replace('\n', " ")
+fn short(keys: &mut KeyState, v: &Value) -> String {
+    start(keys, &text(v), 200, 1).replace('\n', " ")
 }
 
 // A week, in milliseconds: no dispatch takes longer.
@@ -135,8 +148,9 @@ pub fn progress_key(line: &str) -> Option<String> {
     r["key"].as_str().map(str::to_string)
 }
 
-/// A line of the runner's NDJSON progress.
-pub fn progress_line(line: &str) -> Option<Entry> {
+/// A line of the runner's NDJSON progress, its texts masked by the file's
+/// key state.
+pub fn progress_line(keys: &mut KeyState, line: &str) -> Option<Entry> {
     let r: Value = serde_json::from_str(line).ok()?;
     if r["v"].as_u64() != Some(NDJSON_VERSION) || r["unstable"] == true {
         return None;
@@ -145,7 +159,7 @@ pub fn progress_line(line: &str) -> Option<Entry> {
     // When the event happened, else when the line was written.
     let at = clock(&e["at"]).or_else(|| clock(&r["at"]));
     let said = match r["kind"].as_str()? {
-        "log" => start(&text(&r["message"]), 1200, 16),
+        "log" => start(keys, &text(&r["message"]), 1200, 16),
         "step-started" => {
             let round = match &e["round"] {
                 Value::Null => "1".to_string(),
@@ -154,33 +168,37 @@ pub fn progress_line(line: &str) -> Option<Entry> {
                     .filter(|n| (1..=1000).contains(n))
                     .map_or("?".to_string(), |n| n.to_string()),
             };
-            format!("--- {} started (round {round})", short(&e["step"]))
+            format!("--- {} started (round {round})", short(keys, &e["step"]))
         }
-        "dispatch-started" => format!("agent started: {}", short(&e["role"])),
+        "dispatch-started" => format!("agent started: {}", short(keys, &e["role"])),
         "dispatch-completed" => {
             let how = if e["ok"] == true { "done" } else { "failed" };
             match e["ms"].as_u64().filter(|ms| *ms <= MAX_ELAPSED) {
                 Some(ms) => format!(
                     "agent {how}: {} in {}s",
-                    short(&e["role"]),
+                    short(keys, &e["role"]),
                     (ms + 500) / 1000
                 ),
-                None => format!("agent {how}: {}", short(&e["role"])),
+                None => format!("agent {how}: {}", short(keys, &e["role"])),
             }
         }
-        "cap-hit" => match short(&e["nextStep"]) {
-            next if next.is_empty() => format!("cap {}", short(&e["cap"])),
-            next => format!("cap {}, next {next}", short(&e["cap"])),
+        "cap-hit" => match short(keys, &e["nextStep"]) {
+            next if next.is_empty() => format!("cap {}", short(keys, &e["cap"])),
+            next => format!("cap {}, next {next}", short(keys, &e["cap"])),
         },
-        "handoff-emitted" => match short(&e["commentUrl"]) {
+        "handoff-emitted" => match short(keys, &e["commentUrl"]) {
             url if url.is_empty() => "handoff".to_string(),
             url => format!("handoff: {url}"),
         },
-        "ci-status" => format!("ci {} {}", short(&e["status"]), short(&e["runUrl"]))
-            .trim()
-            .to_string(),
-        "merged" => format!("merged: pull request {}", short(&e["prNumber"])),
-        "interrupted" => format!("interrupted: {}", short(&e["reason"])),
+        "ci-status" => format!(
+            "ci {} {}",
+            short(keys, &e["status"]),
+            short(keys, &e["runUrl"])
+        )
+        .trim()
+        .to_string(),
+        "merged" => format!("merged: pull request {}", short(keys, &e["prNumber"])),
+        "interrupted" => format!("interrupted: {}", short(keys, &e["reason"])),
         _ => return None,
     };
     Some(Entry::new("driver", said, at))
@@ -199,8 +217,9 @@ fn describe_call(name: &Value, arguments: &Value) -> String {
     format!("{} {target}", text(name)).trim().to_string()
 }
 
-/// A line of one agent's transcript. `role` names the agent.
-pub fn transcript_line(role: &str, line: &str) -> Vec<Entry> {
+/// A line of one agent's transcript, its texts masked by the file's key
+/// state. `role` names the agent.
+pub fn transcript_line(keys: &mut KeyState, role: &str, line: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
     let Ok(e) = serde_json::from_str::<Value>(line) else {
         return entries;
@@ -216,15 +235,19 @@ pub fn transcript_line(role: &str, line: &str) -> Vec<Entry> {
             if c["type"] == "text" {
                 let said = c["text"].as_str().unwrap_or("").trim();
                 if !said.is_empty() {
-                    entries.push(Entry::new(role, start(said, 1200, 16), at));
+                    entries.push(Entry::new(role, start(keys, said, 1200, 16), at));
                 }
             } else if c["type"] == "toolCall" {
                 let call = describe_call(&c["name"], &c["arguments"]);
-                entries.push(Entry::new(role, start(&call, 600, 6), at));
+                entries.push(Entry::new(role, start(keys, &call, 600, 6), at));
             }
         }
         if let Some(error) = m["errorMessage"].as_str().filter(|e| !e.is_empty()) {
-            entries.push(Entry::new(role, format!("! {}", start(error, 600, 6)), at));
+            entries.push(Entry::new(
+                role,
+                format!("! {}", start(keys, error, 600, 6)),
+                at,
+            ));
         }
     } else if m["role"] == "toolResult" {
         let result = content
@@ -240,7 +263,7 @@ pub fn transcript_line(role: &str, line: &str) -> Vec<Entry> {
             } else {
                 "  result"
             };
-            entries.push(Entry::new(who, start(result, 700, 10), at));
+            entries.push(Entry::new(who, start(keys, result, 700, 10), at));
         }
     }
     entries
@@ -441,12 +464,14 @@ mod tests {
         let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
         let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
         let head = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "assistant", "content": [
                 {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
             ]})),
         );
         let body = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "assistant", "content": [
                 {"type": "text", "text": format!("{body1}\n{body2}")}
@@ -475,12 +500,14 @@ mod tests {
         let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
         let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
         let head = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "toolResult", "content": [
                 {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
             ]})),
         );
         let body = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "toolResult", "content": [
                 {"type": "text", "text": format!("{body1}\n{body2}")}
@@ -512,12 +539,14 @@ mod tests {
         let body1 = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
         let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
         let head = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "toolResult", "content": [
                 {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
             ]})),
         );
         let body = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "toolResult", "isError": true, "content": [
                 {"type": "text", "text": format!("{body1}\n{body2}")}
@@ -548,12 +577,14 @@ mod tests {
         // has opened it mutes with the block. #4030 round 3.
         let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
         let head = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "assistant", "content": [
                 {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
             ]})),
         );
         let call = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "assistant", "content": [
                 {"type": "toolCall", "name": "bash", "arguments": {
@@ -578,12 +609,14 @@ mod tests {
         // open block. #4030 round 3.
         let body = "MHcCAQEEf0oDcB0Kk8Z0FqMhVw7uG0yLXaJcQeRnTbSdUvWxYz0=";
         let head = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "assistant", "content": [
                 {"type": "text", "text": "-----BEGIN OPENSSH PRIVATE KEY-----"}
             ]})),
         );
         let err = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "assistant", "content": [],
                 "errorMessage": format!("key read failed: {body}")})),
@@ -617,6 +650,7 @@ mod tests {
         let body2 = "dGVzdGluZ2xpbmVzMTIzNDU2Nzg5MDEyMzQ1Njc4OTBhYmNkZWY=";
         let result = |said: &str| {
             transcript_line(
+                &mut KeyState::new(),
                 "agent",
                 &message(json!({"role": "toolResult", "content": [
                     {"type": "text", "text": said}
@@ -624,6 +658,7 @@ mod tests {
             )
         };
         let call = transcript_line(
+            &mut KeyState::new(),
             "agent",
             &message(json!({"role": "assistant", "content": [
                 {"type": "toolCall", "name": "bash", "arguments": {
@@ -695,7 +730,7 @@ mod tests {
     fn a_secret_where_a_text_is_cut_is_masked_whole() {
         let token = format!("ghp_{}", "A".repeat(36));
         let said = |m: Value| -> String {
-            let entries = transcript_line("coder", &message(m));
+            let entries = transcript_line(&mut KeyState::new(), "coder", &message(m));
             entries.into_iter().map(|e| e.text).collect()
         };
         for (role, before) in [("assistant", 1195), ("toolResult", 695)] {
@@ -716,13 +751,15 @@ mod tests {
     fn a_long_notice_and_a_long_error_are_cut() {
         let long = "word ".repeat(1000);
         let notice = json!({"v": 1, "kind": "log", "message": long});
-        let text = progress_line(&notice.to_string()).unwrap().text;
+        let text = progress_line(&mut KeyState::new(), &notice.to_string())
+            .unwrap()
+            .text;
         assert!(
             text.chars().count() < 1300 && text.ends_with("[...]"),
             "{text}"
         );
         let error = message(json!({"role": "assistant", "content": [], "errorMessage": long}));
-        let text = &transcript_line("coder", &error)[0].text;
+        let text = &transcript_line(&mut KeyState::new(), "coder", &error)[0].text;
         assert!(
             text.chars().count() < 700 && text.ends_with("[...]"),
             "{text}"
@@ -741,6 +778,77 @@ mod tests {
         assert_eq!(clip("ab   cdef", 4, 5), "ab\n[...]");
         // Characters are counted, not bytes.
         assert_eq!(clip("pä😀ivä", 3, 5), "pä😀\n[...]");
+    }
+
+    #[test]
+    fn a_text_cut_by_characters_is_cut_at_the_end_of_a_line() {
+        assert_eq!(clip("one\ntwo\nthree", 9, 5), "one\ntwo\n[...]");
+        assert_eq!(clip("one\ntwo\nthree", 7, 5), "one\ntwo\n[...]");
+        assert_eq!(clip("one\ntwo\nthree", 6, 5), "one\n[...]");
+        // A first line longer than the cut has no end before it.
+        assert_eq!(clip("abcdef\nghi", 3, 5), "abc\n[...]");
+    }
+
+    // A key's body as an OpenSSH RSA key of 2048 bits writes it, made fresh.
+    fn key_body() -> Vec<String> {
+        const BASE64: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut body = vec![
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABFwAAAAdzc2gtcn".to_string(),
+        ];
+        for i in 1..26 {
+            let mut line = if i == 1 {
+                "NhAAAAAwEAAQAAAQEA".to_string()
+            } else {
+                String::new()
+            };
+            while line.len() < 70 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                line.push(char::from(BASE64[(x >> 58) as usize]));
+            }
+            body.push(line);
+        }
+        body
+    }
+
+    #[test]
+    fn a_key_clipped_in_its_entries_reads_back_hidden_whatever_value_is_held() {
+        let body = key_body();
+        let header = "-----BEGIN OPENSSH PRIVATE KEY-----".to_string();
+        let rest = format!(
+            "{}\n-----END OPENSSH PRIVATE KEY-----",
+            body[13..].join("\n")
+        );
+        for j in 0..12 {
+            for (a, b) in [(8, 14), (4, 4), (1, 7), (20, 1), (2, 30)] {
+                let value = format!("{}\n{}", &body[j][70 - a..], &body[j + 1][..b]);
+                // A result's start as the mask writes it with the value held.
+                let held = |t: &str| clip(&mask(&t.replace(&value, "***")), 700, 10);
+                let file: String = [header.clone(), held(&body[..13].join("\n")), held(&rest)]
+                    .iter()
+                    .map(|t| format(&Entry::new("agent", t.as_str(), Some(9)), 0))
+                    .collect();
+                let lines: Vec<String> = file.lines().map(String::from).collect();
+                for from in 0..lines.len() {
+                    for to in from + 1..=lines.len() {
+                        let (out, tail) = tehas_core::mask::mask_lines(&lines[from..to]);
+                        let shown = &out[..tail.unwrap_or(out.len())];
+                        for line in &body[1..] {
+                            for piece in line.as_bytes().windows(12) {
+                                let piece = std::str::from_utf8(piece).expect("base64 is text");
+                                assert!(
+                                    !shown.iter().any(|o| o.contains(piece)),
+                                    "{value:?} {from}..{to}: {shown:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -791,12 +899,12 @@ mod tests {
         let line =
             json!({"v": 1, "kind": "log", "at": "2026-10-10T00:00:07Z", "message": "parked"});
         assert_eq!(
-            progress_line(&line.to_string()),
+            progress_line(&mut KeyState::new(), &line.to_string()),
             Some(Entry::new("driver", "parked", Some(7)))
         );
         let empty = json!({"v": 1, "kind": "log", "at": "soon"});
         assert_eq!(
-            progress_line(&empty.to_string()),
+            progress_line(&mut KeyState::new(), &empty.to_string()),
             Some(Entry::new("driver", "", None))
         );
     }
@@ -804,7 +912,7 @@ mod tests {
     #[test]
     fn the_stable_kinds_are_entries() {
         let said = |kind: &str, event: Value| {
-            progress_line(&progress(kind, event)).map(|e| (e.text, e.at))
+            progress_line(&mut KeyState::new(), &progress(kind, event)).map(|e| (e.text, e.at))
         };
         let at = Some(7);
         // The event's own time, in milliseconds, comes first.
@@ -890,7 +998,11 @@ mod tests {
 
     #[test]
     fn names_are_cut_and_odd_numbers_left_out() {
-        let said = |kind: &str, event: Value| progress_line(&progress(kind, event)).unwrap().text;
+        let said = |kind: &str, event: Value| {
+            progress_line(&mut KeyState::new(), &progress(kind, event))
+                .unwrap()
+                .text
+        };
         let long = "l".repeat(10_000);
         let text = said("step-started", json!({"step": long}));
         assert!(
@@ -915,13 +1027,25 @@ mod tests {
     fn unstable_unknown_and_other_lines_give_no_entry() {
         let unstable = json!({"v": 1, "kind": "dispatch-failed", "unstable": true, "at": "2026-10-10T00:00:07Z",
                               "event": {"role": "ops"}});
-        assert_eq!(progress_line(&unstable.to_string()), None);
+        assert_eq!(
+            progress_line(&mut KeyState::new(), &unstable.to_string()),
+            None
+        );
         let marked =
             json!({"v": 1, "kind": "step-started", "unstable": true, "event": {"step": "x"}});
-        assert_eq!(progress_line(&marked.to_string()), None);
-        assert_eq!(progress_line(&progress("brand-new-kind", json!({}))), None);
+        assert_eq!(
+            progress_line(&mut KeyState::new(), &marked.to_string()),
+            None
+        );
+        assert_eq!(
+            progress_line(&mut KeyState::new(), &progress("brand-new-kind", json!({}))),
+            None
+        );
         let later = json!({"v": 2, "kind": "log", "message": "x"});
-        assert_eq!(progress_line(&later.to_string()), None);
+        assert_eq!(
+            progress_line(&mut KeyState::new(), &later.to_string()),
+            None
+        );
         for line in [
             "",
             "not json",
@@ -932,7 +1056,7 @@ mod tests {
             r#"{"type":"extension_ui_request","method":"notify","message":"x"}"#,
             r#"{"v":1}"#,
         ] {
-            assert_eq!(progress_line(line), None, "{line}");
+            assert_eq!(progress_line(&mut KeyState::new(), line), None, "{line}");
         }
     }
 
@@ -962,7 +1086,7 @@ mod tests {
             {"type": "toolCall", "name": "edit", "arguments": {"path": 7, "pattern": "x"}},
             {"type": "toolCall", "name": "todo"},
         ]}));
-        let said: Vec<String> = transcript_line("coder", &line)
+        let said: Vec<String> = transcript_line(&mut KeyState::new(), "coder", &line)
             .into_iter()
             .map(|e| e.text)
             .collect();
@@ -977,7 +1101,7 @@ mod tests {
                 "todo"
             ]
         );
-        assert!(transcript_line("coder", &line)
+        assert!(transcript_line(&mut KeyState::new(), "coder", &line)
             .iter()
             .all(|e| e.who == "coder" && e.at == Some(9)));
     }
@@ -988,7 +1112,7 @@ mod tests {
             json!({"role": "assistant", "content": [], "errorMessage": "context overflow"}),
         );
         assert_eq!(
-            transcript_line("coder", &line),
+            transcript_line(&mut KeyState::new(), "coder", &line),
             [Entry::new("coder", "! context overflow", Some(9))]
         );
     }
@@ -999,26 +1123,26 @@ mod tests {
             {"type": "text", "text": "ok    lint\n"}, {"type": "image", "data": "..."}, {"type": "text", "text": "ok    tests"},
         ]}));
         assert_eq!(
-            transcript_line("coder", &ok),
+            transcript_line(&mut KeyState::new(), "coder", &ok),
             [Entry::new("  result", "ok    lint\n\nok    tests", Some(9))]
         );
         let failed = message(
             json!({"role": "toolResult", "isError": true, "content": [{"type": "text", "text": "exit 1"}]}),
         );
         assert_eq!(
-            transcript_line("coder", &failed),
+            transcript_line(&mut KeyState::new(), "coder", &failed),
             [Entry::new("  ! error", "exit 1", Some(9))]
         );
         let long = message(
             json!({"role": "toolResult", "content": [{"type": "text", "text": "line\n".repeat(30)}]}),
         );
         assert_eq!(
-            transcript_line("coder", &long)[0].text,
+            transcript_line(&mut KeyState::new(), "coder", &long)[0].text,
             format!("{}\n[...]", ["line"; 10].join("\n"))
         );
         let empty =
             message(json!({"role": "toolResult", "content": [{"type": "text", "text": " \n"}]}));
-        assert_eq!(transcript_line("coder", &empty), []);
+        assert_eq!(transcript_line(&mut KeyState::new(), "coder", &empty), []);
     }
 
     #[test]
@@ -1035,7 +1159,340 @@ mod tests {
             r#"{"type":"message","message":{"role":"assistant","content":"hi"}}"#,
             r#"{"type":"message","message":{"role":"assistant","content":[null,7,{"type":"text","text":5}]}}"#,
         ] {
-            assert_eq!(transcript_line("coder", line), [], "{line}");
+            assert_eq!(
+                transcript_line(&mut KeyState::new(), "coder", line),
+                [],
+                "{line}"
+            );
+        }
+    }
+
+    // A console file written as the console writes it: one key state for
+    // the file, seeded again from the file when its writer starts again.
+    #[derive(Default)]
+    struct Written {
+        keys: KeyState,
+        file: String,
+    }
+
+    impl Written {
+        fn restart(&mut self) {
+            self.keys = KeyState::seeded(&self.file);
+        }
+
+        fn entry(&mut self, kind: usize, chunk: &str) {
+            let line = match kind {
+                0 => json!({"v": 1, "kind": "log", "message": chunk}).to_string(),
+                1 => message(
+                    json!({"role": "assistant", "content": [{"type": "text", "text": chunk}]}),
+                ),
+                2 => message(json!({"role": "assistant", "content": [
+                    {"type": "text", "text": format!("```\n{chunk}\n```")}]})),
+                3 => message(
+                    json!({"role": "toolResult", "content": [{"type": "text", "text": chunk}]}),
+                ),
+                _ => message(json!({"role": "assistant", "content": [], "errorMessage": chunk})),
+            };
+            let entries = match kind {
+                0 => progress_line(&mut self.keys, &line).into_iter().collect(),
+                _ => transcript_line(&mut self.keys, "coder", &line),
+            };
+            for e in entries {
+                self.file += &format(&e, 0);
+            }
+        }
+    }
+
+    impl Written {
+        // A status line as main.rs writes it: the state moved past it by
+        // the writer's own path, the entry appended to the file.
+        fn status(&mut self, dir: &std::path::Path, said: &str) {
+            let path = dir.join("console.log");
+            std::fs::write(&path, "").unwrap();
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            crate::write_status(&mut out, &mut self.keys, said.to_string()).unwrap();
+            self.file += &std::fs::read_to_string(&path).unwrap();
+        }
+    }
+
+    // A file the writer filled line by line: a header, `plain` one-line
+    // entries, then `twos` entries that each leave two file lines, filled
+    // by `two`. The probe body must print only when the key has aged out,
+    // which is at the 2048th line after its header as the file counts them.
+    fn aged_out(twos: &mut dyn FnMut(&mut Written, usize), plain: usize, two: usize) -> Written {
+        let mut w = Written::default();
+        w.entry(0, "key -----BEGIN RSA PRIVATE KEY-----");
+        for i in 0..plain {
+            w.entry(1, &format!("fill {i} keeps the count"));
+        }
+        for i in 0..two {
+            twos(&mut w, i);
+        }
+        w
+    }
+
+    #[test]
+    fn a_clipped_long_line_counts_in_the_writers_and_the_seeds_count() {
+        // The cut gives the file a line the mask never read: the writer
+        // steps it and the seed counts it, so both let the key go at the
+        // 2048th file line, not 20 short of it.
+        for restart in [false, true] {
+            let mut w = aged_out(
+                &mut |w: &mut Written, i| {
+                    let fill = "z ".repeat(610);
+                    w.entry(1, &format!("clip {i} {fill}"));
+                },
+                2020,
+                20,
+            );
+            assert!(w.file.contains("[...]"), "{}", &w.file[..200]);
+            if restart {
+                w.restart();
+            }
+            w.entry(1, "R8wT2yU6iO1pA5sD9fG3h");
+            assert!(
+                w.file.contains("R8wT2yU6iO1pA5sD9fG3h"),
+                "the key outlived its bound in the file (restart {restart}): the clip lines went uncounted"
+            );
+            let mut early = aged_out(&mut |_, _| {}, 100, 0);
+            early.entry(1, "Qz9secretTokenAb12Cd34");
+            assert!(
+                !early.file.contains("Qz9secretTokenAb12Cd34"),
+                "a body line stood under no key before the bound"
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_entry_counts_in_the_writers_and_the_seeds_count() {
+        // The status entries go to the file without the mask: the writer
+        // steps them and the seed counts them, or the key would stand 20
+        // file lines longer than the writer lets it.
+        let dir = tehas_core::testdir::TestDir::new("render-status-lines");
+        for restart in [false, true] {
+            let mut w = aged_out(
+                &mut |w: &mut Written, i| {
+                    w.status(&dir, &format!("cycle status {i}: still running"));
+                },
+                2040,
+                20,
+            );
+            assert!(w.file.contains("cycle status 19"), "{}", &w.file[..200]);
+            if restart {
+                w.restart();
+            }
+            w.entry(1, "T4vB7nM1qW9eK2rX6yZ3u");
+            assert!(
+                w.file.contains("T4vB7nM1qW9eK2rX6yZ3u"),
+                "the status lines went uncounted (restart {restart})"
+            );
+        }
+    }
+
+    #[test]
+    fn an_entry_ending_in_a_newline_has_its_last_line_counted() {
+        // The cut on newlines keeps the trailing empty piece: it is a file
+        // line, stepped once by the writer and counted once by the seed.
+        for restart in [false, true] {
+            let mut w = aged_out(
+                &mut |w: &mut Written, i| {
+                    w.entry(0, &format!("tail {i} ends open\n"));
+                },
+                2020,
+                20,
+            );
+            if restart {
+                w.restart();
+            }
+            w.entry(1, "H6jK2lP9mN4qS7tY1bC5d");
+            assert!(
+                w.file.contains("H6jK2lP9mN4qS7tY1bC5d"),
+                "the entries' last lines went uncounted (restart {restart})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_written_header_behind_the_prefix_opens_its_key_in_the_seed() {
+        // A timestamped printout inside an entry: the file keeps its line
+        // behind the writer's indent, its header in the mask's written form.
+        // The seed cuts the indent as the readers do and reads the written
+        // header, so the key stands open where the writer left it.
+        let mut w = Written::default();
+        w.entry(1, "note\n12:34:56 -----BEGIN RSA PRIVATE KEY-----");
+        assert!(
+            w.file
+                .contains("                    12:34:56 -----BEGIN RSA PRIVATE KEY-----***"),
+            "{}",
+            w.file
+        );
+        w.restart();
+        w.entry(1, "R8wT2yU6iO1pA5sD9fG3h");
+        assert!(
+            !w.file.contains("R8wT2yU6iO1pA5sD9fG3h"),
+            "the seed read past the written header: {}",
+            w.file
+        );
+    }
+
+    #[test]
+    fn a_footer_on_the_first_line_of_an_entry_closes_the_key_after_a_restart() {
+        // The seed's copy of the prefix rule cuts where the readers cut, so
+        // a footer written at an entry's first line closes the key in the
+        // seed as it does in the writer, for the drivers, the agents and
+        // the status lines. Behind a prefix the render adds, the footer
+        // stands under it to the seed: the seed holds the key the writer
+        // closed.
+        let dir = tehas_core::testdir::TestDir::new("render-footer-seed");
+        for kind in [0, 1] {
+            let mut w = Written::default();
+            w.entry(0, "key -----BEGIN RSA PRIVATE KEY-----");
+            w.entry(kind, "-----END RSA PRIVATE KEY-----");
+            w.restart();
+            w.entry(1, "R8wT2yU6iO1pA5sD9fG3h");
+            assert!(
+                w.file.contains("R8wT2yU6iO1pA5sD9fG3h"),
+                "the seed held the key the writer closed: kind {kind}: {}",
+                w.file
+            );
+        }
+        let mut w = Written::default();
+        w.entry(0, "key -----BEGIN RSA PRIVATE KEY-----");
+        w.status(&dir, "-----END RSA PRIVATE KEY-----");
+        w.restart();
+        w.entry(1, "R8wT2yU6iO1pA5sD9fG3h");
+        assert!(
+            w.file.contains("R8wT2yU6iO1pA5sD9fG3h"),
+            "the seed held the key the status line closed: {}",
+            w.file
+        );
+        let mut w = Written::default();
+        w.entry(0, "key -----BEGIN RSA PRIVATE KEY-----");
+        w.entry(4, "-----END RSA PRIVATE KEY-----");
+        assert!(
+            w.file.contains("! -----END RSA PRIVATE KEY-----"),
+            "{}",
+            w.file
+        );
+        w.restart();
+        w.entry(1, "R8wT2yU6iO1pA5sD9fG3h");
+        assert!(
+            !w.file.contains("R8wT2yU6iO1pA5sD9fG3h"),
+            "the seed read past the render's own prefix: {}",
+            w.file
+        );
+    }
+
+    // A key's body made fresh: `lines` lines of `width`, the first opening
+    // with `start`, the last one short.
+    fn made(start: &str, lines: usize, width: usize, seed: u64) -> Vec<String> {
+        const BASE64: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        (0..lines)
+            .map(|i| {
+                let mut line = if i == 0 {
+                    start.to_string()
+                } else {
+                    String::new()
+                };
+                let len = if i + 1 == lines { 12 } else { width };
+                while line.len() < len {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    line.push(char::from(BASE64[(x >> 58) as usize]));
+                }
+                line
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_key_written_over_entries_of_every_kind_leaves_no_body_line_in_the_file() {
+        let ssh = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAA";
+        let keys = [
+            ("RSA PRIVATE KEY", made("MIIEpAIBAAKCAQEA", 25, 64, 401)),
+            (
+                "OPENSSH PRIVATE KEY",
+                made(&format!("{ssh}AMwAAAAtzc2gtZW"), 5, 70, 409),
+            ),
+            (
+                "OPENSSH PRIVATE KEY",
+                made(&format!("{ssh}EFwAAAAdzc2gtcn"), 94, 70, 419),
+            ),
+        ];
+        let forms: [fn(usize, &str) -> String; 6] = [
+            |_, l| l.to_string(),
+            |n, l| format!("{n:6}\t{l}"),
+            |n, l| format!("{n}:{l}"),
+            |n, l| format!("{n}-{l}"),
+            |n, l| format!("{n:4} │ {l}"),
+            |n, l| format!("{n:7} {l}"),
+        ];
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut draw = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n) as usize
+        };
+        for (words, body) in &keys {
+            for form in forms {
+                for footer in 0..3 {
+                    let mut lines = vec![format!("-----BEGIN {words}-----")];
+                    lines.extend(body.iter().cloned());
+                    if footer < 2 {
+                        lines.push(format!("-----END {words}-----"));
+                    }
+                    let lines: Vec<String> = lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, l)| form(i + 1, l))
+                        .collect();
+                    let (lines, own) = match footer {
+                        1 => (&lines[..lines.len() - 1], lines.last()),
+                        _ => (&lines[..], None),
+                    };
+                    for cut in 0..lines.len() {
+                        let mut chunks: Vec<String> = if cut == 0 {
+                            vec![lines.join("\n")]
+                        } else {
+                            vec![lines[..cut].join("\n"), lines[cut..].join("\n")]
+                        };
+                        chunks.extend(own.cloned());
+                        let (between, restart) = (draw(2) == 1, draw(2) == 1);
+                        let mut w = Written::default();
+                        for (i, chunk) in chunks.iter().enumerate() {
+                            if restart {
+                                w.restart();
+                            }
+                            if i > 0 && between {
+                                w.entry(1, "agent b: build ok");
+                            }
+                            w.entry(draw(5), chunk);
+                        }
+                        w.entry(0, "done");
+                        for line in body {
+                            let pieces: Vec<&str> = match line.len() {
+                                n if n < 16 => vec![line.as_str()],
+                                n => (0..=n - 16).map(|i| &line[i..i + 16]).collect(),
+                            };
+                            for piece in pieces {
+                                assert!(
+                                    !w.file.contains(piece),
+                                    "{words} {cut} {footer} {between} {restart}: {}",
+                                    w.file
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

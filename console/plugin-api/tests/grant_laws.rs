@@ -762,6 +762,34 @@ fn revisions_and_hashes_are_plain() {
 
 /// Law: `wasm.load` loads only a module the manifest lists, and its
 /// instance is the port's until the guest drops it.
+/// Law: a path of `git.*` is never a pathspec magic: a leading `:` is
+/// refused before any port is asked, so git reads every path as the path
+/// it is (the #3599 note).
+#[test]
+fn a_git_path_is_never_a_pathspec_magic() {
+    let mut h = host([Grant::History]);
+    for path in [":(exclude)src", ":(glob)**", ":/README", ":!x", ":^x", ":"] {
+        assert!(RepoPath::parse(path).is_err(), "{path:?}");
+        assert!(
+            is_refused(&answer(h.show("HEAD".into(), path.into()))),
+            "{path:?}"
+        );
+        assert!(
+            is_refused(&answer(GitHost::log(
+                &mut h,
+                "HEAD".into(),
+                Some(path.into()),
+                1
+            ))),
+            "{path:?}"
+        );
+    }
+    assert_eq!(h.ports().calls, Vec::<String>::new());
+    for path in ["a:b", "docs/:x", "README"] {
+        assert!(RepoPath::parse(path).is_ok(), "{path:?}");
+    }
+}
+
 #[test]
 fn wasm_loads_only_listed_modules() {
     let mut h = host([Grant::Module(name("calc"))]);

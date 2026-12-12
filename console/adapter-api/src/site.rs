@@ -678,6 +678,28 @@ impl AdapterSite {
         }))
     }
 
+    /// The cycle's token, minted by the host through the upstream
+    /// (#4421 G2a): the one port a cycle asks of its host alone, served
+    /// on the two sockets a cycle works on and nowhere else. The host
+    /// makes the request of its upstream and hands back the token and
+    /// its expiry, the same two items a minted handle carries; a host
+    /// with no upstream answers the port with the refusal its wire gives
+    /// with none.
+    pub fn mint_cycle(&self, read_only: bool) -> p::Got<p::Token> {
+        if !sockets::serves(self.view.inner.socket, Port::Mint) {
+            // The port exists and this socket does not serve it: the
+            // honest word, with no request (10.5).
+            return Err(p::Outcome::Forbidden);
+        }
+        let Ok(args) = encode(&(read_only,)) else {
+            return Err(p::Outcome::Refused(p::Refusal::Invalid));
+        };
+        let item = self
+            .view
+            .call(Port::Mint, "cycle", vec![("args".to_string(), args)])?;
+        crate::mint::of(&item).ok_or(p::Outcome::Unread(p::Unread::Inconsistent))
+    }
+
     /// One question of the site itself, its arguments crossing whole.
     fn site_text(&self, method: &str, args: Result<Wire, String>) -> String {
         let Ok(args) = args else {

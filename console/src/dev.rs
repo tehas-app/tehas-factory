@@ -541,10 +541,17 @@ fn ready(given: &Words) -> Result<Taken, u8> {
 // tehas_github_env: an app's token goes in this environment, and from there by
 // name to what is started. It is never an argument.
 fn token() -> Result<(), u8> {
-    let token = github::token_env().inspect_err(|_| {
-        eprintln!("tehas dev: no GitHub token for the app");
-    })?;
-    env::set_var("GH_TOKEN", token);
+    if github::names_upstream() {
+        // With an upstream named the App is asked nothing: the session's
+        // mint below is all the session is given, and the host's ask
+        // answers with the cycle's mint alone.
+        env::remove_var("GH_TOKEN");
+    } else {
+        let token = github::token_env().inspect_err(|_| {
+            eprintln!("tehas dev: no GitHub token for the app");
+        })?;
+        env::set_var("GH_TOKEN", token);
+    }
     // What the container is given instead: the narrowed one, which reads
     // issues. This command keeps the app's own for what it writes itself.
     env::remove_var(sandbox::CYCLE_TOKEN);
@@ -1105,6 +1112,128 @@ mod tests {
         assert_eq!(
             split_author("Ada L <ada@example.com>"),
             ("Ada L".to_string(), "ada@example.com".to_string())
+        );
+    }
+
+    const LAW_APP: &str = "ghs_law_app_token";
+    const LAW_SESSION: &str = "ghs_law_session_token";
+    const LAW_CYCLE: &str = "ghs_law_cycle_token";
+
+    /// One kept token: the file pair the mint and the App read back, with
+    /// the upstream mark when it stands on the upstream's side.
+    fn plant(home: &Path, which: tehas_core::home::TokenDir, token: &str, upstream: bool) {
+        let dir = tehas_core::home::Home::new(home.to_path_buf()).token_dir(which);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("token"), format!("{token}\n")).unwrap();
+        let until = tehas_core::time::now() + 3600;
+        fs::write(dir.join("token.expires"), until.to_string()).unwrap();
+        if upstream {
+            fs::write(dir.join("token.upstream"), "1\n").unwrap();
+        }
+    }
+
+    /// The child of this test binary runs `token()` with the law's home
+    /// and path: the home goes into the child's environment, as a
+    /// process-wide set_var in the parallel run would race any other test
+    /// that reads it. The child says one `rc=` line the law reads.
+    fn tokens_in_child(home: &Path, upstream: bool) -> (i32, String, String) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "dev::tests::the_child_holds_the_dev_tokens",
+            "--nocapture",
+        ])
+        .env("TEHAS_DEV_TOKEN_CHILD", "1")
+        .env("TEHAS_DEV_TOKEN_SAY", home.join("said"))
+        .env("TEHAS_HOME", home)
+        .env("TEHAS_REPO", "acme/widget")
+        .env("TEHAS_GITHUB_APP_ID", "77")
+        .env_remove("TEHAS_ADAPTER_UPSTREAM")
+        .env_remove("TEHAS_ADAPTER_SOCK_DIR")
+        .env_remove("GH_TOKEN")
+        .env_remove(sandbox::CYCLE_TOKEN)
+        .stdin(std::process::Stdio::null());
+        if upstream {
+            cmd.env("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")
+                .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"));
+        }
+        let ran = cmd.output().expect("the child runs");
+        (
+            ran.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&ran.stdout).to_string(),
+            String::from_utf8_lossy(&ran.stderr).to_string(),
+        )
+    }
+
+    #[test]
+    fn the_child_holds_the_dev_tokens() {
+        // Only the laws above run it with the marker; alone it is nothing.
+        if std::env::var("TEHAS_DEV_TOKEN_CHILD").is_err() {
+            return;
+        }
+        let line = match token() {
+            Ok(()) => {
+                let gh = env::var("GH_TOKEN").unwrap_or_else(|_| "(none)".to_string());
+                let cycle = env::var(sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
+                format!("rc=ok gh={gh} cycle={cycle}")
+            }
+            Err(rc) => format!("rc={rc}"),
+        };
+        // The file the law reads: stdout belongs to the harness.
+        let _ = fs::write(
+            std::env::var("TEHAS_DEV_TOKEN_SAY").unwrap_or_default(),
+            format!("{line}\n"),
+        );
+    }
+
+    fn said(home: &Path) -> String {
+        fs::read_to_string(home.join("said"))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+
+    /// With an upstream named the dev session takes the session's mint
+    /// alone: the cycle's kept token is not in the environment under any
+    /// name, and no ask of the App is made.
+    #[test]
+    fn the_dev_gives_the_session_mint_alone_when_the_upstream_is_named() {
+        let d = tehas_core::testdir::TestDir::new("dev-token-upstream");
+        plant(d.path(), tehas_core::home::TokenDir::Cycle, LAW_CYCLE, true);
+        plant(
+            d.path(),
+            tehas_core::home::TokenDir::Session,
+            LAW_SESSION,
+            true,
+        );
+        let (rc, out, err) = tokens_in_child(d.path(), true);
+        assert_eq!(rc, 0, "{out}{err}");
+        assert_eq!(
+            said(d.path()),
+            format!("rc=ok gh=(none) cycle={LAW_SESSION}"),
+            "the dev session asked the App or lost the session's mint: {out}{err}"
+        );
+    }
+
+    /// With no upstream the dev session asks as it did: the App's token
+    /// stands in GH_TOKEN, the session's narrowed one in the name the
+    /// container is given.
+    #[test]
+    fn the_dev_asks_the_app_as_it_did_with_no_upstream_named() {
+        let d = tehas_core::testdir::TestDir::new("dev-token-direct");
+        plant(d.path(), tehas_core::home::TokenDir::App, LAW_APP, false);
+        plant(
+            d.path(),
+            tehas_core::home::TokenDir::Session,
+            LAW_SESSION,
+            false,
+        );
+        let (rc, out, err) = tokens_in_child(d.path(), false);
+        assert_eq!(rc, 0, "{out}{err}");
+        assert_eq!(
+            said(d.path()),
+            format!("rc=ok gh={LAW_APP} cycle={LAW_SESSION}"),
+            "the dev session stopped asking the App or lost a token: {out}{err}"
         );
     }
 }

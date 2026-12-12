@@ -41,6 +41,7 @@ use tehas_core::file::read_regular;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::Certificate;
 
+pub(crate) mod mint;
 mod send;
 
 #[cfg(test)]

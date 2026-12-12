@@ -32,6 +32,12 @@ mask = [
 # crate reaches them by enabling this in its dev-dependencies. A build for
 # shipping leaves them out (#4018).
 testing = []
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It asks for `mask`: the page reader and the
+# JavaScript reader of vetting are what it reads, and those are the mask's.
+# A production build gains no new public surface.
+fuzzing = ["mask"]
 # The verification of the signed vetted list (plugin spec 2.0.0 part 4,
 # tehas-app/tehas-factory#3302): the reader and the rules of 4.1 build
 # without it, and only the adapter of src/plugin/vetted/verify.rs names
@@ -82,6 +88,13 @@ sha2 = { version = "0.10", optional = true }
 # (src/plugin/skill.rs). The same version as tehas-wiki-render, with no
 # feature: only the parser.
 pulldown-cmark = { version = "0.13", default-features = false }
+# The opens of `git.status` (src/plugin/gitcall.rs): each part of a work
+# tree path opened from the one before, no symbolic link followed, and
+# the stat data of the open file, with no unsafe code.
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+# git's blob id of a work tree file that `git.status` reads, with the
+# collision check git itself makes.
+sha1dc = { version = "0.1", default-features = false }
 # The envelope of the event that asks a plugin's hook (src/plugin/hook.rs,
 # src/plugin/run.rs): the ports are inward of everything in core.
 tehas-ports = { path = "../ports" }

@@ -4,6 +4,12 @@
 //! rule of it.
 
 pub mod gate;
+// The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
+// fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
+// build for shipping leaves them out.
+#[cfg(any(feature = "fuzzing", test))]
+#[doc(hidden)]
+pub mod fuzz;
 
 // One connection's reads and writes, each held to a deadline: the gate's TCP
 // connections. Private here so the gate sees them and nothing outside the
