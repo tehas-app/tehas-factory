@@ -281,9 +281,73 @@ pub fn main(given: &[String]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tehas_core::home::{Home, State};
+    use tehas_core::testdir::TestDir;
+    use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+    use tehas_ports::{Actor, Caller, CloseReason, Passing, Realm, Scope, Sent, Unread};
 
     fn w(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    const REPO: &str = "acme/widget";
+
+    /// The store's answer to recording an approval: one line of the shape
+    /// the store call reads, with the row it makes among its fields.
+    const RECORDED: &str = r#"{"api":1,"ok":true,"verb":"approval-record","approval":{"at":1765000000,"by":"host","how":"host"}}"#;
+
+    fn asked(json: bool) -> Asked {
+        Asked {
+            issue: 12,
+            clear: false,
+            json,
+        }
+    }
+
+    /// A test's home: the store program where install.sh puts it and a
+    /// database file, the two the command reads as a store that is ready.
+    fn host(name: &str) -> TestDir {
+        let dir = TestDir::new(&format!("start-{name}"));
+        fs::create_dir_all(dir.join("libexec")).unwrap();
+        fs::create_dir_all(Home::new(dir.path()).state_dir()).unwrap();
+        tehas_core::testing::write_exe(store::program(dir.path()), "#!/bin/sh\nexit 1\n").unwrap();
+        fs::write(Home::new(dir.path()).state(State::StoreDb), "").unwrap();
+        dir
+    }
+
+    /// The store of `home` answers each call that begins with `args` with
+    /// `rc` and `line` (store/src/call.rs).
+    fn store_says(home: &Path, args: &str, rc: u8, line: &str) {
+        let file = home.join("answers");
+        let mut said = fs::read_to_string(&file).unwrap_or_default();
+        said.push_str(&format!("{args}|{rc}|{line}\n"));
+        fs::write(&file, said).unwrap();
+        store::testing::plant(home, &file);
+    }
+
+    /// The factory's handle of the ports' fake, as the wiring hands one to
+    /// the command.
+    fn tickets_of(site: &dyn tehas_ports::Site) -> Option<Box<dyn Tickets>> {
+        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+    }
+
+    /// An opener over the ports' fake.
+    fn opener(world: &World) -> impl Fn(&str, Duration) -> Option<Box<dyn Tickets>> {
+        let site = FakeSite::new(world);
+        move |_repo, _bound| tickets_of(&site)
+    }
+
+    /// The same, with one read of the site answered by `fault`.
+    fn faulty(
+        world: &World,
+        op: TicketsOp,
+        fault: Fault,
+    ) -> impl Fn(&str, Duration) -> Option<Box<dyn Tickets>> {
+        let site = Faulty::new(FakeSite::new(world)).on(Op::Tickets(op), fault);
+        move |_repo, _bound| tickets_of(&site)
     }
 
     #[test]
@@ -328,26 +392,267 @@ mod tests {
         assert!(raw_form);
     }
 
+    /// The answers a start of the site is not given, said in our words:
+    /// the port's outcome decides the status and the line, and the site's
+    /// own text never reaches the caller (Decided 69).
     #[test]
     fn an_issue_not_read_is_said_in_our_words() {
         assert_eq!(
-            not_read("acme/widget", 12, "gh: Not Found (HTTP 404)\n"),
+            not_read("acme/widget", 12, &Outcome::NotFound),
             (exit::NO, "acme/widget has no issue #12".to_string())
         );
         let (rc, line) = not_read(
             "acme/widget",
             12,
-            "gh: HTTP 502: Bad Gateway (api.example.test)\n",
+            &Outcome::Unavailable {
+                why: Passing::Server,
+                sent: Sent::No,
+            },
         );
         assert_eq!(rc, exit::FAILED);
         assert_eq!(line, "GitHub did not answer for #12: the site failed");
         let (rc, line) = not_read(
             "acme/widget",
             12,
-            "dial tcp: lookup api.example.test: no such host",
+            &Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
         );
         assert_eq!(rc, exit::FAILED);
-        assert!(!line.contains("example"), "{line}");
+        assert_eq!(line, "GitHub did not answer for #12: the site could not be reached");
+        for why in [
+            Outcome::Unread(Unread::Malformed),
+            Outcome::SignedOut,
+            Outcome::Forbidden,
+        ] {
+            let (rc, line) = not_read("acme/widget", 12, &why);
+            assert_eq!(rc, exit::FAILED, "{why:?}");
+            assert!(
+                line.starts_with("GitHub did not answer for #12: "),
+                "{line}"
+            );
+        }
+    }
+
+    /// The site serves the port: an open issue is approved, and the row
+    /// binds the sums of its text and title as the site holds them.
+    #[test]
+    fn an_open_issue_on_the_port_is_approved_and_its_sums_are_recorded() {
+        let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
+        let h = host("approved");
+        store_says(h.path(), "approval-record", 0, RECORDED);
+        let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
+        let rc = approve(&h, tickets.as_mut(), REPO, &asked(false));
+        assert_eq!(rc, 0);
+        let calls = store::testing::calls(h.path());
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with("approval-record 12 --at "), "{}", calls[0]);
+        assert!(
+            calls[0].contains(&format!("--body-sha {}", body_sum("Why."))),
+            "{}",
+            calls[0]
+        );
+        assert!(
+            calls[0].contains(&format!(
+                "--title-sha {}",
+                title_sum(Some("A title")).unwrap()
+            )),
+            "{}",
+            calls[0]
+        );
+    }
+
+    /// The approval binds the text as the site holds it: the whole text
+    /// with our markers in it, what a later start reads back, not the
+    /// reader's text with them stripped.
+    #[test]
+    fn the_approval_binds_the_text_as_the_site_holds_it() {
+        let held = "Why.\n\n<!-- a marker -->";
+        let world = World::new().ticket(12, |t| {
+            t.title("A title")
+                .text("Why.")
+                .raw(held)
+        });
+        let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
+        let (body, title) = issue_of(tickets.as_mut(), REPO, 12).unwrap();
+        assert_eq!(body, body_sum(held));
+        assert_eq!(title, title_sum(Some("A title")));
+    }
+
+    /// The site has no ticket of that number: not read, with the reason.
+    #[test]
+    fn an_issue_the_site_has_no_ticket_for_is_no_issue_of_ours() {
+        let world = World::new();
+        let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
+        assert_eq!(
+            issue_of(tickets.as_mut(), REPO, 12),
+            Err((exit::NO, format!("{REPO} has no issue #12")))
+        );
+    }
+
+    /// A closed issue starts nothing, in the words it always said.
+    #[test]
+    fn a_closed_issue_starts_nothing() {
+        let world = World::new().ticket(12, |t| {
+            t.title("A title")
+                .text("Why.")
+                .closed(CloseReason::Done)
+        });
+        let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
+        assert_eq!(
+            issue_of(tickets.as_mut(), REPO, 12),
+            Err((
+                exit::NO,
+                "#12 is closed, and a closed issue is never started".to_string()
+            ))
+        );
+    }
+
+    /// A number naming a change is no issue the factory works on, said as
+    /// the read of the site said it.
+    #[test]
+    fn a_number_that_names_a_change_is_no_issue_the_factory_works_on() {
+        let world = World::new().change(12, "main", |c| c);
+        let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
+        assert_eq!(
+            issue_of(tickets.as_mut(), REPO, 12),
+            Err((
+                exit::NO,
+                "#12 is a pull request, not an issue the factory works on".to_string()
+            ))
+        );
+    }
+
+    /// A port error says the read did not answer, in our words, with the
+    /// status a start gives up on.
+    #[test]
+    fn a_site_that_fails_the_read_is_said_as_no_answer() {
+        let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
+        let mut tickets = faulty(&world, TicketsOp::WhatIs, Fault::Server { applied: false })(
+            REPO, READ_BOUND,
+        )
+        .expect("the site serves the port");
+        let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
+        assert_eq!(rc, exit::FAILED);
+        assert_eq!(
+            line,
+            "GitHub did not answer for #12: the site failed; it may have been sent"
+        );
+
+        let mut tickets = faulty(&world, TicketsOp::Ticket, Fault::Malformed)(REPO, READ_BOUND)
+            .expect("the site serves the port");
+        let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
+        assert_eq!(rc, exit::FAILED);
+        assert_eq!(line, "GitHub did not answer for #12: the answer does not read");
+    }
+
+    /// An issue that was not read records nothing: the store is asked no
+    /// row of any kind.
+    #[test]
+    fn nothing_is_recorded_when_the_issue_is_not_read() {
+        let world = World::new();
+        let h = host("not-read");
+        store_says(h.path(), "approval-record", 0, RECORDED);
+        let mut tickets = opener(&world)(REPO, READ_BOUND).expect("the site serves the port");
+        assert_eq!(approve(&h, tickets.as_mut(), REPO, &asked(false)), exit::NO);
+        assert!(store::testing::calls(h.path()).is_empty());
+    }
+
+    /// A site that serves no tickets port stops the start by name: the
+    /// command says what has no site and keeps its hands off everything.
+    #[test]
+    fn no_site_serving_the_tickets_port_refuses_by_name() {
+        let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
+        let site = FakeSite::realm(&world, Realm::CodeHost);
+        let open = |_repo: &str, _bound| tickets_of(&site);
+        let (rc, line) = read_site(Some(REPO.to_string()), open).unwrap_err();
+        assert_eq!(rc, exit::FAILED);
+        assert!(line.contains("no site serves the tickets port"), "{line}");
+    }
+
+    /// No repository named is refused before the site is asked at all.
+    #[test]
+    fn no_repository_named_refuses_before_the_site_is_asked() {
+        let asked_site = std::cell::Cell::new(false);
+        let (rc, line) = read_site(None, |_repo, _bound| {
+            asked_site.set(true);
+            None
+        })
+        .unwrap_err();
+        assert_eq!(rc, exit::FAILED);
+        assert!(line.contains("no repository"), "{line}");
+        assert!(!asked_site.get(), "the site was asked without a repository");
+    }
+
+    /// The whole command on the ports' fake, with the first gh on the PATH
+    /// one that records every run and fails: it is never run. The child
+    /// carries the PATH, the repository and the log name in its own
+    /// environment, as the wiring's child tests do.
+    #[test]
+    fn an_issue_read_through_the_port_runs_no_gh() {
+        let dir = TestDir::new("start-no-gh");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = dir.join("gh-ran");
+        let stub = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 9\n",
+            log.display()
+        );
+        let gh = bin.join("gh");
+        fs::write(&gh, stub).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "start::tests::the_child_reads_the_issue_with_no_gh_on_the_path",
+            ])
+            .env("TEHAS_START_NO_GH_CHILD", "1")
+            .env("TEHAS_REPO", REPO)
+            .env("TEHAS_START_GH_LOG", &log)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env_remove("TEHAS_HOME")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && out.contains("1 passed"),
+            "the child did not pass: {out}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(!log.exists(), "gh was run: {}", fs::read_to_string(&log).unwrap_or_default());
+    }
+
+    #[test]
+    fn the_child_reads_the_issue_with_no_gh_on_the_path() {
+        // Only the parent above runs it with the marker; alone it is nothing.
+        if std::env::var("TEHAS_START_NO_GH_CHILD").is_err() {
+            return;
+        }
+        assert!(
+            std::env::var_os("TEHAS_REPO").is_some_and(|r| r == REPO),
+            "the parent must name the repository"
+        );
+        let log = std::env::var("TEHAS_START_GH_LOG").expect("the parent names the gh log");
+        let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
+        let h = host("no-gh-child");
+        std::env::set_var("TEHAS_HOME", h.path());
+        store_says(h.path(), "approval-record", 0, RECORDED);
+        let rc = main(&w(&["12"]), opener(&world));
+        assert_eq!(rc, 0, "the start did not approve through the port");
+        assert!(
+            !std::path::Path::new(&log).exists(),
+            "gh was run: {}",
+            fs::read_to_string(&log).unwrap_or_default()
+        );
     }
 
     /// A test clock that is not a Unix time is a line to say, never a panic,
