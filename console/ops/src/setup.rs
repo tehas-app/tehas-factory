@@ -1908,7 +1908,6 @@ fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
         // Decision 1551: the run says what that leaves owed. The record
         // itself is the ops part's through the upstream.
         tell("write handles stay unpinned until the project pin is recorded");
-
     } else {
         record_project_id(vars, Path::new(home), &done.repo_id)?;
     }
@@ -3408,7 +3407,10 @@ mod tests {
         };
         said_reset();
         assert!(
-            matches!(the_finish(&fvars, &done, home.path().to_str().unwrap()), Ok(())),
+            matches!(
+                the_finish(&fvars, &done, home.path().to_str().unwrap()),
+                Ok(())
+            ),
             "the upstream finish ends the run"
         );
         let said = said_lines();
@@ -3424,7 +3426,10 @@ mod tests {
         };
         said_reset();
         assert!(
-            matches!(the_finish(&fvars, &done, home.path().to_str().unwrap()), Ok(())),
+            matches!(
+                the_finish(&fvars, &done, home.path().to_str().unwrap()),
+                Ok(())
+            ),
             "the direct finish records the id"
         );
         let said = said_lines();
@@ -3452,14 +3457,19 @@ mod tests {
             "/h/shim:/usr/bin:/bin",
             "the shim never stands with an upstream named"
         );
-        assert!(!vars.is_set("GIT_CONFIG_COUNT"), "no git config from the shim");
+        assert!(
+            !vars.is_set("GIT_CONFIG_COUNT"),
+            "no git config from the shim"
+        );
         let said = said_lines();
         assert!(
-            said.iter().any(|l| l.contains("no App shim") && l.contains("upstream")),
+            said.iter()
+                .any(|l| l.contains("no App shim") && l.contains("upstream")),
             "the shim skip is said: {said:?}"
         );
         assert!(
-            said.iter().any(|l| l.contains("git keeps no helper") && l.contains("upstream")),
+            said.iter()
+                .any(|l| l.contains("git keeps no helper") && l.contains("upstream")),
             "the helper skip is said: {said:?}"
         );
     }
@@ -3480,11 +3490,21 @@ mod tests {
             ),
             "the direct path takes the shim"
         );
-        assert_eq!(vars.text("PATH"), "/h/shim:/usr/bin:/bin", "the shim stands");
-        assert_eq!(vars.text("GIT_CONFIG_COUNT"), "2", "git gets the helper config");
+        assert_eq!(
+            vars.text("PATH"),
+            "/h/shim:/usr/bin:/bin",
+            "the shim stands"
+        );
+        assert_eq!(
+            vars.text("GIT_CONFIG_COUNT"),
+            "2",
+            "git gets the helper config"
+        );
         let said = said_lines();
         assert!(
-            !said.iter().any(|l| l.contains("no App shim") || l.contains("git keeps no helper")),
+            !said
+                .iter()
+                .any(|l| l.contains("no App shim") || l.contains("git keeps no helper")),
             "the direct path says no skip: {said:?}"
         );
     }
@@ -3507,7 +3527,10 @@ mod tests {
         );
         said_reset();
         say_the_mint_is_owed(false);
-        assert!(said_lines().is_empty(), "the direct path says nothing of it");
+        assert!(
+            said_lines().is_empty(),
+            "the direct path says nothing of it"
+        );
     }
 
     /// A factory that had an App keeps it in instance.env beside the
@@ -3566,8 +3589,9 @@ mod tests {
         }
         let said = said_lines();
         assert!(
-            said.iter()
-                .any(|l| l.contains("App 7") && l.contains("beside the upstream") && l.contains("swept")),
+            said.iter().any(|l| l.contains("App 7")
+                && l.contains("beside the upstream")
+                && l.contains("swept")),
             "the kept App is said: {said:?}"
         );
         // A fresh upstream factory keeps an App nowhere: nothing is said

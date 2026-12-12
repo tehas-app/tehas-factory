@@ -1851,11 +1851,13 @@ mod upstream_bot_tests {
             }
             std::fs::read(path).ok()
         }
-        fn source(&mut self, _file: &str, env: &crate::settings::load::Vars) -> crate::settings::load::Sourced {
-            let mut vars: Vec<(Vec<u8>, Vec<u8>)> = env
-                .iter()
-                .map(|(k, v)| (k.to_vec(), v.to_vec()))
-                .collect();
+        fn source(
+            &mut self,
+            _file: &str,
+            env: &crate::settings::load::Vars,
+        ) -> crate::settings::load::Sourced {
+            let mut vars: Vec<(Vec<u8>, Vec<u8>)> =
+                env.iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect();
             for line in &self.lines {
                 let (k, v) = line.split_once('=').unwrap();
                 let (k, v) = (k.as_bytes().to_vec(), v.as_bytes().to_vec());
@@ -1884,11 +1886,7 @@ mod upstream_bot_tests {
     fn loaded(
         bot: Option<&str>,
         home: &std::path::Path,
-    ) -> (
-        crate::settings::load::Vars,
-        Vec<String>,
-        Result<(), String>,
-    ) {
+    ) -> (crate::settings::load::Vars, Vec<String>, Result<(), String>) {
         let home_dir = home.display().to_string();
         let mut lines = vec![
             "TEHAS_GITHUB_APP_ID=1".to_string(),
@@ -1960,7 +1958,11 @@ mod upstream_bot_tests {
         let d = home_with(Some("a--b[bot]\n"), Some("a--b[bot] 7\n"));
         let (vars, warned, got) = loaded(None, d.path());
         assert_eq!(got, Ok(()), "no line, no stop");
-        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "", "the load exported no login");
+        assert_eq!(
+            vars.text("TEHAS_BOT_LOGIN"),
+            "",
+            "the load exported no login"
+        );
         assert!(
             warned.iter().all(|l| !l.contains("TEHAS_BOT_LOGIN")),
             "nothing is said of a login the factory does not act as: {warned:?}"

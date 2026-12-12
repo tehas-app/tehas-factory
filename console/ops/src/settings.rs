@@ -188,9 +188,11 @@ pub(crate) fn refused(line: String, dir: &str, config: &str) -> Vec<String> {
 /// row included.
 fn renamed_lines(dir: &str, config: &str) -> Vec<String> {
     let instance = format!("{dir}/instance.env");
-    let value =
-        renamed::value_in(&fs::read(&instance).unwrap_or_default(), "TEHAS_ADAPTER_UPSTREAM")
-            .unwrap_or_default();
+    let value = renamed::value_in(
+        &fs::read(&instance).unwrap_or_default(),
+        "TEHAS_ADAPTER_UPSTREAM",
+    )
+    .unwrap_or_default();
     let upstream = load::names_upstream(&value);
     let creds = format!("{config}/env");
     [(instance.as_str(), upstream), (creds.as_str(), false)]
@@ -848,7 +850,9 @@ mod tests {
         );
         let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
         assert!(
-            found.iter().any(|l| l.starts_with(words) && l.contains("config/env")),
+            found
+                .iter()
+                .any(|l| l.starts_with(words) && l.contains("config/env")),
             "the load stops on that row for the credential file: {found:?}"
         );
     }
