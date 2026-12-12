@@ -166,11 +166,12 @@ fn limits() -> Limits {
 /// sockets a cycle works on. The bound is never the frame's own
 /// entries: the frame carries which of the cycle's two tables to ask
 /// for. The host's peer check takes any process of the instance's
-/// login user that holds the instance group, as on the direct path
-/// where that same user reads the App key, so any such process can
-/// choose the writable table through the frame, and nothing wider:
-/// the frame's choice is what such a peer controls, and the frame's
-/// own permission entries bind nothing. The
+/// login user, as on the direct path where that same user reads the
+/// App key: the instance group is admitted by the socket directory,
+/// not by that check. Any process of that user can choose the
+/// writable table through the frame, and nothing wider: the frame's
+/// choice is what such a peer controls, and the frame's own
+/// permission entries bind nothing. The
 /// token it hands back is the one the contract's checks kept whole;
 /// the host keeps no copy past handing it over the socket, and no
 /// token's bytes reach a line: the line names the host's own cause of a

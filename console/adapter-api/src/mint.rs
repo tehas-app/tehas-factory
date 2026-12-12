@@ -28,11 +28,12 @@ pub trait Minter: Send + Sync {
     /// The cycle's token, bound as asked: all of the cycle's permissions
     /// with `read_only` false, the reading set with it true. The frame
     /// makes this choice between the cycle's two tables. The host's
-    /// peer check takes any process of the instance's login user that
-    /// holds the instance group, as on the direct path where that same
-    /// user reads the App key, so any such process can choose the
-    /// writable table through the frame, and nothing wider: the
-    /// frame's choice is what such a peer controls. No frame can reach
+    /// peer check takes any process of the instance's login user, as
+    /// on the direct path where that same user reads the App key: the
+    /// instance group is admitted by the socket directory, not by
+    /// that check. Any process of that user can choose the writable
+    /// table through the frame, and nothing wider: the frame's choice
+    /// is what such a peer controls. No frame can reach
     /// wider than the writable table, and the frame's own permission
     /// entries bind nothing. `stamp` is what the frame carried: the request id
     /// and the resolved addresses, which the request of the upstream

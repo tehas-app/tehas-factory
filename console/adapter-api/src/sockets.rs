@@ -43,8 +43,8 @@ pub enum Socket {
 }
 
 /// A port the host serves: a handle the world exports, named by the
-/// handle it makes, or the cycle's mint, which is core's alone and no
-/// handle at all (10.2).
+/// handle it makes, or the cycle's mint, served on the cycle's and the
+/// console's sockets alone and no handle at all (10.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Port {
     /// The site itself: `realms`, `meter`, `mark-name`, `marker-text`,
@@ -66,11 +66,13 @@ pub enum Port {
     Identity,
     /// The joined reads.
     Board,
-    /// The cycle mint: core asks the host to mint the cycle's token
-    /// through the upstream (tehas-factory #4421 G2a). A core only port
-    /// and no handle: it is served on the two sockets a cycle works on,
-    /// never under `site`, which the MCP server and the plugin gate also
-    /// hold. No caller on a read socket can ask the host for a token.
+    /// The cycle mint: the host is asked to mint the cycle's token
+    /// through the upstream (tehas-factory #4421 G2a). No handle and
+    /// no site method: it is served on the cycle's and the console's
+    /// sockets alone, whose peer is any process of the instance's
+    /// login user, and never under `site`, which the MCP server and
+    /// the plugin gate also hold. No caller on a read socket can ask
+    /// the host for a token.
     Mint,
 }
 

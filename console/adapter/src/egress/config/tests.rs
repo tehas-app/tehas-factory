@@ -2965,23 +2965,26 @@ fn the_error_header_names_its_cause_over_an_answer_that_cannot_be_read() {
         (
             UNSERVED,
             "not-served",
-            vec![("tehas-upstream-error", "not-served"), ("content-encoding", "br")],
+            vec![
+                ("tehas-upstream-error", "not-served"),
+                ("content-encoding", "br"),
+            ],
             good_body(false).into_bytes(),
             Cause::NotServed,
         ),
         (
             UNSERVED,
             "busy",
-            vec![("tehas-upstream-error", "busy"), ("content-encoding", "gzip")],
+            vec![
+                ("tehas-upstream-error", "busy"),
+                ("content-encoding", "gzip"),
+            ],
             junk.into_bytes(),
             Cause::Busy,
         ),
     ];
     for (status, word, headers, body, want) in rows {
-        let f = fake(
-            A,
-            vec![Act::Answer(answer_bytes(status, &headers, &body))],
-        );
+        let f = fake(A, vec![Act::Answer(answer_bytes(status, &headers, &body))]);
         let why = mint_fault(&f, &cycle_bound(false));
         assert_eq!(
             why,
