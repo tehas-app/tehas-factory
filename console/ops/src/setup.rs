@@ -3629,7 +3629,10 @@ mod tests {
             "the upstream finish records the answered id"
         );
         assert_eq!(asks, 1, "the run asked its one mint");
-        assert_eq!(seen, "ghs_minted_upstream", "GitHub was read behind another token");
+        assert_eq!(
+            seen, "ghs_minted_upstream",
+            "GitHub was read behind another token"
+        );
         assert_eq!(
             shown_id(home.path()).as_deref(),
             Some("123456"),

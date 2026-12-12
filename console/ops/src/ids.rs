@@ -227,9 +227,9 @@ fn give_gh_the_token(
                 put("TEHAS_GH_TOKEN", &token);
                 Ok(())
             }
-            Err(_) => Err(
-                "no token minted through the upstream, so no user id was recorded".to_string(),
-            ),
+            Err(_) => {
+                Err("no token minted through the upstream, so no user id was recorded".to_string())
+            }
         };
     }
     app().map_err(|_| "no GitHub token for the app, so no user id was recorded".to_string())

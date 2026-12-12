@@ -573,11 +573,19 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
         let cycle = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&cycle).unwrap();
         fs::write(cycle.join("token"), "ghs_kept_app_token\n").unwrap();
-        fs::write(cycle.join("token.expires"), format!("{}\n", time::now() + LEFT)).unwrap();
+        fs::write(
+            cycle.join("token.expires"),
+            format!("{}\n", time::now() + LEFT),
+        )
+        .unwrap();
         let app = kept_dir(&d, TokenDir::App);
         fs::create_dir_all(&app).unwrap();
         fs::write(app.join("token"), "ghs_app_kept\n").unwrap();
-        fs::write(app.join("token.expires"), format!("{}\n", time::now() + LEFT)).unwrap();
+        fs::write(
+            app.join("token.expires"),
+            format!("{}\n", time::now() + LEFT),
+        )
+        .unwrap();
         fs::write(app.join("installation"), "acme 77\n").unwrap();
         fs::write(app.join("login"), "acme-factory[bot]\n").unwrap();
         assert!(
@@ -589,7 +597,10 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
         assert_eq!(token_env(), Ok(PLANTED.to_string()), "the pin's token");
         assert_eq!(rig.ask().len(), 1, "the upstream mint was not asked once");
         assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
-        assert!(f.hits.lock().unwrap().is_empty(), "the App path asked GitHub");
+        assert!(
+            f.hits.lock().unwrap().is_empty(),
+            "the App path asked GitHub"
+        );
         assert_eq!(
             fs::read_to_string(cycle.join("token")).unwrap().trim(),
             PLANTED,
