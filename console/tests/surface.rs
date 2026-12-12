@@ -481,18 +481,14 @@ fn surface_2_1_holds_nothing_of_the_plugin_context_or_verdict() {
             assert!(!line.contains(word), "api/surface-2.1.txt: {line}");
         }
     }
-    for file in [
-        "plugin-context.schema.json",
-        "plugin-context.call.json",
-        "plugin-context.hook.json",
-        "plugin-context.refresh.json",
-        "plugin-verdict.schema.json",
-        "plugin-verdict.note.json",
-        "plugin-verdict.pass.json",
-    ] {
+    // A prefix, not a fixed list: a sample brought back under another name
+    // (api/plugin-verdict.fail.json) must fail here too.
+    for entry in fs::read_dir(repo("api")).expect("api/") {
+        let name = entry.expect("api entry").file_name();
+        let name = name.to_string_lossy();
         assert!(
-            !repo(&format!("api/{file}")).exists(),
-            "api/{file} is still there"
+            !name.starts_with("plugin-context.") && !name.starts_with("plugin-verdict."),
+            "api/{name} is a context or verdict file of 1.x"
         );
     }
 }
