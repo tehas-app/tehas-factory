@@ -72,9 +72,32 @@ const STUB_KEYS: [&str; 7] = [
 /// The keys an identity of a repository may carry.
 const IDENTITY_KEYS: [&str; 2] = ["databaseId", "nameWithOwner"];
 
-/// The keys of a connection around a list of nodes, and of a count of
-/// them.
-const CONNECTION_KEYS: [&str; 3] = ["totalCount", "pageInfo", "nodes"];
+/// The shape of a connection around a list of nodes, and of a count of
+/// them, named once beside the corpus: the keys are data the check is
+/// given, not keys it writes.
+const CONNECTION: &str = include_str!("fixtures/connection.json");
+
+/// The keys of a connection, read from [`CONNECTION`]: the text array
+/// of its `"keys"`. A table that does not read, or a key of no text,
+/// gives no keys: nothing of an answer then reads as a connection, and
+/// its nodes are held. The check fails closed on its own words.
+fn connection_keys() -> Vec<String> {
+    match read(CONNECTION.as_bytes()) {
+        Some(Word::Object(entries)) => match entries.iter().find(|(k, _)| k == "keys") {
+            Some((_, Word::Array(items))) if items.iter().all(|i| matches!(i, Word::Text(_))) => {
+                items
+                    .iter()
+                    .map(|i| match i {
+                        Word::Text(t) => t.clone(),
+                        _ => unreachable!("checked whole"),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
 
 /// The keys the `viewer` may carry: the credential's own account, which
 /// no argument reaches.
@@ -227,9 +250,8 @@ fn reference(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize 
     match value {
         Word::Null => 0,
         Word::Object(entries) => {
-            let connection = entries
-                .iter()
-                .all(|(k, _)| CONNECTION_KEYS.contains(&k.as_str()));
+            let conn = connection_keys();
+            let connection = entries.iter().all(|(k, _)| conn.iter().any(|c| c == k));
             if connection {
                 match entries.iter().find(|(k, _)| k == "nodes").map(|(_, v)| v) {
                     Some(Word::Array(items)) => items
@@ -290,15 +312,14 @@ fn account(value: &Word) -> usize {
     match value {
         Word::Null => 0,
         Word::Object(entries) => {
+            // Read once for the arm: the connection shape, from the table.
+            let conn = connection_keys();
             if entries
                 .iter()
                 .all(|(k, _)| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
             {
                 0
-            } else if entries
-                .iter()
-                .all(|(k, _)| CONNECTION_KEYS.contains(&k.as_str()))
-            {
+            } else if entries.iter().all(|(k, _)| conn.iter().any(|c| c == k)) {
                 match entries.iter().find(|(k, _)| k == "nodes").map(|(_, v)| v) {
                     Some(Word::Array(items)) => items.iter().map(account).sum(),
                     Some(Word::Null) | None => 0,

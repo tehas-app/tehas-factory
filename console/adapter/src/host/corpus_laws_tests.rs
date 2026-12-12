@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
@@ -22,7 +22,8 @@ use tehas_ports::At;
 
 use super::table_tests::{given, loaded, ENDPOINT, REPO};
 use super::Data;
-use super::{limits, now_secs, operations, refused_persisted_answer, CORPUS};
+use super::{connection_keys, limits, now_secs, operations, refused_persisted_answer, CORPUS};
+use crate::egress::config::mint::{read, Number, Word};
 
 /// The response keys the walk treats as reference positions: their nodes
 /// compare against the root, and a foreign one passes as a stub alone.
@@ -51,51 +52,30 @@ const ACCOUNT_KEYS: [&str; 7] = [
 ];
 
 /// The keys the walk proves by the request's anchor: nodes reached by an
-/// edge inside the instance's repository.
-const LINKED_KEYS: &[&str] = &[
-    "issue",
-    "pullRequest",
-    "issues",
-    "pullRequests",
-    "labels",
-    "label",
-    "milestone",
-    "issueType",
-    "issueTypes",
-    "timelineItems",
-    "events",
-    "renames",
-    "closes",
-    "mentions",
-    "files",
-    "userContentEdits",
-    "comments",
-    "ref",
-    "refs",
-    "target",
-    "checkSuites",
-    "checkRuns",
-    "workflowRun",
-    "workflow",
-    "status",
-    "contexts",
-    "commit",
-    "mergeCommit",
-    "afterCommit",
-    "s0",
-    "s1",
-    "s2",
-    "s3",
-    "s4",
-    "s5",
-    "s6",
-    "s7",
-    "s8",
-    "s9",
-];
+/// edge inside the instance's repository, named once beside the corpus.
+const LINKED: &str = include_str!("fixtures/linked.json");
 
-/// The keys of a connection around a list of nodes.
-const CONNECTION_KEYS: [&str; 3] = ["totalCount", "pageInfo", "nodes"];
+/// The linked keys of the table: its `"keys"` array of text. A table that
+/// does not read, or is not an array of text, gives no keys: an
+/// object-valued key of no other class then fails the law, so the law
+/// reads its own table whole or not at all.
+fn linked_keys() -> Vec<String> {
+    match read(LINKED.as_bytes()) {
+        Some(Word::Object(entries)) => match entries.iter().find(|(k, _)| k == "keys") {
+            Some((_, Word::Array(items))) if items.iter().all(|i| matches!(i, Word::Text(_))) => {
+                items
+                    .iter()
+                    .map(|i| match i {
+                        Word::Text(t) => t.clone(),
+                        _ => unreachable!("checked whole"),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
 
 /// The keys an identity of a repository may carry.
 const IDENTITY_KEYS: [&str; 2] = ["databaseId", "nameWithOwner"];
@@ -126,10 +106,11 @@ fn proof_key(name: &str) -> bool {
 /// an attribute, an identity or the shape of a connection. The root's
 /// own keys are checked by their own law.
 fn classified(name: &str) -> bool {
-    LINKED_KEYS.contains(&name)
+    let linked = linked_keys();
+    linked.iter().any(|k| k == name)
         || ACCOUNT_KEYS.contains(&name)
         || REFERENCE_KEYS.contains(&name)
-        || CONNECTION_KEYS.contains(&name)
+        || connection_keys().iter().any(|k| k == name)
         || IDENTITY_KEYS.contains(&name)
         || ["headRepository", "app"].contains(&name)
 }
@@ -523,8 +504,9 @@ fn reference_law(f: &Field, why: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{why}: a reference of no selection"))?;
     let connection = has(sel, "nodes");
     let inner = if connection {
+        let conn = connection_keys();
         let keys: Vec<&str> = fields(sel).into_iter().map(|(k, _)| k).collect();
-        if !keys.iter().all(|k| CONNECTION_KEYS.contains(k)) {
+        if !keys.iter().all(|k| conn.iter().any(|c| *c == **k)) {
             return Err(format!("{why}: a connection of {keys:?}"));
         }
         let nodes = fields(sel)
@@ -614,10 +596,10 @@ fn walk_law(sel: &Selection, root: bool, path: &str) -> Result<(), String> {
                                 keys.extend(fields(&fr.sel).into_iter().map(|(k, _)| k));
                             }
                         }
-                        if !keys
-                            .iter()
-                            .all(|k| ACCOUNT_VALUE_KEYS.contains(k) || CONNECTION_KEYS.contains(k))
-                        {
+                        let conn = connection_keys();
+                        if !keys.iter().all(|k| {
+                            ACCOUNT_VALUE_KEYS.contains(k) || conn.iter().any(|c| *c == **k)
+                        }) {
                             return Err(format!("{here}: an account of {keys:?}"));
                         }
                         continue;
@@ -827,45 +809,54 @@ fn through_host(body: &[u8]) -> Result<Vec<u8>, wh::Error> {
     .map(|a| a.body)
 }
 
-/// A scalar of that name, as an own answer gives it.
-fn scalar(name: &str) -> Value {
+/// The scalars a synthesized own answer gives a field by its name, named
+/// once beside the corpus. The laws' own proofs, the ids and the names
+/// and the root's number, are words of the laws and stand in their code.
+const SCALARS: &str = include_str!("fixtures/scalars.json");
+
+/// A scalar of that name, as an own answer gives it: the table answers
+/// the names the corpus uses for its shape, the laws answer their own.
+fn scalar(name: &str) -> String {
     match name {
-        "id" => Value::String("V_1".to_string()),
-        "databaseId" => serde_json::json!(ROOT_DB),
-        "nameWithOwner" => Value::String(REPO.to_string()),
-        "login" => Value::String("tehas-bot".to_string()),
-        "hasNextPage" => Value::Bool(false),
-        "totalCount" => serde_json::json!(1),
-        "number" => serde_json::json!(7),
-        _ => Value::String("a".to_string()),
+        "id" => "\"V_1\"".to_string(),
+        "databaseId" => ROOT_DB.to_string(),
+        "nameWithOwner" => format!("\"{REPO}\""),
+        _ => {
+            let table: serde_json::Value =
+                serde_json::from_str(SCALARS).expect("the scalar table reads");
+            match table.get("fields").and_then(|f| f.get(name)) {
+                Some(v) => v.to_string(),
+                None => "\"a\"".to_string(),
+            }
+        }
     }
 }
 
-/// The value a synthesized own answer gives the field `f`. `root` says
-/// the outermost selection of the operation, where `nodes` answers as
-/// ids none of them resolved.
-fn field_value(f: &Field, root: bool) -> Value {
+/// The value a synthesized own answer gives the field `f`, as JSON text.
+/// `root` says the outermost selection of the operation, where `nodes`
+/// answers as ids none of them resolved.
+fn field_value(f: &Field, root: bool) -> String {
     let Some(sel) = &f.sel else {
         return scalar(&f.name);
     };
     if root {
         if f.name == "nodes" {
-            return Value::Array(vec![Value::Null]);
+            return "[null]".to_string();
         }
     } else if ACCOUNT_KEYS.contains(&f.name.as_str()) {
         return account_value(sel);
     } else if REFERENCE_KEYS.contains(&f.name.as_str()) {
         return reference_value(sel);
     } else if f.name == "nodes" {
-        return Value::Array(vec![node(sel)]);
+        return format!("[{}]", node(sel));
     }
-    let mut o = Map::new();
+    let mut o = Vec::new();
     merge(&mut o, sel);
-    Value::Object(o)
+    joined(&o)
 }
 
 /// An account, or a connection of accounts, as an own answer gives it.
-fn account_value(sel: &Selection) -> Value {
+fn account_value(sel: &Selection) -> String {
     if is_connection(sel) {
         return connection_of(sel, account_object);
     }
@@ -873,42 +864,43 @@ fn account_value(sel: &Selection) -> Value {
 }
 
 /// The account object of a selection: its account keys alone.
-fn account_object(inner: &Selection) -> Value {
-    let mut o = Map::new();
+fn account_object(inner: &Selection) -> String {
+    let mut o = Vec::new();
     for item in inner {
         if let Item::Field(f) = item {
-            o.insert(key_of(f).to_string(), scalar(&f.name));
+            set(&mut o, key_of(f).to_string(), scalar(&f.name));
         }
     }
-    Value::Object(o)
+    joined(&o)
 }
 
 /// Whether a selection is the shape of a connection.
 fn is_connection(sel: &Selection) -> bool {
+    let conn = connection_keys();
     let keys: Vec<&str> = fields(sel).into_iter().map(|(k, _)| k).collect();
-    keys.contains(&"nodes") && keys.iter().all(|k| CONNECTION_KEYS.contains(k))
+    keys.contains(&"nodes") && keys.iter().all(|k| conn.iter().any(|c| *c == **k))
 }
 
 /// A connection whose nodes answer as `of` gives them.
-fn connection_of(sel: &Selection, of: impl Fn(&Selection) -> Value) -> Value {
-    let mut o = Map::new();
+fn connection_of(sel: &Selection, of: fn(&Selection) -> String) -> String {
+    let mut o = Vec::new();
     for item in fields(sel) {
         match item.1.name.as_str() {
             "nodes" => {
                 let inner = item.1.sel.as_ref().expect("nodes of a selection");
-                o.insert("nodes".to_string(), Value::Array(vec![of(inner)]));
+                set(&mut o, "nodes".to_string(), format!("[{}]", of(inner)));
             }
             _ => {
-                o.insert(item.0.to_string(), field_value(item.1, false));
+                set(&mut o, item.0.to_string(), field_value(item.1, false));
             }
         }
     }
-    Value::Object(o)
+    joined(&o)
 }
 
 /// A reference position of the instance's own repository: every branch
 /// of every fragment merged into one node, the identity proving it.
-fn reference_value(sel: &Selection) -> Value {
+fn reference_value(sel: &Selection) -> String {
     if is_connection(sel) {
         return connection_of(sel, node);
     }
@@ -917,24 +909,37 @@ fn reference_value(sel: &Selection) -> Value {
 
 /// One node of the instance: the fields and branches of a selection,
 /// the `Commit` branch alone left out, every identity the root's number.
-fn node(sel: &Selection) -> Value {
-    let mut o = Map::new();
+fn node(sel: &Selection) -> String {
+    let mut o = Vec::new();
     merge(&mut o, sel);
-    Value::Object(o)
+    joined(&o)
 }
 
 /// The fields of `sel` merged into `o`, inline fragments merged into
 /// their parent as an answer of one branch gives them.
-fn merge(o: &mut Map<String, Value>, sel: &Selection) {
+fn merge(o: &mut Vec<(String, String)>, sel: &Selection) {
     for item in sel {
         match item {
             Item::Field(f) => {
-                o.insert(key_of(f).to_string(), field_value(f, false));
+                set(o, key_of(f).to_string(), field_value(f, false));
             }
             Item::Fragment(fr) if fr.ty != "Commit" => merge(o, &fr.sel),
             Item::Fragment(_) => {}
         }
     }
+}
+
+/// One key and value of an answer object: one name, the value the last
+/// branch gave it, as the map kept it.
+fn set(o: &mut Vec<(String, String)>, key: String, value: String) {
+    o.retain(|(k, _)| *k != key);
+    o.push((key, value));
+}
+
+/// The pairs of an object as JSON text.
+fn joined(o: &[(String, String)]) -> String {
+    let parts: Vec<String> = o.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    format!("{{{}}}", parts.join(","))
 }
 
 /// The synthesized own answer of one operation: every field its
@@ -943,24 +948,20 @@ fn merge(o: &mut Map<String, Value>, sel: &Selection) {
 /// the ids of `nodes(ids:)` none of them resolved, with their errors
 /// beside them.
 fn own_answer_of(p: &Parsed) -> String {
-    let mut data = Map::new();
+    let mut parts = Vec::new();
     let mut with_errors = false;
     for item in &p.roots {
         let Item::Field(f) = item else { continue };
-        data.insert(key_of(f).to_string(), field_value(f, true));
+        parts.push(format!("\"{}\":{}", key_of(f), field_value(f, true)));
         if f.name == "nodes" {
             with_errors = true;
         }
     }
-    let mut top = Map::new();
-    top.insert("data".to_string(), Value::Object(data));
+    let mut top = format!("\"data\":{{{}}}", parts.join(","));
     if with_errors {
-        top.insert(
-            "errors".to_string(),
-            serde_json::json!([{"message": "Could not resolve to a node"}]),
-        );
+        top.push_str(",\"errors\":[{\"message\":\"Could not resolve to a node\"}]");
     }
-    Value::Object(top).to_string()
+    format!("{{{top}}}")
 }
 
 /// The own replay of all 57 operations: a synthesized own answer per
@@ -1058,25 +1059,15 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
     let mut held = 0;
     for file in recorded_files(&base) {
         let bytes = std::fs::read(&file).expect("the answer reads");
-        let Ok(top) = serde_json::from_slice::<Value>(&bytes) else {
+        let Some(oracle) = unprovable_oracle(&bytes) else {
             continue;
         };
-        let Some(data) = top.get("data") else {
-            continue;
-        };
-        if !data.is_object() && !data.is_null() {
-            continue;
-        }
         seen += 1;
         // The root is anchored by the request: the repository its answer
         // names is the instance the file was recorded against.
-        let repository = data
-            .get("repository")
-            .and_then(|r| r.get("nameWithOwner"))
-            .and_then(Value::as_str)
-            .unwrap_or(REPO);
-        let unproven = unprovable_shape(data, repository);
-        let why = refused_persisted_answer(&bytes, Some(repository));
+        let repository = oracle.repository;
+        let unproven = oracle.unproven;
+        let why = refused_persisted_answer(&bytes, Some(repository.as_str()));
         if unproven {
             let reason = why
                 .clone()
@@ -1107,184 +1098,309 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
 /// The reading of the file alone, the walk's rules to check it by: a
 /// resolved item of `nodes(ids:)`, a foreign reference beyond a stub, an
 /// account beyond its keys, a root of no anchor, or an identity met
-/// under an anchored node that names another repository. `here` is the
-/// root's own number, and `repository` its name.
-fn unprovable_shape(data: &Value, repository: &str) -> bool {
-    let Value::Object(data) = data else {
-        return !data.is_null();
+/// under an anchored node that names another repository. The bytes are
+/// read with the host's own strict reader, as every answer is; the
+/// classification is this reading's own code, apart from the walk's.
+struct Oracle {
+    /// The repository the file's own root names, the instance its
+    /// recording ran against.
+    repository: String,
+    /// Whether the reading finds a shape the check must refuse.
+    unproven: bool,
+}
+
+/// The file as the oracle reads it, or None where it is no answer the
+/// law counts: no `data`, or a `data` that is no object and none.
+fn unprovable_oracle(bytes: &[u8]) -> Option<Oracle> {
+    let top = match read(bytes) {
+        Some(Word::Object(top)) => top,
+        _ => return None,
     };
-    for (key, value) in data {
-        match key.as_str() {
-            "repository" => {
-                let Value::Object(repo) = value else {
-                    if !value.is_null() {
-                        return true;
+    let data = find(&top, "data")?;
+    let repository = match data {
+        Word::Object(entries) => match find(entries, "repository")
+            .and_then(|r| match r {
+                Word::Object(r) => Some(r),
+                _ => None,
+            })
+            .and_then(|r| find(r, "nameWithOwner"))
+        {
+            Some(Word::Text(t)) => t.clone(),
+            _ => REPO.to_string(),
+        },
+        Word::Null => REPO.to_string(),
+        _ => return None,
+    };
+    let Word::Object(entries) = data else {
+        return Some(Oracle {
+            repository,
+            unproven: false,
+        });
+    };
+    // One step of the reading: a key of the root, or one shape to read.
+    enum Step<'a> {
+        Root {
+            key: &'a str,
+            value: &'a Word,
+        },
+        Value {
+            value: &'a Word,
+            here: Option<u64>,
+        },
+        Entry {
+            key: &'a str,
+            value: &'a Word,
+            here: Option<u64>,
+        },
+        Reference {
+            value: &'a Word,
+            here: Option<u64>,
+        },
+        ReferenceNode {
+            item: &'a Word,
+            here: Option<u64>,
+        },
+        Account {
+            value: &'a Word,
+        },
+    }
+    let mut unproven = false;
+    let mut stack: Vec<Step<'_>> = entries
+        .iter()
+        .map(|(k, v)| Step::Root {
+            key: k.as_str(),
+            value: v,
+        })
+        .collect();
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Root { key, value } => match key {
+                "repository" => match value {
+                    Word::Null => {}
+                    Word::Object(repo) => {
+                        let here = number(repo, "databaseId");
+                        stack.extend(repo.iter().filter_map(|(k, v)| {
+                            if matches!(
+                                k.as_str(),
+                                "repository" | "baseRepository" | "nameWithOwner"
+                            ) {
+                                None
+                            } else {
+                                Some(Step::Entry {
+                                    key: k.as_str(),
+                                    value: v,
+                                    here,
+                                })
+                            }
+                        }));
+                    }
+                    _ => {
+                        unproven = true;
+                        break;
+                    }
+                },
+                "search" => {
+                    if !matches!(value, Word::Null) {
+                        stack.push(Step::Value { value, here: None });
+                    }
+                }
+                "viewer" => match value {
+                    Word::Null => {}
+                    Word::Object(v) => {
+                        let keys = v.iter().all(|(k, _)| VIEWER_KEYS.contains(&k.as_str()));
+                        let scalars = v
+                            .iter()
+                            .all(|(_, x)| !matches!(x, Word::Object(_) | Word::Array(_)));
+                        if !keys || !scalars {
+                            unproven = true;
+                            break;
+                        }
+                    }
+                    _ => {
+                        unproven = true;
+                        break;
+                    }
+                },
+                "nodes" => match value {
+                    Word::Null => {}
+                    Word::Array(items) => {
+                        if items.iter().any(|i| !matches!(i, Word::Null)) {
+                            unproven = true;
+                            break;
+                        }
+                    }
+                    _ => {
+                        unproven = true;
+                        break;
+                    }
+                },
+                _ => {
+                    unproven = true;
+                    break;
+                }
+            },
+            Step::Value { value, here } => match value {
+                Word::Object(entries) => stack.extend(entries.iter().map(|(k, v)| Step::Entry {
+                    key: k.as_str(),
+                    value: v,
+                    here,
+                })),
+                Word::Array(items) => {
+                    stack.extend(items.iter().map(|i| Step::Value { value: i, here }))
+                }
+                _ => {}
+            },
+            Step::Entry { key, value, here } => {
+                if REFERENCE_KEYS.contains(&key) {
+                    stack.push(Step::Reference { value, here });
+                } else if ACCOUNT_KEYS.contains(&key) {
+                    stack.push(Step::Account { value });
+                } else if matches!(key, "repository" | "baseRepository") {
+                    if !identity_own(value, here, &repository) {
+                        unproven = true;
+                        break;
+                    }
+                } else if key == "nameWithOwner" {
+                    if !matches!(value, Word::Text(t) if t.eq_ignore_ascii_case(&repository)) {
+                        unproven = true;
+                        break;
+                    }
+                } else {
+                    stack.push(Step::Value { value, here });
+                }
+            }
+            Step::Reference { value, here } => match value {
+                Word::Null => {}
+                Word::Object(entries) => {
+                    let conn = connection_keys();
+                    let connection = entries.iter().all(|(k, _)| conn.contains(k));
+                    match find(entries, "nodes") {
+                        Some(Word::Array(items)) if connection => stack
+                            .extend(items.iter().map(|i| Step::ReferenceNode { item: i, here })),
+                        Some(Word::Null) | None if connection => {}
+                        _ if connection => {
+                            unproven = true;
+                            break;
+                        }
+                        _ => stack.push(Step::ReferenceNode { item: value, here }),
+                    }
+                }
+                _ => {
+                    unproven = true;
+                    break;
+                }
+            },
+            Step::ReferenceNode { item, here } => {
+                let Word::Object(entries) = item else {
+                    if !matches!(item, Word::Null) {
+                        unproven = true;
+                        break;
                     }
                     continue;
                 };
-                let here = repo.get("databaseId").and_then(|d| d.as_u64());
-                for (k, v) in repo {
-                    if matches!(
-                        k.as_str(),
-                        "repository" | "baseRepository" | "nameWithOwner"
-                    ) {
-                        continue;
+                let id = entries
+                    .iter()
+                    .find(|(k, _)| *k == "repository" || *k == "baseRepository")
+                    .map(|(_, v)| v);
+                match id {
+                    Some(v) if identity_own(v, here, &repository) => {
+                        stack.push(Step::Value { value: item, here });
                     }
-                    if unprovable_entry(k, v, here, repository) {
-                        return true;
+                    Some(v) => {
+                        let stub = entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()))
+                            && matches!(v, Word::Object(id) if id
+                                .iter()
+                                .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str())));
+                        if !stub {
+                            unproven = true;
+                            break;
+                        }
+                    }
+                    None => {
+                        let commit = entries
+                            .iter()
+                            .all(|(k, _)| COMMIT_KEYS.contains(&k.as_str()));
+                        let stub = entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()));
+                        if !commit && !stub {
+                            unproven = true;
+                            break;
+                        }
                     }
                 }
             }
-            "search" => {
-                if !value.is_null() && unprovable_value(value, None, repository) {
-                    return true;
-                }
-            }
-            "viewer" => {
-                if let Value::Object(v) = value {
-                    let keys = v.keys().all(|k| VIEWER_KEYS.contains(&k.as_str()));
-                    let scalars = v.values().all(|x| !x.is_object() && !x.is_array());
-                    if !keys || !scalars {
-                        return true;
-                    }
-                } else if !value.is_null() {
-                    return true;
-                }
-            }
-            "nodes" => {
-                if let Value::Array(items) = value {
-                    if items.iter().any(|i| !i.is_null()) {
-                        return true;
-                    }
-                } else if !value.is_null() {
-                    return true;
-                }
-            }
-            _ => return true,
-        }
-    }
-    false
-}
-
-/// Whether the value under an anchored node holds an unprovable shape.
-fn unprovable_value(value: &Value, here: Option<u64>, repository: &str) -> bool {
-    match value {
-        Value::Object(entries) => entries
-            .iter()
-            .any(|(k, v)| unprovable_entry(k, v, here, repository)),
-        Value::Array(items) => items.iter().any(|i| unprovable_value(i, here, repository)),
-        _ => false,
-    }
-}
-
-/// Whether one key and value of an anchored node holds an unprovable
-/// shape.
-fn unprovable_entry(key: &str, value: &Value, here: Option<u64>, repository: &str) -> bool {
-    if REFERENCE_KEYS.contains(&key) {
-        return unprovable_reference(value, here, repository);
-    }
-    if ACCOUNT_KEYS.contains(&key) {
-        return unprovable_account(value);
-    }
-    match key {
-        "repository" | "baseRepository" => !identity_own(value, here, repository),
-        "nameWithOwner" => !matches!(value, Value::String(t) if t.eq_ignore_ascii_case(repository)),
-        _ => unprovable_value(value, here, repository),
-    }
-}
-
-/// Whether a reference position holds a foreign node beyond a stub.
-fn unprovable_reference(value: &Value, here: Option<u64>, repository: &str) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Object(entries) => {
-            let connection = entries
-                .keys()
-                .all(|k| CONNECTION_KEYS.contains(&k.as_str()));
-            if connection {
-                match entries.get("nodes") {
-                    Some(Value::Array(items)) => items
+            Step::Account { value } => match value {
+                Word::Null => {}
+                Word::Object(entries) => {
+                    let conn = connection_keys();
+                    if entries
                         .iter()
-                        .any(|i| unprovable_reference_node(i, here, repository)),
-                    Some(Value::Null) | None => false,
-                    _ => true,
+                        .all(|(k, _)| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
+                    {
+                    } else if entries.iter().all(|(k, _)| conn.contains(k)) {
+                        match find(entries, "nodes") {
+                            Some(Word::Array(items)) => {
+                                stack.extend(items.iter().map(|i| Step::Account { value: i }))
+                            }
+                            Some(Word::Null) | None => {}
+                            _ => {
+                                unproven = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        unproven = true;
+                        break;
+                    }
                 }
-            } else {
-                unprovable_reference_node(value, here, repository)
-            }
+                _ => {
+                    unproven = true;
+                    break;
+                }
+            },
         }
-        _ => true,
     }
+    Some(Oracle {
+        repository,
+        unproven,
+    })
 }
 
-/// Whether one node of a reference position is a foreign node beyond a
-/// stub, or an own one that hides one under it.
-fn unprovable_reference_node(item: &Value, here: Option<u64>, repository: &str) -> bool {
-    let Value::Object(entries) = item else {
-        return !item.is_null();
-    };
-    let id = entries
+/// The value of `key` in an object, once: the first entry of the name, as
+/// the strict reader kept a name that came twice.
+fn find<'a>(entries: &'a [(String, Word)], key: &str) -> Option<&'a Word> {
+    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// The number `key` of `entries`, where it is one.
+fn number(entries: &[(String, Word)], key: &str) -> Option<u64> {
+    entries
         .iter()
-        .find(|(k, _)| *k == "repository" || *k == "baseRepository");
-    match id {
-        Some((_, v)) if identity_own(v, here, repository) => {
-            unprovable_value(item, here, repository)
-        }
-        Some((_, v)) => {
-            let stub = entries.keys().all(|k| STUB_KEYS.contains(&k.as_str()))
-                && matches!(v, Value::Object(id) if id.keys().all(|k| IDENTITY_KEYS.contains(&k.as_str())));
-            !stub
-        }
-        None => {
-            let commit = entries.keys().all(|k| COMMIT_KEYS.contains(&k.as_str()));
-            let stub = entries.keys().all(|k| STUB_KEYS.contains(&k.as_str()));
-            !commit && !stub
-        }
-    }
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            Word::Number(Number::Pos(n)) => Some(*n),
+            _ => None,
+        })
 }
 
-/// Whether an account carries more than its own keys.
-fn unprovable_account(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Object(entries) => {
-            if entries
-                .keys()
-                .all(|k| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
-            {
-                false
-            } else if entries
-                .keys()
-                .all(|k| CONNECTION_KEYS.contains(&k.as_str()))
-            {
-                match entries.get("nodes") {
-                    Some(Value::Array(items)) => items.iter().any(unprovable_account),
-                    Some(Value::Null) | None => false,
-                    _ => true,
-                }
-            } else {
-                true
-            }
-        }
-        _ => true,
-    }
-}
-
-/// Whether `value` is the identity of the instance's own repository.
-fn identity_own(value: &Value, here: Option<u64>, repository: &str) -> bool {
-    let Value::Object(entries) = value else {
+/// Whether `value` is the identity of the instance's own repository: the
+/// root's own number, or, where it carries none, the instance's name
+/// apart from ASCII case. An identity of any other key proves nothing.
+fn identity_own(value: &Word, here: Option<u64>, repository: &str) -> bool {
+    let Word::Object(entries) = value else {
         return false;
     };
-    if !entries.keys().all(|k| IDENTITY_KEYS.contains(&k.as_str())) {
+    if !entries
+        .iter()
+        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str()))
+    {
         return false;
     }
-    let db = entries.get("databaseId").and_then(|d| d.as_u64());
-    if let (Some(here), Some(db)) = (here, db) {
+    if let (Some(here), Some(db)) = (here, number(entries, "databaseId")) {
         return db == here;
     }
     matches!(
-        entries.get("nameWithOwner"),
-        Some(Value::String(t)) if t.eq_ignore_ascii_case(repository)
+        find(entries, "nameWithOwner"),
+        Some(Word::Text(t)) if t.eq_ignore_ascii_case(repository)
     )
 }
 
