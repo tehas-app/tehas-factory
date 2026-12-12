@@ -422,33 +422,39 @@ mod tests {
             "the per file loop stops the job when a file wrote no line"
         );
         // The glob must miss no property test, and no property may run
-        // beside check(). The guard is at run time: the helper keeps the
-        // raw fast-check module private and exports a frozen view in
-        // which its own assert, check, configureGlobal and
-        // resetConfigureGlobal throw, so no computed name, alias,
-        // destructuring or property descriptor reaches a runner, in
-        // either mode. This law is the other half: it names every
+        // beside check(). The guard is check() of fast_check.mjs itself:
+        // it names every field the raw runner reads from the global
+        // settings, so none of them reaches a run, and it counts the run
+        // back and refuses one that ran less than asked. The view is the
+        // early message: the helper keeps the raw fast-check module
+        // private and exports a frozen view in which its own assert,
+        // check, configureGlobal, resetConfigureGlobal,
+        // readConfigureGlobal and installGlobalPlugin throw, so a test
+        // file that reaches for a raw runner or the global state gets a
+        // message at once. This law is the other half: it names every
         // importer. A file imports the helper
         // when its WHOLE TEXT holds a quoted specifier ending in
         // fast_check.mjs, whatever the line layout, so a multi line
         // import or dynamic import() cannot hide. The text ban on the
-        // runner call forms stays as a cheap early message; the run time
-        // view is the guard. Exceptions and skips compare the path
-        // RELATIVE to test/, exactly, so a file in a subfolder can never
-        // take one:
+        // runner call forms stays as a cheap early message too.
+        // Exceptions and skips compare the path RELATIVE to test/,
+        // exactly, so a file in a subfolder can never take one, and they
+        // name exactly what the ban skips. What the ban matches is text
+        // on each file (a quoted "vendor/fast-check" and the runner call
+        // forms), not a parse of its imports:
         // "fast_check.mjs" (skipped): the helper, the one file that owns
-        // the raw module and calls its assert, inside check().
+        // the raw module and calls it, inside check().
         // "fast_check_test.mjs" (excepted): the helper's own test. It
-        // imports the raw vendored module to prove the view passes every
-        // other member through identical, so the law's vendored-import
-        // ban skips this file: no other file may hold that import.
+        // imports the raw vendored module to tamper with the module's
+        // global settings and to prove the view passes every other member
+        // through identical. The vendored-import ban skips it, and the
+        // walk skips the folder "vendor/" (the vendored sources
+        // themselves). So the ban reaches every file outside these three.
         // "vendor_test.mjs" (excepted): it hashes the vendored bytes and
         // reads fc only for the version stamp, so it runs no property to
         // name. It keeps the vendored-import ban, and the law adds that
         // its helper import is the default import only, so it cannot
         // reach check() through a named import.
-        // The folder "vendor/" (skipped by the walk): the vendored
-        // sources themselves.
         let dir = repo_root().join("test");
         let mut found = 0;
         for path in test_mjs_files() {
