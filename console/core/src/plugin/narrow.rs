@@ -89,13 +89,20 @@ pub fn repository_rules(clone: &Path, commit: &str) -> Result<Rules, String> {
 
 /// The added paths of the `[plugin]` table of a root `tehas.toml`: the
 /// entries of its one `left-out` array, whose value may span lines and
-/// end in a trailing comma. The reader reads that one table and that one
-/// key; the file's other tables are ignored unread. What it cannot read
-/// for sure it refuses: any other key, a dotted key, an inline table, a
-/// value that is no array of plain double quoted strings (no escape, no
-/// single quote), an entry that starts with `!`, a second `left-out`, a
-/// subtable of `[plugin]`, an unclosed array. The plainness of a path
-/// belongs to [`Rules::new`], which reads what this returns.
+/// end in a trailing comma. The reader reads the file line by line and
+/// reads only the `[plugin]` table and its one key: the table opens only
+/// at the header `[plugin]` written bare, spaces around its name
+/// allowed. It refuses any line that could name the plugin table another
+/// way: a quoted header, an array of tables, a subtable of `[plugin]`, a
+/// root key whose first part reads as `plugin`, dotted or inline alike.
+/// A line that starts with `[` without being a well formed header is
+/// refused too, a nested array of another table among them, so such a
+/// file fails closed. What else it cannot read for sure it refuses: any
+/// other key, a value that is no array of plain double quoted strings
+/// (no escape, no single quote), an entry that starts with `!`, a second
+/// `left-out`, an unclosed array, and a byte order mark at the start of
+/// the file. The plainness of a path belongs to [`Rules::new`], which
+/// reads what this returns.
 fn plugin_table(text: &str) -> Result<Vec<String>, String> {
     const REFUSED_MAX: usize = 80;
     let refused = |what: &str, line: &str| -> String {

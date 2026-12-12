@@ -31,7 +31,8 @@ pub trait Fs {
     fn is_link(&mut self, path: &RunPath) -> Result<bool, Error>;
 }
 
-/// The product's history, answered by core from its own clone, not through the narrow view.
+/// The product's history, answered by core from its own clone with the
+/// narrow view's left out paths gone, not through the view.
 pub trait Git {
     fn head(&mut self) -> Result<String, Error>;
     fn default_branch(&mut self) -> Result<String, Error>;
