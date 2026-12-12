@@ -88,6 +88,13 @@ sha2 = { version = "0.10", optional = true }
 # (src/plugin/skill.rs). The same version as tehas-wiki-render, with no
 # feature: only the parser.
 pulldown-cmark = { version = "0.13", default-features = false }
+# The opens of `git.status` (src/plugin/gitcall.rs): each part of a work
+# tree path opened from the one before, no symbolic link followed, and
+# the stat data of the open file, with no unsafe code.
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+# git's blob id of a work tree file that `git.status` reads, with the
+# collision check git itself makes.
+sha1dc = { version = "0.1", default-features = false }
 # The envelope of the event that asks a plugin's hook (src/plugin/hook.rs,
 # src/plugin/run.rs): the ports are inward of everything in core.
 tehas-ports = { path = "../ports" }
