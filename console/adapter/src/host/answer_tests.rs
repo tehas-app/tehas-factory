@@ -433,7 +433,7 @@ fn a_foreign_stub_carrying_a_title_is_refused() {
         "content under a second identity key passed"
     );
     let node = r#"{"__typename":"Issue","number":5,"state":{"nameWithOwner":"other/things"}}"#;
-    let body = anchored("parent", &node);
+    let body = anchored("parent", node);
     assert!(
         refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
         "a stub coordinate of no identity carrying an object passed"
