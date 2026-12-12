@@ -610,7 +610,9 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 
 A run with `viewer` has no `keep`, `record`, `issue:*` or `model` grant
 and no network words, `http` or `net:`, whatever else the plugin is
-granted, and its result goes only to the view that pressed.
+granted, and its result goes only to the view that pressed. The rules are
+in the plugin API. Nothing wires them into a run yet: the press runner
+takes them up when it is built.
 
 ## Our own plugins: the vetted list
 

@@ -17,9 +17,10 @@ use tehas_ports::{StableId, WebLink, WorkOrderId};
 /// through.
 const WORD_MAX: usize = 64;
 const CLOCK_WORD_MAX: usize = 128;
-/// The longest login of the code host, as its accounts are: 1 to 39
-/// ASCII letters, digits or `-`, with single inner hyphens only
-/// (operator spec 10.1).
+/// The bound for building a login (`Viewer::new`): 1 to 39 ASCII
+/// letters, digits or `-`, with single inner hyphens only, as the code
+/// host's accounts are (operator spec 10.1). Reading a ctx still accepts
+/// a login of up to 64 characters, as the schema does.
 pub const LOGIN_MAX: usize = 39;
 /// The longest issue number, as stable ids are.
 const NUMBER_MAX: usize = 256;
@@ -207,7 +208,8 @@ impl Ctx {
     /// carries (floating 6.2). The viewer is set only with the grant
     /// `viewer:login`, as `viewer_granted` says; without the grant the
     /// login is not read at all, so a run that may not see it cannot fail
-    /// on its shape either.
+    /// on its shape either. It sets only trigger and viewer: the caller
+    /// sets commit and head afterwards.
     pub fn pressed(session_login: &str, viewer_granted: bool) -> Result<Ctx, String> {
         let mut ctx = Ctx::new(Trigger::Press);
         if viewer_granted {
