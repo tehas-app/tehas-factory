@@ -12,8 +12,11 @@
 //! assert it. An upstream that is not plain http or https, and an answer
 //! that is not the model's own, stop the call or answer a named error.
 //!
-//! Nothing here logs, and no body is kept: the run's token budget is the
-//! operator's, spent before the request is forwarded.
+//! Nothing here logs, and no body is kept. Two budgets stand on either
+//! side of the socket: the run's own, the operator's, spent before the
+//! request is forwarded, and the plugin's day, core's own
+//! (`crate::plugin::day`), held before the request is forwarded and
+//! settled with what the model answered.
 
 use crate::models::{auth_from, Curl, NoAnswer};
 use crate::plugin::channel::{

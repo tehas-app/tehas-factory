@@ -227,7 +227,10 @@ impl DayBook {
         }
         let bytes = serde_json::to_vec(&kept).map_err(|_| unreadable())?;
         write_atomic(&self.file, &bytes, 0o600, &Temp::Pid).map_err(|_| {
-            DayRefusal::new(format!("{}: the day book cannot be written", self.file.display()))
+            DayRefusal::new(format!(
+                "{}: the day book cannot be written",
+                self.file.display()
+            ))
         })?;
         Ok(answer)
     }
@@ -247,9 +250,7 @@ impl DayBook {
                     "the day book has no directory to stand in; reinstall tehas",
                 )),
             },
-            Err(e) => Err(DayRefusal::new(format!(
-                "the day book cannot be read: {e}"
-            ))),
+            Err(e) => Err(DayRefusal::new(format!("the day book cannot be read: {e}"))),
         }
     }
 
@@ -260,9 +261,8 @@ impl DayBook {
                 "the day book has no directory to stand in; reinstall tehas",
             ));
         }
-        let mut f = File::create(&self.lock).map_err(|e| {
-            DayRefusal::new(format!("the day book's lock cannot be opened: {e}"))
-        })?;
+        let mut f = File::create(&self.lock)
+            .map_err(|e| DayRefusal::new(format!("the day book's lock cannot be opened: {e}")))?;
         let started = std::time::Instant::now();
         loop {
             match Held::try_take(f) {
@@ -271,9 +271,7 @@ impl DayBook {
                     f = back;
                     std::thread::sleep(STEP);
                 }
-                Err(_) => {
-                    return Err(DayRefusal::new("the day book is locked past its wait"))
-                }
+                Err(_) => return Err(DayRefusal::new("the day book is locked past its wait")),
             }
         }
     }
@@ -316,7 +314,9 @@ fn roll(kept: &mut Kept, now: SystemTime) -> bool {
 }
 
 fn secs(now: SystemTime) -> u64 {
-    now.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    now.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// The UTC date of a moment, `YYYY-MM-DD`, from its days since the

@@ -55,13 +55,16 @@ fn concurrent_runs_of_one_plugin_never_pass_the_day() {
             .map(|at| {
                 let root = Arc::clone(&root);
                 s.spawn(move || {
-                    let book = DayBook::open_at(&Home::new((*root).clone()), now)
-                        .with_wait(RACE_WAIT);
+                    let book =
+                        DayBook::open_at(&Home::new((*root).clone()), now).with_wait(RACE_WAIT);
                     book.reserve("calc", 200, at as u64 + 1, 2000, now)
                 })
             })
             .collect();
-        tries.into_iter().map(|t| t.join().expect("the try ends")).collect::<Vec<_>>()
+        tries
+            .into_iter()
+            .map(|t| t.join().expect("the try ends"))
+            .collect::<Vec<_>>()
     });
     assert_eq!(
         won.iter().filter(|w| w.is_ok()).count(),
@@ -93,7 +96,10 @@ fn the_day_survives_an_operator_restart() {
     assert_eq!(again.spent_today("calc", now), 300, "the spend was lost");
     // The day kept is spendable too: the rest of the day fits.
     assert!(again.reserve("calc", 200, 2, 9700, now).is_ok());
-    assert!(again.reserve("calc", 200, 3, 1, now).is_err(), "the day passed");
+    assert!(
+        again.reserve("calc", 200, 3, 1, now).is_err(),
+        "the day passed"
+    );
 }
 
 /// Law: the day is the UTC date: at the boundary the spend of the old
@@ -103,12 +109,25 @@ fn a_day_rolls_over_at_the_boundary() {
     let (_d, h) = home("day-rollover");
     let last_second = UNIX_EPOCH + Duration::from_secs(DAY_START + 86_399);
     let book = DayBook::open_at(&h, last_second);
-    assert!(book.reserve("calc", 2, 1, 100, last_second).is_ok(), "the day of 100 fits");
+    assert!(
+        book.reserve("calc", 2, 1, 100, last_second).is_ok(),
+        "the day of 100 fits"
+    );
     assert_eq!(book.spent_today("calc", last_second), 100);
-    assert!(book.reserve("calc", 2, 2, 1, last_second).is_err(), "the day passed");
+    assert!(
+        book.reserve("calc", 2, 2, 1, last_second).is_err(),
+        "the day passed"
+    );
     let next = last_second + Duration::from_secs(1);
-    assert_eq!(book.spent_today("calc", next), 0, "yesterday's spend was kept");
-    assert!(book.reserve("calc", 2, 3, 100, next).is_ok(), "the new day is not whole");
+    assert_eq!(
+        book.spent_today("calc", next),
+        0,
+        "yesterday's spend was kept"
+    );
+    assert!(
+        book.reserve("calc", 2, 3, 100, next).is_ok(),
+        "the new day is not whole"
+    );
 }
 
 /// Law: a hold older than the longest model call plus a minute of margin
@@ -123,18 +142,32 @@ fn a_stale_hold_is_charged_not_refunded() {
     assert!(book.reserve("dead", 200, 7, 4000, now).is_ok());
     // The live run started two seconds later: 359 s old at the reopen,
     // inside the 360 s margin.
-    assert!(book.reserve("live", 200, 8, 4000, now + Duration::from_secs(2)).is_ok());
+    assert!(book
+        .reserve("live", 200, 8, 4000, now + Duration::from_secs(2))
+        .is_ok());
     drop(book);
     let late = now + Duration::from_secs(361);
     let again = DayBook::open_at(&h, late);
-    assert_eq!(again.spent_today("dead", late), 4000, "the stale hold was not charged");
+    assert_eq!(
+        again.spent_today("dead", late),
+        4000,
+        "the stale hold was not charged"
+    );
     // Charged whole means nothing comes back, not even a settle of none.
     again.settle("dead", 7, 0, late);
-    assert_eq!(again.spent_today("dead", late), 4000, "the charge gave tokens back");
+    assert_eq!(
+        again.spent_today("dead", late),
+        4000,
+        "the charge gave tokens back"
+    );
     // The margin holds: the young hold is not a charge, and its settle
     // gives all of it back.
     again.settle("live", 8, 0, late);
-    assert_eq!(again.spent_today("live", late), 0, "the young hold was charged");
+    assert_eq!(
+        again.spent_today("live", late),
+        0,
+        "the young hold was charged"
+    );
 }
 
 /// Law: a book whose lock is held past its wait refuses, as nothing is
@@ -146,14 +179,23 @@ fn a_lock_timeout_reads_as_budget_never_allow() {
     let held = File::create(h.state(State::PluginDayLock)).expect("the lock file");
     held.lock().expect("the lock");
     let book = DayBook::open_at(&h, noon()).with_wait(Duration::ZERO);
-    assert!(book.reserve("calc", 200, 1, 100, noon()).is_err(), "the lock timeout allowed");
+    assert!(
+        book.reserve("calc", 200, 1, 100, noon()).is_err(),
+        "the lock timeout allowed"
+    );
     held.unlock().expect("the unlock");
-    assert!(book.reserve("calc", 200, 1, 100, noon()).is_ok(), "the book stayed shut");
+    assert!(
+        book.reserve("calc", 200, 1, 100, noon()).is_ok(),
+        "the book stayed shut"
+    );
     // A home with no state directory has no book to write: it refuses.
     let bare = TestDir::new("day-nostate");
     let bare = Home::new(bare.path());
     let book = DayBook::open_at(&bare, noon());
-    assert!(book.reserve("calc", 200, 1, 100, noon()).is_err(), "the missing dir allowed");
+    assert!(
+        book.reserve("calc", 200, 1, 100, noon()).is_err(),
+        "the missing dir allowed"
+    );
 }
 
 /// Law: a book that is not whole JSON of this shape is a budget refusal
@@ -170,7 +212,10 @@ fn a_corrupt_book_is_budget_and_is_never_reset() {
         let (_d, h) = home("day-corrupt");
         fs::write(h.state(State::PluginDay), text).expect("the seed");
         let book = DayBook::open_at(&h, noon());
-        assert!(book.reserve("calc", 200, 1, 100, noon()).is_err(), "{text}: allowed");
+        assert!(
+            book.reserve("calc", 200, 1, 100, noon()).is_err(),
+            "{text}: allowed"
+        );
         assert_eq!(
             book.spent_today("calc", noon()),
             u64::MAX,

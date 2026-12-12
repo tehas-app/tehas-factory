@@ -29,10 +29,21 @@
 //! both speak it through these types. The socket is the run's own, from
 //! the run's wiring, which is its whole authentication: a frame carries
 //! no credential, no endpoint, no model name and no path of the host.
+//!
+//! A run's socket has two served ends: [`serve`] for the ends that
+//! answer what they are asked, and [`serve_granted`] for the end that
+//! first refuses what the run was not granted, keeps core's own tally
+//! of the run's grant, its own read pool and the plugin's day
+//! (`crate::plugin::day`), and cuts a peer that stalls or floods. The
+//! laws of that end stand in `laws` below.
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::grammar::is_hex;
+use crate::plugin::day::DayBook;
 
 /// The one version of the channel. A frame of any other is refused.
 const VERSION: u8 = 1;
@@ -948,31 +959,407 @@ pub fn serve<S: Read + Write>(
                 ),
             ),
         };
-        let body = match reply.encode(frame.call) {
-            Ok(body) => body,
+        reply_frame(stream, &frame, reply)?;
+    }
+}
+
+/// Encodes `reply` for `frame`'s call and writes it back on `stream`. An
+/// answer over a cap is answered `too-large`, and one not of the call's
+/// shape `unavailable`, with the same words either end would read.
+fn reply_frame<S: Write>(stream: &mut S, frame: &Frame, reply: Reply) -> Result<(), Broken> {
+    let body = match reply.encode(frame.call) {
+        Ok(body) => body,
+        Err(bad) => {
+            let error = match bad {
+                Bad::TooLarge => ErrorName::TooLarge,
+                _ => ErrorName::Unavailable,
+            };
+            Reply::Failure(
+                error,
+                format!(
+                    "{}: the answer is not one the channel carries ({})",
+                    frame.call.name(),
+                    bad.name()
+                ),
+            )
+            .encode(frame.call)
+            .expect("a short failure encodes")
+        }
+    };
+    let answer = Frame {
+        call: frame.call,
+        id: frame.id,
+        body,
+    };
+    write_frame(stream, &answer).map_err(Broken::Io)?;
+    Ok(())
+}
+
+/// What a run was granted, in the core's terms: whether it may ask the
+/// git calls, and the tokens of its model grant, if it holds one. The
+/// operator's grants read across to this; the core side answers a call a
+/// run was not granted `not-granted` and never runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    /// The run holds a product or a history grant, so the git calls run.
+    pub git: bool,
+    /// The run's model grant, or None when it holds none.
+    pub tokens: Option<u32>,
+}
+
+/// What the core's served end of a run's socket lets the peer do, so a
+/// law can drive the loop with its own small numbers and clock.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// How long one frame may take, from its first byte to its last.
+    pub frame_deadline: Duration,
+    /// How many frames the peer may send per second, on average.
+    pub frames_per_sec: u32,
+    /// How many frames the peer may send over one socket.
+    pub frames_max: u32,
+    /// The bytes of git answers the core gives a run over its socket.
+    pub read_max: u64,
+}
+
+impl Limits {
+    /// The limits of a run's socket, as the core's served end uses them.
+    pub const RUN: Limits = Limits {
+        frame_deadline: Duration::from_secs(10),
+        frames_per_sec: 1000,
+        frames_max: 10_000,
+        read_max: 256 << 20,
+    };
+}
+
+/// The cut of a peer that sent a frame too slowly: a named timeout, so
+/// the operator's end answers its waiting call the way an I/O fault does.
+fn slow() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "slow")
+}
+
+/// The cut of a peer that sent too many frames.
+fn flooded() -> Broken {
+    Broken::Io(io::Error::new(io::ErrorKind::QuotaExceeded, "flood"))
+}
+
+/// The clock of the served loop and the peer's arm for it: `stand` says
+/// where the clock stands; `arm` sets how long a blocked read waits
+/// before the frame is cut, and None leaves it waiting. The laws give
+/// their own, so no law waits on a real ten seconds.
+pub(crate) struct Ticker {
+    now: Box<dyn FnMut() -> Instant>,
+    arm: Box<dyn FnMut(Option<Duration>)>,
+}
+
+impl Ticker {
+    pub(crate) fn new(
+        now: impl FnMut() -> Instant + 'static,
+        arm: impl FnMut(Option<Duration>) + 'static,
+    ) -> Ticker {
+        Ticker {
+            now: Box::new(now),
+            arm: Box::new(arm),
+        }
+    }
+
+    fn stand(&mut self) -> Instant {
+        (self.now)()
+    }
+
+    fn arm(&mut self, left: Option<Duration>) {
+        (self.arm)(left);
+    }
+}
+
+/// Counts the frames of one served stream against `limits`.
+struct Meter {
+    limits: Limits,
+    seen: u64,
+    window: VecDeque<Instant>,
+    start: Option<Instant>,
+    ticker: Ticker,
+}
+
+impl Meter {
+    /// The stream waits unbounded between frames.
+    fn begin(&mut self) {
+        self.start = None;
+        self.ticker.arm(None);
+    }
+
+    /// One frame was read whole: the count and rate say whether the peer
+    /// keeps its limits.
+    fn frame_done(&mut self) -> Result<(), Broken> {
+        self.seen += 1;
+        if self.seen > u64::from(self.limits.frames_max) {
+            return Err(flooded());
+        }
+        let now = self.ticker.stand();
+        while self
+            .window
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(1))
+        {
+            self.window.pop_front();
+        }
+        self.window.push_back(now);
+        if self.window.len() as u64 > u64::from(self.limits.frames_per_sec) {
+            return Err(flooded());
+        }
+        Ok(())
+    }
+}
+
+/// The read of a served stream while a frame is on its way: the frame's
+/// deadline runs from its first byte, and a read that blocks past it is
+/// cut as a timeout.
+struct Timed<'a, S> {
+    stream: &'a mut S,
+    meter: &'a mut Meter,
+}
+
+impl<S: Read> Read for Timed<'_, S> {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        match self.meter.start {
+            Some(start) => {
+                if self.meter.ticker.stand().saturating_duration_since(start)
+                    > self.meter.limits.frame_deadline
+                {
+                    return Err(slow());
+                }
+                self.stream.read(to).map_err(|e| match e.kind() {
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => slow(),
+                    _ => e,
+                })
+            }
+            None => {
+                let read = self.stream.read(to)?;
+                if read > 0 {
+                    let at = self.meter.ticker.stand();
+                    self.meter.start = Some(at);
+                    let left = self.meter.limits.frame_deadline;
+                    self.meter.ticker.arm(Some(left));
+                }
+                Ok(read)
+            }
+        }
+    }
+}
+
+/// The first hold key of a served socket: this process, told apart from
+/// its own later sockets by the time the socket was taken.
+fn first_key() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.subsec_nanos())
+        .unwrap_or(0);
+    (u64::from(std::process::id()) << 32) | u64::from(nanos)
+}
+
+/// The bytes an answer costs the run's read pool.
+fn answer_bytes(answer: &Answer) -> u64 {
+    match answer {
+        Answer::Text(text) => text.len() as u64,
+        Answer::Bytes(bytes) => bytes.len() as u64,
+        Answer::Yes(_) => 1,
+        Answer::Tree(entries) => entries
+            .iter()
+            .map(|entry| entry.path.len() as u64 + entry.sha.len() as u64)
+            .sum(),
+        Answer::Changes(changes) => changes.iter().map(|change| change.path.len() as u64).sum(),
+        Answer::Commits(commits) => commits
+            .iter()
+            .map(|commit| {
+                commit.sha.len() as u64
+                    + commit.subject.len() as u64
+                    + commit.author.len() as u64
+                    + commit
+                        .paths
+                        .iter()
+                        .map(|path| path.len() as u64)
+                        .sum::<u64>()
+            })
+            .sum(),
+        Answer::Paths(paths) => paths.iter().map(|path| path.len() as u64).sum(),
+        Answer::Chat(_) => 0,
+    }
+}
+
+/// Settles a held chat against what the model answered, the way the
+/// operator's budget does: the difference either way, never below zero.
+fn settle_left(left: &mut Option<u32>, asked: u32, used: u64) {
+    let Some(held) = left else { return };
+    let used = u32::try_from(used).unwrap_or(u32::MAX);
+    *held = held
+        .saturating_add(asked.saturating_sub(used))
+        .saturating_sub(used.saturating_sub(asked));
+}
+
+/// Answers each request read from a run's socket, refusing what the run
+/// was not granted before any of it reaches `respond`, until the stream
+/// ends. A chat runs only on a model grant, and only while its
+/// `max_tokens` fits the run's grant, the core's own tally of the run's
+/// held and spent tokens, and the plugin's day in `day`; it settles
+/// against the day with what the model answered, none when the call
+/// failed before an answer. A git call runs only on a git grant, and
+/// while its answer fits the core's read pool of `limits`. A frame whose
+/// head is read but whose body is not a request of its call is answered
+/// `refused` and runs nothing. A peer that sends a frame too slowly or
+/// too many of them is cut: the stream ends with a named I/O fault, the
+/// way a broken socket does. Library code: no host program calls this
+/// yet, and the plugin switch stays off; the refusal layer sits beside
+/// `serve`, which keeps its shape for the operator's served end.
+pub fn serve_granted(
+    stream: &mut UnixStream,
+    allowed: &Allowed,
+    plugin: &str,
+    day: &DayBook,
+    limits: &Limits,
+    respond: impl FnMut(&Request) -> Reply,
+) -> Result<(), Broken> {
+    let armed = stream.try_clone().map_err(Broken::Io)?;
+    let arm = move |left: Option<Duration>| {
+        let _ = armed.set_read_timeout(left);
+        let _ = armed.set_write_timeout(left);
+    };
+    serve_granted_on(
+        stream,
+        allowed,
+        plugin,
+        day,
+        limits,
+        Ticker::new(Instant::now, arm),
+        respond,
+    )
+}
+
+/// The served loop of `serve_granted` over any stream, with the clock and
+/// the socket's arm in `ticker`, so the laws drive it with their own.
+pub(crate) fn serve_granted_on<S: Read + Write>(
+    stream: &mut S,
+    allowed: &Allowed,
+    plugin: &str,
+    day: &DayBook,
+    limits: &Limits,
+    ticker: Ticker,
+    mut respond: impl FnMut(&Request) -> Reply,
+) -> Result<(), Broken> {
+    let mut meter = Meter {
+        limits: *limits,
+        seen: 0,
+        window: VecDeque::new(),
+        start: None,
+        ticker,
+    };
+    let mut pool = limits.read_max;
+    let mut left = allowed.tokens;
+    let mut key = first_key();
+    loop {
+        meter.begin();
+        let frame = match read_frame(&mut Timed {
+            stream: &mut *stream,
+            meter: &mut meter,
+        }) {
+            Ok(frame) => frame,
+            Err(Broken::Closed) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        meter.frame_done()?;
+        let request = match Request::decode(frame.call, &frame.body) {
+            Ok(request) => request,
             Err(bad) => {
-                let error = match bad {
-                    Bad::TooLarge => ErrorName::TooLarge,
-                    _ => ErrorName::Unavailable,
-                };
-                Reply::Failure(
-                    error,
+                let reply = Reply::Failure(
+                    ErrorName::Refused,
                     format!(
-                        "{}: the answer is not one the channel carries ({})",
+                        "{}: not a request of the channel ({})",
                         frame.call.name(),
                         bad.name()
                     ),
-                )
-                .encode(frame.call)
-                .expect("a short failure encodes")
+                );
+                reply_frame(stream, &frame, reply)?;
+                continue;
             }
         };
-        let answer = Frame {
-            call: frame.call,
-            id: frame.id,
-            body,
-        };
-        write_frame(stream, &answer).map_err(Broken::Io)?;
+        match &request {
+            Request::Chat(chat) => {
+                let Some(grant) = allowed.tokens else {
+                    let reply = Reply::Failure(
+                        ErrorName::NotGranted,
+                        "model.chat: the run holds no model grant".to_string(),
+                    );
+                    reply_frame(stream, &frame, reply)?;
+                    continue;
+                };
+                let asked = u64::from(chat.max_tokens);
+                let why = if asked > u64::from(grant) {
+                    Some(format!(
+                        "model.chat: {} is past the run's grant of {}",
+                        chat.max_tokens, grant
+                    ))
+                } else {
+                    match left {
+                        Some(held) if u64::from(held) >= asked => None,
+                        Some(held) => Some(format!(
+                            "model.chat: the run has {} tokens of its grant left",
+                            held
+                        )),
+                        None => Some("model.chat: the run's grant is spent".to_string()),
+                    }
+                };
+                if let Some(why) = why {
+                    let reply = Reply::Failure(ErrorName::Budget, why);
+                    reply_frame(stream, &frame, reply)?;
+                    continue;
+                }
+                left = left.map(|held| held.saturating_sub(chat.max_tokens));
+                let hold = key;
+                key = key.wrapping_add(1);
+                if let Err(refusal) = day.reserve(plugin, grant, hold, asked, SystemTime::now()) {
+                    settle_left(&mut left, chat.max_tokens, 0);
+                    let reply = Reply::Failure(ErrorName::Budget, format!("model.chat: {refusal}"));
+                    reply_frame(stream, &frame, reply)?;
+                    continue;
+                }
+                let reply = respond(&request);
+                let used = match &reply {
+                    Reply::Answer(Answer::Chat(answer)) => u64::from(answer.tokens),
+                    _ => 0,
+                };
+                day.settle(plugin, hold, used, SystemTime::now());
+                settle_left(&mut left, chat.max_tokens, used);
+                reply_frame(stream, &frame, reply)?;
+                continue;
+            }
+            other => {
+                if !allowed.git {
+                    let reply = Reply::Failure(
+                        ErrorName::NotGranted,
+                        format!("{}: the run holds no git grant", other.call().name()),
+                    );
+                    reply_frame(stream, &frame, reply)?;
+                    continue;
+                }
+                let reply = respond(&request);
+                if let Reply::Answer(answer) = &reply {
+                    let cost = answer_bytes(answer);
+                    if cost > pool {
+                        pool = 0;
+                        let reply = Reply::Failure(
+                            ErrorName::Budget,
+                            format!(
+                                "{}: the run's read pool of {} bytes is spent",
+                                other.call().name(),
+                                limits.read_max
+                            ),
+                        );
+                        reply_frame(stream, &frame, reply)?;
+                        continue;
+                    }
+                    pool -= cost;
+                }
+                reply_frame(stream, &frame, reply)?;
+            }
+        }
     }
 }
 

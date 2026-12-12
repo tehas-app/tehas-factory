@@ -11,9 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use tehas_core::plugin::channel::{read_frame, ErrorName, Frame, Reply};
-use tehas_operator::{
-    add_model, CoreChannel, Ended, Exports, Imports, Limits, Operator,
-};
+use tehas_operator::{add_model, CoreChannel, Ended, Exports, Imports, Limits, Operator};
 use tehas_plugin_api::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest, Message, Role};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
@@ -39,7 +37,11 @@ fn refused_by_core(error: ErrorName) -> CoreChannel {
             }
             .encode()
             .expect("a frame");
-            if theirs.write_all(&bytes).and_then(|()| theirs.flush()).is_err() {
+            if theirs
+                .write_all(&bytes)
+                .and_then(|()| theirs.flush())
+                .is_err()
+            {
                 return;
             }
         }

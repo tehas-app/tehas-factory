@@ -16,9 +16,9 @@ use crate::plugin::day::DayBook;
 use crate::testdir::TestDir;
 
 use super::{
-    read_frame, serve, serve_granted_on, Answer, Allowed, Bad, Broken, Call, Change, ChangeKind,
-    Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits, Message, Reply, Request,
-    Role, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX,
+    read_frame, serve, serve_granted_on, Allowed, Answer, Bad, Broken, Call, Change, ChangeKind,
+    Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits, Message, Reply, Request, Role,
+    Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX,
     REASON_MAX, TEXT_MAX, VERSION,
 };
 
@@ -786,8 +786,7 @@ fn granted(
         "calc",
         day,
         limits,
-        move || base,
-        |_| {},
+        Ticker::new(move || base, |_| {}),
         |request| {
             ran.push(request.call());
             respond(request)
@@ -822,7 +821,10 @@ fn book(name: &str) -> (TestDir, DayBook) {
 
 fn chat_asking(max_tokens: u32) -> Chat {
     Chat {
-        messages: vec![Message { role: Role::User, content: "hi".into() }],
+        messages: vec![Message {
+            role: Role::User,
+            content: "hi".into(),
+        }],
         max_tokens,
     }
 }
@@ -861,7 +863,11 @@ fn the_core_side_refuses_a_chat_the_run_was_not_granted() {
     assert!(matches!(ended, Ok(())), "{ended:?}");
     assert!(ran.is_empty(), "the refused chat reached the responder");
     assert_eq!(replies.len(), 1);
-    assert!(is_failure(&replies[0], ErrorName::NotGranted), "{:?}", replies[0]);
+    assert!(
+        is_failure(&replies[0], ErrorName::NotGranted),
+        "{:?}",
+        replies[0]
+    );
 }
 
 /// Law: a `git.*` call of a run with neither `product` nor `history` is
@@ -912,20 +918,30 @@ fn the_core_side_refuses_max_tokens_past_the_run_grant() {
         git: true,
         tokens: Some(100),
     };
-    let over = frame(Call::Chat, Request::Chat(chat_asking(101)).encode().unwrap());
+    let over = frame(
+        Call::Chat,
+        Request::Chat(chat_asking(101)).encode().unwrap(),
+    );
     let (_d, day) = book("grant-ask");
     let (ended, replies, ran) = granted(over, &allowed, &day, &roomy(), |_| chat_reply(1));
     assert!(matches!(ended, Ok(())), "{ended:?}");
     assert!(ran.is_empty(), "the overspent ask reached the responder");
     assert_eq!(replies.len(), 1);
-    assert!(is_failure(&replies[0], ErrorName::Budget), "{:?}", replies[0]);
+    assert!(
+        is_failure(&replies[0], ErrorName::Budget),
+        "{:?}",
+        replies[0]
+    );
 
     // Two chats in flight against core's own tally: the first spends its
     // answer whole, and the second ask no longer fits the grant.
     let two = {
         let mut input = Vec::new();
         for _ in 0..2 {
-            input.extend(frame(Call::Chat, Request::Chat(chat_asking(60)).encode().unwrap()));
+            input.extend(frame(
+                Call::Chat,
+                Request::Chat(chat_asking(60)).encode().unwrap(),
+            ));
         }
         input
     };
@@ -935,7 +951,11 @@ fn the_core_side_refuses_max_tokens_past_the_run_grant() {
     assert_eq!(ran, [Call::Chat], "the second chat ran");
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[0], chat_reply(60));
-    assert!(is_failure(&replies[1], ErrorName::Budget), "{:?}", replies[1]);
+    assert!(
+        is_failure(&replies[1], ErrorName::Budget),
+        "{:?}",
+        replies[1]
+    );
 
     // The same two chats when their answers only spend 10 tokens each
     // fit the tally together.
@@ -977,8 +997,15 @@ fn the_core_side_keeps_its_own_read_pool() {
     assert!(matches!(ended, Ok(())), "{ended:?}");
     assert_eq!(ran.len(), 3, "a refused answer skipped its responder");
     assert_eq!(replies[0], Reply::Answer(Answer::Bytes(vec![0; 6])));
-    assert!(is_failure(&replies[1], ErrorName::Budget), "{:?}", replies[1]);
-    assert!(is_failure(&replies[2], ErrorName::Budget), "the pool reopened");
+    assert!(
+        is_failure(&replies[1], ErrorName::Budget),
+        "{:?}",
+        replies[1]
+    );
+    assert!(
+        is_failure(&replies[2], ErrorName::Budget),
+        "the pool reopened"
+    );
 }
 
 /// A stream that hands out at most three bytes at a time and steps the
@@ -1025,12 +1052,15 @@ fn a_slow_or_flooding_peer_is_cut() {
         ..roomy()
     };
     let whole = {
-        let mut bytes = frame(Call::Show, Request::Show {
-            rev: "HEAD".into(),
-            path: "a.md".into(),
-        }
-        .encode()
-        .unwrap());
+        let mut bytes = frame(
+            Call::Show,
+            Request::Show {
+                rev: "HEAD".into(),
+                path: "a.md".into(),
+            }
+            .encode()
+            .unwrap(),
+        );
         bytes.extend(frame(Call::Head, Vec::new()));
         bytes
     };
@@ -1048,15 +1078,17 @@ fn a_slow_or_flooding_peer_is_cut() {
         "calc",
         &day,
         &limits,
-        move || clock.now(),
-        |_| {},
+        Ticker::new(move || clock.now(), |_| {}),
         |_| {
             ran.set(ran.get() + 1);
             Reply::Answer(Answer::Yes(true))
         },
     );
     match ended {
-        Err(Broken::Io(e)) => assert_eq!((e.kind(), e.to_string().as_str()), (io::ErrorKind::TimedOut, "slow")),
+        Err(Broken::Io(e)) => assert_eq!(
+            (e.kind(), e.to_string().as_str()),
+            (io::ErrorKind::TimedOut, "slow")
+        ),
         other => panic!("a stalled peer was not cut: {other:?}"),
     }
     assert_eq!(ran.get(), 0, "the stalled frame reached the responder");
@@ -1114,8 +1146,14 @@ fn a_refused_frame_never_reaches_the_responder() {
     };
     let mut input = Vec::new();
     input.extend(frame(Call::Head, Vec::new()));
-    input.extend(frame(Call::Chat, Request::Chat(chat_asking(50)).encode().unwrap()));
-    input.extend(frame(Call::Chat, Request::Chat(chat_asking(151)).encode().unwrap()));
+    input.extend(frame(
+        Call::Chat,
+        Request::Chat(chat_asking(50)).encode().unwrap(),
+    ));
+    input.extend(frame(
+        Call::Chat,
+        Request::Chat(chat_asking(151)).encode().unwrap(),
+    ));
     input.extend(frame(
         Call::Files,
         Request::Files { rev: "HEAD".into() }.encode().unwrap(),
@@ -1128,18 +1166,18 @@ fn a_refused_frame_never_reaches_the_responder() {
     assert!(matches!(ended, Ok(())), "{ended:?}");
     assert_eq!(ran, [Call::Chat], "a refused frame ran");
     assert_eq!(
-        [
-            replies[0].clone(),
-            replies[2].clone(),
-            replies[3].clone()
-        ]
-        .iter()
-        .map(|r| matches!(r, Reply::Failure(ErrorName::NotGranted, _)))
-        .collect::<Vec<_>>(),
+        [replies[0].clone(), replies[2].clone(), replies[3].clone()]
+            .iter()
+            .map(|r| matches!(r, Reply::Failure(ErrorName::NotGranted, _)))
+            .collect::<Vec<_>>(),
         [true, false, true],
         "{replies:?}"
     );
-    assert!(is_failure(&replies[2], ErrorName::Budget), "{:?}", replies[2]);
+    assert!(
+        is_failure(&replies[2], ErrorName::Budget),
+        "{:?}",
+        replies[2]
+    );
     assert_eq!(replies[1], chat_reply(5));
 }
 
@@ -1158,14 +1196,24 @@ fn a_day_refusal_reads_as_budget() {
         .reserve("calc", 200, 1, 50 * 200, std::time::SystemTime::now())
         .is_ok());
     let mut input = Vec::new();
-    input.extend(frame(Call::Chat, Request::Chat(chat_asking(100)).encode().unwrap()));
+    input.extend(frame(
+        Call::Chat,
+        Request::Chat(chat_asking(100)).encode().unwrap(),
+    ));
     input.extend(frame(Call::Head, Vec::new()));
     let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |request| match request {
         Request::Chat(_) => chat_reply(1),
         _ => Reply::Answer(Answer::Text(SHA.into())),
     });
-    assert!(matches!(ended, Ok(())), "a day refusal ended the stream: {ended:?}");
+    assert!(
+        matches!(ended, Ok(())),
+        "a day refusal ended the stream: {ended:?}"
+    );
     assert_eq!(ran, [Call::Head], "the chat the day refused ran");
-    assert!(is_failure(&replies[0], ErrorName::Budget), "{:?}", replies[0]);
+    assert!(
+        is_failure(&replies[0], ErrorName::Budget),
+        "{:?}",
+        replies[0]
+    );
     assert_eq!(replies[1], Reply::Answer(Answer::Text(SHA.into())));
 }
