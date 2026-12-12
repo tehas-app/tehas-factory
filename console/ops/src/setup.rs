@@ -1995,7 +1995,17 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // One mint, the login and the reach, as every later command sees them.
     let tehasbot = Path::new(&home).join("bin/tehasbot");
     check_the_app_token(vars, done, &tehasbot)?;
-    the_finish(vars, done, &home)
+    // The upstream's pin asks the same mint the cycle's calls ask and
+    // reads GitHub behind that token alone.
+    let pin_repo = vars.text("TEHAS_REPO");
+    the_finish(
+        vars,
+        done,
+        &home,
+        upstream,
+        &mut crate::github::token_env,
+        &mut |t| crate::github::repository_id(t, &pin_repo),
+    )
 }
 
 /// The git identity of the bot account, from the login and id GitHub
@@ -2037,14 +2047,19 @@ fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(
 /// that send the person to the dashboard. Split from the steps so the law
 /// drives this same function the run ends with, and dropping the record
 /// from the run fails it (#3437).
-fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
-    if done.repo_id.is_empty() {
-        // The upstream path asked GitHub nothing, so no repository id was
-        // answered: an empty one would pin every later write to nothing.
-        tell("the repository's id is not put on record: with an upstream named setup asked GitHub nothing, and an empty id pins nothing");
-        // The run says what the missing id leaves owed: the pin comes
-        // with the release that mints through the upstream.
-        tell("write handles stay unpinned until the project pin is recorded");
+fn the_finish(
+    vars: &Vars,
+    done: &Written,
+    home: &str,
+    upstream: bool,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    answer: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), Fail> {
+    if upstream {
+        let repo = vars.text("TEHAS_REPO");
+        the_upstream_pin(&repo, Path::new(home), mint, answer)?;
+    } else if done.repo_id.is_empty() {
+        tell("the repository's id is not put on record: an empty id pins nothing, so nothing was recorded");
     } else {
         record_project_id(vars, Path::new(home), &done.repo_id)?;
     }
@@ -2056,6 +2071,54 @@ fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
         vars.text("TEHAS_REPO")
     ));
     Ok(())
+}
+
+/// The project pin on the upstream path: the id GitHub answers for the
+/// repository through the token minted through the upstream is the id
+/// put on record, held to the same cross check the direct path holds its
+/// own answered id to. A mint that fails, an answer that names no id for
+/// the repository, and an id that differs from the one on record each
+/// stop the run with 78 and one plain line: the record pins every later
+/// write to one id, so the run does not go on when it cannot name that
+/// id with certainty. `mint` is the ask the cycle asks, `answer` the
+/// read of GitHub behind that token.
+fn the_upstream_pin(
+    repo: &str,
+    home: &Path,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    answer: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), Fail> {
+    let token = match mint() {
+        Ok(token) => token,
+        Err(_) => {
+            return Err(Bad(format!(
+                "no token minted through the upstream, so the id of {repo} could not be answered and the project pin was not recorded"
+            )))
+        }
+    };
+    let id = match answer(&token) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return Err(Bad(format!(
+                "GitHub answers no id for {repo} through the token minted through the upstream: the project pin was not recorded"
+            )))
+        }
+        Err(why) => {
+            return Err(Bad(format!(
+                "GitHub could not be asked for the id of {repo} through the token minted through the upstream: {why}"
+            )))
+        }
+    };
+    match record_id(home, repo, &id) {
+        Ok(changed) => {
+            tell(&record_words(repo, &id, changed));
+            Ok(())
+        }
+        // The store's refusal names both ids: on this path it is a stop
+        // at 78, the same stop every other failure of the pin takes.
+        Err(Die(words)) => Err(Bad(words)),
+        Err(other) => Err(other),
+    }
 }
 
 /// The dispatch timer's drop-in for TEHAS_POLL_SECS, before systemd reloads.
@@ -2708,7 +2771,17 @@ mod tests {
         };
         let home_path = home.path().to_str().unwrap().to_string();
         assert!(
-            matches!(the_finish(&vars, &done, &home_path), Ok(())),
+            matches!(
+                the_finish(
+                    &vars,
+                    &done,
+                    &home_path,
+                    false,
+                    &mut || panic!("the direct finish asks no mint"),
+                    &mut |_| panic!("the direct finish asks GitHub nothing"),
+                ),
+                Ok(())
+            ),
             "the finish ends the run"
         );
         assert_eq!(
@@ -3342,12 +3415,14 @@ mod tests {
     }
 
     /// The upstream run's steps of the bot account: with no bot looked up
-    /// the identity, the pinned id and the token check have nothing to act
-    /// on, and none of them runs: no `git config --global` write from an
-    /// empty login, no empty id put on record, and no App token check.
-    /// Each skip is said in one plain line naming why.
+    /// the identity and the token check have nothing to act on, and none
+    /// of them runs: no `git config --global` write from an empty login,
+    /// and no App token check. Each skip is said in one plain line
+    /// naming why. The project pin is no part of them: the finish of an
+    /// upstream run records it through the minted token, law'd beside
+    /// the finish.
     #[test]
-    fn the_upstream_run_writes_no_identity_pins_no_empty_id_and_checks_no_token() {
+    fn the_upstream_run_writes_no_identity_and_checks_no_token() {
         let d = scratch("up-no-steps");
         let mut vars = Vars::new([]);
         vars.set("HOME", d.path().to_str().unwrap());
@@ -3379,17 +3454,6 @@ mod tests {
             !d.join("asked").exists(),
             "no App token check without a bot looked up"
         );
-        let home = store_home("up-no-steps-home");
-        let mut fvars = Vars::new([]);
-        fvars.set("TEHAS_REPO", "acme/widget");
-        assert!(
-            matches!(
-                the_finish(&fvars, &done, home.path().to_str().unwrap()),
-                Ok(())
-            ),
-            "the upstream finish ends the run"
-        );
-        assert_eq!(shown_id(home.path()), None, "no empty id is put on record");
     }
 
     /// The same seams on the direct path, where a bot was looked up: the
@@ -3526,13 +3590,14 @@ mod tests {
         );
     }
 
-    /// The upstream finish says in one plain line that write handles stay
-    /// unpinned until the project pin is recorded: the record of it comes
-    /// later, and this word is the run's. With an id the record pins the
-    /// handles and the word is not said.
+    /// The upstream finish records the project pin through the minted
+    /// token: the answer given behind the token the run minted through
+    /// the upstream is the id put on record, and the run says it. The
+    /// mint is asked once, read through alone, and no id of the person's
+    /// run is used.
     #[test]
-    fn the_upstream_finish_says_the_write_handles_stay_unpinned() {
-        let home = store_home("up-unpinned");
+    fn the_upstream_finish_records_the_answered_id_through_the_minted_token() {
+        let home = store_home("up-pin-match");
         let mut fvars = Vars::new([]);
         fvars.set("TEHAS_REPO", "acme/widget");
         let done = Written {
@@ -3541,19 +3606,162 @@ mod tests {
             repo_id: String::new(),
         };
         said_reset();
+        let mut asks = 0;
+        let mut seen = String::new();
         assert!(
             matches!(
-                the_finish(&fvars, &done, home.path().to_str().unwrap()),
+                the_finish(
+                    &fvars,
+                    &done,
+                    home.path().to_str().unwrap(),
+                    true,
+                    &mut || {
+                        asks += 1;
+                        Ok("ghs_minted_upstream".to_string())
+                    },
+                    &mut |t| {
+                        seen = t.to_string();
+                        Ok(Some("123456".to_string()))
+                    },
+                ),
                 Ok(())
             ),
-            "the upstream finish ends the run"
+            "the upstream finish records the answered id"
+        );
+        assert_eq!(asks, 1, "the run asked its one mint");
+        assert_eq!(seen, "ghs_minted_upstream", "GitHub was read behind another token");
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("123456"),
+            "the answered id is the id on record"
         );
         let said = said_lines();
         assert!(
             said.iter()
-                .any(|l| l.contains("unpinned") && l.contains("until the project pin is recorded")),
-            "the owed pin is said: {said:?}"
+                .any(|l| l.contains("the id of acme/widget is on record: 123456")),
+            "the record is said: {said:?}"
         );
+    }
+
+    /// The cross check of the upstream pin: an answered id that differs
+    /// from the one on record stops the run at 78 in one plain line
+    /// naming both ids, and the record stands.
+    #[test]
+    fn a_mismatching_answer_on_the_upstream_path_stops_at_78_naming_both_ids() {
+        let home = store_home("up-pin-differs");
+        assert!(matches!(
+            record_id(&home, "acme/widget", "123456"),
+            Ok(true)
+        ));
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| Ok(Some("999".to_string())),
+        ) {
+            Err(Bad(words)) => words,
+            other => panic!("a mismatched id must stop the run at 78, and it did not"),
+        };
+        assert!(
+            words.contains("999") && words.contains("123456"),
+            "both ids in the words: {words}"
+        );
+        assert!(!words.contains("ghs_"), "no token in the words: {words}");
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("123456"),
+            "the record stands"
+        );
+    }
+
+    /// The upstream pin fails closed: no mint, no id answered for the
+    /// repository and a failed read of GitHub each stop the run with one
+    /// plain line and record nothing.
+    #[test]
+    fn the_upstream_pin_records_nothing_when_the_token_or_the_answer_fails() {
+        let mk = |name: &str| {
+            let home = store_home(name);
+            let mut fvars = Vars::new([]);
+            fvars.set("TEHAS_REPO", "acme/widget");
+            (home, fvars)
+        };
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        // The mint itself fails: the line names the upstream, and the
+        // App is no fallback.
+        let (home, fvars) = mk("up-pin-nomint");
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Err(78),
+            &mut |_| panic!("GitHub is asked with no token"),
+        ) {
+            Err(Bad(words)) => words,
+            other => panic!("no mint must stop the run at 78, and it did not"),
+        };
+        assert!(
+            words.contains("minted through the upstream") && words.contains("acme/widget"),
+            "the words name the mint and the repository: {words}"
+        );
+        assert_eq!(shown_id(home.path()), None, "nothing was recorded");
+        // The token answers no id for the repository: the token of the
+        // cycle reaches no such repository, so nothing is pinned.
+        let (home, fvars) = mk("up-pin-noid");
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| Ok(None),
+        ) {
+            Err(Bad(words)) => words,
+            other => panic!("no answered id must stop the run at 78, and it did not"),
+        };
+        assert!(
+            words.contains("no id") && words.contains("acme/widget"),
+            "the words name the missing id and the repository: {words}"
+        );
+        assert_eq!(shown_id(home.path()), None, "nothing was recorded");
+        // GitHub could not be asked: the run stops with its reason.
+        let (home, fvars) = mk("up-pin-askfail");
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| Err(": HTTP 502".to_string()),
+        ) {
+            Err(Bad(words)) => words,
+            other => panic!("a failed read must stop the run at 78, and it did not"),
+        };
+        assert!(words.contains("HTTP 502"), "the reason is kept: {words}");
+        assert_eq!(shown_id(home.path()), None, "nothing was recorded");
+    }
+
+    /// The direct finish keeps its own answer: it records the id the run
+    /// answered as the App, and asks neither the upstream mint nor
+    /// GitHub behind a minted token.
+    #[test]
+    fn the_direct_finish_asks_nothing_of_the_upstream() {
+        let home = store_home("up-pin-direct");
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
         let done = Written {
             build: false,
             bot: ("acme-factory[bot]".to_string(), "42".to_string()),
@@ -3562,10 +3770,22 @@ mod tests {
         said_reset();
         assert!(
             matches!(
-                the_finish(&fvars, &done, home.path().to_str().unwrap()),
+                the_finish(
+                    &fvars,
+                    &done,
+                    home.path().to_str().unwrap(),
+                    false,
+                    &mut || panic!("the direct finish asks no mint"),
+                    &mut |_| panic!("the direct finish reads GitHub behind no token"),
+                ),
                 Ok(())
             ),
             "the direct finish records the id"
+        );
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("123456"),
+            "the answered id is the id on record"
         );
         let said = said_lines();
         assert!(
