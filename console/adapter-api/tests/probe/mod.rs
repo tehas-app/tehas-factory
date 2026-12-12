@@ -606,6 +606,14 @@ pub enum Lie {
     /// The served board answers this item, a ticket of a per item read or
     /// a change of `open-changes`, past what was asked (`board::Over`).
     Item(tehas_ports::Item, board::Over),
+    /// The served board answers this item with a digest link that breaks
+    /// its rule: the item does not read, and answers `unread` of
+    /// `malformed` where no window cuts it first. `Some` answers the same
+    /// item past what was asked, as `Item` does; `None` leaves its lists.
+    Broken(tehas_ports::Item, Option<board::Over>),
+    /// Two board lies at once: a list broken on one item and past the ask
+    /// on another.
+    Two(Box<Lie>, Box<Lie>),
     /// `propose` and `upload` count each call here as soon as they are
     /// asked, before they read a file: an adapter that sends its request
     /// before it reads every file it was given (one that posts each file
