@@ -78,3 +78,15 @@ name = "adapter_origin"
 path = "fuzz_targets/adapter_origin.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "graphql_operation"
+path = "fuzz_targets/graphql_operation.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "adapter_search"
+path = "fuzz_targets/adapter_search.rs"
+test = false
+doc = false
