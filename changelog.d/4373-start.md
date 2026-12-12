@@ -1,0 +1,3 @@
+### Changes
+
+- `tehas start` reads the issue it approves through the tickets port instead of running `gh api` of its own: the read asks as the poll's reads do, each call held to 20 seconds. Where the read has no site, the command names that and records nothing, instead of asking GitHub another way. The answers, the exit statuses and the words for an issue that is not there, closed or a pull request are as before (tehas-app/tehas-factory#4373).
