@@ -19,6 +19,8 @@ Restart=on-failure
 RestartPreventExitStatus=64 78
 # systemd hands the door's one listening socket as its standard input.
 StandardInput=socket
+# The door admits only the instance's login user, by this uid and the passwd.
+Environment=TEHAS_OPERATOR_LOGIN_UID=@UID@
 UMask=0077
 ProtectHome=tmpfs
 @HOMETMPFS@
