@@ -287,32 +287,6 @@ fn update_issue(w: &Words) -> u8 {
     }
 }
 
-/// tehas_github_env: an app's token goes in this environment, and from there by
-/// name to the container. It is never an argument.
-fn token() -> Result<(), u8> {
-    if github::names_upstream() {
-        // With an upstream named the App is asked nothing: the session's
-        // mint below is all the container is given, and the host's ask
-        // answers with the cycle's mint alone.
-        env::remove_var("GH_TOKEN");
-    } else {
-        let token = github::token_env().inspect_err(|_| {
-            eprintln!("tehas plan: no GitHub token for the app");
-        })?;
-        env::set_var("GH_TOKEN", token);
-    }
-    // What the container is given instead: the narrowed one, which reads
-    // issues. This command keeps the app's own for what it writes itself.
-    env::remove_var(sandbox::CYCLE_TOKEN);
-    let narrowed = github::session_token_env().inspect_err(|_| {
-        eprintln!("tehas plan: no narrowed GitHub token for the app");
-    })?;
-    env::set_var(sandbox::CYCLE_TOKEN, narrowed);
-    // The container reads it from its directory for as long as it runs.
-    github::renew_session();
-    Ok(())
-}
-
 /// Whether an allowed account asked for a plan or a refine: it approved the
 /// text, links and all, as an approval does a cycle's (rule 5). Err when the
 /// label events could not be read.
@@ -509,7 +483,9 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     let images_given = format!("{tree}.images");
     let images_inside = format!("{repo}.images");
 
-    token()?;
+    // The tokens of the turn's container, from the one owner; they go by
+    // name to the container and are never an argument.
+    github::give_session_tokens("tehas plan")?;
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
     if w.brief.is_empty() && chose_update(&w.keep, &w.answer) {
@@ -897,10 +873,11 @@ mod tests {
         }
     }
 
-    /// The child of this test binary runs `token()` with the law's home
-    /// and path: the home goes into the child's environment, as a
-    /// process-wide set_var in the parallel run would race any other test
-    /// that reads it. The child says one `rc=` line the law reads.
+    /// The child of this test binary runs `github::give_session_tokens`
+    /// with the law's home and path: the home goes into the child's
+    /// environment, as a process-wide set_var in the parallel run would
+    /// race any other test that reads it. The child says one `rc=` line
+    /// the law reads.
     fn tokens_in_child(home: &Path, upstream: bool) -> (i32, String, String) {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args([
@@ -936,7 +913,7 @@ mod tests {
         if std::env::var("TEHAS_PLAN_TOKEN_CHILD").is_err() {
             return;
         }
-        let line = match token() {
+        let line = match github::give_session_tokens("tehas plan") {
             Ok(()) => {
                 let gh = env::var("GH_TOKEN").unwrap_or_else(|_| "(none)".to_string());
                 let cycle = env::var(sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
