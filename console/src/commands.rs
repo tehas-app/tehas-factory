@@ -538,6 +538,13 @@ fn start_tickets(
     .map(|(tickets, _runner)| tickets)
 }
 
+/// The handle of a read and, when the direct path made one, the program and
+/// bound handed to its runner.
+type ReadHandle = (
+    Box<dyn tehas_ports::Tickets>,
+    Option<(String, std::time::Duration)>,
+);
+
 /// The branch of the start's read as one function a law can drive: the
 /// environment `lookup`, the instance `home` and the project's `pin` on
 /// record as the caller read them, the repository, the `program` of the
@@ -553,13 +560,7 @@ fn start_read(
     repo: &str,
     program: &str,
     bound: std::time::Duration,
-) -> Result<
-    (
-        Box<dyn tehas_ports::Tickets>,
-        Option<(String, std::time::Duration)>,
-    ),
-    String,
-> {
+) -> Result<ReadHandle, String> {
     // The branch itself is ops' one composition; what is kept here is what
     // the direct path hands its runner, given back so a law can read it
     // without a gh ever running.
