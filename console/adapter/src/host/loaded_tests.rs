@@ -561,7 +561,10 @@ fn a_component_off_the_pin_is_held_before_the_engine_compiles_it() {
         Held::Pinned { pin, defaults },
     )
     .expect("the engine starts");
-    let why = rt.held().expect("a component off the pin is held").to_string();
+    let why = rt
+        .held()
+        .expect("a component off the pin is held")
+        .to_string();
     assert!(
         why.starts_with(
             "the route table is refused: the component's sha256 is not the one this release pins"

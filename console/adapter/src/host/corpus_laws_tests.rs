@@ -1287,9 +1287,7 @@ const NO_JSON: [&str; 223] = [
 ];
 
 /// The one answer with a resolved item of `nodes(ids:)`.
-const RESOLVED_IDS: [&str; 1] = [
-    "edits/live/nodes.answer.json",
-];
+const RESOLVED_IDS: [&str; 1] = ["edits/live/nodes.answer.json"];
 
 /// The own list reads held by a closing pull request of another
 /// repository that carries content.
@@ -1314,11 +1312,9 @@ fn find<'a>(entries: &'a [(String, Word)], key: &str) -> Option<&'a Word> {
 fn recorded_repository(bytes: &[u8]) -> String {
     match read(bytes) {
         Some(Word::Object(top)) => match find(&top, "data") {
-            Some(Word::Object(entries)) => match find(entries, "repository").and_then(|r| {
-                match r {
-                    Word::Object(r) => Some(r),
-                    _ => None,
-                }
+            Some(Word::Object(entries)) => match find(entries, "repository").and_then(|r| match r {
+                Word::Object(r) => Some(r),
+                _ => None,
             }) {
                 Some(r) => match find(r, "nameWithOwner") {
                     Some(Word::Text(t)) => t.clone(),
@@ -1397,7 +1393,6 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
         "the named files are exactly the held ones"
     );
 }
-
 
 /// Every file under `base`, recursively.
 fn recorded_files(base: &str) -> Vec<std::path::PathBuf> {
