@@ -65,6 +65,9 @@ for script in "$installer" "$T_ROOT/host/release/get"; do
   t_eq "$embedded" "$key"
 done
 
+t_case "the manual's minisign command carries the base64 line of host/release/minisign.pub"
+t_eq "$(grep -m1 -o 'RWSK[A-Za-z0-9+/=]*' "$T_ROOT/host/docs/tools-releases.md")" "$(sed -n 2p "$T_ROOT/host/release/minisign.pub")"
+
 t_case "no tracked file outside the changelog and the audits names the loose installer"
 # The address is split so the law's own file holds no match for it.
 loose='releases/latest/down'"load/install"
@@ -266,5 +269,59 @@ t_contains "$t_out" "matches its .sha256 and its signature"
 handed=$(t_calls handed)
 t_contains "$handed" "--from $T/tmp/tehas-get."
 t_contains "$handed" "--version v1.0.0 --no-bootstrap boss"
+
+# A tar listing is split on spaces, so an owner name with a space shifts its
+# fields: what must stand is the extracted path, a regular file and no link,
+# even when a later member of the same name replaced the installer with one.
+make_get_link_release() { # the release of get's cases, with a link member of the installer's name after the regular one
+  local v=${VER:-v1.0.0} name
+  name=$(asset_for) || return 1
+  make_get_release
+  tar -cf "$T/get-link.tar" -C "$T/src" "tehas-$v"
+  ln -sf /etc/hostname "$T/src/tehas-$v/host/release/install"
+  tar --append --owner='a b' -f "$T/get-link.tar" -C "$T/src" "tehas-$v/host/release/install"
+  gzip -c "$T/get-link.tar" >"$rel/$name"
+  (cd "$rel" && sha256sum "$name" >"$name.sha256")
+}
+
+t_case "a signed tarball whose installer member is followed by a link of the same name is refused, and no installer runs"
+make_get_link_release
+get_stubs
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "holds no regular installer"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses a tarball with no installer member, and no installer runs"
+make_get_release
+name=$(asset_for)
+rm "$T/src/tehas-v1.0.0/host/release/install"
+tar -czf "$rel/$name" -C "$T/src" "tehas-v1.0.0"
+(cd "$rel" && sha256sum "$name" >"$name.sha256")
+get_stubs
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "could not unpack the installer"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses a .sha256 that names another file, and no installer runs"
+make_get_release
+name=$(asset_for)
+{ read -r h _; printf '%s  %s\n' "$h" other.tar.gz; } <"$rel/$name.sha256" >"$rel/next"
+mv "$rel/next" "$rel/$name.sha256"
+get_stubs
+t_run "sh '$get' --version v1.0.0 boss"
+t_eq "$t_rc" 1
+t_contains "$t_out" "does not name $name"
+t_eq "$(t_calls handed)" ""
+
+t_case "get refuses --from in any form before any download, and the fake curl records nothing"
+for a in --from '--from=/tmp/dir'; do
+  get_stubs
+  t_run "sh '$get' --version v1.0.0 $a boss"
+  t_eq "$t_rc" 64
+  t_contains "$t_out" "belongs to the release installer"
+  t_eq "$(t_calls curl)" ""
+done
 
 t_done
