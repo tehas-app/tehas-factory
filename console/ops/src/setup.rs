@@ -1810,14 +1810,8 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
 /// two prompt settings stop gh and git from asking the person anything
 /// at a terminal.
 fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fail> {
-    for name in [
-        "GH_TOKEN",
-        "GITHUB_TOKEN",
-        "GH_ENTERPRISE_TOKEN",
-        "GITHUB_ENTERPRISE_TOKEN",
-        "TEHAS_GH_TOKEN",
-        "GH_HOST",
-        "GH_CONFIG_DIR",
+    let mut names: Vec<&str> = crate::github::GH_NAMES_OF_THE_PERSON.to_vec();
+    names.extend([
         "SSH_AUTH_SOCK",
         "GIT_SSH",
         "GIT_SSH_COMMAND",
@@ -1825,7 +1819,8 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
         "SSH_ASKPASS",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_COUNT",
-    ] {
+    ]);
+    for name in names {
         vars.unset(name.as_bytes());
     }
     let pairs: Vec<Vec<u8>> = vars
@@ -1845,19 +1840,13 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     }
     vars.set("GIT_CONFIG_GLOBAL", "/dev/null");
     vars.set("GIT_CONFIG_NOSYSTEM", "1");
-    let gh_config = Path::new(&vars.text("TEHAS_HOME")).join("state/gh-config");
-    fs::create_dir_all(&gh_config).map_err(|why| {
-        Die(format!(
-            "the run's gh config directory cannot be made at {}: {why}",
-            gh_config.display()
-        ))
-    })?;
-    fs::set_permissions(&gh_config, fs::Permissions::from_mode(0o700)).map_err(|why| {
-        Die(format!(
-            "the run's gh config directory at {} cannot be closed to the run alone: {why}",
-            gh_config.display()
-        ))
-    })?;
+    let gh_config = crate::github::own_gh_config_dir(Path::new(&vars.text("TEHAS_HOME")))
+        .map_err(|why| {
+            Die(format!(
+                "the run's gh config directory cannot be made under {}: {why}",
+                vars.text("TEHAS_HOME")
+            ))
+        })?;
     let gh_config = gh_config.display().to_string();
     vars.set("GH_CONFIG_DIR", gh_config.as_str());
     vars.set("GIT_TERMINAL_PROMPT", "0");

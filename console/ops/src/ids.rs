@@ -340,8 +340,26 @@ pub fn record_here(accept: &[String]) -> u8 {
     if let Err(code) = loaded(Path::new(&home)) {
         return code;
     }
+    let upstream = crate::github::names_upstream();
+    if upstream {
+        // The record acts as the factory, not as the person who ran the
+        // update: no token, host or stored config of theirs reaches the
+        // gh the ids are asked through, which gets a config directory
+        // of its own under the home.
+        for name in crate::github::GH_NAMES_OF_THE_PERSON {
+            env::remove_var(name);
+        }
+        let dir = match crate::github::own_gh_config_dir(Path::new(&home)) {
+            Ok(dir) => dir,
+            Err(why) => {
+                eprintln!("tehas: ids record: the gh config directory of the factory's own cannot be made under {home}: {why}");
+                return 78;
+            }
+        };
+        env::set_var("GH_CONFIG_DIR", &dir);
+    }
     if let Err(why) = give_gh_the_token(
-        crate::github::names_upstream(),
+        upstream,
         &mut crate::github::token_env,
         &mut crate::github::give_gh_the_app,
         &mut |k, v| env::set_var(k, v),

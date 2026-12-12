@@ -1419,6 +1419,31 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
 
 const NEEDS: [&str; 3] = ["TEHAS_HOME", "TEHAS_GITHUB_APP_ID", "TEHAS_REPO"];
 
+/// The environment names through which gh reads a person's own
+/// credentials: a factory acting through the upstream gives gh none of
+/// them, and a config directory of its own instead. Owned here so the
+/// run's hygiene and `ids record` drop exactly the same names.
+pub(crate) const GH_NAMES_OF_THE_PERSON: [&str; 7] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "TEHAS_GH_TOKEN",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+];
+
+/// A gh config directory of the factory's own under `home`, made empty
+/// and readable only by the run, so gh reads no hosts file, no
+/// git_protocol line and no stored token of the person's.
+pub(crate) fn own_gh_config_dir(home: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = home.join("state/gh-config");
+    fs::create_dir_all(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
 /// The settings the upstream path requires: the App ID, and with it the
 /// key, is needed only where the App path is chosen (#4421 G2b).
 const NEEDS_WITHOUT_APP: [&str; 2] = ["TEHAS_HOME", "TEHAS_REPO"];

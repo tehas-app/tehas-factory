@@ -2139,3 +2139,181 @@ fn an_answer_token_outside_the_host_charset_mints_nothing() {
         });
     }
 }
+
+/// The settings of an `ids record` on the upstream path: a home whose
+/// accounts file holds none of the logins, the mint host answering the
+/// cycle socket, a fake GitHub counting what the App path would ask, and
+/// a stub gh that writes its environment to a file and answers the ids.
+/// The laws drive the real `record_here` in a child of this test
+/// binary, so the person's names are the law's to plant in the
+/// environment, as the person's update runs it.
+struct IdsRun {
+    d: TestDir,
+    rig: Arc<Rig>,
+    fake: Fake,
+    sock: SockDir,
+    home: std::path::PathBuf,
+    gh_env: std::path::PathBuf,
+    app_key: std::path::PathBuf,
+}
+
+impl IdsRun {
+    fn new(name: &str) -> IdsRun {
+        let d = law_dir(name);
+        let home = d.join("tehas");
+        fs::create_dir_all(home.join("state")).unwrap();
+        fs::write(home.join("state/account-ids"), "someone 7\n").unwrap();
+        let stubs = d.join("stubs");
+        fs::create_dir_all(&stubs).unwrap();
+        let gh_env = d.join("gh-env");
+        tehas_core::testing::write_exe(
+            stubs.join("gh"),
+            "#!/bin/sh\nenv >> \"$TEHAS_IDS_GH_ENV\"\ncase \"$*\" in\n *users/alice*) echo 1001 ;;\n *users/bob*) echo 1002 ;;\n *) exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        let app = app_of(&d);
+        let (rig, sock) = rig_with(vec![yes()]);
+        let fake = fake(&[SLUG, INSTALLED, MINTED]);
+        IdsRun {
+            d,
+            rig,
+            fake,
+            sock,
+            home,
+            gh_env,
+            app_key: app.key,
+        }
+    }
+
+    /// `record_here` in a child of this test binary with the person's
+    /// own gh names standing in its environment: what the stub gh wrote
+    /// is what the record gave it.
+    fn record(&self) -> (i32, String) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "github::tests::upstream_tests::the_ids_record_child",
+                "--nocapture",
+            ])
+            .env("TEHAS_IDS_RECORD_CHILD", "1")
+            .env("TEHAS_HOME", &self.home)
+            .env("TEHAS_REPO", "acme/widget")
+            .env("TEHAS_ALLOWED_LABELERS", "alice bob")
+            .env("TEHAS_GITHUB_API", &self.fake.url)
+            .env("TEHAS_GITHUB_APP_ID", "77")
+            .env("TEHAS_GITHUB_APP_KEY", &self.app_key)
+            .env("TEHAS_ADAPTER_UPSTREAM", UPSTREAM)
+            .env("TEHAS_ADAPTER_UPSTREAM_SPKI", SETUP_PINS)
+            .env(
+                "TEHAS_ADAPTER_UPSTREAM_CERT",
+                "/etc/tehas/upstream/adapter.crt",
+            )
+            .env(
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+                "/etc/tehas/upstream/adapter.key",
+            )
+            .env("TEHAS_ADAPTER_SOCK_DIR", sock_of(&self.sock))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.d.join("stubs").display()),
+            )
+            .env("HOME", self.d.path())
+            .env("TEHAS_IDS_GH_ENV", &self.gh_env)
+            .env("GH_TOKEN", "personal-gh-token")
+            .env("GITHUB_TOKEN", "personal-github-token")
+            .env("GH_ENTERPRISE_TOKEN", "personal-enterprise-token")
+            .env("GITHUB_ENTERPRISE_TOKEN", "personal-enterprise-token")
+            .env("TEHAS_GH_TOKEN", "personal-shim-token")
+            .env("GH_HOST", "ghe.example")
+            .env("GH_CONFIG_DIR", "/opt/personal/gh-config")
+            .env("TEHAS_READ_ONLY", "")
+            .env("TEHAS_BOT_LOGIN", "")
+            .env("TEHAS_MILLWRIGHT_LOGIN", "")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        let seen = fs::read_to_string(&self.gh_env).unwrap_or_default();
+        let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.push('\n');
+        said.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap_or(-1), said)
+    }
+}
+
+/// One `record_here` in a child of this test binary, so the environment
+/// the record hands its gh is the law's to plant and to read. The
+/// marker holds it on; without it the child test is nothing.
+#[test]
+fn the_ids_record_child() {
+    if std::env::var("TEHAS_IDS_RECORD_CHILD").is_err() {
+        return;
+    }
+    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    let rc = crate::ids::record_here(&[]);
+    std::process::exit(rc as i32);
+}
+
+/// With an upstream named `console ids record` gives its gh the minted
+/// token alone: none of the person's gh names stands in the child's
+/// environment, gh gets a config directory of the factory's own, the
+/// mint port is asked once and the App is entered neither for the mint
+/// nor for the record.
+#[test]
+fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("ids-record-clean");
+    let (rc, said) = run.record();
+    assert_eq!(rc, 0, "the record went through: {said}");
+    assert_eq!(
+        run.rig.ask().len(),
+        1,
+        "the record minted once through the port"
+    );
+    assert_eq!(
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        0,
+        "the App was entered neither for the mint nor for the record"
+    );
+    let seen = fs::read_to_string(&run.gh_env).expect("the stub gh wrote its environment");
+    for name in [
+        "GH_HOST",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GITHUB_TOKEN",
+    ] {
+        assert!(
+            !seen.lines().any(|l| l.starts_with(&format!("{name}="))),
+            "the record's gh holds no {name} of the person's: {seen}"
+        );
+    }
+    for line in [
+        format!("GH_TOKEN={PLANTED}"),
+        format!("TEHAS_GH_TOKEN={PLANTED}"),
+        format!("GH_CONFIG_DIR={}/state/gh-config", run.home.display()),
+    ] {
+        assert!(
+            seen.lines().any(|l| l == line),
+            "the record's gh holds {line}: {seen}"
+        );
+    }
+    assert!(
+        !seen.contains("personal") && !seen.contains("ghs_new"),
+        "no credential of the person's and no App token reaches gh: {seen}"
+    );
+    assert!(
+        run.home.join("state/gh-config").is_dir(),
+        "gh got a config directory of the factory's own"
+    );
+    assert!(
+        run
+            .home
+            .join("state/account-ids")
+            .exists(),
+        "the ids were recorded"
+    );
+    let kept = fs::read_to_string(run.home.join("state/account-ids")).unwrap();
+    assert!(
+        kept.contains("alice 1001") && kept.contains("bob 1002"),
+        "the answered ids stand on record: {kept}"
+    );
+}
