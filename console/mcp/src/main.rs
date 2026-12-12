@@ -392,9 +392,11 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
+    use tehas_adapter_api::caller::{Connection, End};
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{serves, Port, Socket};
+    use tehas_adapter_api::typed::encode;
     use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
@@ -827,6 +829,7 @@ mod tests {
             "code-host-writes",
             "identity",
             "board",
+            "mint",
         ] {
             let port = Port::parse(word).expect(word);
             let opened = match port {
@@ -839,6 +842,32 @@ mod tests {
                 Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
                 Port::Identity => site.identity(&by, caller).is_ok(),
                 Port::Board => site.board(&by, caller).is_ok(),
+                // The mint is the host's own port, asked by a cycle of
+                // its host alone: this socket does not serve it, and
+                // the caller is refused before anything is asked of
+                // the upstream. Opened reads that refusal, not the
+                // absence of an answer: only the Forbidden end is not
+                // opened, so a socket that served the mint, or ended
+                // it any other way, reads as opened here and fails
+                // against the table below.
+                Port::Mint => {
+                    let mut conn =
+                        Connection::connect(served.dir(), Socket::Mcp).expect("the host is up");
+                    !matches!(
+                        conn.call(
+                            Port::Mint,
+                            "cycle",
+                            vec![(
+                                "args".to_string(),
+                                encode(&(false,)).expect("a bool encodes")
+                            )],
+                            None,
+                            None,
+                            &mut |_| None,
+                        ),
+                        Ok(End::Outcome(Outcome::Forbidden, None))
+                    )
+                }
             };
             assert_eq!(opened, serves(Socket::Mcp, port), "{word}");
         }

@@ -174,7 +174,8 @@ impl Cause {
     /// The cause an answer names in its upstream error header, found by
     /// name in any case; None where it names none. The word is read
     /// trimmed and in lower case, and a word the host does not know is
-    /// `Other`.
+    /// `Other`. The words of the mint's own route name the mint's own
+    /// cause there alone, and are read by the mint, not here.
     pub fn named(headers: &[(String, String)]) -> Option<Cause> {
         let (_, word) = headers
             .iter()
