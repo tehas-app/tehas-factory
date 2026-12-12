@@ -555,6 +555,50 @@ fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
     assert!(!kept_dir(&d, TokenDir::App).join("token").exists());
 }
 
+/// The setup side of the kept App: a home set up with the App before the
+/// upstream line arrived keeps its token unmarked beside the App's id,
+/// key, login and installation. Setup's shim asks the no flag ask, and
+/// setup's own pin reads GitHub through `token_env`: both go to the
+/// upstream mint alone. The kept App token is replaced, never handed
+/// out, and the fake GitHub is asked nothing.
+#[test]
+fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
+    let d = law_dir("setup-kept-app");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        // The App era's keeps: the cycle's token unmarked, the App's own
+        // token beside its login and installation. Every one of them
+        // could answer a path that fell back: none may.
+        let cycle = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&cycle).unwrap();
+        fs::write(cycle.join("token"), "ghs_kept_app_token\n").unwrap();
+        fs::write(cycle.join("token.expires"), format!("{}\n", time::now() + LEFT)).unwrap();
+        let app = kept_dir(&d, TokenDir::App);
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("token"), "ghs_app_kept\n").unwrap();
+        fs::write(app.join("token.expires"), format!("{}\n", time::now() + LEFT)).unwrap();
+        fs::write(app.join("installation"), "acme 77\n").unwrap();
+        fs::write(app.join("login"), "acme-factory[bot]\n").unwrap();
+        assert!(
+            kept_direct(&cycle, time::now() + LEFT, Some(false)).is_some(),
+            "the kept App-era token stands"
+        );
+        // The shim's ask, then setup's pin: one mint, through the port.
+        assert_eq!(main(&words(&[])), 0, "the no flag ask refused");
+        assert_eq!(token_env(), Ok(PLANTED.to_string()), "the pin's token");
+        assert_eq!(rig.ask().len(), 1, "the upstream mint was not asked once");
+        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert!(f.hits.lock().unwrap().is_empty(), "the App path asked GitHub");
+        assert_eq!(
+            fs::read_to_string(cycle.join("token")).unwrap().trim(),
+            PLANTED,
+            "the kept App token was replaced, not handed out"
+        );
+        assert!(cycle.join(UPSTREAM_MARK).exists());
+    });
+}
+
 /// The no flag ask never yields more than the cycle's table: the frame
 /// carries the cycle's own pairs, writable or read only as the instance
 /// is, and never the Writer's; and the library entry for the host's own
