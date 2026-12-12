@@ -465,14 +465,14 @@ by hand: a green run of the whole chain in tehas-app/tehas-e2e, a private
 repository of the maintainers. That run installs signed releases only, so
 for a candidate the run that counts is on the last signed prerelease before
 it, whose tree differs from the candidate's only by the version words,
-`CHANGELOG.md` and the tool pins of `host/versions.env`; before a final, the
-run is repeated on the signed candidate. On the main of tehas-app/tehas-e2e,
-`manifest.toml` names that release as `tag` under `[tehas]` and as `factory`
-under `[set]`, and has a `[[plugin]]` row for each entry of the release's
-`api/plugins-default`, under the same name: the row's `commit` is the
-entry's commit, and its `sha256` is the `asset-sha256` of the release's
-`api/adapter/component.pin`. The run of that set is green when it ends with
-one evidence line for each plugin,
+`CHANGELOG.md` and the pinned tools that move with the release; before a
+final, the run is repeated on the signed candidate. On the main of
+tehas-app/tehas-e2e, `manifest.toml` names that release as `tag` under
+`[tehas]` and as `factory` under `[set]`, and has a `[[plugin]]` row for
+each entry of the release's `api/plugins-default`, under the same name: the
+row's `commit` is the entry's commit, and its `sha256` is the `asset-sha256`
+of the release's `api/adapter/component.pin`. The run of that set is green
+when it ends with one evidence line for each plugin,
 `evidence: chain step 13: factory <tag> industry <tag> obeya <tag> plugin <name> <tag> <sha256>`,
 naming that set, and skips no other step: the only steps it may skip, each
 on a line `evidence: chain step <n>: skipped: <reason>`, are 0, 4, 5 and 12.
