@@ -462,7 +462,9 @@ line is one of three:
     `TEHAS_WORK_MEMORY`, `TEHAS_DISPATCHER`, `TEHAS_THEME`, `TEHAS_LAYOUT`,
     `TEHAS_LOW_GATE`, `TEHAS_LOW_GATE_WAIT`, `TEHAS_PRIORITY_FIELD`;
   - a `setting` row of `api/renames-1.0.tsv`, which names the key that
-    replaced it or why it went;
+    replaced it or why it went, save `TEHAS_BOT_LOGIN` with an upstream
+    named: the line the factory's manager writes, `<slug>[bot]`, is then
+    read, not refused ([adapter-upstream](#adapter-upstream));
   - a value for a setting of a feature still being built, which names the
     feature.
 
