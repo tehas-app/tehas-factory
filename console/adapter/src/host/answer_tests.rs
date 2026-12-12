@@ -554,10 +554,10 @@ fn the_viewer_passes_alone_and_is_refused_with_more() {
     );
 }
 
-/// An account of the instance's own content carries its login and
-/// number alone, and each of those is a scalar: an id of its own, an
-/// object beside it, or an object or an array in the place of one of
-/// its own keys, is refused.
+/// An account of the instance's own content carries its typename,
+/// login, number and date alone, each of them a scalar: an id of its
+/// own, an object beside it, or an object or an array in the place of
+/// one of those keys, is refused.
 #[test]
 fn an_account_of_more_than_its_login_is_refused() {
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"author":{"__typename":"User","login":"someone","databaseId":901,"id":"U_9"}}}}}"#;

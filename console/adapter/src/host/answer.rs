@@ -20,8 +20,8 @@
 // adapter cannot choose them; with content under them the answer is
 // refused. An account carries its typename, login, number and date
 // alone, each of them a scalar, and proves nothing, no one's. The
-// `viewer` passes as the account of the
-// credential the host itself attaches, of its login and number alone.
+// `viewer` passes as the account of the credential the host itself
+// attaches, of its typename, login and number alone, each a scalar.
 // An item of `nodes(ids:)` is refused whoever it is, for the ids come
 // from the adapter and no request anchored them. A `repository`, a
 // `baseRepository` or a `nameWithOwner` met under an anchored node must
