@@ -197,7 +197,8 @@ notify nobody.
 
 A planning turn's and a manual session's container is given
 `~/tehas/state/github-session` read-only at `/run/tehas/github`, never the key
-or the app's own token, and that token as its `GH_TOKEN`. The
+or the app's own token, and that token as its `GH_TOKEN`, minted
+through the upstream when one is named. The
 image's `gh` (`host/sandbox/gh-shim`, before `/usr/bin/gh` on its `PATH`) reads
 the token there at every call, and git's helper asks that `gh`; without the
 directory it uses `GH_TOKEN`. A cycle's container reads the cycle's token
