@@ -1990,6 +1990,55 @@ mod upstream_bot_tests {
         assert!(!bots.iter().any(|b| b.contains("a--b")), "{bots:?}");
     }
 
+    /// A first line of no App login is said of, never kept quiet: the
+    /// person's own login, a line with inner spaces, and a `[bot]` of
+    /// another shape each get the one warning that the file holds no App
+    /// login and the factory acts as no bot until its manager writes the
+    /// line, with the raw value never echoed and no login exported. An
+    /// absent file, and one whose first line is empty, stay quiet.
+    #[test]
+    fn a_first_line_of_no_app_login_is_said_and_exports_nothing() {
+        for line in ["alice\n", "alice smith\n", "]bot[\n", "app [bot]\n"] {
+            let d = home_with(Some(line), Some("alice 1001\n"));
+            let (vars, warned, got) = loaded(None, d.path());
+            assert_eq!(got, Ok(()), "{line:?}: the load does not stop");
+            assert_eq!(
+                vars.text("TEHAS_BOT_LOGIN"),
+                "",
+                "{line:?}: a login was exported"
+            );
+            let said: Vec<&String> = warned
+                .iter()
+                .filter(|l| l.contains("TEHAS_BOT_LOGIN"))
+                .collect();
+            assert_eq!(said.len(), 1, "{line:?}: said once: {warned:?}");
+            assert!(
+                said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+                "{line:?}: {}",
+                said[0]
+            );
+            let raw = line.trim();
+            assert!(
+                !said[0].contains(raw),
+                "{line:?}: the value was echoed: {}",
+                said[0]
+            );
+            let var = |k: &str| vars.text(k);
+            assert_eq!(bot_with(d.path(), &var), (String::new(), None), "{line:?}");
+        }
+        // Quiet where there is nothing to say: no file, and a file whose
+        // first line is empty.
+        for line in [None, Some("\n")] {
+            let d = home_with(line, Some("alice 1001\n"));
+            let (_, warned, got) = loaded(None, d.path());
+            assert_eq!(got, Ok(()));
+            assert!(
+                warned.iter().all(|l| !l.contains("App login")),
+                "{line:?}: quiet: {warned:?}"
+            );
+        }
+    }
+
     /// An empty line or a refused one stops the load with 78, and the
     /// file never answers in its place: the environment holds no login
     /// of the file's, and the readers get no bot.

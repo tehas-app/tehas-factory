@@ -606,14 +606,30 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
         // Joined as text, not as a Path: an empty home that instance.env set
         // still names /state/github/login, not a path under the cwd.
         let path = format!("{}/{}", vars.text("TEHAS_HOME"), State::BotLogin.relative());
-        if let Some(login) = host.read(&path).as_deref().and_then(super::login_of) {
+        // The file's first line, trimmed: what the readers judge, and
+        // what the upstream word is said of even when it names no login
+        // of any shape. An absent file, and one whose first line is
+        // empty, stay quiet.
+        let first = host
+            .read(&path)
+            .as_deref()
+            .and_then(|text| {
+                String::from_utf8_lossy(text)
+                    .lines()
+                    .next()
+                    .map(str::to_string)
+            })
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty());
+        if let Some(login) = first {
             if upstream_named(vars) {
                 // One shape for the bot login: with an upstream named a
                 // file login of the App's shape answers as the manager's
                 // line would, so the load exports it and says once that
                 // the factory acts as that App era login until its
-                // manager writes the line. A file login of no App's
-                // shape answers no bot to the readers, so the load
+                // manager writes the line. A first line of no App's
+                // shape, a person's login and a line with inner spaces
+                // included, answers no bot to the readers, so the load
                 // exports none either and says that once too, naming the
                 // setting and the file and never the raw value.
                 if bot_login_shape(&login) {
@@ -627,8 +643,9 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
                         "TEHAS_BOT_LOGIN is not set and state/github/login holds no App login: the factory acts as no bot until its manager writes the line",
                     );
                 }
-            } else {
-                // Without an upstream the file answers as ever.
+            } else if let Some(login) = super::login_of(login.as_bytes()) {
+                // Without an upstream the file answers as ever: only a
+                // login of the App's own shape, and quietly.
                 vars.set("TEHAS_BOT_LOGIN", login.clone());
                 vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
             }
