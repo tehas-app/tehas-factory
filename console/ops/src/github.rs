@@ -9,7 +9,8 @@
 //! names one repository and the permissions of the one who asks (`Caller`),
 //! and no mint asks for all the installation has. With no flag it is the
 //! host's own token, the gh shim's: TEHAS_REPO with the permissions of the
-//! app's manifest. --cycle is the cycle's token
+//! app's manifest, and with an upstream named the cycle's token minted
+//! through the port instead (decision 1540). --cycle is the cycle's token
 //! (#1814): made from the same app, narrowed to TEHAS_REPO alone with
 //! Contents and Pull requests write and Issues read, kept in state/github-cycle.
 //! --access is the plugin gate's, for its access questions alone (spec 10.5):
@@ -37,12 +38,15 @@
 //! and the session's token are minted through the mint port the adapter
 //! host serves on the cycle's socket instead: core asks, the host asks
 //! the upstream, and the token comes back as the two items a minted
-//! handle carries. This path reads no App key and asks no App endpoint;
-//! the asks the App mints alone (the host's own token, --access,
-//! --release, --login and --check) have no route through an upstream
-//! and refuse with 78. Kept tokens of the two paths are marked apart,
-//! so neither hands out the other's, and a refused mint is not asked
-//! again inside its minute.
+//! handle carries. The no flag ask is answered with the cycle's mint
+//! through the same port (decision 1540): the host gh and git's
+//! credential helper get the cycle's token, never more than its table.
+//! This path reads no App key and asks no App endpoint; the asks the
+//! App mints alone (--access, --release, --login and --check) have no
+//! route through an upstream and refuse with 78. Kept tokens of the two
+//! paths are marked apart, so neither hands out the other's; a token of
+//! this path stays in place until a good mint replaces it; and a
+//! refused mint is not asked again inside its minute.
 //!
 //! --login prints the app's login, `<slug>[bot]`. The installation of the app
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
@@ -81,6 +85,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
+use tehas_adapter_api::http::wire::Cause;
 use tehas_adapter_api::operator;
 use tehas_adapter_api::site::Lender;
 use tehas_adapter_api::sockets::{Port, Socket};
@@ -533,12 +538,15 @@ fn exchanged(answer: &[u8], now: i64) -> Option<(String, i64)> {
     Some((token.to_string(), until))
 }
 
+/// A new file, opened with `O_NOFOLLOW`: a symlink planted at the name
+/// makes this fail instead of writing through the link.
 fn write_new(file: &Path, line: &str) -> bool {
     OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(file)
         .and_then(|mut f| writeln!(f, "{line}"))
         .is_ok()
@@ -770,12 +778,22 @@ fn kept_direct(dir: &Path, by: i64, read_only: Option<bool>) -> Option<String> {
 
 /// What is said when the ask is one the App mints alone and an upstream
 /// is named: with an upstream named the App is never asked, so the ask
-/// mints nothing and reads no key.
+/// mints nothing and reads no key. The line names the thing asked under
+/// the shared `tehas:` prefix of [`refused_line`], never the command:
+/// the asking command prints its own words beside it.
 fn no_route(what: &str) -> u8 {
     eprintln!(
-        "tehas github-token: {what} has no route through an upstream: the GitHub App mints it alone, and the App is asked on the direct path only"
+        "tehas: {what} has no route through an upstream: the GitHub App mints it alone, and the App is asked on the direct path only"
     );
     78
+}
+
+/// Whether the settings name an upstream: the one reading the path is
+/// chosen by, `stamp::names_upstream` reached through [`Stamped::of`].
+/// A command that chooses between the App's token and the cycle's mint
+/// asks this instead of reading the setting itself (#4421).
+pub fn names_upstream() -> bool {
+    UpstreamMint::of(&env_lookup, law_resolve()).is_some()
 }
 
 /// The line of a mint the upstream refused: the thing asked, the path
@@ -793,9 +811,11 @@ fn env_lookup(name: &str) -> Option<String> {
 /// The cycle's and the session's mint on the upstream path (#4421 G2b):
 /// the client of the mint port the host serves on the two sockets a cycle
 /// works on. Core asks, the host asks the upstream, and the token crosses
-/// back as the two items a minted handle carries. This path reads no App
-/// key, signs no JWT and asks no App endpoint; a refusal is one line
-/// naming the path and the cause the host gave, never the token. The
+/// back as the two items a minted handle carries. The no flag ask of the
+/// host answers with this mint too (decision 1540): it never yields more
+/// than the cycle's table. This path reads no App key, signs no JWT and
+/// asks no App endpoint; a refusal is one line naming the path and the
+/// cause the host gave in its own fixed words, never the token. The
 /// frame's bound is the cycle's own pairs from `Caller::permissions`, the
 /// one table the mint's body is built from: no bound is ever taken from a
 /// frame or a file, and the choice between the cycle's two tables is the
@@ -907,11 +927,18 @@ impl UpstreamMint {
             );
             return None;
         }
-        // A token of the other path is handed out at no point between
-        // the steps either: the old ones go before the ask, and the
-        // mark comes before the new token.
-        for name in ["token", "token.expires", READ_ONLY_MARK, UPSTREAM_MARK] {
-            let _ = fs::remove_file(dir.join(name));
+        // Only what could be handed out wrongly goes before the ask:
+        // a token of the other path (no upstream mark beside it), or
+        // one kept under the other read-only setting. A token of this
+        // path stays where the container reads it until keep()
+        // replaces it atomically on success, as on the direct path: a
+        // renewal that fails must not take a still-valid token away.
+        let other =
+            !dir.join(UPSTREAM_MARK).exists() || dir.join(READ_ONLY_MARK).exists() != read_only;
+        if other {
+            for name in ["token", "token.expires", READ_ONLY_MARK, UPSTREAM_MARK] {
+                let _ = fs::remove_file(dir.join(name));
+            }
         }
         let sock = match operator::sock_dir(lookup) {
             Ok(sock) => sock,
@@ -951,17 +978,28 @@ impl UpstreamMint {
         kept(dir, (self.now)() + LEFT, Some(read_only))
     }
 
-    /// Whether the last refusal was within [`FAILED_WAIT`] of now.
+    /// Whether the last refusal was within [`FAILED_WAIT`] of now. Only
+    /// a time the clock has reached counts: a time ahead of it beyond
+    /// [`CLOCK_SLACK`], and one that does not parse, are no recent
+    /// failure, so no stored value can hold every mint off until a day
+    /// the clock may never reach. The subtraction is checked: the
+    /// greatest of all times overflows nothing.
     fn recently_failed(&self, dir: &Path) -> bool {
+        let now = (self.now)();
         text(&dir.join(FAILED_FILE))
             .and_then(|t| t.trim().parse::<i64>().ok())
-            .is_some_and(|at| (self.now)() < at + FAILED_WAIT)
+            .is_some_and(|at| {
+                now.checked_sub(at)
+                    .is_some_and(|age| (-CLOCK_SLACK..FAILED_WAIT).contains(&age))
+            })
     }
 
     /// The time of a refusal, kept so that no ask inside the minute
     /// renews the question: not the next command, and not the renewer.
+    /// Written to a temporary name and moved into place: a symlink
+    /// planted at the name is replaced, never followed into its target.
     fn failed(&self, dir: &Path) {
-        let _ = write_new(&dir.join(FAILED_FILE), &(self.now)().to_string());
+        let _ = keep_line(dir, FAILED_FILE, &(self.now)().to_string());
     }
 
     /// The one mint frame: the cycle's choice of its two tables, the
@@ -1004,7 +1042,7 @@ impl UpstreamMint {
                 let token = item
                     .get("token")
                     .and_then(Item::text)
-                    .filter(|token| !token.is_empty())
+                    .filter(|token| is_token(token))
                     .ok_or("its answer held no token")?;
                 let until = item
                     .get("until")
@@ -1014,11 +1052,51 @@ impl UpstreamMint {
                 Ok((token.to_string(), until))
             }
             End::Answer(_) => Err("its answer was no token".to_string()),
-            End::Outcome(outcome, cause) => {
-                Err(cause.unwrap_or_else(|| outcome.line().to_string()))
-            }
+            End::Outcome(outcome, cause) => Err(cause
+                .as_deref()
+                .map(host_cause)
+                .unwrap_or_else(|| outcome.line().to_string())),
         }
     }
+}
+
+/// The host's fixed vocabulary for an upstream refusal: the words
+/// `wire::Cause` displays. A cause that rides an end must be one of
+/// these whole; any other words a host (or what stands behind it) put
+/// there print as [`UNKNOWN_CAUSE`], so no carriage return, no forged
+/// line and no escape of a hostile host reaches the journal.
+fn host_cause(cause: &str) -> String {
+    const CAUSES: [Cause; 13] = [
+        Cause::KeyMismatch,
+        Cause::CertificateMissing,
+        Cause::CertificateExpired,
+        Cause::CertificateRefused,
+        Cause::Down,
+        Cause::NoAddress,
+        Cause::Unformed,
+        Cause::Destination,
+        Cause::NotServed,
+        Cause::Busy,
+        Cause::Supplier,
+        Cause::MintFailed,
+        Cause::Other,
+    ];
+    if CAUSES.iter().any(|c| c.to_string() == cause) {
+        cause.to_string()
+    } else {
+        UNKNOWN_CAUSE.to_string()
+    }
+}
+
+/// What an unknown cause prints as: one fixed word, never the raw text.
+const UNKNOWN_CAUSE: &str = "the upstream refused the mint";
+
+/// Whether a token text is in the charset the host itself answers
+/// with (printable ASCII, no space): the same rule the mint's own
+/// answer is held to, so no control byte, newline or NUL enters a kept
+/// file, an environment or a printed line.
+fn is_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
 /// The frame's bound: the pairs `Caller::permissions` gives the cycle,
@@ -1279,10 +1357,29 @@ fn home_dir(dir: &str) -> PathBuf {
 
 /// The one token path of a host command: a token with at least 10 minutes
 /// left, for the command to put in its environment as GH_TOKEN. The error is
-/// the exit status, the reason already said on standard error.
+/// the exit status, the reason already said on standard error. With an
+/// upstream named the ask is answered with the cycle's mint through the
+/// port (decision 1540): the writable cycle table, or the read only table
+/// when the instance is read only, from the one `Caller::permissions`
+/// source, kept in the cycle's own directory so the shim's ask and
+/// `--cycle` share one token. It never yields more than the cycle's
+/// table, and the App is never entered.
 pub fn token_env() -> Result<String, u8> {
-    if UpstreamMint::of(&env_lookup, law_resolve()).is_some() {
-        return Err(no_route("the host's own token"));
+    if let Some(mint) = UpstreamMint::of(&env_lookup, law_resolve()) {
+        settings::require(&NEEDS_WITHOUT_APP)?;
+        let repo = env::var("TEHAS_REPO").unwrap_or_default();
+        if Narrowing::of(&repo, Caller::Cycle, read_only::on()).is_none() {
+            eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
+            return Err(78);
+        }
+        return mint
+            .token(
+                &token_dir(TokenDir::Cycle),
+                &env_lookup,
+                read_only::on(),
+                "cycle token",
+            )
+            .ok_or(1);
     }
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -1323,6 +1420,11 @@ struct Kept {
 /// reached, or an app not installed, costs each port call no round trip
 /// and its reason is said once.
 const FAILED_WAIT: i64 = 60;
+
+/// Seconds of slack for a clock that steps: a kept refusal time ahead
+/// of now by no more than this is still read as now, and one further
+/// ahead is no recent failure at all.
+const CLOCK_SLACK: i64 = 30;
 
 /// The lender's clock, in seconds since the epoch.
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
@@ -1521,8 +1623,9 @@ pub fn main(given: &[String]) -> u8 {
         Err(rc) => return rc,
     };
     // The path is chosen once, by the one reader of the upstream
-    // setting: with an upstream named, --cycle and --session mint
-    // through the port and every App-only ask refuses.
+    // setting: with an upstream named, --cycle, --session and the no
+    // flag ask mint through the port, and every ask the App mints
+    // alone refuses (decision 1540 amends 1433 B4).
     let mint = UpstreamMint::of(&env_lookup, law_resolve());
     if mint.is_some() {
         let what = if ask.check {
@@ -1533,10 +1636,8 @@ pub fn main(given: &[String]) -> u8 {
             "--release"
         } else if ask.login {
             "--login"
-        } else if ask.cycle || ask.session {
-            ""
         } else {
-            "the host's own token"
+            ""
         };
         if !what.is_empty() {
             return no_route(what);
@@ -1561,16 +1662,18 @@ pub fn main(given: &[String]) -> u8 {
     };
     let (dir, lookup) = (token_dir(dir), token_dir(lookup));
     if let Some(mint) = mint {
-        // Only --cycle and --session reach here; the App's own asks
-        // refused above. Their token is the cycle's, kept in its own
-        // directory as the App path keeps it.
-        let what = if ask.session {
-            "session token"
+        // Only --cycle, --session and the no flag ask reach here; the
+        // asks the App mints alone refused above. Their token is the
+        // cycle's, kept in its own directory as the App path keeps it:
+        // the no flag ask is answered as --cycle is, so the shim's ask
+        // and the cycle's share one mint (decision 1540).
+        let (what, dir) = if ask.session {
+            ("session token", TokenDir::Session)
         } else {
-            "cycle token"
+            ("cycle token", TokenDir::Cycle)
         };
         let _ = narrowing;
-        match mint.token(&dir, &env_lookup, read_only::on(), what) {
+        match mint.token(&token_dir(dir), &env_lookup, read_only::on(), what) {
             Some(token) => {
                 say(&token);
                 return 0;

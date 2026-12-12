@@ -1,10 +1,13 @@
 //! The laws of the upstream mint path (#4421 G2b): with
 //! `TEHAS_ADAPTER_UPSTREAM` naming an upstream, `github-token --cycle`
-//! and `--session` mint through the mint port the host serves, the App
-//! is asked nothing and reads no key, the App-only asks refuse with a
-//! named reason, and a refusal keeps no token and is not asked again
-//! inside its minute. Without the setting every law above these stands
-//! as it was.
+//! and `--session` mint through the mint port the host serves, the no
+//! flag ask answers with the cycle's mint through the same port and
+//! never more than its table, the App is asked nothing and reads no
+//! key, the asks the App mints alone (--access, --release, --login and
+//! --check) refuse with a named reason, and a refusal keeps the token
+//! of its own path in place, keeps no secret in any line, and is not
+//! asked again inside its minute. Without the setting every ask
+//! answers as it did before the port existed.
 //!
 //! The host stands in for the adapter: the five sockets bound in a
 //! directory of their own, each answered by `serve::answer_with` with a
@@ -15,8 +18,9 @@
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, env_lookup, law_resolve, main, no_route, refused_line, set_law_resolver,
-    time, token, Caller, Narrowing, UpstreamMint, FAILED_FILE, READ_ONLY_MARK, UPSTREAM_MARK,
+    clear_law_resolver, env_lookup, give_gh_the_app, law_resolve, main, no_route, refused_line,
+    release_token, session_token_env, set_law_resolver, time, token, token_env, Caller, Narrowing,
+    UpstreamMint, FAILED_FILE, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
 use serde_json::Value;
@@ -24,16 +28,19 @@ use std::collections::VecDeque;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tehas_adapter_api::http::wire::{Cause, Fault, Stamp};
+use std::time::{Duration, Instant};
+use tehas_adapter_api::caller::end_of;
+use tehas_adapter_api::frame::{self, Frame, Kind as FrameKind};
+use tehas_adapter_api::http::wire::{Cause, Fault, Keys, Stamp};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::{serve, sockets};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{At, Secret, Sent, Token};
+use tehas_ports::{At, Outcome, Passing, Secret, Sent, Token};
 
 /// A token no law's line, record or file may ever carry but the kept one.
 const PLANTED: &str = "ghs_planted_upstream_4421g2b";
@@ -59,7 +66,7 @@ fn kept_dir(home: &TestDir, t: TokenDir) -> std::path::PathBuf {
 /// the process's, so one law holds it at a time (the `API` lock).
 struct Env;
 
-fn env_names() -> [&'static str; 8] {
+fn env_names() -> [&'static str; 10] {
     [
         "TEHAS_HOME",
         "TEHAS_REPO",
@@ -69,6 +76,8 @@ fn env_names() -> [&'static str; 8] {
         "TEHAS_ADAPTER_SOCK_DIR",
         "TEHAS_READ_ONLY",
         "TEHAS_RELEASE_REPO",
+        "GH_TOKEN",
+        "TEHAS_GH_TOKEN",
     ]
 }
 
@@ -225,6 +234,129 @@ fn table(read_only: bool) -> Vec<(String, String)> {
         .collect()
 }
 
+fn writer_table(read_only: bool) -> Vec<(String, String)> {
+    Caller::Writer
+        .permissions(read_only)
+        .iter()
+        .map(|(name, level)| (name.to_string(), level.to_string()))
+        .collect()
+}
+
+/// One `main` run in a child of this test binary, so its standard error
+/// and standard output are the law's to read whole. The parent's
+/// environment rides; the child answers with the parent's rig, whose
+/// sockets live on disk. The flags ride in the marker; without it the
+/// child test is nothing (the plan's shim law is the same shape).
+fn ask_in_child(given: &[&str]) -> (i32, Vec<u8>, Vec<u8>) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "github::tests::upstream_tests::the_child_says_the_ask",
+            "--nocapture",
+        ])
+        .env("TEHAS_ASK_CHILD", given.join(" "))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the child runs");
+    (out.status.code().unwrap_or(-1), out.stdout, out.stderr)
+}
+
+#[test]
+fn the_child_says_the_ask() {
+    let given: Vec<String> = match std::env::var("TEHAS_ASK_CHILD") {
+        Ok(w) => w.split_whitespace().map(|w| w.to_string()).collect(),
+        Err(_) => return,
+    };
+    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    let rc = main(&given);
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    std::process::exit(rc as i32);
+}
+
+/// The child's answer lines: everything it said beside the harness's
+/// own opening line.
+fn child_out(out: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("running ")
+                && !l.starts_with("test ")
+                && !l.starts_with("test result:")
+        })
+        .map(|l| l.to_string())
+        .collect()
+}
+
+/// The one secret these laws plant, held up to the host's own helper:
+/// no line the command says, and no error text, may carry it.
+struct Planted;
+
+impl Keys for Planted {
+    fn factory(&mut self, _: &str, _: Instant) -> Option<Token> {
+        None
+    }
+
+    fn secret_in(&self, bytes: &[u8]) -> bool {
+        !PLANTED.is_empty()
+            && bytes
+                .windows(PLANTED.len())
+                .any(|w| w == PLANTED.as_bytes())
+    }
+}
+
+/// A host that answers the mint frame by hand, ending every call with
+/// one outcome and the given cause: the words a host would not write on
+/// its own. Only the cycle socket stands; the law asks nothing else.
+fn hostile_host(cause: &str) -> TestDir {
+    use std::io::{Read, Write};
+    let d = law_dir("sock-hostile");
+    let sock = d.join("s");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket dir");
+    let listener = UnixListener::bind(sock.join("cycle.sock")).expect("the cycle socket binds");
+    let cause = cause.to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let cause = cause.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut head = [0u8; 4];
+                if stream.read_exact(&mut head).is_err() {
+                    return;
+                }
+                let len = u32::from_be_bytes(head) as usize;
+                let mut buffer = vec![0u8; 4 + len];
+                buffer[..4].copy_from_slice(&head);
+                if stream.read_exact(&mut buffer[4..]).is_err() {
+                    return;
+                }
+                let Ok(call) = frame::decode(&buffer) else {
+                    return;
+                };
+                let end = Frame {
+                    v: frame::PROTOCOL_V,
+                    seq: 0,
+                    call: call.call,
+                    kind: FrameKind::End,
+                    body: end_of(
+                        &Outcome::Unavailable {
+                            why: Passing::Server,
+                            sent: Sent::No,
+                        },
+                        Some(&cause),
+                    ),
+                };
+                let _ = stream.write_all(&frame::encode(&end));
+            });
+        }
+    });
+    d
+}
+
 /// (a) The cycle's token is minted through the port: one frame, the
 /// cycle's ask, the token kept under the upstream mark, and the fake
 /// GitHub asked nothing at all.
@@ -326,15 +458,19 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
 
 /// (c) The asks the App mints alone have no route through an upstream:
 /// each refuses with 78, mints nothing and asks the fake GitHub nothing.
+/// The no flag ask is not among them (decision 1540): it answers with
+/// the cycle's mint, law'd below.
 #[test]
 fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [
-        &[][..],
         &["--access"][..],
         &["--release"][..],
         &["--login"][..],
         &["--check"][..],
         &["--cycle", "--check"][..],
+        &["--session", "--check"][..],
+        &["--cycle", "--login"][..],
+        &["--session", "--login"][..],
     ] {
         let d = law_dir("no-route");
         let (rig, sock) = rig_with(vec![yes()]);
@@ -352,7 +488,315 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
             );
         });
     }
-    assert_eq!(no_route("the host's own token"), 78);
+    assert_eq!(no_route("--access"), 78);
+}
+
+/// The no flag ask is answered, not refused, with an upstream named:
+/// it mints the cycle's token through the port, in the cycle's own kept
+/// directory, and the shim's ask and `--cycle` share that one token.
+#[test]
+fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
+    let d = law_dir("noflag-mint");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(main(&words(&[])), 0, "the no flag ask refused");
+        let asked = rig.ask();
+        assert_eq!(asked.len(), 1, "one mint frame");
+        assert!(!asked[0].read_only);
+        assert_eq!(asked[0].bound.clone().unwrap(), table(false));
+        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert!(
+            f.hits.lock().unwrap().is_empty(),
+            "the App path asked GitHub"
+        );
+        // The same token answers the cycle ask: one directory, one mint.
+        assert_eq!(main(&words(&["--cycle"])), 0);
+        assert_eq!(rig.ask().len(), 1, "--cycle asked a second mint");
+    });
+    let kept = kept_dir(&d, TokenDir::Cycle);
+    assert_eq!(
+        fs::read_to_string(kept.join("token")).unwrap().trim(),
+        PLANTED
+    );
+    assert!(kept.join(UPSTREAM_MARK).exists());
+    assert!(!kept.join(READ_ONLY_MARK).exists());
+    assert!(!kept_dir(&d, TokenDir::App).join("token").exists());
+}
+
+/// The no flag ask never yields more than the cycle's table: the frame
+/// carries the cycle's own pairs, writable or read only as the instance
+/// is, and never the Writer's; and the library entry for the host's own
+/// token asks the very same one mint.
+#[test]
+fn the_no_flag_ask_never_yields_more_than_the_cycle_table() {
+    for read_only in [false, true] {
+        let d = law_dir(&format!("noflag-table-{read_only}"));
+        let (rig, sock) = rig_with(vec![yes()]);
+        law(&[SLUG, INSTALLED, MINTED], |f| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            if read_only {
+                std::env::set_var("TEHAS_READ_ONLY", "1");
+            }
+            assert_eq!(main(&words(&[])), 0);
+            let asked = rig.ask();
+            assert_eq!(asked.len(), 1, "{read_only}");
+            assert_eq!(asked[0].read_only, read_only);
+            assert_eq!(
+                asked[0].bound.clone().unwrap(),
+                table(read_only),
+                "the no flag ask carried another bound (read only: {read_only})"
+            );
+            assert_ne!(
+                asked[0].bound.clone().unwrap(),
+                writer_table(read_only),
+                "the no flag ask carried the Writer table"
+            );
+            assert_eq!(token_env(), Ok(PLANTED.to_string()), "token_env");
+            assert_eq!(rig.ask().len(), 1, "token_env asked a second mint");
+            assert_eq!(f.count(MINTED.0), 0);
+            assert!(f.hits.lock().unwrap().is_empty());
+        });
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            PLANTED
+        );
+        assert_eq!(kept.join(READ_ONLY_MARK).exists(), read_only);
+    }
+}
+
+/// When the mint of the no flag ask is refused, its line says what it
+/// is: the cycle's token, asked along the upstream, with the cause the
+/// host gave, and never the token.
+#[test]
+fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
+    let d = law_dir("noflag-refuse");
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+        Sent::No,
+        Cause::MintFailed,
+    ))]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&[]);
+        assert_eq!(rc, 1);
+        let err = String::from_utf8_lossy(&err);
+        assert!(
+            err.contains("the cycle token was not minted through the upstream"),
+            "{err}"
+        );
+        assert!(err.contains("mint failed"), "{err}");
+        assert_eq!(rig.ask().len(), 1);
+        assert!(f.hits.lock().unwrap().is_empty());
+    });
+}
+
+/// The refusal line of an ask with no route names the thing asked under
+/// the shared `tehas:` prefix, never the asking command: a command
+/// other than `github-token` prints its own words beside it.
+#[test]
+fn the_no_route_line_names_the_ask_not_the_command() {
+    let d = law_dir("no-route-prefix");
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--access"]);
+        assert_eq!(rc, 78);
+        let err = String::from_utf8_lossy(&err);
+        assert!(
+            err.starts_with("tehas: --access has no route through an upstream"),
+            "{err}"
+        );
+        assert!(!err.contains("github-token"), "{err}");
+        assert!(f.hits.lock().unwrap().is_empty());
+    });
+}
+
+/// The library entries answer as the ruling says on the upstream path:
+/// `token_env` is the cycle's mint kept in the cycle's directory, with
+/// the App asked nothing and the frame carrying only the cycle's table.
+#[test]
+fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
+    let d = law_dir("lib-token-env");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(token_env(), Ok(PLANTED.to_string()));
+        let asked = rig.ask();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].bound.clone().unwrap(), table(false));
+        assert_ne!(
+            asked[0].bound.clone().unwrap(),
+            writer_table(false),
+            "token_env minted on the Writer table"
+        );
+        assert_eq!(f.count(MINTED.0), 0);
+        assert!(f.hits.lock().unwrap().is_empty());
+    });
+    let kept = kept_dir(&d, TokenDir::Cycle);
+    assert_eq!(
+        fs::read_to_string(kept.join("token")).unwrap().trim(),
+        PLANTED
+    );
+}
+
+/// `give_gh_the_app` hands the cycle's mint to the gh of this process
+/// under both names it reads, mints once and asks the App nothing.
+#[test]
+fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
+    let d = law_dir("lib-give-gh");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(give_gh_the_app(), Ok(()));
+        assert_eq!(std::env::var("GH_TOKEN").ok().as_deref(), Some(PLANTED));
+        assert_eq!(
+            std::env::var("TEHAS_GH_TOKEN").ok().as_deref(),
+            Some(PLANTED)
+        );
+        assert_eq!(rig.ask().len(), 1);
+        assert_eq!(f.count(MINTED.0), 0);
+        assert!(f.hits.lock().unwrap().is_empty());
+        // A token of the person's own stands untouched: nothing is asked.
+        std::env::set_var("GH_TOKEN", "ghs_of_the_person");
+        assert_eq!(give_gh_the_app(), Ok(()));
+        assert_eq!(
+            std::env::var("GH_TOKEN").ok().as_deref(),
+            Some("ghs_of_the_person")
+        );
+        assert_eq!(rig.ask().len(), 1, "a mint was asked over a held token");
+    });
+}
+
+/// `session_token_env` mints through the rig once on the upstream path
+/// even with no App ID and no key at all, into the session's directory;
+/// the direct path keeps minting from the App as it did.
+#[test]
+fn session_token_env_mints_through_the_rig_without_the_app_id() {
+    let d = law_dir("lib-session-up");
+    let (rig, sock) = rig_with(vec![Reply::Yes(
+        "ghs_session_mint".to_string(),
+        time::now() + 3600,
+    )]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        std::env::remove_var("TEHAS_GITHUB_APP_ID");
+        std::env::remove_var("TEHAS_GITHUB_APP_KEY");
+        assert_eq!(session_token_env(), Ok("ghs_session_mint".to_string()));
+        assert_eq!(rig.ask().len(), 1, "the session mint was asked twice");
+        assert_eq!(f.count(MINTED.0), 0);
+        assert!(f.hits.lock().unwrap().is_empty());
+    });
+    let kept = kept_dir(&d, TokenDir::Session);
+    assert_eq!(
+        fs::read_to_string(kept.join("token")).unwrap().trim(),
+        "ghs_session_mint"
+    );
+    assert!(kept.join(UPSTREAM_MARK).exists());
+    // Direct, the same entry mints from the App as before.
+    let d = law_dir("lib-session-down");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::direct(&d);
+        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+        assert_eq!(session_token_env(), Ok("ghs_new".to_string()));
+        assert_eq!(f.count(MINTED.0), 1);
+    });
+}
+
+/// `release_token` is an App ask: with an upstream named it gives None
+/// and GitHub is asked nothing at all; direct, it mints its own read.
+#[test]
+fn release_token_gives_nothing_and_asks_github_nothing_with_an_upstream() {
+    let d = law_dir("lib-release-up");
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
+        assert_eq!(release_token(), None);
+        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
+    });
+    let d = law_dir("lib-release-down");
+    let app = app_of(&d);
+    law(
+        &[
+            SLUG,
+            INSTALLED,
+            MINTED,
+            (
+                "GET /repos/acme/releases/installation",
+                200,
+                r#"{"id":77,"account":{"login":"acme"}}"#,
+            ),
+        ],
+        |f| {
+            let _env = Env::direct(&d);
+            std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+            std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
+            assert_eq!(release_token(), Some("ghs_new".to_string()));
+            assert_eq!(f.count(MINTED.0), 1);
+        },
+    );
+}
+
+/// Without an upstream every ask answers as it did before the port
+/// existed: the App path mints each token into its own directory, the
+/// no flag ask on the Writer's whole table, and the check still checks.
+#[test]
+fn the_direct_path_answers_every_ask_as_it_did() {
+    let d = law_dir("direct-asks");
+    let app = app_of(&d);
+    law(
+        &[
+            SLUG,
+            INSTALLED,
+            MINTED,
+            (
+                "GET /repos/acme/releases/installation",
+                200,
+                r#"{"id":77,"account":{"login":"acme"}}"#,
+            ),
+            (
+                "GET /installation/repositories?per_page=100&page=1",
+                200,
+                r#"{"repositories":[{"full_name":"acme/widget","id":1}]}"#,
+            ),
+        ],
+        |f| {
+            let _env = Env::direct(&d);
+            std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+            std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
+            assert_eq!(main(&words(&[])), 0, "the no flag ask");
+            assert_eq!(main(&words(&["--cycle"])), 0, "--cycle");
+            assert_eq!(main(&words(&["--session"])), 0, "--session");
+            assert_eq!(main(&words(&["--access"])), 0, "--access");
+            assert_eq!(main(&words(&["--release"])), 0, "--release");
+            assert_eq!(main(&words(&["--login"])), 0, "--login");
+            assert_eq!(main(&words(&["--cycle", "--check"])), 0, "--check");
+            // The no flag ask is the Writer's: the manifest's whole table.
+            let first = f
+                .sent(MINTED.0)
+                .first()
+                .expect("the first mint body")
+                .clone();
+            assert!(
+                first.contains("statuses") && first.contains("write"),
+                "the no flag ask minted another table: {first}"
+            );
+            assert_eq!(f.count(MINTED.0), 5, "one mint per ask that makes one");
+            assert!(f.count("GET /app") >= 1, "the login was never read");
+            // Each token stands in its own directory.
+            for t in [
+                TokenDir::App,
+                TokenDir::Cycle,
+                TokenDir::Session,
+                TokenDir::Access,
+                TokenDir::Release,
+            ] {
+                assert!(kept_dir(&d, t).join("token").exists(), "{t:?}");
+            }
+        },
+    );
 }
 
 /// (d) The App's settings are needed on the App path alone: upstream, a
@@ -554,15 +998,16 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
 }
 
 /// (g) The words of a refusal name the path and the cause and never the
-/// token: the lines the command says carry no secret, and an end that
+/// token: every line is held to the host's helper, and an end that
 /// refused names the cause alone.
 #[test]
 fn the_lines_name_the_path_and_the_cause_and_never_the_token() {
+    let watcher = Planted;
     let line = refused_line("cycle token", "mint failed");
     assert!(
         line.contains("cycle token") && line.contains("upstream") && line.contains("mint failed")
     );
-    assert!(!line.contains(PLANTED) && !line.contains("ghs_"), "{line}");
+    assert!(!watcher.secret_in(line.as_bytes()), "{line}");
     let d = law_dir("words");
     let (_rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
@@ -578,6 +1023,305 @@ fn the_lines_name_the_path_and_the_cause_and_never_the_token() {
         // The next end refused: its words name the cause and no secret.
         let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
         let err = mint.ask(&sock_of(&sock), false).unwrap_err();
-        assert!(!err.contains(PLANTED) && !err.contains("ghs_"), "{err}");
+        assert!(!watcher.secret_in(err.as_bytes()), "{err}");
     });
+}
+
+/// (g) over the captured streams: the whole standard error of the
+/// command, on a good ask and a refused one, is read by the host's
+/// `secret_in` helper and holds no secret; the good ask prints the
+/// token on its standard output alone.
+#[test]
+fn the_captured_error_and_every_error_text_hold_no_secret() {
+    let watcher = Planted;
+    // A good ask: the token on standard output, nothing secret on error.
+    let d = law_dir("secret-good");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, out, err) = ask_in_child(&[]);
+        assert_eq!(rc, 0);
+        assert_eq!(
+            child_out(&out),
+            vec![PLANTED.to_string()],
+            "the standard output"
+        );
+        assert!(!watcher.secret_in(&err), "the error of a good ask");
+        assert_eq!(rig.ask().len(), 1);
+        assert!(f.hits.lock().unwrap().is_empty());
+    });
+    // A refused session ask: the cause line, and the secret nowhere.
+    let d = law_dir("secret-refused");
+    let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+        Sent::Maybe,
+        Cause::MintFailed,
+    ))]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--session"]);
+        assert_eq!(rc, 1);
+        assert!(
+            String::from_utf8_lossy(&err).contains("the session token was not minted"),
+            "the refusal line was not said"
+        );
+        assert!(!watcher.secret_in(&err), "the error of a refused ask");
+    });
+    // Every error text the mint itself gives, held to the same helper.
+    for cause in ["mint failed", "upstream down", "upstream busy"] {
+        let line = refused_line("cycle token", cause);
+        assert!(!watcher.secret_in(line.as_bytes()), "{line}");
+    }
+}
+
+/// A refused renewal leaves the still-valid token of its own path where
+/// the container reads it: what goes before the ask is only a token of
+/// the other path or the other setting, and a refused mint hands out
+/// nothing while it stands.
+#[test]
+fn a_refused_renewal_leaves_the_still_valid_upstream_token_in_place() {
+    let d = law_dir("keep-valid");
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+        Sent::No,
+        Cause::MintFailed,
+    ))]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), "ghs_still_valid").unwrap();
+        fs::write(kept.join("token.expires"), (time::now() + 500).to_string()).unwrap();
+        fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
+        assert_eq!(
+            main(&words(&["--cycle"])),
+            1,
+            "the ask handed out a stale token"
+        );
+        assert_eq!(rig.ask().len(), 1, "the renewal was not asked");
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            "ghs_still_valid",
+            "the still-valid token the container reads was deleted by a failed renewal"
+        );
+        assert!(kept.join("token.expires").exists());
+        assert!(kept.join(UPSTREAM_MARK).exists());
+        assert!(!kept.join(READ_ONLY_MARK).exists());
+    });
+}
+
+/// A good renewal replaces that kept token atomically: the same paths,
+/// the new token, and the refusal minute cleared.
+#[test]
+fn a_good_renewal_replaces_the_kept_upstream_token() {
+    let d = law_dir("keep-good");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), "ghs_still_valid").unwrap();
+        fs::write(kept.join("token.expires"), (time::now() + 500).to_string()).unwrap();
+        fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
+        fs::write(kept.join(FAILED_FILE), (time::now() - 61).to_string()).unwrap();
+        assert_eq!(main(&words(&["--cycle"])), 0);
+        assert_eq!(rig.ask().len(), 1);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            PLANTED,
+            "the good mint did not replace the kept token"
+        );
+        assert!(kept.join("token.expires").exists());
+        assert!(kept.join(UPSTREAM_MARK).exists());
+        assert!(
+            !kept.join(FAILED_FILE).exists(),
+            "the refusal minute stands"
+        );
+    });
+}
+
+/// The one removal before the ask clears only what could be handed out
+/// wrongly: a token of the other path (no upstream mark), or a token
+/// kept under the other read-only setting.
+#[test]
+fn the_ask_clears_a_token_of_the_other_path_or_the_other_setting() {
+    // A direct token stands: the upstream ask clears it before it asks.
+    let d = law_dir("clear-other");
+    let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::No, Cause::Down))]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), "ghs_direct").unwrap();
+        fs::write(kept.join("token.expires"), (time::now() + 3600).to_string()).unwrap();
+        assert_eq!(main(&words(&["--cycle"])), 1);
+        assert!(
+            !kept.join("token").exists(),
+            "the other path's token stands"
+        );
+        assert!(!kept.join("token.expires").exists());
+    });
+    // A read-only token with the instance writable: the same clearing.
+    let d = law_dir("clear-setting");
+    let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::No, Cause::Down))]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), "ghs_readonly_old").unwrap();
+        fs::write(kept.join("token.expires"), (time::now() + 3600).to_string()).unwrap();
+        fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
+        fs::write(kept.join(READ_ONLY_MARK), "1\n").unwrap();
+        assert_eq!(main(&words(&["--cycle"])), 1);
+        assert!(
+            !kept.join("token").exists(),
+            "the token of the other setting stands"
+        );
+        assert!(!kept.join(READ_ONLY_MARK).exists());
+    });
+}
+
+/// The minute of a refused mint counts only from a time the clock has
+/// reached: a stored time ahead of it (beyond a small slack), even the
+/// greatest of all times, is no recent failure and blocks no mint, and
+/// no addition around it can overflow.
+#[test]
+fn a_refusal_time_ahead_of_the_clock_is_no_recent_failure() {
+    for at in [(time::now() + 3600).to_string(), i64::MAX.to_string()] {
+        let d = law_dir("future-time");
+        let (rig, sock) = rig_with(vec![yes()]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            let kept = kept_dir(&d, TokenDir::Cycle);
+            fs::create_dir_all(&kept).unwrap();
+            fs::write(kept.join(FAILED_FILE), format!("{at}\n")).unwrap();
+            assert_eq!(main(&words(&["--cycle"])), 0, "a mint blocked by {at}");
+            assert_eq!(rig.ask().len(), 1, "no mint was asked against {at}");
+        });
+    }
+}
+
+/// The same for a stored time that is no time at all: junk of any
+/// shape, empty or negative, counts as no recent failure; the mint is
+/// asked and the file rewritten with a real time.
+#[test]
+fn a_refusal_time_that_does_not_parse_is_no_recent_failure() {
+    for junk in ["garbage", "", "   ", "12 34", "-1"] {
+        let d = law_dir("junk-time");
+        let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+            Sent::No,
+            Cause::MintFailed,
+        ))]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            let kept = kept_dir(&d, TokenDir::Cycle);
+            fs::create_dir_all(&kept).unwrap();
+            fs::write(kept.join(FAILED_FILE), junk).unwrap();
+            assert_eq!(main(&words(&["--cycle"])), 1, "{junk:?}");
+            assert_eq!(rig.ask().len(), 1, "{junk:?}: no mint was asked");
+            let said = fs::read_to_string(kept.join(FAILED_FILE)).expect("the minute is kept");
+            assert!(said.trim().parse::<i64>().is_ok(), "{junk:?}: {said}");
+        });
+    }
+}
+
+/// The minute is written to a temporary name and moved into place: a
+/// symlink planted at the name is replaced, never followed into its
+/// target, and the cooldown still holds.
+#[test]
+fn a_refusal_time_behind_a_symlink_is_replaced_and_not_followed() {
+    let d = law_dir("symlink-failed");
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+        Sent::No,
+        Cause::MintFailed,
+    ))]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        let victim = d.join("victim.env");
+        fs::write(&victim, "PRECIOUS=1\n").unwrap();
+        std::os::unix::fs::symlink(&victim, kept.join(FAILED_FILE)).unwrap();
+        assert_eq!(main(&words(&["--cycle"])), 1);
+        assert_eq!(
+            fs::read_to_string(&victim).unwrap(),
+            "PRECIOUS=1\n",
+            "the refusal time was written through the link"
+        );
+        let said = fs::read_to_string(kept.join(FAILED_FILE)).expect("the minute is kept");
+        assert!(said.trim().parse::<i64>().is_ok(), "{said}");
+        assert!(
+            fs::symlink_metadata(kept.join(FAILED_FILE))
+                .unwrap()
+                .file_type()
+                .is_file(),
+            "the link stands where the minute was written"
+        );
+        // The minute holds with the link gone: the next ask is not made.
+        assert_eq!(main(&words(&["--cycle"])), 1);
+        assert_eq!(rig.ask().len(), 1, "asked again inside the minute");
+    });
+}
+
+/// The cause the host sends back is held to the host's fixed
+/// vocabulary: a word of it is said whole, and an unknown one prints
+/// one fixed word, so no forged line, carriage return or escape of a
+/// hostile host reaches the journal.
+#[test]
+fn a_cause_outside_the_host_vocabulary_prints_one_fixed_word() {
+    let d = law_dir("hostile-cause");
+    let sock = hostile_host("mint failed\ntehas: cycle started\u{1b}[31mX\r\n");
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--cycle"]);
+        assert_eq!(rc, 1);
+        let err = String::from_utf8_lossy(&err);
+        assert!(
+            !err.contains("cycle started"),
+            "a forged line reached the journal: {err}"
+        );
+        assert!(
+            !err.contains('\u{1b}') && !err.contains('\r'),
+            "a control byte reached the journal: {err}"
+        );
+        assert!(err.contains("the upstream refused the mint"), "{err}");
+        assert!(
+            !err.contains("mint failed"),
+            "the raw cause was printed: {err}"
+        );
+    });
+    // A cause of the host's own vocabulary is said whole, unchanged.
+    let d = law_dir("own-cause");
+    let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+        Sent::No,
+        Cause::MintFailed,
+    ))]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--cycle"]);
+        assert_eq!(rc, 1);
+        assert!(
+            String::from_utf8_lossy(&err).contains("mint failed"),
+            "a host cause was not said whole"
+        );
+    });
+}
+
+/// An answer token outside the charset the host itself answers with
+/// (printable ASCII, no space) mints nothing: it is kept nowhere and
+/// printed nowhere, only refused.
+#[test]
+fn an_answer_token_outside_the_host_charset_mints_nothing() {
+    for bad in ["ghs_new\nforged", "ghs\0new", "ghs \x1b[31mred"] {
+        let d = law_dir("bad-token");
+        let (_rig, sock) = rig_with(vec![Reply::Yes(bad.to_string(), time::now() + 3600)]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            assert_eq!(main(&words(&["--cycle"])), 1, "{bad:?}");
+            let kept = kept_dir(&d, TokenDir::Cycle);
+            assert!(!kept.join("token").exists(), "{bad:?}: a token stands");
+            assert!(
+                !kept.join(UPSTREAM_MARK).exists(),
+                "{bad:?}: the mark stands"
+            );
+        });
+    }
 }
