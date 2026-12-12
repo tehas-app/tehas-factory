@@ -1,6 +1,6 @@
 // Every node of a persisted read's answer belongs to the instance's
-// repository, or the whole answer is refused before the adapter sees it
-// (tehas-app/tehas-factory#4610). The check runs on the host's answer
+// repository, or the whole answer is refused before the adapter sees it.
+// The check runs on the host's answer
 // path, `Data::request`, where every answer of every port call passes:
 // after the gate let the request out, and before a byte of the answer
 // reaches the component. A persisted read is known by the route it must

@@ -352,7 +352,7 @@ fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
 /// vetted entry the release ships for the adapter's plugin: a
 /// `dist/routes.json` that is not that entry's sha256 holds the adapter
 /// with the reason, and no pass opens over it, so nothing is ever sent
-/// under another release's table (tehas-app/tehas-factory#4610).
+/// under another release's table.
 #[test]
 fn a_routes_file_of_another_sha256_holds_the_adapter_and_sends_nothing() {
     let dir = temp();

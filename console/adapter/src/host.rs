@@ -437,7 +437,7 @@ impl wh::Host for Data {
         let before = self.gate.records().len();
         // A persisted read is known by the route it must take: a POST to
         // the endpoint alone (`located` holds it so at load). Its answer
-        // is the one the check of #4610 walks; a rest answer passes
+        // is the one the host's answer check walks; a rest answer passes
         // unwalked.
         let persisted = req.method == "POST" && req.path == ENDPOINT;
         let mut out = wh::Host::request(&mut self.gate, req);
@@ -647,7 +647,7 @@ pub struct Runtime {
 /// the state store the unit hides from this process (10.5), so the
 /// release's entry is the host's source, and an installed plugin that
 /// is not that entry's commit or version holds the adapter with a named
-/// reason (tehas-app/tehas-factory#4610).
+/// reason.
 fn table_beside(
     component: &Path,
     repository: Option<&str>,
@@ -723,7 +723,7 @@ impl Runtime {
     /// is `repository`: `TEHAS_REPO`, as the host's config reads it
     /// (`Config::repo`). An installed route table is held to the routes
     /// hash of the release's own vetted entry for the adapter's plugin
-    /// ([`Held::Release`], tehas-app/tehas-factory#4610).
+    /// ([`Held::Release`]).
     pub fn open(
         component: &Path,
         plugin: &str,

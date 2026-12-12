@@ -1,6 +1,6 @@
 //! Every node of a persisted read's answer is the instance's, or the
-//! answer is refused whole before the adapter sees it
-//! (tehas-app/tehas-factory#4610). Each answer the host gets from
+//! answer is refused whole before the adapter sees it.
+//! Each answer the host gets from
 //! upstream for a persisted read passes the check on the host's answer
 //! path, after the gate let the request out: an object carrying an `id`,
 //! a `repository` or a `nameWithOwner` must belong to the instance's

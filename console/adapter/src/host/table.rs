@@ -37,8 +37,7 @@ const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default")
 /// host's program.
 const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin");
 
-/// How the host holds the installed routes file
-/// (tehas-app/tehas-factory#4610).
+/// How the host holds the installed plugin's routes file.
 enum Held {
     /// The release's own: the routes hash of the default entry it ships
     /// for the adapter's plugin holds the file. The instance's own
