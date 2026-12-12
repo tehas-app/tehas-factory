@@ -455,13 +455,13 @@ and the cache rule as you write them.
 - Vetting refuses `eval`, `Function` and `constructor` in a plugin's own
   code, and in a listed library its code reaches, but for the one library
   the rules let through with `Function` and `constructor` by the sha256 of
-  its file, before anything runs
-  ([the rules](/tools-control#tehas-plugin)). What a parse cannot see, the
-  engine that runs a plugin's driver refuses at run time: there `Function`,
-  the async, generator and async generator function constructors and `eval`
-  throw `code compiled from a string at run time, which the engine
-  refuses`, and the timers take no string. A view runs in the browser,
-  where its policy blocks code built from a string.
+  its file, before anything runs ([the rules](/tools-control#tehas-plugin)).
+  What a parse cannot see, the engine that runs a plugin's driver refuses
+  at run time: there `Function`, the async, generator and async generator
+  function constructors and `eval` throw `code compiled from a string at
+  run time, which the engine refuses`, and the timers take no string. A
+  view runs in the browser, where its policy blocks code built from a
+  string.
 - A plugin that builds code from a string at run time, with `Function`,
   `eval` or the like, now fails where it does so: ship that code as written
   in the module instead. Vetting takes only a string literal as what
