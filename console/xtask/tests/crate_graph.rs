@@ -20,9 +20,8 @@ const LAYERS: &[&[&str]] = &[
         "tehas-core",
         "tehas-wiki-collect",
         "tehas-adapter-api",
-        "tehas-plugin-api",
     ],
-    &["attach"],
+    &["attach", "tehas-plugin-api"],
     &[
         "tehas-github",
         "store",
