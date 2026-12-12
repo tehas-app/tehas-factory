@@ -1752,4 +1752,99 @@ mod tests {
             "a datagram answered as the run's channel"
         );
     }
+
+    /// The operator's directory the door starts on: this uid's own,
+    /// standing at 0700, judged with the link not followed. Each law
+    /// names the refusal it expects, not only that there is one.
+    #[test]
+    fn a_missing_operators_directory_is_refused_by_name() {
+        let keep = tempfile::tempdir().expect("a place beside the directory");
+        let gone = keep.path().join("op");
+        let why = check_operator_dir(&gone).expect_err("a directory that is not there is refused");
+        assert!(
+            why.contains("does not read"),
+            "the refusal of a missing directory does not name it: {why}"
+        );
+    }
+
+    #[test]
+    fn a_link_for_the_operators_directory_is_refused_without_follow() {
+        let keep = tempfile::tempdir().expect("a place for the directory and its link");
+        let good = keep.path().join("op");
+        fs::create_dir_all(&good).expect("the good directory");
+        fs::set_permissions(&good, fs::Permissions::from_mode(0o700)).expect("the good mode");
+        let link = keep.path().join("op-link");
+        std::os::unix::fs::symlink(&good, &link).expect("the link to the good directory");
+        let why = check_operator_dir(&link).expect_err("a link is no operator's directory");
+        assert!(
+            why.contains("is no directory"),
+            "the refusal of a link does not name it: {why}"
+        );
+        assert!(
+            good.exists(),
+            "the check read through the link to the directory behind it"
+        );
+    }
+
+    #[test]
+    fn an_operators_directory_of_the_wrong_mode_is_refused_by_name() {
+        for mode in [0o755u32, 0o770] {
+            let keep = tempfile::tempdir().expect("a place for the directory");
+            let dir = keep.path().join("op");
+            fs::create_dir_all(&dir).expect("the directory");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode))
+                .expect("the wrong mode stands");
+            let why = check_operator_dir(&dir)
+                .expect_err("a directory of the wrong mode is refused: the mode must be exactly 0700");
+            assert!(
+                why.contains("not 0700"),
+                "the refusal of mode {mode:o} does not name the mode: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operators_directory_of_another_uid_is_refused_by_name() {
+        if rustix::process::getuid().as_raw() == 0 {
+            eprintln!(
+                "skipped: the law runs as root, where no directory is another uid's own; \
+                 the refusal stands for every other door"
+            );
+            return;
+        }
+        // A directory that exists and belongs to root, the one such
+        // place every host has.
+        let why = check_operator_dir(Path::new("/"))
+            .expect_err("the door may not start on another uid's directory");
+        assert!(
+            why.contains("not this door's own"),
+            "the refusal of another uid does not name it: {why}"
+        );
+    }
+
+    #[test]
+    fn the_door_starts_on_its_own_0700_operators_directory() {
+        let keep = tempfile::tempdir().expect("a place for the directory");
+        let dir = keep.path().join("op");
+        fs::create_dir_all(&dir).expect("the directory");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("the door's own mode");
+        check_operator_dir(&dir).expect("the door's own 0700 directory is accepted");
+    }
+
+    /// The socket at `<var>/sock/op.sock` names the operator's place
+    /// `<var>/op`, read from the listener's own bound path.
+    #[test]
+    fn the_socket_names_the_operators_directory_beside_the_sock() {
+        let keep = tempfile::tempdir().expect("a place for the socket");
+        let sock_dir = keep.path().join("sock");
+        fs::create_dir_all(&sock_dir).expect("the sock directory");
+        let listener =
+            UnixListener::bind(sock_dir.join("op.sock")).expect("the door's socket");
+        let op = operator_dir(&listener).expect("the socket names the operator's place");
+        assert_eq!(
+            op,
+            keep.path().join("op"),
+            "the socket at <var>/sock/op.sock must name <var>/op"
+        );
+    }
 }
