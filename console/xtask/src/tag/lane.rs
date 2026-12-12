@@ -623,10 +623,10 @@ mod tests {
     /// holds the nightly fuzz workflow to the same rule.
     #[test]
     fn every_action_of_the_nightly_fuzz_workflow_is_pinned_to_a_commit() {
-        for line in FUZZ
-            .lines()
-            .filter(|l| l.trim_start().starts_with("- uses:"))
-        {
+        for line in FUZZ.lines().filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("- uses:") || t.starts_with("uses:")
+        }) {
             let at = line.split('@').nth(1).unwrap_or_default();
             let (sha, tag) = at.split_once(" # ").unwrap_or((at, ""));
             assert!(
