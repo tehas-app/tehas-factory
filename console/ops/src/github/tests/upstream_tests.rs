@@ -903,6 +903,27 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
             Fault::Upstream(Sent::Maybe, Cause::MintFailed),
             "mint failed",
         ),
+        (
+            Fault::Upstream(Sent::No, Cause::CertificateMissing),
+            "client certificate missing",
+        ),
+        (
+            Fault::Upstream(Sent::No, Cause::CertificateExpired),
+            "client certificate expired",
+        ),
+        (
+            Fault::Upstream(Sent::No, Cause::Destination),
+            "upstream refused the destination",
+        ),
+        (
+            Fault::Upstream(Sent::No, Cause::Supplier),
+            "upstream could not reach the supplier",
+        ),
+        (Fault::Upstream(Sent::No, Cause::Other), "upstream error"),
+        // Ends with no cause at all: the fixed line of the outcome is
+        // what the ask says, and the command prints that line whole.
+        (Fault::TooLarge, "the site failed; it may have been sent"),
+        (Fault::Unavailable(Sent::No), "the site could not be reached"),
     ];
     for (fault, cause) in cases {
         let d = law_dir("refusal");
@@ -933,6 +954,23 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
             assert_eq!(main(&words(&["--cycle"])), 1, "{cause}");
             assert_eq!(rig.ask().len(), 2, "{cause}: no mint after the minute");
         });
+        // An end with no cause prints the fixed line of its outcome,
+        // whole, as the command says it.
+        if !matches!(fault, Fault::Upstream(..)) {
+            let d = law_dir("refusal-line");
+            let (_rig, sock) = rig_with(vec![Reply::No(fault)]);
+            law(&[], |_| {
+                let _env = Env::upstream(&d, &sock_of(&sock));
+                let (rc, _out, err) = ask_in_child(&["--cycle"]);
+                assert_eq!(rc, 1, "{cause}");
+                let said = String::from_utf8_lossy(&err).to_string();
+                let want = refused_line("cycle token", cause);
+                assert!(
+                    child_out(&err).iter().any(|l| l == &want),
+                    "{cause}: {said}"
+                );
+            });
+        }
     }
 }
 
