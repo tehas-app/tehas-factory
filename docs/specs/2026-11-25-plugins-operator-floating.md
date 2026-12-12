@@ -1258,8 +1258,7 @@ it's ready, by going on the signed list from its own repository (decision
 - **floorplan** (the owner: "Support floorplan: yes").
   - Its driver ports like the others.
   - Upstream Floorplan 0.11.0 is written for Node. In the unattended path
-    (`refresh.mjs`, `build.mjs`, the workflow's scripts,
-    `serve.mjs --export`), it uses:
+    (`refresh.mjs`, `build.mjs`, the workflow's scripts), it uses:
     - a synchronous `node:fs` subset;
     - `path`, `url` and sha256;
     - `process` (`argv`, `env`, `exit` in 8 scripts, `stdout`);
@@ -1268,8 +1267,7 @@ it's ready, by going on the signed list from its own repository (decision
   - The builder bundles a Node shim of about 500 lines over `tehas.fs` into
     readable `dist/` output (the bundler aliases `node:*` to it).
   - Core adds `run.module` and `git.status`, `git.log` and `git.files`.
-  - Upstream's `new Function` is allowed in a verified library. Its patched
-    `health.mjs` is the plugin's own code and stays readable.
+  - Its patched `health.mjs` is the plugin's own code and stays readable.
   - The automatic audit covers each upstream update.
 - **pageticket** (the owner: "Leave pageticket out of v2: ok").
   - Its code would port: mostly pure functions, and its server answers only
