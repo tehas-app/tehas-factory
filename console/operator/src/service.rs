@@ -18,11 +18,16 @@
 //!
 //! The peer is who the kernel says, not who a file says: `SO_PEERCRED`
 //! names the uid, the gid and the pid of the process holding the other
-//! end, and that process's own `/proc` entry names its groups. The check
-//! reads nothing of `/etc/group` and no configured list of accounts: a
-//! peer whose live credentials do not name the instance's login user and
-//! its group gets no run, and the socket itself is the other half of the
-//! rule, 0660 with the instance's group, which the unit gives it.
+//! end. The group is held to the way the adapter host's audited check
+//! holds it, copied here in shape: the peer's gid is the instance's, or
+//! `/etc/group` gives the login user that group, which is what the
+//! instance's bootstrap does for it. The socket file itself is 0660 with
+//! the instance's group, so `connect` already refused an account outside
+//! it; the check says so in code and catches the peer that reached the
+//! file another way. The door reads `/etc/passwd` and `/etc/group` once,
+//! when its unit starts it: the peer the unit admits is fixed for the
+//! life of the process, and a restart is what lets a changed account
+//! file in.
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -121,20 +126,39 @@ pub const DOOR_REFUSALS: [&str; 3] = [
     "the ask carried no channel for its calls",
 ];
 
-/// Who the peer of an ask's connection must be: the instance's login user,
-/// holding the instance's group. Both are read from the kernel of the
-/// live connection, never from a file of accounts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Who the peer of an ask's connection must be: the instance's login
+/// user, holding the instance's group. The uid and the group's gid are
+/// what the unit and the socket give the check; the names are what the
+/// account files call them, read once when the unit starts the door.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     /// The instance's login user, by uid.
-    pub login_uid: u32,
+    login_uid: u32,
+    /// That user's name, as `/etc/passwd` gives it.
+    login_name: String,
+    /// The instance's group, by the name its one row in `/etc/group`
+    /// carries.
+    group: String,
     /// The instance's group, by gid: the group of the listening socket,
     /// which the unit gives it.
-    pub group_gid: u32,
+    group_gid: u32,
+}
+
+impl Peer {
+    /// The peer one door admits: the login user by uid and name, the
+    /// instance's group by name and gid.
+    pub fn new(login_uid: u32, login_name: String, group: String, group_gid: u32) -> Peer {
+        Peer {
+            login_uid,
+            login_name,
+            group,
+            group_gid,
+        }
+    }
 }
 
 /// What the kernel reports of the peer of a connection: the process
-/// holding its other end, by uid, gid, pid and live groups.
+/// holding its other end, by uid, gid and pid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cred {
     /// The peer's real uid.
@@ -143,69 +167,90 @@ pub struct Cred {
     pub gid: u32,
     /// The peer's process id.
     pub pid: u32,
-    /// The peer's live supplementary groups.
-    pub groups: Vec<u32>,
 }
 
-/// The peer check, on credentials read from the socket: the login user,
-/// holding the instance's group as its gid or among its live groups.
-/// Err names why the peer is not the instance's; it refuses on every
-/// other answer, and nothing refused reads as an answer.
-pub fn accepts(cred: &Cred, want: &Peer) -> Result<(), &'static str> {
+/// Whether `/etc/group` text `group_text` gives the user `user` the group
+/// `group` of id `gid`: the one row of that name, its id as given, and
+/// the user among its members. A row that is missing, doubled, malformed
+/// or of another id holds nobody: read fails closed. This is the same
+/// rule as the adapter host's peer check (`tehas-adapter`, its peer
+/// module), copied in shape so the door keeps no dependency on it.
+fn holds(group_text: &str, group: &str, gid: u32, user: &str) -> bool {
+    let rows: Vec<&str> = group_text
+        .lines()
+        .filter(|line| line.split(':').next() == Some(group))
+        .collect();
+    let [row] = rows.as_slice() else {
+        return false;
+    };
+    let cells: Vec<&str> = row.split(':').collect();
+    let Some(want) = cells.get(2).and_then(|g| g.parse::<u32>().ok()) else {
+        return false;
+    };
+    want == gid && cells.len() >= 4 && cells[3..].join(":").split(',').any(|member| member == user)
+}
+
+/// Whether `cred` is the peer `want` names: the login user, with the
+/// instance's group as its gid or as one the group file gives the login
+/// user. This is the same rule as the adapter host's peer check
+/// (`tehas-adapter`, its peer module), copied in shape: the socket file,
+/// 0660 with the instance's group, stays the primary gate, and this says
+/// so in code. Err names why the peer is not the instance's; it refuses
+/// on every other answer, and nothing refused reads as an answer.
+pub fn accepts(cred: &Cred, want: &Peer, group_text: &str) -> Result<(), &'static str> {
     if cred.pid == 0 {
         return Err(REFUSALS[0]);
     }
     if cred.uid != want.login_uid {
         return Err(REFUSALS[1]);
     }
-    if cred.gid == want.group_gid || cred.groups.contains(&want.group_gid) {
+    if cred.gid == want.group_gid
+        || holds(group_text, &want.group, want.group_gid, &want.login_name)
+    {
         return Ok(());
     }
     Err(REFUSALS[2])
 }
 
 /// The credentials of the process holding the other end of `stream`, from
-/// the kernel: `SO_PEERCRED` for the uid, the gid and the pid, and the
-/// peer process's own `/proc` entry for its live groups. Nothing here
-/// asks `/etc/group` or any configured list who holds what: a group the
-/// live process does not hold is held by nobody.
+/// the kernel: `SO_PEERCRED` for the uid, the gid and the pid. Nothing
+/// here asks any file who holds what.
 pub fn cred_of(stream: &UnixStream) -> io::Result<Cred> {
     let cred = rustix::net::sockopt::socket_peercred(stream)?;
-    let pid = cred.pid.as_raw_pid() as u32;
-    // A peer with no process behind it reads no groups: the check names
-    // it as such, and nothing else about it is trusted.
-    let groups = if pid == 0 {
-        Vec::new()
-    } else {
-        peer_groups(pid).map_err(|e| io::Error::other(format!("the peer's groups: {e}")))?
-    };
     Ok(Cred {
         uid: cred.uid.as_raw(),
         gid: cred.gid.as_raw(),
-        pid,
-        groups,
+        pid: cred.pid.as_raw_pid() as u32,
     })
 }
 
-/// The live supplementary groups of process `pid`, from its own status
-/// entry: what the kernel holds for that process right now.
-fn peer_groups(pid: u32) -> Result<Vec<u32>, String> {
-    let path = format!("/proc/{pid}/status");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-    for line in text.lines() {
-        let Some(rest) = line.strip_prefix("Groups:") else {
-            continue;
-        };
-        let mut groups = Vec::new();
-        for word in rest.split_whitespace() {
-            groups.push(
-                word.parse::<u32>()
-                    .map_err(|_| format!("{path} names no group id"))?,
-            );
+/// The name of the uid's row in `/etc/passwd` text: the shape of the
+/// reader the adapter host's settings use for the same file.
+fn user_of(passwd: &str, uid: u32) -> Option<String> {
+    for line in passwd.lines() {
+        let cells: Vec<&str> = line.split(':').collect();
+        if cells.get(2).and_then(|c| c.parse::<u32>().ok()) == Some(uid) {
+            return cells.first().map(|name| name.to_string());
         }
-        return Ok(groups);
     }
-    Err(format!("{path} names no Groups line"))
+    None
+}
+
+/// The name of the one row of `/etc/group` text whose id is `gid`: none
+/// where no row or two rows carry that id, so an ambiguous file fails
+/// closed.
+fn group_of(group_text: &str, gid: u32) -> Option<String> {
+    let mut name: Option<String> = None;
+    for line in group_text.lines() {
+        let cells: Vec<&str> = line.split(':').collect();
+        if cells.get(2).and_then(|g| g.parse::<u32>().ok()) == Some(gid) {
+            if name.is_some() {
+                return None;
+            }
+            name = cells.first().map(|n| n.to_string());
+        }
+    }
+    name
 }
 
 /// One ask of the door: everything the door needs to run one plugin once,
@@ -944,21 +989,25 @@ pub fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result
 }
 
 /// The door: the operator behind it, the peer every connection must
-/// show, and the plugins running right now, one at most each.
+/// show, the `/etc/group` text that check reads, and the plugins running
+/// right now, one at most each.
 pub struct Service {
     operator: Operator,
     peer: Peer,
+    group_text: String,
     started: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
 }
 
 impl Service {
-    /// A door for one instance: the operator that runs the runs, and the
-    /// peer every ask's connection must show.
-    pub fn new(operator: Operator, peer: Peer) -> Service {
+    /// A door for one instance: the operator that runs the runs, the
+    /// peer every ask's connection must show, and the `/etc/group` text
+    /// read once at the door's start for that check.
+    pub fn new(operator: Operator, peer: Peer, group_text: String) -> Service {
         Service {
             operator,
             peer,
+            group_text,
             started: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
         }
@@ -985,7 +1034,7 @@ impl Service {
     /// refuse, as nothing about a peer one cannot read is ever an answer.
     pub fn peer_check(&self, stream: &UnixStream) -> Result<(), &'static str> {
         let cred = cred_of(stream).map_err(|_| REFUSALS[3])?;
-        accepts(&cred, &self.peer)
+        accepts(&cred, &self.peer, &self.group_text)
     }
 
     /// One place at the door of one plugin: its name while its run
@@ -1190,14 +1239,27 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     let login_uid = login
         .parse::<u32>()
         .map_err(|_| format!("{LOGIN_UID_ENV} is no uid: {login}"))?;
+    // The account files, read once for the life of the process: the peer
+    // the unit admits is fixed with the socket, and the unit's restart is
+    // what lets a changed file in.
+    let passwd = std::fs::read_to_string("/etc/passwd")
+        .map_err(|e| format!("the account file does not read: {e}"))?;
+    let group_text =
+        std::fs::read_to_string("/etc/group").map_err(|e| format!("the group file: {e}"))?;
+    let login_name = user_of(&passwd, login_uid)
+        .ok_or_else(|| format!("{LOGIN_UID_ENV} names no account in the passwd"))?;
+    let group = group_of(&group_text, stat.st_gid).ok_or_else(|| {
+        format!(
+            "the door socket's group {} is no one row in the group file",
+            stat.st_gid
+        )
+    })?;
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
     Ok((
         Service::new(
             operator,
-            Peer {
-                login_uid,
-                group_gid: stat.st_gid,
-            },
+            Peer::new(login_uid, login_name, group, stat.st_gid),
+            group_text,
         ),
         listener,
     ))

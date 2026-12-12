@@ -44,36 +44,25 @@ const CTX: &str = r#"{"trigger":"gate"}"#;
 
 // The peer, as the kernel of this process holds it.
 
-/// Our uid, gid and live groups, read as the door reads a peer's: the
-/// kernel's record of the live process, nothing of `/etc/group`.
-fn me() -> (u32, u32, Vec<u32>) {
-    let status = fs::read_to_string("/proc/self/status").expect("our own status");
-    let field = |name: &str| -> Vec<u32> {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .unwrap_or_else(|| panic!("no {name} line"))
-            .split_whitespace()
-            .map(|word| word.parse().expect("an id"))
-            .collect()
-    };
-    (field("Uid:")[0], field("Gid:")[0], field("Groups:"))
+/// Our uid and gid, read as the door reads a peer's: the kernel's record
+/// of the live process.
+fn me() -> (u32, u32) {
+    let (_ours, theirs) = UnixStream::pair().expect("a connection");
+    let cred = service::cred_of(&theirs).expect("the kernel reads its peer");
+    (cred.uid, cred.gid)
 }
 
 /// The peer the door of a law admits: this process, with its own group.
 fn my_peer() -> Peer {
-    let (uid, gid, _) = me();
-    Peer {
-        login_uid: uid,
-        group_gid: gid,
-    }
+    let (uid, gid) = me();
+    Peer::new(uid, "law".to_string(), "lawgrp".to_string(), gid)
 }
 
-/// A group id this process does not hold, live or as its own.
+/// A group id this process is not.
 fn foreign_gid() -> u32 {
-    let (_, gid, groups) = me();
+    let (_, gid) = me();
     let mut at = 400_000u32;
-    while gid == at || groups.contains(&at) {
+    while gid == at {
         at += 1;
     }
     at
@@ -225,18 +214,17 @@ fn wait_until(label: &str, test: impl Fn() -> bool) {
 
 #[test]
 fn a_wrong_user_is_refused_before_the_run() {
-    let (uid, gid, groups) = me();
+    let (uid, gid) = me();
     // The table of the check, on the kernel's numbers: any uid but the
-    // instance's login user is refused, whoever its groups are.
+    // instance's login user is refused, whoever its group is.
     for foreign in [0, uid.wrapping_add(1), uid.wrapping_add(100_000), u32::MAX] {
         let cred = Cred {
             uid: foreign,
             gid,
             pid: 4242,
-            groups: groups.clone(),
         };
         assert_eq!(
-            accepts(&cred, &my_peer()),
+            accepts(&cred, &my_peer(), ""),
             Err(REFUSALS[1]),
             "uid {foreign} passed the check"
         );
@@ -246,10 +234,13 @@ fn a_wrong_user_is_refused_before_the_run() {
     let keep = tempfile::tempdir().expect("the instance's place");
     let service = Arc::new(Service::new(
         Operator::new(4).expect("an operator"),
-        Peer {
-            login_uid: uid.wrapping_add(100_000),
-            group_gid: gid,
-        },
+        Peer::new(
+            uid.wrapping_add(100_000),
+            "law".to_string(),
+            "lawgrp".to_string(),
+            gid,
+        ),
+        String::new(),
     ));
     let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
     let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
@@ -275,53 +266,37 @@ fn a_wrong_user_is_refused_before_the_run() {
 
 #[test]
 fn a_peer_without_the_instance_group_is_refused() {
-    let (uid, gid, groups) = me();
+    let (uid, gid) = me();
     let foreign = foreign_gid();
-    let want = Peer {
-        login_uid: uid,
-        group_gid: foreign,
-    };
+    let want = Peer::new(uid, "law".to_string(), "lawgrp".to_string(), foreign);
     // The table of the check, over the group: the instance's group as
-    // the peer's own, or among its live groups, admits; without it,
-    // nothing does. A peer with no process behind it is refused first.
+    // the peer's own admits, the group file giving it to the login user
+    // admits, and without either, nothing does. A peer with no process
+    // behind it is refused first.
     assert_eq!(
         accepts(
             &Cred {
                 uid,
                 gid: foreign,
                 pid: 7,
-                groups: Vec::new(),
             },
-            &want
+            &want,
+            ""
         ),
         Ok(()),
         "the group as the peer's own must admit"
     );
-    let mut held = groups.clone();
-    held.push(foreign);
     assert_eq!(
         accepts(
-            &Cred {
-                uid,
-                gid,
-                pid: 7,
-                groups: held,
-            },
-            &want
+            &Cred { uid, gid, pid: 7 },
+            &want,
+            &format!("lawgrp:x:{foreign}:law")
         ),
         Ok(()),
-        "the group among the live groups must admit"
+        "the group file must admit the login user it lists"
     );
     assert_eq!(
-        accepts(
-            &Cred {
-                uid,
-                gid,
-                pid: 7,
-                groups: groups.clone(),
-            },
-            &want
-        ),
+        accepts(&Cred { uid, gid, pid: 7 }, &want, ""),
         Err(REFUSALS[2]),
         "a peer without the group passed"
     );
@@ -331,30 +306,32 @@ fn a_peer_without_the_instance_group_is_refused() {
                 uid,
                 gid: foreign,
                 pid: 0,
-                groups: Vec::new(),
             },
-            &want
+            &want,
+            ""
         ),
         Err(REFUSALS[0]),
         "a peer with no process behind it passed"
     );
     // The credentials the door reads are the live ones: our own socket,
-    // read back through the kernel, names this process and its groups.
+    // read back through the kernel, names this process.
     let (asker, door_end) = UnixStream::pair().expect("a connection");
     let cred = service::cred_of(&door_end).expect("the kernel reads its peer");
     assert_eq!(cred.uid, uid, "the kernel named another uid");
     assert_eq!(cred.gid, gid, "the kernel named another gid");
-    assert_eq!(cred.groups, groups, "the kernel named other groups");
+    assert_eq!(
+        cred.pid,
+        std::process::id(),
+        "the kernel named another process"
+    );
     drop(asker);
     drop(door_end);
     // The door itself.
     let keep = tempfile::tempdir().expect("the instance's place");
     let service = Arc::new(Service::new(
         Operator::new(4).expect("an operator"),
-        Peer {
-            login_uid: uid,
-            group_gid: foreign,
-        },
+        Peer::new(uid, "law".to_string(), "lawgrp".to_string(), foreign),
+        String::new(),
     ));
     let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
     let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
@@ -375,6 +352,49 @@ fn a_peer_without_the_instance_group_is_refused() {
         other => panic!("a peer without the group got further: {other:?}"),
     }
     assert_eq!(service.started(), 0, "a refused peer started a run");
+}
+
+/// The `/etc/group` table of the check, the adapter host's rule: only
+/// the one row of the instance's group name, its id as given, and the
+/// login user among its members, admits a peer that is not of the group
+/// itself. A list that is missing, doubled, malformed or of another id,
+/// and a member that is no exact name of the user, hold nobody.
+#[test]
+fn the_group_file_admits_only_the_login_user_of_the_one_right_row() {
+    let (uid, gid) = me();
+    let foreign = foreign_gid();
+    let want = Peer::new(uid, "law".to_string(), "lawgrp".to_string(), foreign);
+    // The peer is the login user but of no group the file need name.
+    let cred = Cred { uid, gid, pid: 7 };
+    for admits in [
+        format!("lawgrp:x:{foreign}:law"),
+        format!("lawgrp:x:{foreign}:other,law,other2"),
+        format!("other:x:{}:nobody\nlawgrp:x:{foreign}:law", foreign + 1),
+    ] {
+        assert_eq!(
+            accepts(&cred, &want, &admits),
+            Ok(()),
+            "{admits} must admit"
+        );
+    }
+    for refuses in [
+        String::new(),
+        format!("lawgrp:x:{foreign}:other"),
+        format!("lawgrp:x:{foreign}:other\nlawgrp2:x:{foreign}:law"),
+        format!("lawgrp:x:{}:law", foreign + 1),
+        format!("lawgrp:x:{foreign}:law\nlawgrp:x:{foreign}:other"),
+        format!("lawgrp:x:{foreign}:"),
+        format!("lawgrp:x:{foreign}:la"),
+        format!("lawgrp:x:{foreign}:lawy"),
+        "lawgrp:x:numbers:law".to_string(),
+        format!("lawgrp:x:{foreign}: law"),
+    ] {
+        assert_eq!(
+            accepts(&cred, &want, &refuses),
+            Err(REFUSALS[2]),
+            "{refuses} must refuse"
+        );
+    }
 }
 
 #[test]
@@ -532,7 +552,11 @@ fn door_refusals_read_as_no_answer() {
     // keyed at zero so the asker can read it, and hold the gate.
     let keep = tempfile::tempdir().expect("the instance's place");
     let _ = out_dir(keep.path());
-    let service = Service::new(Operator::new(4).expect("an operator"), my_peer());
+    let service = Service::new(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
     let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
     asker
         .write_all(b"these are no door frame at all")
@@ -628,6 +652,7 @@ fn the_right_peer_gets_the_drivers_answer() {
     let (service, path, keep) = open_door(Service::new(
         Operator::new(4).expect("an operator"),
         my_peer(),
+        String::new(),
     ));
     let release = Release::new();
     let out = out_dir(keep.path());
@@ -658,6 +683,7 @@ fn a_run_past_its_deadline_is_late() {
     let (service, path, keep) = open_door(Service::new(
         Operator::new(4).expect("an operator"),
         my_peer(),
+        String::new(),
     ));
     let release = Release::new();
     let out = out_dir(keep.path());
@@ -700,6 +726,7 @@ fn the_cap_holds_under_a_storm() {
     let (service, path, keep) = open_door(Service::new(
         Operator::new(CAP).expect("an operator"),
         my_peer(),
+        String::new(),
     ));
     let out = out_dir(keep.path());
     let release = Release::new();
@@ -786,6 +813,7 @@ fn a_second_run_of_one_plugin_does_not_run_beside_the_first() {
     let (service, path, keep) = open_door(Service::new(
         Operator::new(4).expect("an operator"),
         my_peer(),
+        String::new(),
     ));
     let out = out_dir(keep.path());
     let release = Release::new();
