@@ -826,11 +826,14 @@ fn kept_direct(dir: &Path, by: i64, read_only: Option<bool>) -> Option<String> {
 /// asked under the shared `tehas:` prefix of [`refused_line`], never
 /// the command: the asking command prints its own words beside it. Each
 /// ask is worded for what it does: a mint says the App mints it alone,
-/// and the check, which mints nothing and asks what a token reaches,
-/// says it asks the App alone.
+/// the check, which mints nothing and asks what a token reaches, says
+/// it asks the App alone, and the login, which reads the App's own
+/// name and mints nothing, says the App answers it alone.
 fn no_route(what: &str) -> u8 {
     let why = if what == "--check" {
         "it asks the GitHub App alone"
+    } else if what == "--login" {
+        "the GitHub App answers it alone"
     } else {
         "the GitHub App mints it alone"
     };
