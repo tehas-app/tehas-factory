@@ -161,10 +161,25 @@ fn issue_of(
 }
 
 /// Why the issue could not be read, from the port's outcome: its status and
-/// a line in our words, never the site's (Decided 69).
+/// a line in our words, never the site's (Decided 69). A read changes
+/// nothing, so a failure of one is said as not sent: the shared adapter
+/// classifies a call that failed after it went out as maybe-sent, which is
+/// true of a write and false of this read, so the mapping to not sent
+/// happens here, at the read, and the words stay the plain site failure.
 fn not_read(repo: &str, n: u64, why: &Outcome) -> (u8, String) {
     match why {
         Outcome::NotFound => (exit::NO, format!("{repo} has no issue #{n}")),
+        Outcome::Unavailable { why, sent: _ } => (
+            exit::FAILED,
+            format!(
+                "GitHub did not answer for #{n}: {}",
+                Outcome::Unavailable {
+                    why: *why,
+                    sent: tehas_ports::Sent::No,
+                }
+                .line()
+            ),
+        ),
         why => (
             exit::FAILED,
             format!("GitHub did not answer for #{n}: {}", why.line()),
@@ -622,21 +637,23 @@ mod tests {
     }
 
     /// A port error says the read did not answer, in our words, with the
-    /// status a start gives up on. The fake's 5xx says the request may have
-    /// been sent; a failed read is one the site never got on the real path,
-    /// where the words are the plain "the site failed". The full line the
-    /// real adapter prints for a 502 is pinned by test/start_test.sh.
+    /// status a start gives up on. A read changes nothing, so a failure of
+    /// it is one that was not sent: the words are the plain "the site
+    /// failed", with no may-have-been-sent, whatever the site's own
+    /// reading of the failed call. The full 502 line the command truly
+    /// prints stands pinned by test/start_test.sh.
     #[test]
     fn a_site_that_fails_the_read_is_said_as_no_answer() {
         let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
         let mut tickets =
-            faulty(&world, TicketsOp::WhatIs, Fault::Server { applied: false })(REPO, READ_BOUND)
+            faulty(&world, TicketsOp::WhatIs, Fault::Server { applied: true })(REPO, READ_BOUND)
                 .expect("the site serves the port");
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
-        assert!(
-            line.starts_with("GitHub did not answer for #12: ") && line.contains("the site failed"),
-            "{line}"
+        assert_eq!(
+            line,
+            "GitHub did not answer for #12: the site failed",
+            "the read's failure is not sent: the plain site failure"
         );
 
         let mut tickets = faulty(&world, TicketsOp::Ticket, Fault::Malformed)(REPO, READ_BOUND)

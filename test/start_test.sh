@@ -114,10 +114,10 @@ reset
 t_stub gh 'echo "gh: HTTP 502: Bad Gateway" >&2; exit 1'
 t_run "$start_cmd 12"
 t_eq "$t_rc" 1
-# The full line the real read prints for a 502, in the shared adapter's
-# words for a call that failed: it names the site's failure and the store
-# records nothing.
-t_contains "$t_out" "GitHub did not answer for #12: the site failed; it may have been sent; nothing was recorded"
+# The full line the read prints for a 502: a read changes nothing, so the
+# failure says nothing was sent, in the plain words of the site's failure,
+# and the store records nothing.
+t_contains "$t_out" "GitHub did not answer for #12: the site failed; nothing was recorded"
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 
 t_case "an adapter host whose shell lacks the socket directory refuses by name"
