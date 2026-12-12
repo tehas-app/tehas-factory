@@ -1833,10 +1833,7 @@ mod tests {
         let held = peak
             .load(std::sync::atomic::Ordering::Relaxed)
             .saturating_sub(base);
-        // The test threads share the process, so the count carries
-        // what the tests beside this one hold for a moment: the bound
-        // is roomy for that and far below one descriptor per level.
-        assert!(held <= 128, "the listing held {held} descriptors at once");
+        assert!(held <= 64, "the listing held {held} descriptors at once");
     }
 
     fn open_descriptors() -> usize {
