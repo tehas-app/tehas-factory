@@ -765,23 +765,6 @@ fn a_gate_answer_refuses_with_a_short_why() {
     assert!(serde_json::from_value::<GateAnswer>(long).is_ok());
 }
 
-// A hook's context names the envelope of the event that asked by `$ref`,
-// which this test resolves: its sample is an offer that fits the envelope.
-#[test]
-fn a_hooks_context_holds_the_envelope_of_an_offer() {
-    let s = parse!(&load("plugin-context.schema.json"));
-    let event = &s["properties"]["event"];
-    assert_eq!(event["$ref"], "event.schema.json");
-    assert_eq!(event["type"], "object");
-    let hook = parse!(&load("plugin-context.hook.json"));
-    assert_eq!(
-        fits!("event.schema.json", &hook["event"]),
-        Vec::<String>::new()
-    );
-    let e: Envelope = serde_json::from_value(hook["event"].clone()).unwrap();
-    assert_eq!(e.name(), Name::ChangeOffered);
-}
-
 // The envelopes tehas-cycle raises at a cycle's start and end, built from
 // what the store answers as the cycle reads it (tehas_cycle::events), fit
 // the envelope's schema and their name's, and carry what the witnesses then

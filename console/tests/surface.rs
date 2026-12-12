@@ -42,13 +42,11 @@ const CLOSED_LINES: usize = 1331;
 /// time, by taking its line out.
 const OPEN: &[(&str, &str)] = &[
     ("plugins", "schema plugin"),
-    ("plugins", "schema plugin-context"),
     ("plugins", "schema plugin-ctx"),
     ("plugins", "schema plugin-manifest"),
     ("plugins", "schema plugin-review"),
     ("plugins", "schema plugin-skills"),
     ("plugins", "schema plugin-test"),
-    ("plugins", "schema plugin-verdict"),
     ("plugins", "schema plugin-view-answer"),
     ("plugins", "schema plugin-view-context"),
     ("plugins", "schema plugin-view-end"),
