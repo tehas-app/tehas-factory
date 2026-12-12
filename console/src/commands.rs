@@ -526,33 +526,50 @@ fn start_tickets(
     repo: &str,
     bound: std::time::Duration,
 ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
-    let (home, pin) = crate::wiring::home_pin();
-    start_read(
+    start_tickets_over(
         &tehas_core::features::env_lookup,
-        home.as_deref(),
-        pin,
-        repo,
+        crate::wiring::home_pin,
         crate::wiring::host_gh(),
+        repo,
         bound,
     )
-    .map(|(tickets, _runner)| tickets)
+    .0
 }
 
-/// The handle of a read and, when the direct path made one, the program and
-/// bound handed to its runner.
-type ReadHandle = (
-    Box<dyn tehas_ports::Tickets>,
-    Option<(String, std::time::Duration)>,
-);
+/// The opener's composition with its parts given: the environment
+/// `lookup`, the read of the instance home and the project's `pin`
+/// (`home_pin`), the `program` of the direct path, the repository and the
+/// `bound` of one call all come from the caller, so a law drives the very
+/// function the command hands `start::main` and sees the program and the
+/// bound it forwards to the read, and what a refusal left behind. The
+/// answer is the read's, pair included.
+fn start_tickets_over(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home_pin: impl FnOnce() -> (
+        Option<std::path::PathBuf>,
+        Result<Option<tehas_ports::ProjectId>, String>,
+    ),
+    program: &str,
+    repo: &str,
+    bound: std::time::Duration,
+) -> (Result<Box<dyn tehas_ports::Tickets>, String>, Handed) {
+    let (home, pin) = home_pin();
+    start_read(lookup, home.as_deref(), pin, repo, program, bound)
+}
+
+/// What the direct path handed its runner: the program and the bound of
+/// one call, given back whatever the answer, so a law reads from the pair
+/// that a refusal made no runner.
+type Handed = Option<(String, std::time::Duration)>;
 
 /// The branch of the start's read as one function a law can drive: the
 /// environment `lookup`, the instance `home` and the project's `pin` on
 /// record as the caller read them, the repository, the `program` of the
 /// direct path and the `bound` of one call all come from the caller, so a
-/// law names the host and sees what the command would do. The answer is the
-/// handle, or the reason there is none; with a handle made on the direct
-/// path, also the program and bound handed to its runner, and None when the
-/// adapter branch answered without making one.
+/// law names the host and sees what the command would do. The answer is
+/// the handle or the reason there is none, and always what the direct path
+/// handed its runner: a refusal must have handed nothing, or no gh was
+/// made behind it.
 fn start_read(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
@@ -560,17 +577,17 @@ fn start_read(
     repo: &str,
     program: &str,
     bound: std::time::Duration,
-) -> Result<ReadHandle, String> {
+) -> (Result<Box<dyn tehas_ports::Tickets>, String>, Handed) {
     // The branch itself is ops' one composition; what is kept here is what
-    // the direct path hands its runner, given back so a law can read it
-    // without a gh ever running.
+    // the direct path hands its runner, given back whatever the answer so
+    // a law can read it without a gh ever running.
     let handed = std::cell::RefCell::new(None);
-    let tickets = tehas_ops::github::operator_tickets(lookup, home, "start", pin, || {
+    let answer = tehas_ops::github::operator_tickets(lookup, home, "start", pin, || {
         let runner = tehas_core::forge::Bounded::new(program, bound);
         *handed.borrow_mut() = Some((runner.program.clone(), runner.bound));
         crate::wiring::tickets_over(repo, Box::new(runner))
-    })?;
-    Ok((tickets, handed.into_inner()))
+    });
+    (answer, handed.into_inner())
 }
 
 #[cfg(test)]
@@ -596,40 +613,93 @@ mod tests {
         (name.to_string(), value.to_string())
     }
 
-    /// A home where install.sh put the adapter host's program: the branch
-    /// is settled by what the host holds.
+    /// A home as a release install leaves it, with the adapter host's
+    /// program put beside the console: the branch reads no program there.
     fn adapter_home(name: &str) -> std::path::PathBuf {
-        let home = std::env::temp_dir().join(format!("cmd-{}-{name}", std::process::id()));
+        let home = temp_home(name);
         std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
         std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
         home
     }
 
-    /// The adapter host installed and on with no socket directory in the
-    /// environment, as a login shell leaves it: the read refuses by name
-    /// and the gh program of the direct path never becomes a runner.
+    /// A temporary home of its own for one law.
+    fn temp_home(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("cmd-{}-{name}", std::process::id()))
+    }
+
+    /// The drop in `bootstrap.sh plugins` leaves for the dispatcher's
+    /// unit, planted under a person's home.
+    fn plant_drop_in(person: &std::path::Path, text: &str) {
+        let path = person
+            .join(".config/systemd/user/tehas-dispatch.service.d")
+            .join("tehas-adapter.conf");
+        std::fs::create_dir_all(path.parent().expect("the directory has a parent"))
+            .expect("the directory is made");
+        std::fs::write(&path, text).expect("the drop in is written");
+    }
+
+    /// A release host where the plugin part never ran: the adapter
+    /// program stands in `libexec` because every release install puts it
+    /// there, the person's home holds no drop in and the environment names
+    /// no socket directory. The start reads GitHub directly, as the poll
+    /// does, over the program and bound of the direct path.
     #[test]
-    fn an_adapter_host_with_no_socket_directory_refuses_without_a_runner() {
-        let home = adapter_home("nosock");
-        let pairs = vec![pair(tehas_core::features::TEST_VAR, "adapter")];
-        let answer = start_read(
+    fn the_start_of_a_release_host_without_a_drop_in_reads_directly() {
+        let home = adapter_home("noplug");
+        let person = temp_home("person-noplug");
+        let pairs = vec![pair("HOME", person.to_str().unwrap())];
+        let (answer, handed) = start_read(
             &fixed(&pairs),
             Some(&home),
             Ok(None),
             "acme/widget",
             "gh-under-law",
-            std::time::Duration::from_secs(20),
+            crate::start::READ_BOUND,
         );
-        let Err(why) = answer else {
-            panic!("the start ran gh on an adapter host with no socket directory");
-        };
-        assert!(why.contains("TEHAS_ADAPTER_SOCK_DIR"), "{why}");
+        answer.expect("a host without the plugin part reads GitHub directly");
+        assert_eq!(
+            handed,
+            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
+            "the direct path made the runner, with the start's own bound"
+        );
         let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
     }
 
-    /// The adapter host installed and on with a socket directory that
-    /// holds no answering host: the branch goes to the operator, the
-    /// refusal is by name, and the gh program never becomes a runner.
+    /// The plugin part left its drop in and gave no usable directory: the
+    /// read refuses by name, naming the file and the setting, and the gh
+    /// program of the direct path never becomes a runner.
+    #[test]
+    fn a_drop_in_without_a_usable_directory_refuses_without_a_runner() {
+        let home = adapter_home("badplug");
+        let person = temp_home("person-badplug");
+        plant_drop_in(&person, "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n");
+        let pairs = vec![pair("HOME", person.to_str().unwrap())];
+        let (answer, handed) = start_read(
+            &fixed(&pairs),
+            Some(&home),
+            Ok(None),
+            "acme/widget",
+            "gh-under-law",
+            crate::start::READ_BOUND,
+        );
+        let Err(why) = answer else {
+            panic!("the start ran gh where its drop in names no directory");
+        };
+        assert!(why.contains("TEHAS_ADAPTER_SOCK_DIR"), "{why}");
+        assert!(
+            why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
+            "{why}"
+        );
+        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
+    }
+
+    /// The adapter branch with a socket directory that holds no answering
+    /// host: the branch goes to the operator, the refusal is by name, and
+    /// the gh program never becomes a runner: nothing of the direct path
+    /// is handed to anything.
     #[test]
     fn an_adapter_host_that_stands_silent_refuses_without_a_runner() {
         let home = adapter_home("silent");
@@ -642,26 +712,27 @@ mod tests {
                 silent.to_str().unwrap(),
             ),
         ];
-        let answer = start_read(
+        let (answer, handed) = start_read(
             &fixed(&pairs),
             Some(&home),
             Ok(None),
             "acme/widget",
             "gh-under-law",
-            std::time::Duration::from_secs(20),
+            crate::start::READ_BOUND,
         );
         let Err(why) = answer else {
             panic!("the start ran gh beside a silent operator host");
         };
         assert!(why.contains("does not answer"), "{why}");
+        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
         let _ = std::fs::remove_dir_all(&silent);
         let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The gh stub keeps the caller on the host's own gh, as the suites
     /// and a lab leave it: the direct handle is made over the program
-    /// given, with exactly the start's bound of one call. The start's own
-    /// law holds that bound, READ_BOUND, at twenty seconds.
+    /// given, under exactly the bound the start names for one call,
+    /// READ_BOUND. The read's own law holds READ_BOUND at twenty seconds.
     #[test]
     fn the_direct_read_hands_its_runner_the_program_and_the_bound() {
         let home = adapter_home("stubbed");
@@ -669,24 +740,79 @@ mod tests {
             pair(tehas_core::features::TEST_VAR, "adapter"),
             pair(tehas_core::features::GH_STUB_VAR, "1"),
         ];
-        let (_tickets, handed) = start_read(
+        let (answer, handed) = start_read(
             &fixed(&pairs),
             Some(&home),
             Ok(None),
             "acme/widget",
             "gh-under-law",
-            std::time::Duration::from_secs(20),
-        )
-        .expect("the direct path answers a handle");
+            crate::start::READ_BOUND,
+        );
+        answer.expect("the direct path answers a handle");
         assert_eq!(
             handed,
-            Some((
-                "gh-under-law".to_string(),
-                std::time::Duration::from_secs(20)
-            )),
+            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
             "the runner of the direct read is the given program under the given bound"
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The opener the command hands `start::main` is the read driven with
+    /// the environment, the home and pin, and the host's gh: a law sees
+    /// the program and the bound it forwards, which are the ones it was
+    /// given. Nothing here runs a gh: the direct path only records what it
+    /// would hand its runner.
+    #[test]
+    fn the_opener_forwards_the_program_and_the_bound_to_the_read() {
+        let home = adapter_home("opener");
+        let person = temp_home("person-opener");
+        let pairs = vec![pair("HOME", person.to_str().unwrap())];
+        let (answer, handed) = start_tickets_over(
+            &fixed(&pairs),
+            || (Some(home.clone()), Ok(None)),
+            "gh-under-law",
+            "acme/widget",
+            crate::start::READ_BOUND,
+        );
+        answer.expect("the direct path answers a handle");
+        assert_eq!(
+            handed,
+            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
+            "the opener forwards the program and the bound of one call it was given"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
+    }
+
+    /// The opener goes through the read and its branch: on a host whose
+    /// drop in names no usable directory it answers the refusal, not a
+    /// gh handle, and hands nothing to any runner.
+    #[test]
+    fn the_opener_refuses_where_the_read_refuses_and_hands_nothing() {
+        let home = temp_home("bareplug");
+        let person = temp_home("person-bareplug");
+        plant_drop_in(&person, "[Service]\n");
+        let pairs = vec![pair("HOME", person.to_str().unwrap())];
+        let (answer, handed) = start_tickets_over(
+            &fixed(&pairs),
+            || (Some(home.clone()), Ok(None)),
+            "gh-under-law",
+            "acme/widget",
+            crate::start::READ_BOUND,
+        );
+        let Err(why) = answer else {
+            panic!("the opener built a gh handle where the read refuses");
+        };
+        assert!(
+            why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
+            "{why}"
+        );
+        assert_eq!(
+            handed, None,
+            "the refusal built no runner through the opener"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
     }
 
     #[test]

@@ -1609,19 +1609,90 @@ fn lender_with(
     Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
 }
 
-/// A tickets handle for a read a person waits on, on the branch the host
-/// holds: `tehas_core::features::adapter_host_in` with the socket directory
-/// asked for by no one here, so an adapter host installed and on is the
-/// branch whether or not this process was given the directory. With the
-/// directory given, the operator's site over the console's own caller
-/// socket, asked as the factory by `caller`; `Err` with the reason when
-/// there is no handle: no directory named for a shell the units' drop in
-/// never reached, a host that is down or silent, an empty socket directory,
+/// Where the adapter host's socket directory for this instance is, the
+/// three answers a caller of the adapter host acts on: `Ok(Some(dir))`
+/// names the directory its operator is asked at, `Ok(None)` means this
+/// instance has no adapter host and the caller reads GitHub directly, as
+/// the poll's callers do, and `Err` is the line naming what stands in the
+/// way, so a person can act on it.
+///
+/// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and not empty in `lookup`: that
+///     directory. (b) Else the drop in that `bootstrap.sh plugins` leaves
+///     for the dispatcher's unit, `HOME`/.config/systemd/user/
+///     tehas-dispatch.service.d/tehas-adapter.conf, read from the person's
+///     home as `lookup` gives it: the directory its `Environment` line
+///     names; a drop in that cannot be read, that names no
+///     `TEHAS_ADAPTER_SOCK_DIR`, or that names an empty one, is refused by
+///     name. (c) Else, with no drop in: no adapter host for this instance.
+///     The plugin part is what serves an instance with an adapter host:
+///     every release install carries `libexec/tehas-adapter`, so that
+///     program alone is no evidence and the drop in is the one left.
+pub(crate) fn adapter_sock_dir(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    if let Some(dir) = lookup(tehas_core::features::ADAPTER_SOCK_VAR).filter(|dir| !dir.is_empty())
+    {
+        return Ok(Some(dir));
+    }
+    // (b) The drop in of the dispatcher's unit, under the person's home:
+    // the units take the directory from that file, and a run from a login
+    // shell asks the same file when the environment names nothing.
+    let Some(home) = lookup("HOME").filter(|home| !home.is_empty()) else {
+        return Ok(None);
+    };
+    let drop_in = std::path::Path::new(&home)
+        .join(".config/systemd/user/tehas-dispatch.service.d")
+        .join("tehas-adapter.conf");
+    if !drop_in.try_exists().unwrap_or(false) {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&drop_in)
+        .map_err(|_| refuse_the_drop_in(&drop_in, "cannot be read"))?;
+    // The line the units take the directory from, last one wins as the
+    // unit manager reads the file; one pair of surrounding double quotes
+    // comes off the value, the only wrapping such a line can carry.
+    let named = text.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix("Environment=TEHAS_ADAPTER_SOCK_DIR=")
+            .map(|value| value.trim().trim_matches('"').to_string())
+    });
+    match named {
+        None => Err(refuse_the_drop_in(
+            &drop_in,
+            "names no TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) if dir.is_empty() => Err(refuse_the_drop_in(
+            &drop_in,
+            "names an empty TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) => Ok(Some(dir)),
+    }
+}
+
+/// The reason a drop in that stands where the units' directory should be
+/// named gives none: the line names the file itself, the setting it should
+/// hold, and the directory the units take there. It never sends the person
+/// to unset the environment: on this branch that is no way to read GitHub.
+fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
+    format!(
+        "{}: the drop in of the tehas dispatcher unit at {} {said}; the tehas units take the adapter host's socket directory in that file, under /var/lib/tehas/<id>/sock; fix it and run again",
+        tehas_core::features::ADAPTER_SOCK_VAR,
+        path.display(),
+    )
+}
+
+/// A tickets handle for a read a person waits on, on the branch the
+/// instance holds: with an adapter host (`adapter_sock_dir` names its
+/// socket directory from the environment or the plugin part's drop in),
+/// the operator's site over the console's own caller socket, asked as the
+/// factory by `caller`; `Err` with the reason when there is no handle: a
+/// drop in that names no usable directory, a host that is down or silent,
 /// an unreadable project pin, or a site that serves no tickets port. The
-/// caller refuses on an `Err` and asks GitHub no other way. On every other
-/// host `direct` is the handle, and on the adapter branch it never runs, so
-/// no runner of gh is made there. `pin` is the project's id on record as
-/// the caller read it, which the site holds its writes to.
+/// caller refuses on an `Err` and asks GitHub no other way. With no
+/// adapter host for the instance `direct` is the handle, as on a host
+/// before the plugin part and as the poll reads; on the adapter branch it
+/// never runs, so no runner of gh is made there. `pin` is the project's id
+/// on record as the caller read it, which the site holds its writes to.
 pub fn operator_tickets(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
@@ -1629,36 +1700,43 @@ pub fn operator_tickets(
     pin: Result<Option<tehas_ports::ProjectId>, String>,
     direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
 ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
-    // The branch is settled by what the host holds, not by what this
-    // process was given: a shell the units' drop in never reached is no
-    // licence to run gh on a host that runs none. Without the directory
-    // the run says so by name instead, and the line tells the person where
-    // the units take it.
-    if !tehas_core::features::adapter_host_in(lookup, home, false) {
+    // The suites and a lab build keep their callers on the gh of their own
+    // PATH: under the gh stub the direct handle answers, whatever the host
+    // holds, as every other caller of the adapter host does there.
+    let get = |name: &str| lookup(name).unwrap_or_default();
+    if tehas_core::features::gh_stub_in(&get) {
         return Ok(direct());
     }
-    if lookup(tehas_core::features::ADAPTER_SOCK_VAR).is_none() {
-        return Err(format!(
-            "{} is not set: the tehas units take the adapter host's socket directory in their drop in, /var/lib/tehas/<id>/sock; set it and run again",
-            tehas_core::features::ADAPTER_SOCK_VAR
-        ));
+    match adapter_sock_dir(lookup)? {
+        // The instance has an adapter host: the read asks its operator,
+        // and the caller's maker of a gh handle never runs.
+        Some(dir) => {
+            use tehas_ports::{Actor, Caller, Scope, Site};
+            let site = operator_site(lookup, home, &dir, pin)?;
+            site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| "no site serves the tickets port".to_string())
+        }
+        // The plugin part never ran for this instance: the caller reads
+        // GitHub directly, as the poll's callers do.
+        None => Ok(direct()),
     }
-    operator_site(lookup, home, caller, pin)
 }
 
-/// The operator's tickets handle over the console's own caller socket, or
-/// the reason its site could not be had: the host down or silent, the
-/// socket directory given but empty, or the project's id on record
-/// unreadable, each said as the poll's preflight says its `down.why`; and
-/// the reason the site serves no tickets port. The id on record names the
-/// factory to the host, as the poll's site names it, and the site holds its
-/// writes to that id.
+/// The operator's site over the console's own caller socket, asked at the
+/// socket directory `sock_dir` the caller settled on, or the reason the
+/// site could not be had: the host down or silent, or the project's id on
+/// record unreadable, each said as the poll's preflight says its
+/// `down.why`. The given directory stands where the environment's own name
+/// would have it: the drop in is the witness, not the shell. The id on
+/// record names the factory to the host, as the poll's site names it, and
+/// the site holds its writes to that id.
 fn operator_site(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
-    caller: &'static str,
+    sock_dir: &str,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
-) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+) -> Result<Box<dyn tehas_ports::Site>, String> {
     // An id on record that cannot be read is refused before the host is
     // asked, in the store's own words: the site holds its writes to a pin
     // it does not have, and a read that cannot say what it pins is no read
@@ -1667,18 +1745,22 @@ fn operator_site(
         return Err(why.clone());
     }
     let bot = home.map(|home| tehas_core::accounts::bot(home).1);
-    let site = tehas_adapter_api::operator::connect_with(
-        lookup,
+    let ask = |name: &str| -> Option<String> {
+        if name == tehas_adapter_api::operator::SOCK_DIR {
+            Some(sock_dir.to_string())
+        } else {
+            lookup(name)
+        }
+    };
+    tehas_adapter_api::operator::connect_with(
+        &ask,
         tehas_adapter_api::sockets::Socket::Console,
         pin,
         bot.flatten(),
         tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
     )
-    .map_err(|down| down.why)?;
-    use tehas_ports::{Actor, Caller, Scope, Site};
-    site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
-        .map(|h| h as Box<dyn tehas_ports::Tickets>)
-        .map_err(|_| "no site serves the tickets port".to_string())
+    .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
+    .map_err(|down| down.why)
 }
 
 /// The token of the update's read of tehas's own releases, when the instance

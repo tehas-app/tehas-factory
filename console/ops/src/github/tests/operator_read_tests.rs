@@ -1,8 +1,11 @@
 //! The laws of the branch of a read handle a person waits on: the
-//! operator's site over the console's own caller socket where the adapter
-//! host is on, and the caller's own handle where it is not. The counter of
-//! the caller's maker pins the rule that the adapter branch runs no
-//! built-in handle, gh runner included.
+//! operator's site over the console's own caller socket where the plugin
+//! part serves the instance, and the caller's own handle where it does
+//! not. The branch is the drop in `bootstrap.sh plugins` leaves for the
+//! dispatcher's unit, and the environment's name for the socket directory;
+//! the adapter host's program alone is in every release install and is no
+//! evidence. The counter of the caller's maker pins the rule that the
+//! adapter branch runs no built-in handle, gh runner included.
 
 use super::super::operator_tickets;
 use std::num::NonZeroU64;
@@ -44,12 +47,41 @@ fn not_installed() -> PathBuf {
     temp("nohost")
 }
 
-/// A home where install.sh put the adapter host's program.
+/// A home where install.sh put the adapter host's program, as every
+/// release install does: the branch does not read this program.
 fn installed() -> PathBuf {
     let home = temp("home");
     std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
     std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
     home
+}
+
+/// Where the drop in of the dispatcher's unit goes under a person's home.
+fn drop_in_path(person: &std::path::Path) -> PathBuf {
+    person
+        .join(".config/systemd/user/tehas-dispatch.service.d")
+        .join("tehas-adapter.conf")
+}
+
+/// The drop in `bootstrap.sh plugins` would have left for the dispatcher's
+/// unit, with `text` as its body.
+fn plant_drop_in(person: &std::path::Path, text: &str) -> PathBuf {
+    let path = drop_in_path(person);
+    std::fs::create_dir_all(path.parent().expect("the directory has a parent"))
+        .expect("the directory is made");
+    std::fs::write(&path, text).expect("the drop in is written");
+    path
+}
+
+/// A person's home with nothing under it: a login shell's, no drop in.
+fn person_home(name: &str) -> PathBuf {
+    temp(name)
+}
+
+/// The pair naming a person's home to the lookup, whose drop in the branch
+/// reads.
+fn home_pair(person: &std::path::Path) -> (String, String) {
+    pair("HOME", person.to_str().expect("the path is plain text"))
 }
 
 /// A temporary directory with a short name, so a socket bound under it
@@ -95,18 +127,152 @@ fn no_adapter_named_runs_the_callers_maker_alone() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The adapter host installed and on with no socket directory in the
-/// environment, as a login shell leaves it: the start refuses by name, and
-/// the caller's maker never runs, so no gh is asked on the host the poll
-/// asks through. The line names the variable the units' drop in sets and
-/// the directory it gives there, so a person can set it and run again.
+/// A release host where the plugin part never ran: `libexec/tehas-adapter`
+/// stands there because every release install puts it there, the person's
+/// home holds no drop in and the environment names no socket directory.
+/// That program alone is no evidence of an adapter host: the start reads
+/// GitHub directly, as the poll's callers do, and the caller's maker runs.
 #[test]
-fn an_adapter_installed_without_a_socket_directory_refuses_by_name() {
-    let site = FakeSite::new(&World::new());
+fn a_release_host_that_left_no_drop_in_reads_directly() {
+    let site = FakeSite::new(&world());
     let made = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&made);
     let home = installed();
-    let pairs = vec![pair(tehas_core::features::TEST_VAR, "adapter")];
+    let person = person_home("noplug");
+    let pairs = vec![home_pair(&person)];
+    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+            .expect("the caller's site serves the port")
+    })
+    .expect("a host without the plugin part reads GitHub directly");
+    assert!(matches!(
+        handle.what_is(NonZeroU64::new(12).unwrap()),
+        Ok(Item::Ticket(_))
+    ));
+    assert_eq!(
+        made.load(Ordering::Relaxed),
+        1,
+        "the direct maker runs where no plugin part serves the instance"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
+}
+
+/// The plugin part's own evidence: the dispatcher's drop in is there and
+/// its Environment line names the socket directory. With nothing in the
+/// environment the read asks the operator host at that directory, and the
+/// caller's maker never runs.
+#[test]
+fn a_drop_in_naming_a_directory_asks_the_operator_there() {
+    let world = world();
+    let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+    let person = person_home("plugged");
+    plant_drop_in(
+        &person,
+        &format!(
+            "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR={}\n",
+            served.dir().display()
+        ),
+    );
+    let pairs = vec![home_pair(&person)];
+    let home = installed();
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let empty = FakeSite::new(&World::new());
+    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        empty
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+            .expect("the caller's site serves the port")
+    })
+    .expect("the drop in's directory serves the tickets port");
+    let found = handle.what_is(NonZeroU64::new(12).unwrap());
+    assert!(
+        matches!(found, Ok(Item::Ticket(_))),
+        "the operator answers the read at the directory the drop in names"
+    );
+    assert_eq!(
+        made.load(Ordering::Relaxed),
+        0,
+        "the adapter branch makes no built-in handle, gh runner included"
+    );
+    drop(served);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
+}
+
+/// A drop in that is there and gives no directory to ask: it cannot be
+/// read, names no `TEHAS_ADAPTER_SOCK_DIR`, or names an empty one. The run
+/// is refused by name, and the line names the file itself and the setting
+/// it should hold, with the directory the units take there, so a person can
+/// fix that file; the caller's maker never runs, gh runner included.
+#[test]
+fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
+    for body in [
+        "[Service]\n",
+        "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n",
+        "[Service]\nEnvironment=TEHAS_REPO=acme/widget\n",
+    ] {
+        let person = person_home("badplug");
+        plant_drop_in(&person, body);
+        let pairs = vec![home_pair(&person)];
+        let home = installed();
+        let made = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&made);
+        let site = FakeSite::new(&World::new());
+        let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+                .ok()
+                .map(|h| h as Box<dyn Tickets>)
+                .expect("the caller's site serves the port")
+        });
+        let Err(why) = handle else {
+            panic!("a drop in that names no directory answers no handle: {body:?}");
+        };
+        assert!(
+            why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
+            "the line names the drop in that stands in the way: {why}"
+        );
+        assert!(
+            why.contains(tehas_core::features::ADAPTER_SOCK_VAR),
+            "the line names the setting the file should hold: {why}"
+        );
+        assert!(
+            why.contains("/var/lib/tehas/<id>/sock"),
+            "the line names the directory the units take there: {why}"
+        );
+        assert!(
+            !why.contains("unset it"),
+            "the line sends the person to the file, not to the environment: {why}"
+        );
+        assert_eq!(
+            made.load(Ordering::Relaxed),
+            0,
+            "no gh runner is made behind a drop in that names no directory"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
+    }
+    // One that stands where it cannot be read says so too.
+    use std::os::unix::fs::PermissionsExt;
+    let person = person_home("unreadplug");
+    let path = plant_drop_in(
+        &person,
+        "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=/run/sock\n",
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+        .expect("the drop in is shut");
+    let pairs = vec![home_pair(&person)];
+    let home = installed();
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let site = FakeSite::new(&World::new());
     let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
         counter.fetch_add(1, Ordering::Relaxed);
         site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
@@ -115,23 +281,97 @@ fn an_adapter_installed_without_a_socket_directory_refuses_by_name() {
             .expect("the caller's site serves the port")
     });
     let Err(why) = handle else {
-        panic!("an adapter host with no socket directory answers no handle");
+        panic!("a drop in that cannot be read answers no handle");
     };
+    assert!(why.contains("cannot be read"), "{why}");
     assert!(
-        why.contains("TEHAS_ADAPTER_SOCK_DIR"),
-        "the line names the variable: {why}"
+        why.contains(tehas_core::features::ADAPTER_SOCK_VAR),
+        "{why}"
     );
-    assert!(
-        why.contains("/var/lib/tehas/<id>/sock"),
-        "the line names where the units take it: {why}"
-    );
-    assert!(why.contains("drop in"), "the line names the drop in: {why}");
-    assert_eq!(
-        made.load(Ordering::Relaxed),
-        0,
-        "the direct maker never runs on an adapter host, gh runner included"
-    );
+    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
+}
+
+/// The environment's name for the socket directory wins over the drop in:
+/// an empty environment value is no name and the drop in's directory is
+/// asked; a name that is not empty settles the question, and a drop in
+/// naming another directory is not read at all.
+#[test]
+fn the_environment_s_value_wins_over_the_drop_in() {
+    // The empty value names nothing: the drop in's directory is asked.
+    let world1 = world();
+    let served = Served::temp(Arc::new(FakeSite::new(&world1))).expect("the sockets bind");
+    let person = person_home("emptyenv");
+    plant_drop_in(
+        &person,
+        &format!(
+            "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR={}\n",
+            served.dir().display()
+        ),
+    );
+    let pairs = vec![
+        home_pair(&person),
+        pair(tehas_adapter_api::operator::SOCK_DIR, ""),
+    ];
+    let home = installed();
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let empty_site = FakeSite::new(&World::new());
+    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        empty_site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+            .expect("the caller's site serves the port")
+    })
+    .expect("an empty environment value leaves the question to the drop in");
+    assert!(matches!(
+        handle.what_is(NonZeroU64::new(12).unwrap()),
+        Ok(Item::Ticket(_))
+    ));
+    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    drop(served);
+    let _ = std::fs::remove_dir_all(&person);
+
+    // A name that is there settles the question: the operator is asked at
+    // the environment's directory, and the drop in naming a silent one
+    // stands unread.
+    let world2 = world();
+    let served = Served::temp(Arc::new(FakeSite::new(&world2))).expect("the sockets bind");
+    let person = person_home("envwins");
+    plant_drop_in(
+        &person,
+        "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/gone/sock\n",
+    );
+    let pairs = vec![
+        home_pair(&person),
+        pair(
+            tehas_adapter_api::operator::SOCK_DIR,
+            served.dir().to_str().unwrap(),
+        ),
+    ];
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let empty_site = FakeSite::new(&World::new());
+    let mut handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        empty_site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+            .expect("the caller's site serves the port")
+    })
+    .expect("the environment's directory is asked, whatever the drop in says");
+    assert!(matches!(
+        handle.what_is(NonZeroU64::new(12).unwrap()),
+        Ok(Item::Ticket(_))
+    ));
+    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    drop(served);
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
 }
 
 /// The adapter branch: the reads go to the served operator over the
@@ -224,12 +464,20 @@ fn an_operator_that_does_not_answer_answers_no_handle() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The adapter branch with the socket directory set but empty: the reason
-/// says the directory is empty, as the poll's preflight stops on it, and no
-/// gh runner is made.
+/// The start's branch never sends the person to unset a value it needs: an
+/// empty `TEHAS_ADAPTER_SOCK_DIR` names nothing, the drop in that stands
+/// where the directory should be named gives no directory of its own, and
+/// the refusal is the start's own words. It names the setting, names the
+/// file, and names the directory the units take there; it never says to
+/// unset anything, which on this branch is no way to read GitHub.
 #[test]
-fn an_empty_socket_directory_says_its_own_reason() {
-    let pairs = adapter("");
+fn an_empty_socket_directory_on_the_start_refuses_in_its_own_words() {
+    let person = person_home("emptydir");
+    let path = plant_drop_in(&person, "[Service]\n");
+    let pairs = vec![
+        home_pair(&person),
+        pair(tehas_adapter_api::operator::SOCK_DIR, ""),
+    ];
     let home = installed();
     let made = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&made);
@@ -242,11 +490,28 @@ fn an_empty_socket_directory_says_its_own_reason() {
             .expect("the caller's site serves the port")
     });
     let Err(why) = handle else {
-        panic!("a socket directory set but empty answers no handle");
+        panic!("an empty socket directory behind a mute drop in answers no handle");
     };
-    assert!(why.contains("empty"), "{why}");
+    assert!(
+        why.contains(tehas_core::features::ADAPTER_SOCK_VAR),
+        "the line names the setting: {why}"
+    );
+    assert!(
+        why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
+        "the line names the file: {why}"
+    );
+    assert!(
+        why.contains("/var/lib/tehas/<id>/sock"),
+        "the line names the directory the units use: {why}"
+    );
+    assert!(
+        !why.contains("unset it"),
+        "the start never tells the person to unset what it needs: {why}"
+    );
     assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    assert!(path.exists());
     let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
 }
 
 /// The adapter branch with the project's id on record unreadable: the

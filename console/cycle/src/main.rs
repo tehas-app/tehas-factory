@@ -527,7 +527,7 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
 /// and otherwise it reads GitHub directly
 /// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
-    tehas_core::features::adapter_host_in(lookup, Some(home), true)
+    tehas_core::features::adapter_host_in(lookup, Some(home))
 }
 
 /// The command's 78 where the usage line is no help: the operator's

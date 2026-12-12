@@ -52,7 +52,7 @@ missing() {
 }
 
 reset() {
-  rm -rf "$th" "$T"/calls/*
+  rm -rf "$th" "$T"/calls/* "$T/home/.config"
   T_ENV=()
   t_instance "${T_MINIMAL[@]}"
   t_store_home "$th"
@@ -139,23 +139,45 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "GitHub did not answer for #12: the site could not be reached; nothing was recorded"
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 
-t_case "an adapter host whose shell lacks the socket directory refuses by name"
+t_case "a plugin host whose drop in names no directory refuses by name"
 reset
-# The units' drop in gives the socket directory and a login shell has none.
-# The stub variable must stand empty: set, it turns the adapter branch off
-# and the case would answer the direct path instead. The refusal runs no
-# gh, so the stub below stands uncalled.
+# The plugin part left its drop in for the dispatcher's unit and gave no
+# usable directory: the start names the file and records nothing. The stub
+# variable must stand empty: set, it keeps the caller on the gh of its own
+# PATH, as the suites and a lab do, and the case would answer the direct
+# path instead. The refusal runs no gh, so the stub stands uncalled.
 T_ENV=(TEHAS_TEST_GH_STUB=)
+drop="$T/home/.config/systemd/user/tehas-dispatch.service.d/tehas-adapter.conf"
+mkdir -p "$(dirname "$drop")"
+printf '[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n' >"$drop"
 mkdir -p "$th/libexec"
 printf '#!/bin/sh\nexit 78\n' >"$th/libexec/tehas-adapter"
 t_run "$start_cmd 12"
 T_ENV=()
 t_eq "$t_rc" 1
 t_contains "$t_out" "TEHAS_ADAPTER_SOCK_DIR"
+t_contains "$t_out" "tehas-dispatch.service.d/tehas-adapter.conf"
 t_contains "$t_out" "/var/lib/tehas/<id>/sock"
 t_contains "$t_out" "nothing was recorded"
+[[ "$t_out" != *"unset it"* ]] || t_bad "the start tells the person to unset a value: $t_out"
 t_eq "$(t_calls gh)" ""
 t_eq "$(t_row approval-current 12 -- '.approval')" null
+
+t_case "a release host without the plugin part reads GitHub directly"
+reset
+# Every release install puts tehas-adapter in libexec; only the plugin
+# part leaves a drop in. Without one the start reads as the poll does,
+# through the gh stub, and the approval stands. The stub variable stands
+# empty here too, so it is the missing drop in that settles the branch.
+T_ENV=(TEHAS_TEST_GH_STUB=)
+mkdir -p "$th/libexec"
+printf '#!/bin/sh\nexit 78\n' >"$th/libexec/tehas-adapter"
+t_run "$start_cmd 12"
+T_ENV=()
+t_eq "$t_rc" 0
+t_contains "$t_out" "approved #12"
+t_eq "$(t_calls gh | grep -cF 'query Items(')" 1
+t_eq "$(waiting)" "host host $T_WSUM"
 
 t_case "--clear withdraws an approval that waits, and a second --clear has nothing to do"
 reset

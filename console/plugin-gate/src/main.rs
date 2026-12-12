@@ -136,7 +136,7 @@ const READER: Actor = Actor::Ours(Scope::Read);
 /// and otherwise it reads GitHub directly
 /// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &std::path::Path) -> bool {
-    tehas_core::features::adapter_host_in(lookup, Some(home), true)
+    tehas_core::features::adapter_host_in(lookup, Some(home))
 }
 
 /// The gate's ports from the operator's adapter, over the socket directory

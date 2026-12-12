@@ -284,26 +284,17 @@ pub fn env_lookup(name: &str) -> Option<String> {
 
 /// Whether a caller takes the adapter host rather than reading GitHub
 /// directly: not under the gh stub, the adapter on so that install.sh
-/// installs its program, that program in `home`'s libexec, and, when
-/// `sock_dir_named` asks for it, [`ADAPTER_SOCK_VAR`] present in `lookup`.
-/// Present counts whatever its bytes: the callers look it up with
-/// [`env_lookup`], and only unset is direct. Present but empty counts too:
-/// the caller's preflight then stops with 78. With `sock_dir_named` false
-/// the host alone settles the branch, by what it has installed and the
-/// feature alone: the start asks this way, so an adapter host is not read
-/// around from a shell the units' drop in never gave the directory to; the
-/// start then refuses a run with no directory rather than run gh on a host
-/// that runs none.
-pub fn adapter_host_in(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home: Option<&Path>,
-    sock_dir_named: bool,
-) -> bool {
+/// installs its program, that program in `home`'s libexec, and
+/// [`ADAPTER_SOCK_VAR`] present in `lookup`. Present counts whatever its
+/// bytes: the callers look it up with [`env_lookup`], and only unset is
+/// direct. Present but empty counts too: the caller's preflight then stops
+/// with 78.
+pub fn adapter_host_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     let get = |name: &str| lookup(name).unwrap_or_default();
     !gh_stub_in(&get)
         && installs_in(&get).0.contains(&"tehas-adapter")
         && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
-        && (!sock_dir_named || lookup(ADAPTER_SOCK_VAR).is_some())
+        && lookup(ADAPTER_SOCK_VAR).is_some()
 }
 
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
@@ -1060,7 +1051,7 @@ mod tests {
         ];
         for (pairs, at, want) in cases {
             assert_eq!(
-                adapter_host_in(&lookup(pairs), *at, true),
+                adapter_host_in(&lookup(pairs), *at),
                 *want,
                 "{pairs:?} {at:?}"
             );
@@ -1068,53 +1059,6 @@ mod tests {
         // Set, not UTF-8: taken. The row sets variables, so it stands
         // alone in its own binary, tests/adapter_env_lookup.rs.
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// Without the socket-directory ask the host alone settles the branch:
-    /// installed and on is the branch, with the variable given or not, and
-    /// a shell the units never gave the directory to is no reason to read
-    /// GitHub directly. The gh stub and the feature switch still rule: they
-    /// decide the branch in every mode.
-    #[test]
-    fn the_adapter_branch_is_the_installed_host_without_the_directory_asked() {
-        let home = std::env::temp_dir().join(format!("fe-{}-home2", std::process::id()));
-        std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
-        std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
-        let bare = std::env::temp_dir().join(format!("fe-{}-bare2", std::process::id()));
-        std::fs::create_dir_all(bare.join("libexec")).expect("the bare home is made");
-        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(k, _)| *k == name)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        // (variables, home, taken): the rows the named mode could not tell
-        // apart, plus the ones that must stay direct in every mode.
-        type Row<'a> = (
-            &'static [(&'static str, &'static str)],
-            Option<&'a Path>,
-            bool,
-        );
-        let cases: &[Row] = &[
-            (&[], Some(&home), true),
-            (&[(ADAPTER_SOCK_VAR, "")], Some(&home), true),
-            (&[(ADAPTER_SOCK_VAR, "/run/x")], Some(&home), true),
-            (&[(GH_STUB_VAR, "1")], Some(&home), false),
-            (&[("TEHAS_ADAPTER", "on")], Some(&home), false),
-            (&[], Some(&bare), false),
-            (&[], None, false),
-        ];
-        for (pairs, at, want) in cases {
-            assert_eq!(
-                adapter_host_in(&lookup(pairs), *at, false),
-                *want,
-                "{pairs:?} {at:?}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&bare);
     }
 
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.

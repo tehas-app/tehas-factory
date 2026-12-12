@@ -183,7 +183,7 @@ static OPERATOR: std::sync::OnceLock<std::sync::Arc<dyn tehas_ports::Site>> =
 /// otherwise it reads GitHub directly
 /// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
-    tehas_core::features::adapter_host_in(lookup, Some(home), true)
+    tehas_core::features::adapter_host_in(lookup, Some(home))
 }
 
 /// The poll's preflight of the adapter branch: the operator's site over the
