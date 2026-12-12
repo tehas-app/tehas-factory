@@ -1048,7 +1048,8 @@ fn board_an_unreadable_item_past_its_window_is_cut_and_within_it_malformed() {
 /// A change past the ask is judged before it is read: past the ask the
 /// read is `unread` of `cut`, within every bound and unreadable it is
 /// `unread` of `malformed`, and a list holding one change that does not
-/// read and one past the ask answers `cut`.
+/// read and one past the ask answers `cut`, whichever of the two the
+/// list holds first.
 #[test]
 fn board_an_unreadable_change_past_the_ask_is_cut_before_malformed() {
     for w in both() {
@@ -1096,14 +1097,26 @@ fn board_an_unreadable_change_past_the_ask_is_cut_before_malformed() {
             unreadable,
             "unreadable, within the bounds"
         );
-        let mixed = Lie::Two(
+        // The world serves the changes in number order, so the list
+        // holds the lower number first. The world's second change holds
+        // no files, so it goes past the ask through its activity.
+        let unreadable_first = Lie::Two(
+            Box::new(Lie::Broken(Item::Change(cn(ch)), None)),
+            Box::new(Lie::Item(Item::Change(cn(ch + 1)), Over::More(List::Activity))),
+        );
+        assert_eq!(
+            changes_of(&w, &exact, unreadable_first),
+            cut,
+            "unreadable first, one past the ask later"
+        );
+        let past_first = Lie::Two(
             Box::new(Lie::Broken(Item::Change(cn(ch + 1)), None)),
             Box::new(Lie::Item(Item::Change(cn(ch)), Over::Twice(List::Files))),
         );
         assert_eq!(
-            changes_of(&w, &exact, mixed),
+            changes_of(&w, &exact, past_first),
             cut,
-            "one unreadable, one past"
+            "one past the ask first, one unreadable later"
         );
     }
 }
