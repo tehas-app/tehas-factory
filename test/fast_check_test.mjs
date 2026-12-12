@@ -9,6 +9,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fc, { check, PULL_REQUEST_RUNS } from "./fast_check.mjs";
 
+// The raw vendored module, for the identity proof below: the view must
+// pass every other member through unchanged. The release's law names this
+// file as the one that may import it: it is the helper's own test.
+const { default: rawFc } = await import(
+  new URL("vendor/fast-check/lib/fast-check.js", import.meta.url).href
+);
+
 function counting() {
   const seen = { n: 0 };
   const property = fc.property(fc.integer({ min: 0, max: 1000 }), () => {
@@ -95,4 +102,26 @@ test("a larger number at or below the pull request's is refused at either number
   withEnv("larger", () => {
     assert.throws(() => check(property, 50), /larger number/);
   });
+});
+
+test("the view refuses fast-check's own runners, by any name and in either mode", () => {
+  const message = /run the property through check\(\) of test\/fast_check\.mjs/;
+  const property = fc.property(fc.boolean(), () => true);
+  assert.throws(() => fc.assert(property, { numRuns: 2 }), message);
+  assert.throws(() => fc["assert"](property, { numRuns: 2 }), message);
+  const { assert: run } = fc;
+  assert.throws(() => run(property, { numRuns: 2 }), message);
+  assert.throws(() => fc.check(property, { numRuns: 2 }), message);
+  const { check: runCheck } = fc;
+  withEnv("larger", () => {
+    assert.throws(() => runCheck(property, { numRuns: 2 }), message);
+  });
+});
+
+test("the view passes every other member through, identical to the raw module's", () => {
+  assert.equal(fc.integer, rawFc.integer);
+  assert.equal(fc.property, rawFc.property);
+  assert.equal(fc.asyncProperty, rawFc.asyncProperty);
+  assert.equal(fc.sample, rawFc.sample);
+  assert.equal(fc.__version, rawFc.__version);
 });

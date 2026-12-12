@@ -23,8 +23,33 @@ registerHooks({
   },
 });
 
-const { default: fc } = await import(new URL("fast-check/lib/fast-check.js", VENDOR).href);
-export default fc;
+// The raw module stays private to this file. What a test file holds is the
+// view below, so fast-check's own runners cannot be reached beside
+// check(): a property run there escapes the larger number and the line
+// the gate counts. The view is a Proxy, not a frozen copy: a Proxy covers
+// every way a member is read (property access, computed name,
+// destructuring) and every key, present or added later, and passes each
+// member through to the module's own, so an untouched member stays
+// identical (fc.integer === the raw module's integer). assert and check
+// throw from it in every mode, not only at the larger number, so the
+// pull request's tests hold it too. fast-check 4.11.0 exports no async
+// property runner beside these two, so they are all there is to refuse.
+const { default: rawFc } = await import(new URL("fast-check/lib/fast-check.js", VENDOR).href);
+
+function refused(key) {
+  return () => {
+    throw new Error(
+      `fc.${key} is refused: run the property through check() of test/fast_check.mjs, so the release gate's larger number reaches every property`,
+    );
+  };
+}
+
+export default new Proxy(rawFc, {
+  get(target, key) {
+    if (key === "assert" || key === "check") return refused(key);
+    return Reflect.get(target, key, target);
+  },
+});
 
 // A pull request runs this many cases of each property, from this seed, so a
 // run is the same on every machine. A failure prints the seed and the shrunk
@@ -63,5 +88,5 @@ export function check(property, larger) {
   } else if (requested !== undefined && requested !== "") {
     throw new Error(`TEHAS_PROPERTY_RUNS holds ${JSON.stringify(requested)}: it is "larger" or unset or empty`);
   }
-  fc.assert(property, { seed: SEED, numRuns });
+  rawFc.assert(property, { seed: SEED, numRuns });
 }
