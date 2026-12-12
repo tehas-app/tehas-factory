@@ -49,8 +49,9 @@ const REFERENCE_KEYS: [&str; 9] = [
     "blockingIssue",
 ];
 
-/// The response keys of accounts: actors of content, which carry a
-/// login and a number and prove nothing.
+/// The response keys of accounts: actors of content, whose objects
+/// carry a typename, a login, a number and a date, each a scalar, and
+/// prove nothing.
 const ACCOUNT_KEYS: [&str; 7] = [
     "author", "editor", "actor", "assignee", "assignees", "mergedBy", "tagger",
 ];
@@ -343,7 +344,8 @@ fn account(value: &Word) -> usize {
 }
 
 /// The count for a root `viewer`: the credential's own account, which no
-/// argument reaches, of its login and number alone.
+/// argument reaches, of its typename, login and number alone, each of
+/// them a scalar.
 fn held_viewer(value: &Word) -> usize {
     match value {
         Word::Null => 0,

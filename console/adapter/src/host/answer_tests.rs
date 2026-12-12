@@ -9,8 +9,9 @@
 //! passes as the credential's own account; an item of `nodes(ids:)` is
 //! refused whoever it is. An object carrying a `repository`, a
 //! `baseRepository` or a `nameWithOwner` under an anchored node must
-//! name the instance's repository, and an account carries its login and
-//! number alone. Anything the check cannot prove refuses the whole
+//! name the instance's repository, and an account carries its typename,
+//! login, number and date alone, each of them a scalar. Anything the
+//! check cannot prove refuses the whole
 //! answer with a named reason, from which no id, no name of another
 //! repository and nothing else of the answer can reach the adapter or a
 //! line. A fully own answer passes byte equal. A rest answer is no
@@ -639,9 +640,10 @@ fn search_references_compare_by_name_apart_from_case() {
 }
 
 /// After the host refuses an answer, the gate's record of the request
-/// says refused after it was sent, under the one rule the port gives an
-/// answer the host holds back: the adapter was given the refusal, and
-/// the record tells the operator so.
+/// says refused after it was sent: the adapter was given the refusal,
+/// and the record tells the operator so. The refusal reuses `secret`,
+/// which the port words as an answer that holds a secret the host
+/// keeps; the host reuses it for any answer it holds back.
 #[test]
 fn after_a_refusal_the_gate_record_says_refused() {
     let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
