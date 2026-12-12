@@ -379,8 +379,14 @@ fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&En
 fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) -> At {
     let end = cap(until);
     match entry {
-        Some(e) if !e.held => data.bounded(end, Some((e.method, &|name: &str| e.value(name)))),
-        _ => data.bounded(end, None),
+        Some(e) if !e.held => {
+            data.owner(e.bot);
+            data.bounded(end, Some((e.method, &|name: &str| e.value(name))));
+        }
+        _ => {
+            data.owner(None);
+            data.bounded(end, None);
+        }
     }
     end
 }
@@ -400,6 +406,10 @@ struct Entry {
     method: &'static str,
     values: Vec<(&'static str, Vec<String>)>,
     held: bool,
+    /// The factory's own account id, which only the comment edit brings:
+    /// the gate holds that call's write to the author GitHub named for
+    /// the comment the entry names (`Given::owner`).
+    bot: Option<NonZeroU64>,
 }
 
 impl Entry {
@@ -408,7 +418,15 @@ impl Entry {
             method,
             values,
             held: false,
+            bot: None,
         }
+    }
+
+    /// The entry of the comment edit, beside the factory's own account
+    /// id the handle was opened with.
+    fn own(mut self, bot: Option<NonZeroU64>) -> Entry {
+        self.bot = bot;
+        self
     }
 
     /// The entry with the route words of an argument of a shape of its
@@ -2812,7 +2830,8 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
         let entry = Entry::of(
             "blueprint-writes.edit_comment",
             vec![("id", as_text(id.as_str())), ("body", as_text(body))],
-        );
+        )
+        .own(self.writes.bot);
         // The factory edits its own comments alone, as in tree: the
         // handle is the factory's and knows the bot id, and the comment,
         // read first on the read side, is the factory's. Else nothing is

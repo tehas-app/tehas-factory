@@ -23,6 +23,20 @@
 //! repository once. A gate of no repository begins no call with a
 //! search route.
 //!
+//! The gate holds a comment write to what GitHub answered, not to what
+//! the adapter claims. During the call that edits a comment it records,
+//! from the answer GitHub gives to the GET of the comment the call names,
+//! that author's id and whether its type said `Bot`; a write on the
+//! comment path passes only as the PATCH of that same comment, once the
+//! recorded author is a bot of the factory's own id the shim gave the
+//! call. The record is bound to where the read went: only the 2xx answer
+//! of the origin that carries the factory's credential records, and the
+//! write must name that same origin and that same plain path, so an
+//! answer carried onto another origin by a redirect records nothing.
+//! Every other comment write is refused before its first byte. The rule
+//! holds the issue comment shape alone: no port method today edits a
+//! review or a commit comment, and the rule widens with the port.
+//!
 //! - `grant`: the granted origins, a port call's routes and the caps.
 //! - `rules`: the path, value and header rules, pure.
 //! - `wire`: the gate's edges, the wire and the keys, and its records.
@@ -46,6 +60,7 @@ mod rules;
 pub mod wire;
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{Sent, Token};
@@ -90,6 +105,63 @@ struct InFlight {
     /// What core sent with the call beside its token, as the keys gave
     /// it when the call began.
     stamp: Stamp,
+    /// What the comment-edit rule holds for this call: set once, as the
+    /// call begins, and dropped with it. None outside an edit call, so
+    /// every comment write of one is refused.
+    edit: Option<Edit>,
+}
+
+/// What the comment-edit rule holds for the call in flight: the comment
+/// id the shim's entry names (None where it names none, which no write
+/// passes), the factory's own account id the handle was opened with
+/// (None refuses every comment write), and what the read of that id
+/// came back with. The record lives in the call alone: `end` drops it
+/// and the next `begin` replaces it, so no read of one call ever serves
+/// a write of another.
+#[derive(Clone)]
+struct Edit {
+    named: Option<u64>,
+    bot: Option<NonZeroU64>,
+    read: Option<Read>,
+}
+
+/// The read of the comment the call names, as the gate saw it: the
+/// origin that answered it with the factory's credential, the plain
+/// segments of its path, the id it named, and the author that answer
+/// gave. A write passes only on the same origin and the same path the
+/// read went to: the answer of another origin, or of another path of
+/// this one, holds no write.
+#[derive(Clone)]
+struct Read {
+    origin: String,
+    segs: Vec<String>,
+    id: u64,
+    author: Author,
+}
+
+/// The author of a comment as GitHub's answer named it: its id, and
+/// whether its type said `Bot` exactly.
+#[derive(Clone)]
+struct Author {
+    id: u64,
+    bot: bool,
+}
+
+/// A comment answer, read as the typed shape it is: the comment's own id
+/// and, where GitHub names an author, that account's id and type (a
+/// ghost account names none). The gate reads no other field, and makes
+/// no untyped value of the body.
+#[derive(serde::Deserialize)]
+struct CommentBody {
+    id: u64,
+    user: Option<CommentAuthor>,
+}
+
+#[derive(serde::Deserialize)]
+struct CommentAuthor {
+    id: u64,
+    #[serde(rename = "type")]
+    kind: String,
 }
 
 /// Every route of the call in flight that names one request's filled
@@ -160,6 +232,17 @@ struct Built {
 }
 
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
+
+/// The two plain segments that say a filled path is a comment's: the
+/// shape ends in these words and a canonical id. The gate's own knowledge
+/// of the supplier, as the search rule's and the endpoint's are, and the
+/// one place the shape is written.
+const COMMENT_WORDS: [&str; 2] = ["issues", "comments"];
+
+/// The port method whose comment write the gate holds to the author
+/// GitHub's answer named. The name is the shim's own entry, which the
+/// host hands the gate as the call begins, never a word of the plugin.
+const EDIT_COMMENT: &str = "blueprint-writes.edit_comment";
 
 /// The most bytes of the adapter's body on a graphql route: an
 /// operation's name and an empty object, read before any route's cap.
@@ -283,6 +366,69 @@ fn documents(path: &str) -> bool {
     plain_segments(path.trim_end_matches('/'))
         .last()
         .is_some_and(|s| names(s, "graphql"))
+}
+
+/// The comment id of a filled `path` of the comment shape: Some(Ok(n))
+/// where its segments end in the two comment words and a canonical
+/// decimal id, Some(Err(())) where they end in the words and a segment
+/// that is no such id, and None where the shape is another's. A trailing
+/// slash reads as absent, and a segment reads percent-decoded and in any
+/// case, as the supplier may serve either spelling: a write cannot reach
+/// the comment by a verb, a case or an escape the rule does not see.
+fn comment_of(path: &str) -> Option<Result<u64, ()>> {
+    let segs = plain_segments(path.trim_end_matches('/'));
+    let n = segs.len();
+    if n < 3
+        || !segs[n - 3..n - 1]
+            .iter()
+            .map(String::as_str)
+            .eq(COMMENT_WORDS)
+    {
+        return None;
+    }
+    let id = segs.last()?;
+    Some(
+        id.parse::<u64>()
+            .ok()
+            .filter(|v| v.to_string() == *id)
+            .ok_or(()),
+    )
+}
+
+/// Why a write on a comment path is refused, None where the rule holds
+/// it: only the PATCH of the comment the edit call names, on the same
+/// origin and the same plain path the call's read went to, once that
+/// answer named its author a bot of the factory's own id. The shim has
+/// held the author already, believing the component's read; this is the
+/// second, independent word, on what the supplier answered. A write of
+/// any other verb, of another comment, of another origin or path than
+/// the read's, of a call that is no edit, of a call given no bot id, or
+/// of one that read no author, is refused. The read's last segment is
+/// the id, compared as a number; the write's own spelling is held
+/// canonical by [`comment_of`] alone.
+fn author_rule(f: &InFlight, method: &str, origin: &str, path: &str) -> Option<Rule> {
+    let written = comment_of(path)?;
+    if method == "GET" || method == "HEAD" {
+        return None;
+    }
+    let segs = plain_segments(path.trim_end_matches('/'));
+    let held = f.call.method == EDIT_COMMENT
+        && method == "PATCH"
+        && written.is_ok_and(|n| {
+            f.edit.as_ref().is_some_and(|e| {
+                e.bot.is_some_and(|bot| {
+                    e.named == Some(n)
+                        && e.read.as_ref().is_some_and(|r| {
+                            r.origin == origin
+                                && r.id == n
+                                && r.segs[..r.segs.len() - 1] == segs[..segs.len() - 1]
+                                && r.author.bot
+                                && r.author.id == bot.get()
+                        })
+                })
+            })
+        });
+    (!held).then_some(Rule::Route)
 }
 
 /// Whether a route of `call` searches: its path reaches a search, or its
@@ -426,8 +572,28 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             writes: 0,
             maybe: BTreeSet::new(),
             stamp,
+            edit: None,
         });
         Ok(())
+    }
+
+    /// The comment-edit rule of the call in flight, when its method is
+    /// the edit: the comment id the shim's entry names, held to a
+    /// canonical decimal or to none, and the factory's own account id the
+    /// handle was opened with. A call of another method, and no call at
+    /// all, take nothing: its comment writes meet no record to pass.
+    pub fn edits(&mut self, named: Option<&str>, bot: Option<NonZeroU64>) {
+        let Some(f) = self.call.as_mut() else {
+            return;
+        };
+        if f.call.method != EDIT_COMMENT {
+            return;
+        }
+        f.edit = Some(Edit {
+            named: named.and_then(|s| s.parse::<u64>().ok().filter(|v| v.to_string() == s)),
+            bot,
+            read: None,
+        });
     }
 
     /// Ends the call in flight: its tokens are dropped, and the writes it
@@ -538,6 +704,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let Some(hit) = Hit::of(&f.call.routes, &req.origin, &req.method, &path) else {
             return refused(Rule::Route);
         };
+        // A comment write is the gate's own rule, held before the call's
+        // writes are spent: nothing of a refused one leaves the host.
+        if let Some(rule) = author_rule(f, &req.method, &req.origin, &path) {
+            return refused(rule);
+        }
         if hit.held(f) {
             return refused(Rule::Writes);
         }
@@ -844,6 +1015,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 self.refuse_last(Rule::Secret);
                 return Err(Error::RefusedAfterSend(Rule::Secret));
             }
+            let credentialed = attach.then_some(origin_id.as_str());
+            self.note_author(&url, &method, incoming.status, &incoming.body, credentialed);
             let headers = incoming
                 .headers
                 .into_iter()
@@ -979,6 +1152,63 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
+    /// Records the author GitHub's answer named for the comment the edit
+    /// call names, so the call's write can be held to it: only the 2xx
+    /// answer of the GET of that id, at its final hop on the origin that
+    /// carried the factory's credential (`from`, None wherever the hop
+    /// went out bare: off that origin, or onto another by a redirect),
+    /// whose body names the same id and reads as a comment with an
+    /// author. The record keeps that origin and the read's plain path:
+    /// a write passes only on the same origin and path. A later read of
+    /// the same id overwrites what came before: the settle read of a
+    /// call whose one write is spent is harmless. Anything else records
+    /// nothing: a fault, a redirect onto another origin, a redirect
+    /// refused, a body that does not read, a null author, and an answer
+    /// for any other comment.
+    fn note_author(
+        &mut self,
+        url: &Url,
+        method: &str,
+        status: u16,
+        body: &[u8],
+        from: Option<&str>,
+    ) {
+        let Some(f) = self.call.as_mut() else {
+            return;
+        };
+        let Some(edit) = f.edit.as_mut() else {
+            return;
+        };
+        let Some(from) = from.filter(|_| method == "GET" && matches!(status, 200..=299)) else {
+            return;
+        };
+        let Some(named) = edit.named else {
+            return;
+        };
+        let path = url.path();
+        let Some(Ok(n)) = comment_of(path) else {
+            return;
+        };
+        if n != named {
+            return;
+        }
+        let Ok(answer) = serde_json::from_slice::<CommentBody>(body) else {
+            return;
+        };
+        let Some(user) = answer.user.filter(|_| answer.id == n) else {
+            return;
+        };
+        edit.read = Some(Read {
+            origin: from.to_string(),
+            segs: plain_segments(path.trim_end_matches('/')),
+            id: n,
+            author: Author {
+                id: user.id,
+                bot: user.kind == "Bot",
+            },
+        });
+    }
+
     /// Whether an answer holds the person's token, the factory's token
     /// `carried` by the request's hops, or a secret the keys know of.
     fn holds_secret(&self, a: &wire::Incoming, carried: &[Token]) -> bool {
@@ -1100,6 +1330,7 @@ mod tests {
             writes: made,
             maybe: BTreeSet::new(),
             stamp: Stamp::default(),
+            edit: None,
         }
     }
 
@@ -1159,5 +1390,33 @@ mod tests {
         g.call = Some(in_flight(4, 0));
         g.end();
         assert_eq!(g.left(), u32::MAX);
+    }
+
+    /// A full own record holds no write of a call whose method is no
+    /// edit: the author rule asks the call's method first, and a record
+    /// set for the edit method of one call never serves the write of
+    /// another method.
+    #[test]
+    fn a_comment_write_of_a_no_edit_call_is_refused_by_the_author_rule() {
+        let mut f = in_flight(1, 0);
+        let path = format!("/x/y/{}/{}/9", COMMENT_WORDS[0], COMMENT_WORDS[1]);
+        f.edit = Some(Edit {
+            named: Some(9),
+            bot: Some(NonZeroU64::new(4_711).expect("a number")),
+            read: Some(Read {
+                origin: "api".to_string(),
+                segs: plain_segments(&path),
+                id: 9,
+                author: Author {
+                    id: 4_711,
+                    bot: true,
+                },
+            }),
+        });
+        assert_eq!(
+            author_rule(&f, "PATCH", "api", &path),
+            Some(Rule::Route),
+            "the record of an edit call holds no write of another method",
+        );
     }
 }

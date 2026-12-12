@@ -898,18 +898,26 @@ pub(super) fn rest_table(routes: &[String]) -> String {
 /// The path of issue 7's comments, under the instance's repository.
 pub(super) const COMMENTS: &str = "/repos/acme/{repo}/issues/7/comments";
 
-/// The path of comment 9, under the instance's repository.
+/// The path of comment 9, under the instance's repository. The gate holds
+/// every write of it but the PATCH of the edit call, so a law that tests
+/// a write of its verb and not its path goes elsewhere.
 pub(super) const COMMENT: &str = "/repos/acme/{repo}/issues/comments/9";
 
+/// The path of issue 7's lock, under the instance's repository: a write
+/// shape the comment rule does not hold.
+pub(super) const LOCK: &str = "/repos/acme/{repo}/issues/7/lock";
+
 /// The laws' table of rest writes and reads: a comment posted, edited and
-/// put, the comments read, a comment deleted, and a persisted read.
+/// put, the comments read, a comment deleted, a lock put and released,
+/// and a persisted read.
 pub(super) fn writes_table() -> Table {
     let routes = vec![
         rest("comments.create", "POST", COMMENTS, &[]),
         rest("comments.edit", "PATCH", COMMENT, &[]),
-        rest("lock.put", "PUT", "/repos/acme/{repo}/issues/7/lock", &[]),
+        rest("lock.put", "PUT", LOCK, &[]),
         rest("comments.list", "GET", COMMENTS, &[]),
         rest("comments.delete", "DELETE", COMMENT, &[]),
+        rest("lock.delete", "DELETE", LOCK, &[]),
         persisted(
             "BoardOnePull",
             &[
