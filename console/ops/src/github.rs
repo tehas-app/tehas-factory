@@ -1660,11 +1660,47 @@ pub fn give_gh_the_app() -> Result<(), u8> {
     Ok(())
 }
 
+/// Give this process the two tokens a planning turn's or a dev session's
+/// container is started with, the one owner of that pair. With an
+/// upstream named the App is asked nothing: the host's own name comes
+/// down and the session's mint through the port is all the container is
+/// given. Without one the App's token stands in `GH_TOKEN` and the
+/// narrowed one in the container's name. `who` names the asking command
+/// in the lines said on standard error; `Err` is the status whose reason
+/// was said there.
+pub fn give_session_tokens(who: &str) -> Result<(), u8> {
+    if names_upstream() {
+        // With an upstream named the App is asked nothing: the session's
+        // mint below is all the session is given, and the host's ask
+        // answers with the cycle's mint alone.
+        env::remove_var("GH_TOKEN");
+    } else {
+        let token = token_env().inspect_err(|_| {
+            eprintln!("{who}: no GitHub token for the app");
+        })?;
+        if token.is_empty() {
+            eprintln!("{who}: GH_TOKEN is not set (source ~/tehas/env.sh)");
+            return Err(64);
+        }
+        env::set_var("GH_TOKEN", token);
+    }
+    // What the container is given instead: the narrowed one, which reads
+    // issues. The command keeps the app's own for what it writes itself.
+    env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
+    let narrowed = session_token_env().inspect_err(|_| {
+        eprintln!("{who}: no narrowed GitHub token for the app");
+    })?;
+    env::set_var(tehas_core::sandbox::CYCLE_TOKEN, narrowed);
+    // The container reads it from its directory for as long as it runs.
+    renew_session();
+    Ok(())
+}
+
 /// The narrowed token of a planning turn's or a dev session's container, kept
 /// in state/github-session: the product repository, Contents and Pull
 /// requests write, Issues read. The command keeps the app's own token (see
 /// `token_env`) for what it writes to the tracker itself.
-pub fn session_token_env() -> Result<String, u8> {
+fn session_token_env() -> Result<String, u8> {
     let mint = UpstreamMint::of(&env_lookup, law_resolve());
     let needs: &[&str] = if mint.is_some() {
         &NEEDS_WITHOUT_APP
@@ -1693,7 +1729,7 @@ pub fn session_token_env() -> Result<String, u8> {
 /// `renew::every` reads it, the first one period after the start, and
 /// `renew::RETRY` seconds after a failed ask. A planning turn and a dev session
 /// run their container in this process, so the thread ends with them.
-pub fn renew_session() {
+fn renew_session() {
     static NEVER: AtomicBool = AtomicBool::new(false);
     let every = renew::every(&env::var("TEHAS_GITHUB_RENEW_EVERY").unwrap_or_default());
     let cmd = home_dir("bin/tehasbot");
