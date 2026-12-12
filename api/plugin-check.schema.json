@@ -67,5 +67,43 @@
         "type": "string"
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "description": "The code of check.rs and vet.rs sets name and dist_sha256 together or leaves both null, and prints no asks without a manifest it read: the ties of that, so the answer says what the code does.",
+      "if": {
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dist_sha256": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "name": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dist_sha256": {
+            "type": "null"
+          },
+          "asks": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
 }
