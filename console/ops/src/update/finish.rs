@@ -488,7 +488,7 @@ fn cycle_token_pushes(host: &Host) -> bool {
         return true;
     };
     let proof = push::prove(&host.home, &tree, &mut push::Real);
-    let lines = push::lines(&proof, &push::repo());
+    let lines = push::lines(&proof, &push::repo(), crate::github::names_upstream());
     if proof.starts() {
         lines.iter().for_each(|l| say(l));
     } else {
