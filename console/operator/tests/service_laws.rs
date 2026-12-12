@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -142,13 +143,23 @@ fn core_side(
 
 // The door and its asks.
 
-/// A door serving its own socket in a thread of its own; the keeper
-/// holds the socket's directory.
-fn open_door(service: Service) -> (Arc<Service>, PathBuf, tempfile::TempDir) {
+/// A door serving its own socket in a thread of its own, with the
+/// operator's own directory ready under the keeper's place for it to
+/// build runs in; the keeper holds both.
+fn open_door(
+    operator: Operator,
+    peer: Peer,
+    group_text: String,
+) -> (Arc<Service>, PathBuf, tempfile::TempDir) {
     let keep = tempfile::tempdir().expect("the instance's place");
     let path = keep.path().join("op.sock");
     let listener = UnixListener::bind(&path).expect("the door's socket");
-    let service = Arc::new(service);
+    let service = Arc::new(Service::new(
+        operator,
+        peer,
+        group_text,
+        op_dir(keep.path()),
+    ));
     let door = service.clone();
     thread::spawn(move || {
         let _ = door.serve(&listener);
@@ -157,13 +168,15 @@ fn open_door(service: Service) -> (Arc<Service>, PathBuf, tempfile::TempDir) {
 }
 
 /// One ask of the door: the probe's bytes, this plugin, these grants.
-fn law_ask(plugin: &str, key: u64, out: &Path) -> Ask {
+/// The asker's roots carry nothing the door does not overwrite: the run's
+/// `/out` and `/work` are the door's to build.
+fn law_ask(plugin: &str, key: u64) -> Ask {
     let mut a = Ask::new(
         plugin.to_string(),
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         CTX.to_string(),
-        Roots::new(out),
+        Roots::new(""),
         PROBE.as_bytes().to_vec(),
     );
     a.key = key;
@@ -171,11 +184,13 @@ fn law_ask(plugin: &str, key: u64, out: &Path) -> Ask {
     a
 }
 
-/// The run's `/out`, made real.
-fn out_dir(keep: &Path) -> PathBuf {
-    let out = keep.join("place/out");
-    fs::create_dir_all(&out).expect("the run's out");
-    out
+/// The operator's own directory for a law's door, standing under `keep`
+/// at 0700 as the instance's bootstrap makes it.
+fn op_dir(keep: &Path) -> PathBuf {
+    let op = keep.join("var/op");
+    fs::create_dir_all(&op).expect("the operator's directory");
+    fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("the door's own 0700");
+    op
 }
 
 /// One full ask of the door, on a connection of its own: the asker's
@@ -242,10 +257,11 @@ fn a_wrong_user_is_refused_before_the_run() {
             gid,
         ),
         String::new(),
+        op_dir(keep.path()),
     ));
     let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
     let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
-    let a = law_ask("law", 11, &out_dir(keep.path()));
+    let a = law_ask("law", 11);
     let door = service.clone();
     let handle = thread::spawn(move || door.handle(&mut door_end));
     let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
@@ -333,10 +349,11 @@ fn a_peer_without_the_instance_group_is_refused() {
         Operator::new(4).expect("an operator"),
         Peer::new(uid, "law".to_string(), "lawgrp".to_string(), foreign),
         String::new(),
+        op_dir(keep.path()),
     ));
     let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
     let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
-    let a = law_ask("law", 12, &out_dir(keep.path()));
+    let a = law_ask("law", 12);
     let door = service.clone();
     let handle = thread::spawn(move || door.handle(&mut door_end));
     let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
@@ -453,7 +470,17 @@ fn a_connected_stream_on_standard_input_stops_the_door() {
 #[test]
 fn a_listening_socket_on_standard_input_serves() {
     let keep = tempfile::tempdir().expect("the instance's place");
-    let path = keep.path().join("door.sock");
+    // The socket stands where the door reads its instance from: the
+    // operator's var has a `sock` directory with the door's socket and
+    // an `op` directory beside it, the door's own at 0700.
+    let path = keep.path().join("var/sock/op.sock");
+    fs::create_dir_all(path.parent().expect("a sock directory")).expect("the sock directory");
+    fs::create_dir_all(keep.path().join("var/op")).expect("the operator's directory");
+    fs::set_permissions(
+        keep.path().join("var/op"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("the door's own 0700");
     let listener = UnixListener::bind(&path).expect("the door's socket");
     let mut door = door_on_stdin(Stdio::from(OwnedFd::from(
         listener.try_clone().expect("the door keeps its own end"),
@@ -515,13 +542,11 @@ fn the_door_takes_the_group_of_the_socket_file_not_of_the_descriptor() {
         );
         return;
     };
-    rustix::fs::chown(
-        &path,
-        None,
-        Some(rustix::process::Gid::from_raw(file_gid)),
-    )
-    .expect("the file takes the group");
-    let fd_gid = rustix::fs::fstat(&listener).expect("the socket reads").st_gid;
+    rustix::fs::chown(&path, None, Some(rustix::process::Gid::from_raw(file_gid)))
+        .expect("the file takes the group");
+    let fd_gid = rustix::fs::fstat(&listener)
+        .expect("the socket reads")
+        .st_gid;
     assert_ne!(
         file_gid, fd_gid,
         "the file and the descriptor answer the same group: the law shows nothing"
@@ -605,11 +630,11 @@ fn door_refusals_read_as_no_answer() {
     // And live: bytes that are no ask of the door get the shape refusal,
     // keyed at zero so the asker can read it, and hold the gate.
     let keep = tempfile::tempdir().expect("the instance's place");
-    let _ = out_dir(keep.path());
     let service = Service::new(
         Operator::new(4).expect("an operator"),
         my_peer(),
         String::new(),
+        op_dir(keep.path()),
     );
     let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
     asker
@@ -666,8 +691,7 @@ fn a_reply_left_from_an_earlier_ask_never_reads_as_this_asks_answer() {
         .encode(42, 1)
         .expect("a frame");
     door_end.write_all(&fresh).expect("the answer went out");
-    let keep = tempfile::tempdir().expect("the instance's place");
-    let a = law_ask("law", 42, &out_dir(keep.path()));
+    let a = law_ask("law", 42);
     let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
     let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
     assert_eq!(answer.expect("the ask got its own answer"), b"fresh",);
@@ -675,8 +699,7 @@ fn a_reply_left_from_an_earlier_ask_never_reads_as_this_asks_answer() {
 
 #[test]
 fn a_dying_core_mid_answer_is_crashed() {
-    let keep = tempfile::tempdir().expect("the instance's place");
-    let a = law_ask("law", 7, &out_dir(keep.path()));
+    let a = law_ask("law", 7);
     let whole = DoorAnswer::Returned(b"the answer never arrived".to_vec())
         .encode(7, 1)
         .expect("a frame");
@@ -703,14 +726,13 @@ fn a_dying_core_mid_answer_is_crashed() {
 
 #[test]
 fn the_right_peer_gets_the_drivers_answer() {
-    let (service, path, keep) = open_door(Service::new(
+    let (service, path, _keep) = open_door(
         Operator::new(4).expect("an operator"),
         my_peer(),
         String::new(),
-    ));
+    );
     let release = Release::new();
-    let out = out_dir(keep.path());
-    let a = law_ask("law", 5, &out);
+    let a = law_ask("law", 5);
     let (answer, seen) = ask_the_door(
         &path,
         &a,
@@ -734,14 +756,13 @@ fn the_right_peer_gets_the_drivers_answer() {
 
 #[test]
 fn a_run_past_its_deadline_is_late() {
-    let (service, path, keep) = open_door(Service::new(
+    let (service, path, _keep) = open_door(
         Operator::new(4).expect("an operator"),
         my_peer(),
         String::new(),
-    ));
+    );
     let release = Release::new();
-    let out = out_dir(keep.path());
-    let a = law_ask("law", 6, &out);
+    let a = law_ask("law", 6);
     let (ours, theirs) = UnixStream::pair().expect("the run's channel");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let core = core_side(vec![Script::Hold], release.clone(), theirs, seen.clone());
@@ -777,12 +798,11 @@ fn a_run_past_its_deadline_is_late() {
 fn the_cap_holds_under_a_storm() {
     const CAP: usize = 3;
     const STORM: usize = 64;
-    let (service, path, keep) = open_door(Service::new(
+    let (service, path, _keep) = open_door(
         Operator::new(CAP).expect("an operator"),
         my_peer(),
         String::new(),
-    ));
-    let out = out_dir(keep.path());
+    );
     let release = Release::new();
     // The sampler watches the door while every ask is held inside its
     // head call: the runs at once never pass the operator's cap, which
@@ -808,10 +828,9 @@ fn the_cap_holds_under_a_storm() {
         let service = service.clone();
         let answers = answers.clone();
         let path = path.clone();
-        let out = out.clone();
         let release = release.clone();
         askers.push(thread::spawn(move || {
-            let a = law_ask(&format!("law-{at}"), at as u64 + 1, &out);
+            let a = law_ask(&format!("law-{at}"), at as u64 + 1);
             let result = ask_the_door(
                 &path,
                 &a,
@@ -864,22 +883,20 @@ fn the_cap_holds_under_a_storm() {
 
 #[test]
 fn a_second_run_of_one_plugin_does_not_run_beside_the_first() {
-    let (service, path, keep) = open_door(Service::new(
+    let (service, path, _keep) = open_door(
         Operator::new(4).expect("an operator"),
         my_peer(),
         String::new(),
-    ));
-    let out = out_dir(keep.path());
+    );
     let release = Release::new();
     // The first run, held inside its head call.
     let first = {
         let path = path.clone();
-        let out = out.clone();
         let release = release.clone();
         thread::spawn(move || {
             ask_the_door(
                 &path,
-                &law_ask("law", 1, &out),
+                &law_ask("law", 1),
                 vec![Script::Hold],
                 &release,
                 Duration::from_secs(60),
@@ -892,7 +909,7 @@ fn a_second_run_of_one_plugin_does_not_run_beside_the_first() {
     // written to at all.
     let second = ask_the_door(
         &path,
-        &law_ask("law", 2, &out),
+        &law_ask("law", 2),
         Vec::new(),
         &release,
         Duration::from_secs(30),
@@ -925,7 +942,7 @@ fn a_second_run_of_one_plugin_does_not_run_beside_the_first() {
     // runs.
     let third = ask_the_door(
         &path,
-        &law_ask("law", 3, &out),
+        &law_ask("law", 3),
         vec![Script::Say],
         &release,
         Duration::from_secs(30),

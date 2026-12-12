@@ -4,7 +4,9 @@
 //! are gone when the invocation returns, on every path it ends by. The
 //! cleaning walks the tree by handle from the run's own directory: it
 //! follows no link out of it, enters no device, fifo or socket, and
-//! stops with a report past its bounds rather than looping.
+//! stops with a report past its bounds rather than looping. A plugin's
+//! kept files stand apart, in their own directory under the operator's
+//! var directory, between the runs of that plugin.
 
 use std::io;
 use std::os::fd::AsFd;
@@ -20,12 +22,13 @@ use crate::files::Roots;
 
 /// The directory of run directories, under the operator's var directory.
 const RUNS: &str = "runs";
+/// The directory of the plugins' kept files, under the operator's var
+/// directory: one directory per plugin, standing between its runs.
+const STATE: &str = "state";
 /// The run's own writable directory (`/out`).
 const OUT: &str = "out";
 /// The run's scratch (`/work`).
 const WORK: &str = "work";
-/// The run's kept files (`/state`).
-const STATE: &str = "state";
 /// The run's copy of its feeds (`/feed`), made by [`RunDirs::place_feeds`].
 const FEED: &str = "feed";
 /// The run's given files (`/given`).
@@ -54,32 +57,41 @@ const DIR_FLAGS: OFlags = OFlags::empty()
 /// taken away when the value is dropped, which is when the invocation
 /// returns on any path it ends by.
 pub struct RunDirs {
-    /// Where the set stands: `<var>/runs/<plugin>_<run>`.
+    /// Where the set stands: `<op>/runs/<plugin>_<run>`.
     base: PathBuf,
     /// The roots the set answers for, with the feed's copy joined once
     /// [`RunDirs::place_feeds`] has made it.
     roots: Roots,
 }
 
+/// Whether `plugin` may name a plugin's directories: letters, digits and
+/// dashes, the shape a directory name takes without needing an escape.
+fn name_ok(plugin: &str) -> io::Result<()> {
+    if plugin.is_empty()
+        || !plugin
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a run directory name is letters, digits and dashes only",
+        ));
+    }
+    Ok(())
+}
+
 impl RunDirs {
     /// Makes a new set of run directories for plugin `plugin` and run
-    /// `run` under the operator's var directory `op`: `out`, `work`,
-    /// `state` and `given`, and `view` when the run has one, each made
-    /// at 0700. The name is taken only once: with a set of that name
-    /// standing, this is an error, so a run never starts inside what an
-    /// earlier one left. An error means no directory was left behind.
+    /// `run` under the operator's var directory `op`: `out`, `work` and
+    /// `given`, and `view` when the run has one, each made at 0700. The
+    /// name is taken only once: with a set of that name standing, this
+    /// is an error, so a run never starts inside what an earlier one
+    /// left. An error means no directory was left behind. The plugin's
+    /// kept files are not part of the set: [`plugin_state`] keeps them
+    /// between its runs.
     pub fn fresh(op: &Path, plugin: &str, run: u64, view: bool) -> io::Result<RunDirs> {
+        name_ok(plugin)?;
         let name = format!("{plugin}_{run}");
-        if plugin.is_empty()
-            || !plugin
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a run directory name is letters, digits and dashes only",
-            ));
-        }
         let op_dir = rfs::openat(rfs::CWD, op, DIR_FLAGS, Mode::empty())?;
         match rfs::mkdirat(&op_dir, RUNS, Mode::from_bits_retain(0o700)) {
             Ok(()) => {}
@@ -92,10 +104,7 @@ impl RunDirs {
         rfs::mkdirat(&runs, name.as_str(), Mode::from_bits_retain(0o700))?;
         let base_dir = rfs::openat(&runs, name.as_str(), DIR_FLAGS, Mode::empty())?;
         let mut made: Vec<&str> = Vec::new();
-        for child in [OUT, WORK, STATE, GIVEN]
-            .into_iter()
-            .chain(view.then_some(VIEW))
-        {
+        for child in [OUT, WORK, GIVEN].into_iter().chain(view.then_some(VIEW)) {
             let opened = match rfs::mkdirat(&base_dir, child, Mode::from_bits_retain(0o700)) {
                 Ok(()) => {
                     made.push(child);
@@ -134,12 +143,35 @@ impl RunDirs {
             product: view.then(|| base.join(VIEW)),
             out: base.join(OUT),
             work: Some(base.join(WORK)),
-            state: Some(base.join(STATE)),
+            // The kept files are the plugin's own, not the run's: see
+            // [`plugin_state`].
+            state: None,
             feed: None,
             live: None,
             given: Some(base.join(GIVEN)),
         };
         Ok(RunDirs { base, roots })
+    }
+
+    /// The place one plugin's runs keep files between them:
+    /// `<op>/state/<plugin>`, made at 0700 at its first use and never
+    /// taken by a run's cleaning. The cap gives one plugin one run at a
+    /// time, so its runs take turns at this directory.
+    pub fn plugin_state(op: &Path, plugin: &str) -> io::Result<PathBuf> {
+        name_ok(plugin)?;
+        let op_dir = rfs::openat(rfs::CWD, op, DIR_FLAGS, Mode::empty())?;
+        match rfs::mkdirat(&op_dir, STATE, Mode::from_bits_retain(0o700)) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let state = rfs::openat(&op_dir, STATE, DIR_FLAGS, Mode::empty())?;
+        match rfs::mkdirat(&state, plugin, Mode::from_bits_retain(0o700)) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(op.join(STATE).join(plugin))
     }
 
     /// The roots of this set, for the run's `fs` port.
@@ -194,10 +226,15 @@ fn clean(base: &Path) -> io::Result<()> {
     let Some(name) = base.file_name().map(|n| n.to_os_string()) else {
         return Err(rustix::io::Errno::INVAL.into());
     };
+    // The thread that cleans can carry the deadline of a host call that
+    // was still in flight when the run ended. A budget already spent at
+    // the walk's start is no budget: the walk goes on with its depth and
+    // entry bounds, since the set must go. One still ahead bounds it.
+    let budget = deadline::until().filter(|until| std::time::Instant::now() < *until);
     match rfs::openat(&runs, &name, DIR_FLAGS, Mode::empty()) {
         Ok(dir) => {
             let mut entries = 0usize;
-            let walked = clean_below(&dir, 0, &mut entries);
+            let walked = clean_below(&dir, 0, &mut entries, budget);
             // The set goes even after a report: what the walk could
             // not take stands in the way of the directory itself, so
             // the removal below answers the same failure again and the
@@ -218,7 +255,12 @@ fn clean(base: &Path) -> io::Result<()> {
 /// One directory of the walk: each entry judged by the opened parent,
 /// files and links unlinked, directories made writable, entered by
 /// handle and removed after. The bounds are the whole walk's.
-fn clean_below<Fd: AsFd>(dir: &Fd, depth: usize, entries: &mut usize) -> io::Result<()> {
+fn clean_below<Fd: AsFd>(
+    dir: &Fd,
+    depth: usize,
+    entries: &mut usize,
+    budget: Option<std::time::Instant>,
+) -> io::Result<()> {
     let mut failed: Option<io::Error> = None;
     if depth > CLEAN_DEPTH_MAX {
         return Err(io::Error::new(
@@ -226,7 +268,7 @@ fn clean_below<Fd: AsFd>(dir: &Fd, depth: usize, entries: &mut usize) -> io::Res
             format!("the run directories stand deeper than {CLEAN_DEPTH_MAX} levels"),
         ));
     }
-    if let Some(deadline) = deadline::until() {
+    if let Some(deadline) = budget {
         if std::time::Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -287,7 +329,7 @@ fn clean_below<Fd: AsFd>(dir: &Fd, depth: usize, entries: &mut usize) -> io::Res
                 continue;
             }
         };
-        if let Err(e) = clean_below(&child_dir, depth + 1, entries) {
+        if let Err(e) = clean_below(&child_dir, depth + 1, entries, budget) {
             failed = failed.or(Some(e));
         }
         drop(child_dir);

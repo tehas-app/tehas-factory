@@ -32,8 +32,9 @@ use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -56,6 +57,7 @@ use crate::imports::Imports;
 use crate::limits::{Cause, Limits};
 use crate::lines::Lines;
 use crate::run::{Ended, Exports, Operator, RUNS};
+use crate::rundirs::RunDirs;
 
 /// The one version of the door's own frame. A frame of any other is
 /// refused.
@@ -276,8 +278,10 @@ pub struct Ask {
     timeout_ms: u64,
     /// The run's ctx, as api/plugin-ctx.schema.json gives it.
     ctx: String,
-    /// The run's directories: the narrow view core prepared and the
-    /// run's own places.
+    /// The roots the asker gives: the narrow view core prepared, the
+    /// feed, the live files and the given files. The run's `/out` and
+    /// `/work` are built by the door and the plugin's kept files are the
+    /// door's to keep: none of them rides the wire.
     roots: Roots,
     /// The plugin's compiled component.
     component: Vec<u8>,
@@ -320,9 +324,11 @@ impl Ask {
         }
         body.extend_from_slice(&self.timeout_ms.to_le_bytes());
         bounded32(&mut body, self.ctx.as_bytes(), CTX_MAX)?;
-        bounded(&mut body, &self.roots.out.to_string_lossy(), PATH_MAX)?;
+        // The asker's roots give only product, feed, live and given: the
+        // run's /out and /work are built by the door and the plugin's
+        // kept files are the door's to keep, so those three leave the
+        // wire and no ask can name them.
         opt_path(&mut body, self.roots.product.as_deref())?;
-        opt_path(&mut body, self.roots.state.as_deref())?;
         opt_path(&mut body, self.roots.feed.as_deref())?;
         opt_path(&mut body, self.roots.live.as_deref())?;
         opt_path(&mut body, self.roots.given.as_deref())?;
@@ -342,14 +348,14 @@ impl Ask {
         }
         let timeout_ms = r.u64()?;
         let ctx = String::from_utf8(r.bytes(CTX_MAX)?).map_err(|_| DOOR_REFUSALS[0])?;
-        let out = std::path::PathBuf::from(r.text(PATH_MAX)?);
+        // The wire carries only the asker's four roots: the door builds
+        // the run's /out and /work and keeps the plugin's /state, so an
+        // ask names none of them and none of them reads back.
         let roots = Roots {
             product: r.path()?,
-            out,
-            // The door never hands a run the scratch directory: the run
-            // gets its /out and what core places.
+            out: std::path::PathBuf::new(),
             work: None,
-            state: r.path()?,
+            state: None,
             feed: r.path()?,
             live: r.path()?,
             given: r.path()?,
@@ -820,16 +826,41 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A fresh set of run directories under the operator's directory `op`,
+/// named by the door's own run count. A name that stands was left by an
+/// earlier door that died mid-run: it is tried again with the next
+/// number, a bounded few times, and never entered.
+fn made_dirs(made: &AtomicU64, op: &Path, plugin: &str) -> Result<RunDirs, Ended> {
+    for _ in 0..8 {
+        let run = made.fetch_add(1, Ordering::Relaxed);
+        match RunDirs::fresh(op, plugin, run, false) {
+            Ok(dirs) => return Ok(dirs),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Ended::Failed(e.into())),
+        }
+    }
+    Err(Ended::Failed(wasmtime::Error::msg(
+        "the operator's runs directory holds no free name for a run",
+    )))
+}
+
 /// The run's ports, made whole for one run once: the `fs` of
 /// `crate::files` over the run's roots, the `log` of `crate::lines`, and
 /// the `git` and `model` of the run's one channel to its asker. The
 /// `wasm` and `run` rows are not ports of the door: they link as stand
-/// ins that refuse, naming the engines they wait on.
+/// ins that refuse, naming the engines they wait on. The set of
+/// directories the run stands in goes with the ports: it is taken away
+/// when the last hold of the run's data ends, which is when the
+/// invocation returns on every path it ends by.
 #[derive(Clone)]
 struct Bundle {
     files: Files,
     chan: CoreChannel,
     lines: Lines,
+    // Held for its end alone: the set of directories goes when the last
+    // hold of this bundle ends.
+    #[allow(dead_code)]
+    dirs: Arc<RunDirs>,
 }
 
 impl Fs for Bundle {
@@ -990,25 +1021,40 @@ fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()>
 }
 
 /// The door: the operator behind it, the peer every connection must
-/// show, the `/etc/group` text that check reads, and the plugins running
-/// right now, one at most each.
+/// show, the `/etc/group` text that check reads, the operator's own
+/// directory that run directories are built and cleaned under, and the
+/// plugins running right now, one at most each.
 pub struct Service {
     operator: Operator,
     peer: Peer,
     group_text: String,
+    /// The operator's own directory, as the door's socket names it and
+    /// [`check_operator_dir`] judges it.
+    op: std::path::PathBuf,
+    /// The number the next run's directories are named by.
+    made: AtomicU64,
     started: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
 }
 
 impl Service {
     /// A door for one instance: the operator that runs the runs, the
-    /// peer every ask's connection must show, and the `/etc/group` text
-    /// read once at the door's start for that check.
-    pub fn new(operator: Operator, peer: Peer, group_text: String) -> Service {
+    /// peer every ask's connection must show, the `/etc/group` text read
+    /// once at the door's start for that check, and the operator's own
+    /// directory `op`, where each run's directories are built and its
+    /// kept files stand.
+    pub fn new(
+        operator: Operator,
+        peer: Peer,
+        group_text: String,
+        op: std::path::PathBuf,
+    ) -> Service {
         Service {
             operator,
             peer,
             group_text,
+            op,
+            made: AtomicU64::new(0),
             started: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
         }
@@ -1054,9 +1100,17 @@ impl Service {
 
     /// One plugin run, from this ask to the body's answer: the plugin's
     /// one place, the component compiled, the five ports linked once and
-    /// the standing-in rows with them, and the run through the
-    /// operator's own path. The run's channel goes whole to the run's
-    /// `git` and `model` ports; its asker keeps its own end.
+    /// the standing-in rows with them, and the run through the operator's
+    /// own path. The run's channel goes whole to the run's `git` and
+    /// `model` ports; its asker keeps its own end.
+    ///
+    /// The run's `/out` and `/work` are built fresh under the operator's
+    /// own directory, and only once the cap gives a place: the
+    /// directories are made inside the run's own data, so a run refused
+    /// `Full` makes none, and they go with the data on every end path.
+    /// The asker's roots give only product, given, feed and live; the
+    /// feed is copied into the run's set, and the run keeps its files in
+    /// the plugin's own directory, which no run's cleaning takes.
     fn run_with<R>(
         &self,
         ask: &Ask,
@@ -1075,11 +1129,6 @@ impl Service {
         let component = Component::new(self.engine(), &ask.component)
             .map_err(|e| Stopped::Ended(Ended::Failed(e)))?;
         let budget = Budget::new(&grants);
-        let bundle = Bundle {
-            files: Files::new(ask.roots.clone(), budget.clone()),
-            chan: CoreChannel::new(channel),
-            lines: Lines::new(),
-        };
         let mut imports = Imports::new(&self.operator);
         add_fs(&mut imports).map_err(failed)?;
         add_log(&mut imports).map_err(failed)?;
@@ -1089,12 +1138,39 @@ impl Service {
         add_run_standin(&mut imports).map_err(failed)?;
         let limits = Limits::for_timeout(Duration::from_millis(ask.timeout_ms));
         self.started.fetch_add(1, Ordering::Relaxed);
+        let op = self.op.clone();
+        let plugin = ask.plugin.clone();
+        let feed = ask.roots.feed.clone();
+        let product = ask.roots.product.clone();
+        let live = ask.roots.live.clone();
+        let given = ask.roots.given.clone();
+        let made = &self.made;
         self.operator
-            .run(
+            .run_made(
                 &component,
                 &imports,
                 limits,
-                Host::with_budget(grants, bundle, budget),
+                || -> Result<Host<Bundle>, Ended> {
+                    let mut dirs = made_dirs(made, &op, &plugin)?;
+                    if let Some(source) = feed.as_deref() {
+                        dirs.place_feeds(source, &grants)
+                            .map_err(|e| Ended::Failed(e.into()))?;
+                    }
+                    let mut roots = dirs.roots();
+                    roots.product = product;
+                    roots.live = live;
+                    roots.given = given;
+                    roots.state = Some(
+                        RunDirs::plugin_state(&op, &plugin).map_err(|e| Ended::Failed(e.into()))?,
+                    );
+                    let bundle = Bundle {
+                        files: Files::new(roots, budget.clone()),
+                        chan: CoreChannel::new(channel),
+                        lines: Lines::new(),
+                        dirs: Arc::new(dirs),
+                    };
+                    Ok(Host::with_budget(grants.clone(), bundle, budget.clone()))
+                },
                 body,
             )
             .map_err(Stopped::Ended)
@@ -1227,13 +1303,9 @@ fn listener_from_stdin() -> Result<UnixListener, String> {
     Ok(UnixListener::from(given))
 }
 
-/// The instance's group: the group of the socket FILE the door listens
-/// on. On a socket descriptor `fstat` answers the creating process's
-/// group, not the one the host's socket settings gave the file, so the
-/// door reads its own bound path and judges that file with the link not
-/// followed: it must be a socket, and its group is the instance's. An
-/// abstract or unnamed address is a refusal: a door stands on a path.
-pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
+/// The path the door's listener is bound to, as the kernel gives it. An
+/// abstract or unnamed address answers none: a door stands on a path.
+fn bound_path(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
     let any = rustix::net::getsockname(listener)
         .map_err(|e| format!("the door's socket does not name itself: {e}"))?;
     let addr = rustix::net::SocketAddrUnix::try_from(any)
@@ -1244,13 +1316,78 @@ pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
                 .to_string(),
         );
     };
-    let shown = String::from_utf8_lossy(path.to_bytes()).into_owned();
-    let stat = rustix::fs::statat(rustix::fs::CWD, &*path, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(|e| format!("the door's socket file {shown} does not read: {e}"))?;
+    // The kernel's bytes name the path: what `path` gave is a C string
+    // of them, and the trailing NUL is the C in it.
+    Ok(std::path::PathBuf::from(
+        <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path.to_bytes()),
+    ))
+}
+
+/// The instance's group: the group of the socket FILE the door listens
+/// on. On a socket descriptor `fstat` answers the creating process's
+/// group, not the one the host's socket settings gave the file, so the
+/// door reads its own bound path and judges that file with the link not
+/// followed: it must be a socket, and its group is the instance's. An
+/// abstract or unnamed address is a refusal: a door stands on a path.
+pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
+    let path = bound_path(listener)?;
+    let shown = path.display();
+    let stat = rustix::fs::statat(
+        rustix::fs::CWD,
+        &path,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(|e| format!("the door's socket file {shown} does not read: {e}"))?;
     if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Socket {
         return Err(format!("the door's socket path {shown} is no socket file"));
     }
     Ok(stat.st_gid)
+}
+
+/// The operator's own directory, read from the door's socket: the socket
+/// stands at `<var>/sock/op.sock`, so the operator's place is the `op`
+/// directory beside `sock`. No environment name is needed: the socket
+/// says where the instance's var is.
+fn operator_dir(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
+    let path = bound_path(listener)?;
+    let var = path
+        .parent()
+        .and_then(|sock_dir| sock_dir.parent())
+        .ok_or_else(|| {
+            format!(
+                "the door's socket path {} stands too shallow",
+                path.display()
+            )
+        })?;
+    Ok(var.join("op"))
+}
+
+/// Whether `dir` is the operator's own directory as the instance's
+/// bootstrap makes it: a directory owned by this door's own uid, standing
+/// at 0700, judged with the link not followed. Err names why it is not;
+/// the door starts on nothing else.
+pub fn check_operator_dir(dir: &std::path::Path) -> Result<(), String> {
+    let shown = dir.display();
+    let stat = rustix::fs::statat(rustix::fs::CWD, dir, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|e| format!("the operator's directory {shown} does not read: {e}"))?;
+    let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+    if kind != rustix::fs::FileType::Directory {
+        return Err(format!(
+            "the operator's directory {shown} is no directory: {kind:?}"
+        ));
+    }
+    if stat.st_uid != rustix::process::getuid().as_raw() {
+        return Err(format!(
+            "the operator's directory {shown} is not this door's own"
+        ));
+    }
+    let mode = stat.st_mode & 0o7777;
+    if mode != 0o700 {
+        return Err(format!(
+            "the operator's directory {shown} stands at {mode:o}, not 0700"
+        ));
+    }
+    Ok(())
 }
 
 /// The door as its command starts it: the socket it is given on standard
@@ -1261,6 +1398,11 @@ pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
 pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     let listener = listener_from_stdin()?;
     let group_gid = instance_group(&listener)?;
+    // The operator's own directory comes from the socket: the door builds
+    // and cleans each run's directories under it, so it must stand as the
+    // instance's bootstrap made it before the door takes its first ask.
+    let op = operator_dir(&listener)?;
+    check_operator_dir(&op)?;
     let var = |key: &str| std::env::var(key).ok();
     let login = var(LOGIN_UID_ENV).ok_or(format!("{LOGIN_UID_ENV} is not set"))?;
     let login_uid = login
@@ -1287,6 +1429,7 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
             operator,
             Peer::new(login_uid, login_name, group, group_gid),
             group_text,
+            op,
         ),
         listener,
     ))

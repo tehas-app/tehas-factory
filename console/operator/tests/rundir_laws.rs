@@ -4,17 +4,22 @@
 //! by. The cleaning walks the tree by handle and never follows a link
 //! out of the run directory.
 
+use std::collections::VecDeque;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs as unix_fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use tehas_core::plugin::channel::{read_frame, Answer, Frame, Reply};
 use tehas_operator::rundirs::RunDirs;
-use tehas_operator::{Cause, Ended, Files, Imports, Limits, Operator};
+use tehas_operator::service::{self, Ask, Peer, Service, Stopped};
+use tehas_operator::{Cause, Ended, Files, Imports, Limits, Operator, Roots};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Grant, Grants, Name, RunPath};
@@ -310,14 +315,20 @@ fn run_dirs_are_0700_and_made_new() {
         "the run directories stand under the operator's own runs directory"
     );
     let roots = one.roots();
+    // The kept files are no longer part of the set: a run's own
+    // directory holds none.
+    assert!(
+        roots.state.is_none(),
+        "the run set carries a state directory of its own"
+    );
+    assert!(
+        !one.path().join("state").exists(),
+        "the cleaning's reach includes a per-run state directory"
+    );
     let mut dirs: Vec<(&str, PathBuf)> = vec![
         ("base", one.path().to_path_buf()),
         ("out", roots.out.clone()),
         ("work", roots.work.expect("the run gets a work directory")),
-        (
-            "state",
-            roots.state.expect("the run gets a state directory"),
-        ),
         (
             "given",
             roots.given.expect("the run gets a given directory"),
@@ -353,4 +364,578 @@ fn run_dirs_are_0700_and_made_new() {
     let mut files = port(&again);
     let entries = files.list(&ask("/out"), true).expect("the fresh out lists");
     assert!(entries.is_empty(), "the name came back with {entries:?}");
+}
+
+// ----------------------------------------------- the door's placement
+//
+// The laws above hold the sets in the hand. What the factory leans on
+// is what the door places, so these laws ask the door and never a
+// helper: an asked run gets a new `/out` and `/work` and finds nothing
+// of an earlier run; they are gone when the invocation returns, on a
+// normal end, on a failed one and on a time trap; a run refused `Full`
+// makes none; one run's kept files are read by the next run of that
+// plugin and by no other plugin's run; and the cleaning never follows a
+// link out. The probe below writes what it found and what it was told
+// to write, so the answers carry the proof: it answers its own error
+// when `/out` still carries what an earlier run wrote there.
+
+/// The probe that writes its marks and answers the gate's allow.
+const PROBE_ALLOW: &[u8] = include_bytes!("rundir_laws/door_probe.wat");
+/// The probe that fails at once: the run's end is a failure of its own.
+const PROBE_FAIL: &[u8] = include_bytes!("rundir_laws/fail_probe.wat");
+/// The probe that spins after its head call, so the time limit is what
+/// ends the run.
+const PROBE_SPIN: &[u8] = include_bytes!("rundir_laws/trap_probe.wat");
+/// The gate's allow, as the probe's driver answers it.
+const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
+/// The run's ctx, a gate's own.
+const CTX: &str = r#"{"trigger":"gate"}"#;
+/// The sha the scripted core answers `git.head` with.
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A door the law can release: every held call waits here.
+#[derive(Clone)]
+struct Release(Arc<(Mutex<bool>, Condvar)>);
+
+impl Release {
+    fn new() -> Release {
+        Release(Arc::new((Mutex::new(false), Condvar::new())))
+    }
+
+    fn hold(&self) {
+        let (lock, cv) = &*self.0;
+        let mut held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*held {
+            held = cv.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn go(&self) {
+        let (lock, cv) = &*self.0;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        cv.notify_all();
+    }
+}
+
+/// What the scripted core does with the next call it is sent.
+#[derive(Clone, Copy)]
+enum Script {
+    /// Answers it at once.
+    Say,
+    /// Takes it, holds it until the law releases, then answers it.
+    Hold,
+}
+
+/// What the scripted core side of a run was sent.
+type Seen = Arc<Mutex<Vec<Frame>>>;
+
+/// The core's end of a run's channel: it answers every call with the
+/// head sha and holds each scripted `Hold` until the release. The door
+/// end closing is its end; no law needs its joining.
+fn core_side(scripts: Vec<Script>, release: Release, mut theirs: UnixStream, seen: Seen) {
+    thread::spawn(move || {
+        let mut scripts: VecDeque<Script> = scripts.into();
+        while let Ok(frame) = read_frame(&mut theirs) {
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(frame.clone());
+            if matches!(scripts.pop_front(), Some(Script::Hold)) {
+                release.hold();
+            }
+            let body = Reply::Answer(Answer::Text(SHA.to_string()))
+                .encode(frame.call)
+                .expect("the script's reply");
+            let answer = Frame {
+                call: frame.call,
+                id: frame.id,
+                body,
+            };
+            let _ = theirs.write_all(&answer.encode().expect("a frame"));
+        }
+    });
+}
+
+/// Our uid and gid, read as the door reads a peer's.
+fn me() -> (u32, u32) {
+    let (_ours, theirs) = UnixStream::pair().expect("a connection");
+    let cred = service::cred_of(&theirs).expect("the kernel reads its peer");
+    (cred.uid, cred.gid)
+}
+
+/// The peer the door of a law admits: this process, with its own group.
+fn my_peer() -> Peer {
+    let (uid, gid) = me();
+    Peer::new(uid, "law".to_string(), "lawgrp".to_string(), gid)
+}
+
+/// A door serving its own socket in a thread of its own, building its
+/// runs under `op`. The keeper holds the socket.
+fn open_door(op: &Path) -> (PathBuf, tempfile::TempDir) {
+    let keep = tempfile::tempdir().expect("the door's place");
+    let path = keep.path().join("op.sock");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let service = Arc::new(Service::new(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+        op.to_path_buf(),
+    ));
+    let door = service.clone();
+    thread::spawn(move || {
+        let _ = door.serve(&listener);
+    });
+    (path, keep)
+}
+
+/// One ask of the door probe: the plugin's grants, these bytes, this
+/// timeout. The asker's roots carry only what the asker may give.
+fn door_ask(plugin: &str, key: u64, wasm: &[u8], timeout_ms: u64) -> Ask {
+    let mut a = Ask::new(
+        plugin.to_string(),
+        vec![Grant::Product, Grant::History, Grant::Keep],
+        timeout_ms,
+        CTX.to_string(),
+        Roots::new(""),
+        wasm.to_vec(),
+    );
+    a.key = key;
+    a.id = 1;
+    a
+}
+
+/// One full ask of the door on a connection of its own: the asker's
+/// answer, with the core side answering as `scripts` says.
+fn ask_the_door(
+    path: &Path,
+    a: &Ask,
+    scripts: Vec<Script>,
+    release: &Release,
+    seen: Seen,
+    limit: Duration,
+) -> Result<Vec<u8>, Stopped> {
+    let mut stream = UnixStream::connect(path).expect("the door's socket");
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    core_side(scripts, release.clone(), theirs, seen);
+    let answer = tehas_operator::ask::ask(&mut stream, a, &ours, limit);
+    drop(ours);
+    answer
+}
+
+/// Whether the asker got the gate's allow bytes as its answer.
+fn allowed(answer: &Result<Vec<u8>, Stopped>) -> bool {
+    matches!(answer, Ok(bytes) if *bytes == ALLOW)
+}
+
+/// The run directory names under the operator directory, sorted.
+fn run_names(op: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(op.join("runs"))
+        .map(|read| {
+            read.map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// The entry names of one directory, sorted.
+fn list_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("the directory reads")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Wait until `test` holds, or fail: a law never spins forever.
+fn wait_until(label: &str, test: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !test() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{label} never held"
+        );
+        thread::yield_now();
+    }
+}
+
+/// An asked run gets a new `/out` and `/work` and finds nothing of an
+/// earlier run. The probe answers its own error when `/out` carries
+/// what an earlier run wrote, so two allowed runs of one plugin are
+/// the proof; the held run shows what stands while it runs.
+#[test]
+fn an_asked_run_gets_new_out_and_work_and_finds_nothing_of_an_earlier_run() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let release = Release::new();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let held = {
+        let path = path.clone();
+        let release = release.clone();
+        let seen = seen.clone();
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &door_ask("law", 1, PROBE_ALLOW, 30_000),
+                vec![Script::Hold],
+                &release,
+                seen,
+                Duration::from_secs(30),
+            )
+        })
+    };
+    wait_until("the held run's head call", || {
+        !seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    });
+    // While the run stands: one run directory, carrying this plugin,
+    // its out and work carrying only what this run wrote.
+    let names = run_names(&op);
+    assert_eq!(names.len(), 1, "one run stands: {names:?}");
+    assert!(
+        names[0].starts_with("law_"),
+        "the run directory carries the plugin's name: {names:?}"
+    );
+    let base = op.join("runs").join(&names[0]);
+    assert_eq!(
+        list_names(&base.join("out")),
+        vec!["seen.txt".to_string()],
+        "the run's out carries more than it wrote"
+    );
+    assert_eq!(
+        list_names(&base.join("work")),
+        vec!["scratch.txt".to_string()],
+        "the run's work carries more than it wrote"
+    );
+    for part in ["", "out", "work"] {
+        let mode = fs::metadata(if part.is_empty() {
+            base.clone()
+        } else {
+            base.join(part)
+        })
+        .expect("the directory stands")
+        .permissions()
+        .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "the run's {part} is not the door's own 0700");
+    }
+    release.go();
+    let answer = held.join().expect("the asker ends");
+    assert!(allowed(&answer), "the first run did not answer");
+    assert!(
+        run_names(&op).is_empty(),
+        "the run outlived its normal end: {:?}",
+        run_names(&op)
+    );
+    // The first run found no kept file: it left the first mark.
+    let kept = RunDirs::plugin_state(&op, "law").expect("the kept directory opens");
+    assert_eq!(
+        fs::read(kept.join("kept.txt")).expect("the kept file reads"),
+        b"first".to_vec(),
+        "the first run did not find a kept directory empty"
+    );
+    assert!(
+        !kept.join("saw.txt").exists(),
+        "the first run found kept files it should not have"
+    );
+    // A second run of the same plugin: fresh again. Had the door let
+    // the earlier run's out stand, the probe would answer its error.
+    let answer = ask_the_door(
+        &path,
+        &door_ask("law", 2, PROBE_ALLOW, 30_000),
+        vec![Script::Say],
+        &release,
+        Arc::new(Mutex::new(Vec::new())),
+        Duration::from_secs(30),
+    );
+    assert!(allowed(&answer), "the second run did not answer");
+    assert_eq!(
+        fs::read(kept.join("saw.txt")).expect("the kept file of the second run reads"),
+        b"yes".to_vec(),
+        "the kept directory did not stand between runs of the plugin"
+    );
+}
+
+/// The run directories are gone when the invocation returns, on a
+/// failed end and on a time trap (a normal end, above).
+#[test]
+fn the_run_dirs_are_gone_when_the_door_invocation_returns() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let release = Release::new();
+    // A failed end: the probe traps in its own code.
+    let answer = ask_the_door(
+        &path,
+        &door_ask("law", 1, PROBE_FAIL, 30_000),
+        vec![Script::Say],
+        &release,
+        Arc::new(Mutex::new(Vec::new())),
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Failed(_)))),
+        "a probe that fails in its code did not fail its run: {answer:?}"
+    );
+    assert!(
+        run_names(&op).is_empty(),
+        "a run's directories outlived its failure: {:?}",
+        run_names(&op)
+    );
+    // A time trap: the run is held inside the call past its deadline.
+    let waiting: Seen = Arc::new(Mutex::new(Vec::new()));
+    let join = {
+        let path = path.clone();
+        let release = release.clone();
+        let seen = waiting.clone();
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &door_ask("law", 2, PROBE_SPIN, 300),
+                vec![Script::Hold],
+                &release,
+                seen,
+                Duration::from_secs(30),
+            )
+        })
+    };
+    wait_until("the held run's head call", || {
+        !waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    });
+    let answer = join.join().expect("the asker ends");
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Trapped(Cause::Time)))),
+        "a run held past its deadline did not trap: {answer:?}"
+    );
+    // The run's data waits on the host call that was still in flight
+    // when the time cut it: the call ends when the core is let go, and
+    // the places go with it.
+    release.go();
+    wait_until("the trapped run's cleaning", || run_names(&op).is_empty());
+    assert!(
+        run_names(&op).is_empty(),
+        "a run's directories outlived its trap: {:?}",
+        run_names(&op)
+    );
+}
+
+/// A run refused `Full` makes no run directories: a second ask of the
+/// same plugin is refused while the first run stands, and only the
+/// first run's directory is ever there.
+#[test]
+fn a_full_refusal_from_the_door_makes_no_run_directories() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let release = Release::new();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let held = {
+        let path = path.clone();
+        let release = release.clone();
+        let seen = seen.clone();
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &door_ask("law", 1, PROBE_ALLOW, 30_000),
+                vec![Script::Hold],
+                &release,
+                seen,
+                Duration::from_secs(30),
+            )
+        })
+    };
+    wait_until("the held run's head call", || {
+        !seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    });
+    let standing = run_names(&op);
+    assert_eq!(standing.len(), 1, "the held run stands: {standing:?}");
+    let refused = ask_the_door(
+        &path,
+        &door_ask("law", 2, PROBE_ALLOW, 30_000),
+        vec![Script::Say],
+        &release,
+        Arc::new(Mutex::new(Vec::new())),
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(refused, Err(Stopped::Ended(Ended::Full))),
+        "the second run of the plugin was not refused Full: {refused:?}"
+    );
+    assert_eq!(
+        run_names(&op),
+        standing,
+        "the refused run made a directory of its own"
+    );
+    release.go();
+    let answer = held.join().expect("the asker ends");
+    assert!(allowed(&answer), "the held run did not answer");
+    assert!(
+        run_names(&op).is_empty(),
+        "the runs outlived their ends: {:?}",
+        run_names(&op)
+    );
+}
+
+/// One run's kept files are read by the next run of that plugin and by
+/// no other plugin's run. The probe writes `first` into its kept
+/// directory when the read finds nothing, and marks `yes` when it does.
+#[test]
+fn the_door_keeps_one_plugin_files_from_another() {
+    let (_keep, op) = var();
+    let (path, _door) = open_door(&op);
+    let release = Release::new();
+    for (plugin, key) in [("law", 1u64), ("law", 2), ("other", 3)] {
+        let answer = ask_the_door(
+            &path,
+            &door_ask(plugin, key, PROBE_ALLOW, 30_000),
+            vec![Script::Say],
+            &release,
+            Arc::new(Mutex::new(Vec::new())),
+            Duration::from_secs(30),
+        );
+        assert!(
+            allowed(&answer),
+            "the run of {plugin} did not answer: {answer:?}"
+        );
+    }
+    let law = RunDirs::plugin_state(&op, "law").expect("the kept directory opens");
+    let other = RunDirs::plugin_state(&op, "other").expect("the kept directory opens");
+    assert_ne!(law, other, "two plugins share one kept directory");
+    // The second run of `law` found the first one's mark and wrote its
+    // own; `other` found nothing and left the first mark of its own.
+    assert_eq!(
+        fs::read(law.join("saw.txt")).expect("the mark of the second run reads"),
+        b"yes".to_vec(),
+        "the next run of the plugin did not read the kept file"
+    );
+    assert_eq!(
+        fs::read(other.join("kept.txt")).expect("the other plugin's mark reads"),
+        b"first".to_vec(),
+        "another plugin's run read the first plugin's kept file"
+    );
+    assert!(
+        !other.join("saw.txt").exists(),
+        "another plugin's run found the first plugin's kept file"
+    );
+    // The runs are cleaned and the kept directories stand.
+    assert!(
+        run_names(&op).is_empty(),
+        "the runs outlived their ends: {:?}",
+        run_names(&op)
+    );
+    assert!(
+        law.exists() && other.exists(),
+        "a cleaning took a kept directory"
+    );
+}
+
+/// Cleaning never follows a link out: a link planted in the run's out
+/// during a held run goes with the run, and what it named outside is
+/// untouched.
+#[test]
+fn the_door_cleaning_never_follows_a_link_out() {
+    let (_keep, op) = var();
+    let outside = op.parent().expect("the keeper's place").join("outside");
+    fs::create_dir_all(&outside).expect("the outside stands");
+    fs::write(outside.join("keep.txt"), OUTSIDE).expect("a file outside");
+    let (path, _door) = open_door(&op);
+    let release = Release::new();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let held = {
+        let path = path.clone();
+        let release = release.clone();
+        let seen = seen.clone();
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &door_ask("law", 1, PROBE_ALLOW, 30_000),
+                vec![Script::Hold],
+                &release,
+                seen,
+                Duration::from_secs(30),
+            )
+        })
+    };
+    wait_until("the held run's head call", || {
+        !seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    });
+    let names = run_names(&op);
+    assert_eq!(names.len(), 1, "one run stands: {names:?}");
+    let base = op.join("runs").join(&names[0]);
+    unix_fs::symlink(&outside, base.join("out").join("link")).expect("a link into the outside");
+    release.go();
+    let answer = held.join().expect("the asker ends");
+    assert!(allowed(&answer), "the held run did not answer");
+    assert!(
+        run_names(&op).is_empty(),
+        "the run outlived its end: {:?}",
+        run_names(&op)
+    );
+    assert!(
+        !base.exists(),
+        "the run directory stands where the link was"
+    );
+    assert_eq!(
+        fs::read(outside.join("keep.txt")).expect("the outside file reads"),
+        OUTSIDE,
+        "the cleaning came through a link"
+    );
+}
+
+/// The kept directory is the plugin's own: made at 0700 at its first
+/// use, standing after the runs of that name are cleaned, standing
+/// apart per plugin, and refused by a name that is no plugin.
+#[test]
+fn the_kept_directory_belongs_to_the_plugin_and_outlives_the_runs() {
+    let (_keep, op) = var();
+    let kept = RunDirs::plugin_state(&op, "law").expect("the kept directory opens");
+    assert_eq!(kept, op.join("state").join("law"));
+    assert_eq!(
+        fs::metadata(&kept)
+            .expect("the kept directory stands")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700,
+        "the kept directory is not the door's own 0700"
+    );
+    // Standing again changes nothing.
+    RunDirs::plugin_state(&op, "law").expect("the kept directory opens again");
+    // A run of the same name comes and goes: the kept file stands.
+    fs::write(kept.join("kept.txt"), b"keep".to_vec()).expect("the kept file writes");
+    let dirs = RunDirs::fresh(&op, "law", 9, false).expect("a run places");
+    drop(dirs);
+    assert!(
+        kept.join("kept.txt").exists(),
+        "the cleaning of a run reached the kept files"
+    );
+    // Another plugin keeps elsewhere.
+    let other = RunDirs::plugin_state(&op, "other").expect("the other kept directory opens");
+    assert_ne!(kept, other, "two plugins share one kept directory");
+    // A name that is no plugin opens none.
+    assert!(
+        RunDirs::plugin_state(&op, "../escape").is_err(),
+        "a kept directory opened for a name that is no plugin"
+    );
+    assert!(!op.join("state").join("escape").exists());
 }
