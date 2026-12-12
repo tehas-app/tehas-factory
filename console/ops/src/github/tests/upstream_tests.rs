@@ -18,9 +18,9 @@
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, env_lookup, give_gh_the_app, law_resolve, main, no_route, refused_line,
-    release_token, session_token_env, set_law_resolver, time, token, token_env, Caller, Narrowing,
-    UpstreamMint, FAILED_FILE, READ_ONLY_MARK, UPSTREAM_MARK,
+    clear_law_resolver, env_lookup, give_gh_the_app, kept_direct, law_resolve, main, no_route,
+    refused_line, release_token, session_token_env, set_law_resolver, time, token, token_env,
+    Caller, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
 use serde_json::Value;
@@ -1044,6 +1044,63 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
         assert!(
             !kept.join(UPSTREAM_MARK).exists(),
             "the mark stands on a direct token"
+        );
+    });
+}
+
+/// The direct mint takes the other path's mark down with the old token
+/// before it writes its own: no reader on either path ever sees a token
+/// beside the other path's mark, and a mark that will not go is a
+/// failure that hands no token out (ruling 4).
+#[test]
+fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
+    // A kept upstream token with its mark: the direct mint replaces the
+    // token and the mark goes with it, so the direct reader hands the
+    // new token and the upstream reader hands nothing.
+    let d = law_dir("direct-mark");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |_f| {
+        let _env = Env::direct(&d);
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), "ghs_upstream_cached").unwrap();
+        fs::write(kept.join("token.expires"), (time::now() + 3600).to_string()).unwrap();
+        fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
+        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let got = token(&app, &kept, &kept, &narrowing).expect("the App mints");
+        assert_eq!(got, "ghs_new");
+        assert!(!kept.join(UPSTREAM_MARK).exists(), "the other path's mark stands");
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            "ghs_new",
+            "the kept token is not the new one"
+        );
+        assert_eq!(
+            kept_direct(&kept, time::now() + LEFT, Some(false)).as_deref(),
+            Some("ghs_new"),
+            "the direct reader does not hand the new token"
+        );
+    });
+    // The mark will not go (a directory stands at its name): the mint
+    // is a failure, and no token is handed out beside a foreign mark.
+    let d = law_dir("direct-mark-stuck");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |_f| {
+        let _env = Env::direct(&d);
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .create(kept.join(UPSTREAM_MARK))
+            .unwrap();
+        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        assert_eq!(
+            token(&app, &kept, &kept, &narrowing),
+            None,
+            "a token was handed out beside a mark that would not go"
+        );
+        assert!(
+            !kept.join("token").exists(),
+            "the App token was kept beside the foreign mark"
         );
     });
 }

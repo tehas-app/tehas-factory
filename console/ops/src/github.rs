@@ -777,6 +777,22 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         eprintln!("tehas: GitHub's answer for the app's token held no token and expiry");
         return None;
     };
+    // The token about to be kept is the App's: the other path's token,
+    // its expiry and its mark all go before it is written, under the
+    // lock, so no reader on either path ever sees a token beside the
+    // other path's mark. A mark that will not go is a failure: no
+    // token is handed out beside it.
+    for name in ["token", "token.expires"] {
+        let _ = fs::remove_file(dir.join(name));
+    }
+    let mark = dir.join(UPSTREAM_MARK);
+    if fs::remove_file(&mark).is_err() && mark.exists() {
+        eprintln!(
+            "tehas: the upstream's mark would not come down in {}",
+            dir.display()
+        );
+        return None;
+    }
     if !keep(dir, &token, until, read_only) {
         eprintln!(
             "tehas: the app's token could not be kept in {}",
@@ -784,9 +800,6 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         );
         return None;
     }
-    // The token now kept was minted by the App: any mark of the other
-    // path goes with the old token it stood beside.
-    let _ = fs::remove_file(dir.join(UPSTREAM_MARK));
     if let Some(login) = app.login_now(lookup) {
         adopt(&login);
     }
