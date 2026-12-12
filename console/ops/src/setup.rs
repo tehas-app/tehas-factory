@@ -1554,6 +1554,20 @@ fn program(vars: &Vars, name: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// A git or gh child of the run. With an upstream named the child's
+/// HOME is the run's own empty directory, made ready by the hygiene
+/// before the run's first child: the `$HOME/.netrc` route and the
+/// person's files of the home answer nothing then. The other children
+/// of the run keep the person's HOME: `install.sh` writes the units and
+/// the shell line of the home.
+fn tool(vars: &Vars, name: &str) -> Command {
+    let mut command = program(vars, name);
+    if load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM")) {
+        command.env("HOME", crate::github::git_home(Path::new(&vars.text("TEHAS_HOME"))));
+    }
+    command
+}
+
 /// The status a shell gives what it ran.
 fn status_of(done: io::Result<ExitStatus>) -> u8 {
     match done {
@@ -1600,7 +1614,7 @@ fn asked(command: &mut Command) -> String {
 
 fn git_global(vars: &Vars, key: &str) -> String {
     asked(
-        program(vars, "git")
+        tool(vars, "git")
             .args(["config", "--global", key])
             .stderr(Stdio::inherit()),
     )
@@ -1646,7 +1660,7 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
 fn give_git_the_helper(upstream: bool, vars: &Vars) -> Result<(), Fail> {
     // Neither stream is printed: a helper an operator wrote in git's files may
     // hold a token, and git's words name the file and can quote a value.
-    let read = program(vars, "git")
+    let read = tool(vars, "git")
         .args(["config", "--get-all", HELPER_KEY])
         .stdin(Stdio::inherit())
         .output();
@@ -1678,7 +1692,7 @@ fn give_git_an_identity(vars: &Vars, login: &str, id: &str) -> Result<(), Fail> 
     }
     let noreply = format!("{id}+{login}@users.noreply.github.com");
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
-        let set = program(vars, "git")
+        let set = tool(vars, "git")
             .args(["config", "--global", key, value])
             .status();
         if status_of(set) != 0 {
@@ -1717,7 +1731,7 @@ fn unassignable_owner(vars: &Vars) -> Option<String> {
     // Under the bound of a gh call, as timeout -k holds it: the check runs
     // under `vars` alone, which the bounded runner does not give.
     let bound = call::GH_BOUND.as_secs().to_string();
-    let asked = program(vars, "timeout")
+    let asked = tool(vars, "timeout")
         .args(["-k", "10", &bound, "gh", "api"])
         .args([&format!("repos/{repo}/assignees/{owner}"), "--silent"])
         .stdout(Stdio::null())
@@ -1740,7 +1754,7 @@ fn clone_the_product(vars: &Vars) -> Result<(), Fail> {
     if let Some(parent) = Path::new(&work).parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let clone = program(vars, "gh")
+    let clone = tool(vars, "gh")
         .args(["repo", "clone", &repo, &work, "--", "-q"])
         .status();
     if status_of(clone) != 0 {
@@ -1805,8 +1819,12 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
 /// the tehas helper pair the shim's own script sets; the file sources
 /// go too, so git reads no askpass, no insteadOf and no extra header of
 /// the person's, sees no agent, and answers no 401 with the person's
-/// netrc login (git's curl takes its netrc file from `NETRC`, so the run
-/// names one it cannot open). A `BASH_ENV` of the person's goes as
+/// netrc login. Against that the run names two places: `NETRC=/dev/null`,
+/// a netrc file no child can open for the ones that read that name, and
+/// a HOME of the run's own, an empty directory under the run's state made
+/// by the same rule as the gh config directory, so the netrc at
+/// `$HOME/.netrc` that curl reads by other routes is the run's empty one
+/// and not the person's. A `BASH_ENV` of the person's goes as
 /// well: bash children would run it and let it set names back in. gh
 /// gets a config directory of the run's own, made empty under the run's
 /// state, so no hosts file, no git_protocol line and no token of the
@@ -1844,18 +1862,30 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     }
     vars.set("GIT_CONFIG_GLOBAL", "/dev/null");
     vars.set("GIT_CONFIG_NOSYSTEM", "1");
-    // git's curl answers a 401 from $HOME/.netrc on its own, before any
-    // helper is asked: the run names a netrc no child can open.
+    // git's curl can answer a 401 with a netrc login of its own accord,
+    // before any helper is asked: the run names a netrc no child can
+    // open, and a home with no file for the routes that read $HOME.
     vars.set("NETRC", "/dev/null");
-    let gh_config =
-        crate::github::own_gh_config_dir(Path::new(&vars.text("TEHAS_HOME"))).map_err(|why| {
-            Die(format!(
-                "the run's gh config directory cannot be made under {}: {why}",
-                vars.text("TEHAS_HOME")
-            ))
-        })?;
+    let home_text = vars.text("TEHAS_HOME");
+    let home_dir = Path::new(&home_text);
+    let gh_config = crate::github::own_gh_config_dir(home_dir).map_err(|why| {
+        Die(format!(
+            "the run's gh config directory cannot be made under {}: {why}",
+            vars.text("TEHAS_HOME")
+        ))
+    })?;
     let gh_config = gh_config.display().to_string();
     vars.set("GH_CONFIG_DIR", gh_config.as_str());
+    // The git and gh children get this home as their own (see `tool`):
+    // an empty directory, so the `$HOME/.netrc` route finds no file of
+    // the person's. It is made here, before the run's first child, so a
+    // link or a stale file is refused before any child reads it.
+    crate::github::own_git_home(home_dir).map_err(|why| {
+        Die(format!(
+            "the run's own home cannot be made under {}: {why}",
+            vars.text("TEHAS_HOME")
+        ))
+    })?;
     vars.set("GIT_TERMINAL_PROMPT", "0");
     vars.set("GH_PROMPT_DISABLED", "1");
     Ok(())
@@ -4102,6 +4132,7 @@ mod tests {
         fs::set_permissions(&netrc, fs::Permissions::from_mode(0o600)).unwrap();
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", home.as_str());
+        vars.set("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
         vars.set("HOME", person.to_str().unwrap());
         vars.set("SSH_AUTH_SOCK", "/run/user/personal/ssh-agent");
         said_reset();
@@ -4119,7 +4150,7 @@ mod tests {
         fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
         // git asks for a credential and gets none of the person's.
-        let mut child = program(&vars, "git")
+        let mut child = tool(&vars, "git")
             .args(["credential", "fill"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -4147,7 +4178,7 @@ mod tests {
         );
         // No extra header of the person's rides on the run's https.
         let header = asked(
-            program(&vars, "git")
+            tool(&vars, "git")
                 .args([
                     "config",
                     "--get-urlmatch",
@@ -4172,7 +4203,7 @@ mod tests {
             vec!["ls-remote", "--get-url", "https://github.com/acme/widget"],
             vec!["ls-remote", remote.as_str()],
         ] {
-            let out = program(&vars, "git")
+            let out = tool(&vars, "git")
                 .args(args)
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
@@ -4188,7 +4219,7 @@ mod tests {
         // No agent of the person's stands behind a child, and the gh
         // protocol line of theirs is not read.
         let seen = String::from_utf8_lossy(
-            &program(&vars, "sh")
+            &tool(&vars, "sh")
                 .arg("-c")
                 .arg("env")
                 .output()
@@ -4201,7 +4232,7 @@ mod tests {
             "no ssh agent of the person's is left to a child: {seen}"
         );
         let name = asked(
-            program(&vars, "git")
+            tool(&vars, "git")
                 .args(["config", "--get", "user.name"])
                 .stderr(Stdio::null()),
         );
@@ -4221,6 +4252,18 @@ mod tests {
         assert!(
             !asked_auth.load(std::sync::atomic::Ordering::SeqCst),
             "the person's netrc answered a 401 of the run's git child"
+        );
+        // The child's HOME is the run's own empty directory: a libcurl
+        // that reads no NETRC still finds no netrc of the person's.
+        let own = crate::github::git_home(Path::new(&home));
+        assert!(
+            seen.lines().any(|l| l == format!("HOME={}", own.display())),
+            "the child's HOME is the run's own directory: {seen}"
+        );
+        assert_eq!(
+            fs::read_dir(&own).map(|d| d.count()).ok(),
+            Some(0),
+            "the run's own HOME stands, and empty"
         );
     }
 

@@ -136,10 +136,12 @@ In order, stopping at the first step that fails:
    [tehas status](/tools-status#tehas-status). A helper in git's files is never
    printed: it is a command an operator wrote and can hold a token. A git
    config file git cannot open stops the run with 78 here. With an upstream
-   named the run's children read no git config file and no netrc of the
-   person's at all (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
-   `NETRC=/dev/null`), so that stop is the direct path's: on the upstream
-   path no file of the person's can answer for git.
+   named the run's git and gh children read no git config file and no netrc
+   of the person's at all (`GIT_CONFIG_GLOBAL=/dev/null`,
+   `GIT_CONFIG_NOSYSTEM=1`, `NETRC=/dev/null`, and their HOME is a directory
+   of the run's own, empty, under the instance's state directory), so that
+   stop is the direct path's: on the upstream path no file of the person's
+   can answer for git or gh.
 4. It clones the product to `~/tehas/repos/<name>` when there is no checkout.
    A checkout it finds, such as one `tehas state unpack` brought from another
    host, it fetches from origin and fast-forwards on the branch it is on, with

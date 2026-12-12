@@ -424,9 +424,10 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
         for name in crate::github::GH_NAMES_OF_THE_PERSON {
             env::remove_var(name);
         }
-        // gh and git act as the factory: git's curl must not answer a 401
-        // with a netrc login of the person's, which it reads from HOME
-        // even with the environment hygiene in place.
+        // gh and git act as the factory, not as the person who ran the
+        // update: the record names a netrc no child can open and points
+        // HOME at a directory of the factory's own, so no netrc or file
+        // of the person's home answers a 401 for them.
         env::set_var("NETRC", "/dev/null");
         let dir = match crate::github::own_gh_config_dir(Path::new(&home)) {
             Ok(dir) => dir,
@@ -436,6 +437,14 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
             }
         };
         env::set_var("GH_CONFIG_DIR", &dir);
+        let own_home = match crate::github::own_git_home(Path::new(&home)) {
+            Ok(dir) => dir,
+            Err(why) => {
+                eprintln!("tehas: ids record: the home of the factory's own cannot be made under {home}: {why}");
+                return Ended::Status(78);
+            }
+        };
+        env::set_var("HOME", &own_home);
     }
     if let Err(missed) = give_gh_the_token(
         upstream,

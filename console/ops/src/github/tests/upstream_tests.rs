@@ -2883,6 +2883,7 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
         format!("TEHAS_GH_TOKEN={PLANTED}"),
         format!("GH_CONFIG_DIR={}/state/gh-config", run.home.display()),
         "NETRC=/dev/null".to_string(),
+        format!("HOME={}", crate::github::git_home(&run.home).display()),
     ] {
         assert!(
             seen.lines().any(|l| l == line),

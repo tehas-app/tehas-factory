@@ -1527,13 +1527,19 @@ pub(crate) const GH_NAMES_OF_THE_PERSON: [&str; 7] = [
 /// and readable only by the run, so gh reads no hosts file, no
 /// git_protocol line and no stored token of the person's.
 pub(crate) fn own_gh_config_dir(home: &Path) -> std::io::Result<PathBuf> {
+    own_run_dir(&home.join("state/gh-config"))
+}
+
+/// A directory of the run's own at `dir`, made empty and readable only
+/// by the run.
+fn own_run_dir(dir: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    let dir = home.join("state/gh-config");
-    // A link at the name is refused, never followed: gh would read
-    // whatever the link names. A directory that stands there with files
-    // in it (a stored token, a hosts file from a gh run under this same
-    // name) goes out before the hand, so what gh reads is the run's own.
-    match fs::symlink_metadata(&dir) {
+    // A link at the name is refused, never followed: the reader would
+    // read whatever the link names. A directory that stands there with
+    // files in it (a stored token, a hosts file from a run under this
+    // same name) goes out before the hand, so what is read is the run's
+    // own.
+    match fs::symlink_metadata(dir) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
@@ -1548,9 +1554,25 @@ pub(crate) fn own_gh_config_dir(home: &Path) -> std::io::Result<PathBuf> {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
         Err(why) => return Err(why),
     }
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    Ok(dir)
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(dir.to_path_buf())
+}
+
+/// The HOME of the upstream run's git and gh children, and of the gh of
+/// `tehas ids record`: a directory of the run's own under the home's
+/// state, so no file of the person's home answers for them.
+pub(crate) fn git_home(home: &Path) -> PathBuf {
+    tehas_core::home::Home::new(home.to_path_buf())
+        .state_dir()
+        .join("git-home")
+}
+
+/// `git_home` made ready beside `own_gh_config_dir`, under the same
+/// rules: a link is refused, no follow; a directory that holds files is
+/// emptied.
+pub(crate) fn own_git_home(home: &Path) -> std::io::Result<PathBuf> {
+    own_run_dir(&git_home(home))
 }
 
 /// The settings the upstream path requires: the App ID, and with it the
