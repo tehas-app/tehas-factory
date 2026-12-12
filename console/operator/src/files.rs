@@ -626,22 +626,43 @@ impl Fs for Files {
         let Ok(Some((root, parts))) = self.below(path, false) else {
             return Err(missing(format!("no file {path}")));
         };
-        // The open is the judgment: it follows no link at any step, it
-        // never waits (O_NONBLOCK), and the kind is read from this very
-        // handle, so no entry swapped in after a look is opened for
-        // reading. Only a regular file reads; a device, fifo or socket
-        // is refused without being waited on, and a directory asked as
-        // a file is refused.
+        // The judgment is made on an `O_PATH` handle: opening one
+        // attaches to nothing, so a fifo whose writer stands blocked in
+        // its open stays blocked and a device is never entered. Only
+        // what this handle itself says is a regular file is opened
+        // again for its bytes.
+        let judged = match open_entry(&root, &parts, OFlags::PATH) {
+            Ok(handle) => match rfs::fstat(&handle) {
+                Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::RegularFile => Ok((stat.st_dev, stat.st_ino)),
+                    FileType::Directory => Err(refused(format!("{path} is a directory"))),
+                    // A link is not opened for reading at all: the name
+                    // answers as `read_absent` judges it, naming the
+                    // link, as the view's law holds it.
+                    FileType::Symlink => Err(self.read_absent(&root, &parts, path)),
+                    _ => Err(refused(format!("{path} is no regular file"))),
+                },
+                Err(_) => Err(self.read_absent(&root, &parts, path)),
+            },
+            Err(_) => Err(self.read_absent(&root, &parts, path)),
+        };
+        let (dev, ino) = judged?;
+        // The bytes come from a second open of the same no-follow walk.
+        // What it opens must be the entry that was judged, by device and
+        // inode, or the read refuses what was swapped in; the kind is
+        // judged on this handle too, and `O_NONBLOCK` again says no
+        // open of this port ever waits.
         let entry_flags = OFlags::RDONLY.union(OFlags::NONBLOCK).union(OFlags::NOCTTY);
-        let Ok(handle) = open_entry(&root, &parts, entry_flags) else {
-            return Err(self.read_absent(&root, &parts, path));
+        let handle = match open_entry(&root, &parts, entry_flags) {
+            Ok(handle) => handle,
+            Err(_) => return Err(self.read_absent(&root, &parts, path)),
         };
         match rfs::fstat(&handle) {
-            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                FileType::RegularFile => {}
-                FileType::Directory => return Err(refused(format!("{path} is a directory"))),
-                _ => return Err(refused(format!("{path} is no regular file"))),
-            },
+            Ok(stat)
+                if stat.st_dev == dev
+                    && stat.st_ino == ino
+                    && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {}
+            Ok(_) => return Err(refused(format!("{path} was swapped under the read"))),
             Err(_) => return Err(self.read_absent(&root, &parts, path)),
         }
         // The read budget: at most what the pool holds, plus one byte to
@@ -935,10 +956,22 @@ fn open_dirs<Fd: AsFd>(root: &Fd, parts: &[String]) -> rustix::io::Result<OwnedF
         }
     }
     let mut here = rfs::openat(root, ".", DIR_FLAGS, Mode::empty())?;
+    let root_dev = rfs::fstat(&here)?.st_dev;
     for part in parts {
         here = rfs::openat(&here, part.as_str(), DIR_FLAGS, Mode::empty())?;
+        stays_on_root(root_dev, rfs::fstat(&here)?.st_dev)?;
     }
     Ok(here)
+}
+
+/// The walk's own `NO_XDEV`: a step answering on another device than
+/// the root's is a mount the open would cross, which openat2 refuses and
+/// the walk must refuse too.
+fn stays_on_root(root_dev: u64, step_dev: u64) -> rustix::io::Result<()> {
+    if root_dev != step_dev {
+        return Err(rustix::io::Errno::XDEV);
+    }
+    Ok(())
 }
 
 /// The chain of directories from the root down to `parts`, each opened
@@ -1260,6 +1293,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// The walk's own device check, on the numbers stubbed: one device
+    /// is walked, another is refused by the errno that names a crossing.
+    /// (A mount made without privilege is what the host will not give;
+    /// the law of the whole walk with a mount stands in `walk_laws.rs`,
+    /// where it says so when the host refuses to mount.)
+    #[test]
+    fn the_walk_refuses_a_step_on_another_device() {
+        assert!(stays_on_root(7, 7).is_ok(), "one device must be walked");
+        let err = stays_on_root(7, 9).expect_err("a mount must not be walked into");
+        assert_eq!(err, rustix::io::Errno::XDEV, "the refusal must name the crossing");
+    }
 
     /// A view with two files, one in a directory, and a link beside them.
     fn world() -> (tempfile::TempDir, Roots) {

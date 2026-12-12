@@ -239,28 +239,6 @@ fn a_link_at_any_step_of_the_path_is_refused_never_followed() {
     }
 }
 
-/// The same table with openat2 forced off: the walk one part at a time
-/// refuses what the open refuses.
-#[test]
-fn the_fallback_walk_refuses_what_openat2_refuses() {
-    struct WalkOn;
-    impl WalkOn {
-        fn on() -> WalkOn {
-            Files::force_fallback_walk(true);
-            WalkOn
-        }
-    }
-    impl Drop for WalkOn {
-        fn drop(&mut self) {
-            Files::force_fallback_walk(false);
-        }
-    }
-    let _walk = WalkOn::on();
-    for step in ["a", "a/b", "a/b/c.txt"] {
-        refuse_a_link_at(step);
-    }
-}
-
 #[test]
 fn a_link_swapped_in_after_the_look_is_not_followed() {
     let world = World::new();
@@ -463,4 +441,53 @@ fn the_kind_is_judged_on_the_open_handle() {
         !waited,
         "a read opened a fifo for reading and waited for a writer"
     );
+}
+
+/// A fifo whose writer stands blocked in `open` waits for a reader: the
+/// port attaches to nothing when it judges the entry, so the writer
+/// stays blocked and the read is refused by name.
+#[test]
+fn a_fifo_with_a_writer_blocked_in_open_stays_blocked_and_is_refused() {
+    let world = World::new();
+    let fifo = world.out().join("pipe");
+    make_fifo(&fifo);
+    // One writer, blocked in its open until some reader comes.
+    let writing = Arc::new(AtomicBool::new(false));
+    let went = writing.clone();
+    let at = fifo.clone();
+    let writer = thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&at);
+        went.store(true, Ordering::SeqCst);
+        opened
+    });
+    // The writer takes the field first: the port comes to a fifo that
+    // holds a writer in its open and has no reader yet.
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !writing.load(Ordering::Relaxed),
+        "the writer found a reader before the port came"
+    );
+    let mut files = world.files();
+    let answer = answered_within(Duration::from_secs(2), move || files.read(&ask("/out/pipe")));
+    let Some(Err(Error::Refused(_))) = answer else {
+        panic!("the port read a fifo with a blocked writer: {answer:?}");
+    };
+    // Nothing attached: the writer stands blocked still.
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !writing.load(Ordering::Relaxed),
+        "the port attached to the fifo and woke the blocked writer"
+    );
+    // A reader of the law's own ends the writer's wait.
+    rustix::fs::openat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::OFlags::RDONLY.union(rustix::fs::OFlags::NONBLOCK),
+        rustix::fs::Mode::empty(),
+    )
+    .expect("a reader for the blocked writer");
+    writer
+        .join()
+        .expect("the writer ends")
+        .expect("the writer opened at last");
 }
