@@ -532,6 +532,11 @@ enum Miss {
     /// The host was never reached: no socket directory known, or
     /// nothing listening at the one named.
     Unreached,
+    /// The socket directory the mint reads its host from is set to what
+    /// cannot name one: empty, or bytes that are no text. A settings
+    /// stop naming the setting, not a host that may yet answer: no
+    /// deferral and no refusal minute stand behind it.
+    Settings,
 }
 
 /// The kept token, when it lasts until `by`. `read_only` is the instance's
@@ -1082,11 +1087,18 @@ impl UpstreamMint {
         let sock = match operator::sock_dir(lookup) {
             Ok(sock) => sock,
             Err(down) => {
-                // No directory known is no refusal of a port: the
-                // minute of refusals stands open for the run whose
-                // host is up, and this one says so and misses.
-                eprintln!("tehas: the {what} has no host to ask: {}", down.why);
-                return Err(Miss::Unreached);
+                if lookup(operator::SOCK_DIR).is_none() {
+                    // No directory known is no refusal of a port: the
+                    // minute of refusals stands open for the run whose
+                    // host is up, and this one says so and misses.
+                    eprintln!("tehas: the {what} has no host to ask: {}", down.why);
+                    return Err(Miss::Unreached);
+                }
+                // Set but empty, or no text: the setting is wrong, no
+                // host is missing. The line names the setting; the
+                // caller stops, it defers nothing.
+                eprintln!("tehas: {}", down.why);
+                return Err(Miss::Settings);
             }
         };
         match self.ask(&sock, read_only) {
@@ -1688,6 +1700,7 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
             .map_err(|miss| match miss {
                 Miss::Unreached => MINT_NO_HOST,
                 Miss::Reached => 1,
+                Miss::Settings => tehas_core::exit::SETTINGS,
             });
     }
     settings::require(&NEEDS)?;

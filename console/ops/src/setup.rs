@@ -2074,7 +2074,8 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // the instance's settings do not name it, the file bootstrap.sh
     // wrote beside the credential file does, the one env.sh exports for
     // a login shell. A name the settings do set stands as set, empty
-    // included: the mint then says its own line about it.
+    // included: the mint then stops on it as a settings fault, naming
+    // the setting, and the run stops with it.
     let pin_sock = crate::github::adapter_sock_from_file();
     let pin_lookup = move |name: &str| {
         if name == crate::github::ADAPTER_SOCK_NAME && !pin.is_set(name) {

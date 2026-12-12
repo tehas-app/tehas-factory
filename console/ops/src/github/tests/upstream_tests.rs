@@ -2436,6 +2436,34 @@ fn the_setup_run_defers_the_pin_to_the_first_update_when_no_adapter_host_answers
     );
 }
 
+/// A socket directory that is set but empty is a settings fault, not a
+/// host that may yet answer: the run stops with 78, its line names the
+/// setting, and it says no deferral word. Only no directory known at
+/// all (unset, no socket file) or a failed connect is "no adapter host
+/// yet", the deferral of the law above.
+#[test]
+fn the_setup_run_stops_at_78_when_the_socket_directory_is_set_but_empty() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = SetupRun::hostless("setup-sock-empty");
+    let app = app_of(&run.d);
+    let (rc, all, _) = run.child(&[
+        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
+        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_SOCK_DIR", String::new()),
+    ]);
+    assert_eq!(rc, 78, "an empty socket directory is a settings stop: {all:?}");
+    assert!(
+        all.iter()
+            .any(|l| l.contains("TEHAS_ADAPTER_SOCK_DIR")),
+        "the stop names the setting: {all:?}"
+    );
+    assert!(
+        !all.iter()
+            .any(|l| l.contains("recorded at the first update")),
+        "a bad setting is no deferral of the pin: {all:?}"
+    );
+}
+
 /// The first install, on the upstream path, with an adapter host that
 /// refuses at first: install.sh runs twice, and each run's record ends
 /// 75, the first refused, the second held off by the refusal minute the
