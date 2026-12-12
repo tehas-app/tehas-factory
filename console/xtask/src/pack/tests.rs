@@ -1066,7 +1066,7 @@ fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() 
     let job = release_job(&release, COMPONENT_JOB);
     assert!(job.contains("runs-on: ubuntu-24.04\n"), "{job}");
     assert!(
-        job.contains("permissions:\n    contents: read\n"),
+        job.contains("permissions:\n      contents: read\n"),
         "the component job's permissions:\n{job}"
     );
     for word in ["environment", "secrets", "token", "TOKEN", "Authorization", "${{ secrets"] {
