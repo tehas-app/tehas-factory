@@ -197,7 +197,7 @@ fn a_mount_between_the_parts_is_refused_by_the_walk_too() {
     if let Err(e) = rustix::mount::mount_bind(from.as_os_str(), at.as_os_str()) {
         eprintln!(
             "skipped: the host refused an unprivileged mount ({e}); \
-             the walk's device check stands its unit law in src"
+             the walk's mount check stands its unit law in src"
         );
         return;
     }
@@ -216,8 +216,50 @@ fn a_mount_between_the_parts_is_refused_by_the_walk_too() {
     }
 }
 
-/// The walk forced on for one call.
+/// The laws that force the walk answer one at a time: the switch is one
+/// for the whole process, so each law holds this lock across its whole
+/// call and none answers while another has the walk forced.
+static WALK_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A file bind mounted over the last part of a walked path: openat2
+/// refuses the crossing with NO_XDEV, and the last open of the forced
+/// walk must refuse it too, judged by mount identity like every step
+/// before it. Making the mount without privilege is what the host may
+/// refuse: when it does, the law says so.
+#[test]
+fn a_bind_mount_over_the_last_part_is_refused_by_the_walk_too() {
+    let world = World::new();
+    let from = world.keep.path().join("last-side");
+    fs::write(&from, OUTSIDE).expect("a file on the other side");
+    let at = world.out().join("a/b/f");
+    fs::write(&at, b"the real file").expect("the file the mount covers");
+    if let Err(e) = rustix::mount::mount_bind(from.as_os_str(), at.as_os_str()) {
+        eprintln!(
+            "skipped: the host refused an unprivileged mount ({e}); \
+             the walk's mount check stands its unit law in src"
+        );
+        return;
+    }
+    let walked = walk_on(|| {
+        let mut files = world.files();
+        files.read(&ask("/out/a/b/f"))
+    });
+    let _ = rustix::mount::unmount(at.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+    match walked {
+        Ok(bytes) => panic!(
+            "the walk crossed a mount at the last part and answered {} bytes",
+            bytes.len()
+        ),
+        Err(Error::Missing(_)) | Err(Error::Refused(_)) => {}
+        Err(why) => panic!("the walk answered the last-part mount otherwise: {why:?}"),
+    }
+}
+
+/// The walk forced on for one call, alone in the process.
 fn walk_on<T>(f: impl FnOnce() -> T) -> T {
+    let _alone = WALK_SWITCH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     struct WalkOn;
     impl Drop for WalkOn {
         fn drop(&mut self) {
