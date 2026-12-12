@@ -4,7 +4,7 @@
 //! fake answers directly, the socket answers whole: every typed argument
 //! and answer crosses and comes back as the ports' own value.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -16,8 +16,10 @@ use std::time::Duration;
 #[path = "probe/mod.rs"]
 pub mod probe;
 
-use tehas_adapter_api::caller::{Connection, End};
-use tehas_adapter_api::frame::Item as Wire;
+use tehas_adapter_api::caller::{read_end, Connection, End};
+use tehas_adapter_api::frame::{
+    self, Body as FrameBody, Calls, Connection as Direction, Frame, Item as Wire, Kind as FrameKind,
+};
 use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::operator::{self, Unreached, SOCK_DIR};
 use tehas_adapter_api::serve::Served;
@@ -1029,6 +1031,516 @@ fn an_over_bound_handle_map_refuses() {
             .is_ok(),
         "a handle made before the bound still answers its port"
     );
+}
+
+// A handle the caller lets go of (tehas-factory #4447): a `call` whose
+// method is `drop` names it, the host removes it and answers nothing, so
+// the bound counts the handles held now, never every open made.
+
+/// A caller that speaks the profile's frames by hand, so a law can send a
+/// drop and see that nothing comes back for it.
+struct Raw {
+    stream: UnixStream,
+    out: Direction,
+    in_bound: Direction,
+    calls: Calls,
+    next: u64,
+}
+
+impl Raw {
+    fn connect(served: &Served, socket: Socket) -> Raw {
+        Raw {
+            stream: UnixStream::connect(served.dir().join(socket.name()))
+                .expect("the laws may connect"),
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            calls: Calls::new(),
+            next: 0,
+        }
+    }
+
+    /// One `call` frame out; its id back.
+    fn send(&mut self, port: &str, method: &str, entries: Vec<(&str, Wire)>) -> u64 {
+        let call = self.next;
+        self.next += 1;
+        let mut body = vec![
+            ("port".to_string(), Wire::Text(port.to_string())),
+            ("method".to_string(), Wire::Text(method.to_string())),
+        ];
+        body.extend(entries.into_iter().map(|(k, v)| (k.to_string(), v)));
+        self.put(FrameKind::Call, call, FrameBody::map(body));
+        call
+    }
+
+    fn put(&mut self, kind: FrameKind, call: u64, body: FrameBody) {
+        let frame = Frame {
+            v: frame::PROTOCOL_V,
+            seq: self.out.next_seq(),
+            call,
+            kind,
+            body,
+        };
+        self.out
+            .take(&frame, &mut self.calls)
+            .expect("the law keeps the profile");
+        self.stream
+            .write_all(&frame::encode(&frame))
+            .expect("the frame goes out");
+    }
+
+    /// The next frame within `wait`, or nothing.
+    fn recv(&mut self, wait: Duration) -> Option<Frame> {
+        self.stream
+            .set_read_timeout(Some(wait))
+            .expect("a read timeout");
+        let mut head = [0u8; 4];
+        match self.stream.read_exact(&mut head) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return None
+            }
+            Err(e) => panic!("the host closed the connection: {e}"),
+        }
+        let len = u32::from_be_bytes(head) as usize;
+        let mut buffer = vec![0u8; 4 + len];
+        buffer[..4].copy_from_slice(&head);
+        self.stream
+            .read_exact(&mut buffer[4..])
+            .expect("the frame arrives whole");
+        let frame = frame::decode(&buffer).expect("the host sends one frame");
+        self.in_bound
+            .take(&frame, &mut self.calls)
+            .expect("the host keeps the profile");
+        Some(frame)
+    }
+
+    /// One call and its `end`, read back as the caller reads it.
+    fn ask(&mut self, port: &str, method: &str, entries: Vec<(&str, Wire)>) -> End {
+        let call = self.send(port, method, entries);
+        let frame = self.recv(Duration::from_secs(5)).expect("the host answers");
+        assert_eq!(frame.call, call, "the answer is the call's own");
+        assert_eq!(frame.kind, FrameKind::End, "a call ends with its end");
+        read_end(&frame.body)
+    }
+
+    /// A tickets handle's number.
+    fn open(&mut self, port: &str) -> i64 {
+        let by = encode(&full()).expect("the actor in the subset");
+        match self.ask(
+            port,
+            "open",
+            vec![("by", by), ("caller", Wire::Text(C.as_str().to_string()))],
+        ) {
+            End::Answer(Wire::Int(n)) => n,
+            other => panic!("the open answers a number: {other:?}"),
+        }
+    }
+
+    /// A drop of `handle` on `port`: nothing comes back for it.
+    fn drop_handle(&mut self, port: &str, handle: i64) {
+        let call = self.send(port, "drop", vec![("handle", Wire::Int(handle))]);
+        // No end comes, so the call is closed on this end alone.
+        self.calls.close(call);
+        self.silent();
+    }
+
+    /// Nothing waits to be read.
+    fn silent(&mut self) {
+        let got = self.recv(Duration::from_millis(300));
+        assert!(got.is_none(), "a drop is answered by nothing: {got:?}");
+    }
+
+    /// A tickets handle's count, as the caller reads its end.
+    fn count(&mut self, handle: i64) -> End {
+        let args = encode(&(Filter::default(),)).expect("a filter in the subset");
+        self.ask(
+            "tickets",
+            "count",
+            vec![("args", args), ("handle", Wire::Int(handle))],
+        )
+    }
+}
+
+const UNKNOWN: Outcome = Outcome::Refused(Refusal::Invalid);
+
+fn unknown(end: End) -> bool {
+    matches!(end, End::Outcome(o, _) if o == UNKNOWN)
+}
+
+/// Open tickets handles until the host refuses one.
+fn fill(site: &dyn Site) -> (Vec<Box<dyn Tickets + Send>>, Outcome) {
+    let mut handles = Vec::new();
+    for _ in 0..48 {
+        match site.tickets(&full(), C) {
+            Ok(h) => handles.push(h),
+            Err(why) => return (handles, why),
+        }
+    }
+    panic!("the host bounds the handles of one connection");
+}
+
+#[test]
+fn a_freed_handle_frees_its_place_under_the_bound() {
+    // The bound counts the handles held now: fill it, free one, and the
+    // next open is served; past it while all are held an open is still
+    // refused with nothing spent.
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let fake = Arc::new(FakeSite::new(&w));
+    let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+    let site = served.site(Socket::Dispatch);
+    let (mut handles, why) = fill(site.as_ref());
+    assert_eq!(handles.len(), 32, "the bound is thirty two handles held");
+    let refused = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::No,
+    };
+    assert_eq!(why, refused, "past the bound an open is refused");
+    let spent = fake.meter();
+    assert_eq!(
+        site.tickets(&full(), C).err(),
+        Some(refused.clone()),
+        "thirty two held: the next open is refused"
+    );
+    assert_eq!(fake.meter(), spent, "a refused open spends nothing");
+    drop(handles.pop());
+    let mut next = site
+        .tickets(&full(), C)
+        .expect("a freed place is opened again");
+    assert!(
+        next.count(&Filter::default()).is_ok(),
+        "the new handle answers"
+    );
+    assert_eq!(
+        site.tickets(&full(), C).err(),
+        Some(refused),
+        "the freed place is taken again: the bound holds"
+    );
+    for h in &mut handles {
+        assert!(h.count(&Filter::default()).is_ok(), "a held handle answers");
+    }
+}
+
+#[test]
+fn a_dropped_handle_number_answers_unknown_and_is_never_given_again() {
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let mut raw = Raw::connect(&served, Socket::Dispatch);
+    let first = raw.open("tickets");
+    let second = raw.open("tickets");
+    assert!(matches!(raw.count(first), End::Answer(_)));
+    raw.drop_handle("tickets", first);
+    assert!(
+        unknown(raw.count(first)),
+        "a freed number answers as unknown, never from another handle"
+    );
+    assert!(
+        matches!(raw.count(second), End::Answer(_)),
+        "the other answers"
+    );
+    let third = raw.open("tickets");
+    assert!(
+        third > second,
+        "a number is never given twice on a connection"
+    );
+    assert!(
+        unknown(raw.count(first)),
+        "nor does the new one answer for it"
+    );
+}
+
+#[test]
+fn a_dropped_calls_id_may_be_used_again() {
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let mut raw = Raw::connect(&served, Socket::Dispatch);
+    let first = raw.open("tickets");
+    let second = raw.open("tickets");
+    // The drop's call ends on the host with its frame, as it does on
+    // this end: the profile gives it no `end`, so the id a drop spent
+    // opens a call again and the connection stays in step.
+    let spent = raw.next;
+    raw.drop_handle("tickets", first);
+    raw.next = spent;
+    assert!(
+        matches!(raw.count(second), End::Answer(_)),
+        "the id the drop spent carries a call again"
+    );
+}
+
+#[test]
+fn a_drop_of_a_number_not_held_is_a_no_op_with_no_answer() {
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let mut one = Raw::connect(&served, Socket::Dispatch);
+    let mut other = Raw::connect(&served, Socket::Dispatch);
+    let held: Vec<i64> = (0..3).map(|_| one.open("tickets")).collect();
+    let own = other.open("tickets");
+    // A number no connection gave, another connection's number this one
+    // does not hold, one already dropped, and a handle named on a port
+    // it is not of: each is nothing, answered by nothing.
+    other.drop_handle("tickets", 99);
+    other.drop_handle("tickets", held[2]);
+    other.drop_handle("identity", own);
+    assert!(
+        matches!(other.count(own), End::Answer(_)),
+        "a drop on another port frees nothing"
+    );
+    other.drop_handle("tickets", own);
+    other.drop_handle("tickets", own);
+    for h in &held {
+        assert!(
+            matches!(one.count(*h), End::Answer(_)),
+            "the other connection's handles are untouched"
+        );
+    }
+    assert!(unknown(other.count(own)));
+    // The connection stays in step: the next open is served, past the
+    // numbers it gave.
+    assert!(other.open("tickets") > own);
+}
+
+#[test]
+fn a_drop_mid_call_cancels_nothing_that_call_holds() {
+    // A stream waits for its credit; a drop of its handle sent in the
+    // middle leaves the call to run to its end whole, and the handle is
+    // free after it. The stream's bytes are read before it starts, so
+    // from the wire a drop applied at once would look the same. That the
+    // drop is held until the call ends is proved on the host's own state
+    // by a law in serve.rs, of a number dropped twice during credit.
+    let bytes: Vec<u8> = (0..(7 * 64 * 1024)).map(|i| (i % 251) as u8).collect();
+    let w = World::same_item().release("v1.0.0", &[("big.bin", &bytes)]);
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let mut raw = Raw::connect(&served, Socket::Dispatch);
+    let h = raw.open("code-host");
+    let args = encode(&(
+        TagName::new("v1.0.0").expect("a tag"),
+        FileName::new("big.bin").expect("a file"),
+        bytes.len() as u64 * 2,
+    ))
+    .expect("the arguments in the subset");
+    let call = raw.send(
+        "code-host",
+        "download",
+        vec![("args", args), ("handle", Wire::Int(h))],
+    );
+    let mut got = Vec::new();
+    let mut dropped = false;
+    let end = loop {
+        let frame = raw.recv(Duration::from_secs(5)).expect("the stream runs");
+        assert_eq!(frame.call, call);
+        match frame.kind {
+            FrameKind::Chunk => {
+                got.extend_from_slice(frame.body.item_of().bytes().expect("bytes"));
+                if !dropped {
+                    let d = raw.send("code-host", "drop", vec![("handle", Wire::Int(h))]);
+                    raw.calls.close(d);
+                    dropped = true;
+                }
+                raw.put(FrameKind::Ack, call, FrameBody::empty());
+            }
+            FrameKind::End => break read_end(&frame.body),
+            other => panic!("a stream sends chunks and its end: {other:?}"),
+        }
+    };
+    assert!(
+        matches!(end, End::Answer(_)),
+        "the call ends whole: {end:?}"
+    );
+    assert_eq!(got, bytes, "every byte of the stream came");
+    raw.silent();
+    let facts = encode(&()).expect("no arguments");
+    assert!(
+        unknown(raw.ask(
+            "code-host",
+            "facts",
+            vec![("args", facts), ("handle", Wire::Int(h))]
+        )),
+        "the drop freed the handle after its call"
+    );
+}
+
+/// The host's wait for a caller mid exchange.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// A raw caller in a stream of 448 KiB on a code host handle, with the
+/// chunks it may send before its first credit read: the call's id and the
+/// handle's number.
+fn waiting_for_credit(served: &Served) -> (Raw, u64, i64) {
+    let bytes: Vec<u8> = (0..(7 * 64 * 1024)).map(|i| (i % 251) as u8).collect();
+    let mut raw = Raw::connect(served, Socket::Dispatch);
+    let h = raw.open("code-host");
+    let args = encode(&(
+        TagName::new("v1.0.0").expect("a tag"),
+        FileName::new("big.bin").expect("a file"),
+        bytes.len() as u64 * 2,
+    ))
+    .expect("the arguments in the subset");
+    let call = raw.send(
+        "code-host",
+        "download",
+        vec![("args", args), ("handle", Wire::Int(h))],
+    );
+    for _ in 0..frame::MAX_UNACKED {
+        let chunk = raw.recv(Duration::from_secs(5)).expect("a chunk");
+        assert_eq!(chunk.kind, FrameKind::Chunk);
+    }
+    (raw, call, h)
+}
+
+fn big_release() -> World {
+    let bytes: Vec<u8> = (0..(7 * 64 * 1024)).map(|i| (i % 251) as u8).collect();
+    World::same_item().release("v1.0.0", &[("big.bin", &bytes)])
+}
+
+#[test]
+fn many_drops_in_a_credit_wait_free_nothing_not_held_and_the_call_ends_whole() {
+    // More drops than the bound of handles, padded, of numbers not held,
+    // while a stream waits for its credit: the stream ends whole and the
+    // handle it runs on still answers. What the host stores of them is
+    // proved in serve.rs's drops_of_numbers_not_held_during_credit_store_nothing.
+    let served =
+        Served::start(&dir(), Arc::new(FakeSite::new(&big_release()))).expect("the sockets bind");
+    let (mut raw, call, h) = waiting_for_credit(&served);
+    let pad = Wire::Text("x".repeat(64 << 10));
+    for n in 0..(32 * 4) {
+        let d = raw.send(
+            "code-host",
+            "drop",
+            vec![("handle", Wire::Int(1000 + n)), ("pad", pad.clone())],
+        );
+        raw.calls.close(d);
+    }
+    for _ in 0..7 {
+        raw.put(FrameKind::Ack, call, FrameBody::empty());
+    }
+    let mut chunks = frame::MAX_UNACKED;
+    let end = loop {
+        let frame = raw.recv(Duration::from_secs(5)).expect("the stream runs");
+        match frame.kind {
+            FrameKind::Chunk => chunks += 1,
+            FrameKind::End => break read_end(&frame.body),
+            other => panic!("a stream sends chunks and its end: {other:?}"),
+        }
+    };
+    assert!(
+        matches!(end, End::Answer(_)),
+        "the call ends whole: {end:?}"
+    );
+    assert_eq!(chunks, 7, "every chunk came");
+    let facts = encode(&()).expect("no arguments");
+    assert!(
+        matches!(
+            raw.ask(
+                "code-host",
+                "facts",
+                vec![("args", facts), ("handle", Wire::Int(h))]
+            ),
+            End::Answer(_)
+        ),
+        "the handle the call ran on still answers"
+    );
+}
+
+#[test]
+fn drops_in_a_credit_wait_keep_no_stream_open_past_one_answer_wait() {
+    // A caller that never acks and sends a drop each second holds the
+    // stream no longer than one wait from its start: the drops do not
+    // extend it, and past it the host closes the connection.
+    let served =
+        Served::start(&dir(), Arc::new(FakeSite::new(&big_release()))).expect("the sockets bind");
+    let (mut raw, _, _) = waiting_for_credit(&served);
+    let start = std::time::Instant::now();
+    raw.stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a read timeout");
+    let closed = loop {
+        if start.elapsed() > ANSWER_WAIT * 3 {
+            break None;
+        }
+        let call = raw.next;
+        raw.next += 1;
+        let frame = Frame {
+            v: frame::PROTOCOL_V,
+            seq: raw.out.next_seq(),
+            call,
+            kind: FrameKind::Call,
+            body: FrameBody::map(vec![
+                ("port".to_string(), Wire::Text("code-host".to_string())),
+                ("method".to_string(), Wire::Text("drop".to_string())),
+                ("handle".to_string(), Wire::Int(99)),
+            ]),
+        };
+        raw.out
+            .take(&frame, &mut raw.calls)
+            .expect("the law keeps the profile");
+        raw.calls.close(call);
+        if raw.stream.write_all(&frame::encode(&frame)).is_err() {
+            break Some(start.elapsed());
+        }
+        let mut byte = [0u8; 1];
+        match raw.stream.read(&mut byte) {
+            Ok(0) => break Some(start.elapsed()),
+            Ok(_) => panic!("nothing is sent before the credit"),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => break Some(start.elapsed()),
+        }
+    };
+    let closed = closed.expect("the host closes a stream whose credit never comes");
+    assert!(
+        closed < ANSWER_WAIT + Duration::from_secs(2),
+        "closed {closed:?} after the wait began, past one wait"
+    );
+}
+
+#[test]
+fn a_drop_is_never_a_write_and_asks_no_pin() {
+    let (w, ticket, _, _) = pin_world(World::same_item());
+    let fake = Arc::new(FakeSite::new(&w));
+    let served = Served::start(&dir(), fake.clone()).expect("the sockets bind");
+    let site = operator::site_at(served.dir(), Socket::Dispatch, Ok(Some(w.project_id())));
+    let asked = || code_host_calls(site.as_ref(), Pool::Calls);
+    let start = site.meter();
+    drop(site.ticket_writes(&full(), C).expect("a write handle"));
+    drop(site.code_host_writes(&full(), C).expect("a write handle"));
+    assert_eq!(asked(), 0, "a drop asks no pin");
+    assert_eq!(writes_sent(site.as_ref()), 0, "a drop is no write");
+    assert_eq!(site.meter(), start, "a drop spends nothing");
+    // A confirmation dies with its handle: a new handle asks again.
+    let mark = Mark::Act(Act::Pause);
+    let mut t = site.ticket_writes(&full(), C).expect("a write handle");
+    t.mark(&ticket, &mark).expect("a mark");
+    assert_eq!(asked(), 1);
+    let before = site.meter();
+    drop(t);
+    assert_eq!(
+        site.meter(),
+        before,
+        "the drop of a confirmed handle spends nothing"
+    );
+    let mut t = site.ticket_writes(&full(), C).expect("a write handle");
+    t.unmark(&ticket, &mark).expect("an unmark");
+    assert_eq!(asked(), 2, "the new handle asked again");
+    // The question's own handle went with the one that held it: the
+    // bound still has room for all but what is held now.
+    let (handles, _) = fill(site.as_ref());
+    assert_eq!(handles.len(), 32 - 2, "the write handle and its question");
+}
+
+#[test]
+fn a_drop_of_a_handle_of_an_earlier_link_never_reaches_the_new_one() {
+    // The site gives an idle connection up; a handle opened on the next
+    // one may carry the same number. Dropping the handle of the old
+    // connection sends nothing, so the new handle still answers.
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let (_served, site) = served(&w, Socket::Dispatch);
+    let old = site
+        .tickets(&full(), C)
+        .expect("a handle on the first link");
+    std::thread::sleep(tehas_adapter_api::caller::QUIET * 3 + Duration::from_secs(1));
+    let mut new = site.tickets(&full(), C).expect("a handle on the new link");
+    drop(old);
+    new.count(&Filter::default())
+        .expect("the new link's handle still answers");
 }
 
 #[test]
