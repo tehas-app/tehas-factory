@@ -554,6 +554,19 @@ enum Way {
     New { owner: String, name: String },
 }
 
+/// What the run says when App options are given with an upstream named:
+/// they are not used, no key is installed and no App is made. None when
+/// there is nothing to say: with no upstream the options are acted on as
+/// today, and without any of them there is no option to speak of. The
+/// sign-in options (--app-client-id, --app-secret-file) are not here:
+/// sign-in still uses them with an upstream named.
+fn app_options_words(g: &Given, upstream_named: bool) -> Option<&'static str> {
+    if !upstream_named || (g.app_id.is_empty() && g.app_key_file.is_empty() && !g.new_app) {
+        return None;
+    }
+    Some("--app-id, --app-key-file and --new-app are not used with an upstream named: no key is installed and no App is made")
+}
+
 /// GitHub allows 34 characters in an app's name.
 fn is_app_name(s: &str) -> bool {
     s.len() <= 34
@@ -956,8 +969,10 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     fill(&mut g.model, "PI_ENSEMBLE_SUBAGENT_MODEL")?;
     kept_upstream(&mut g, &inst)?;
     // With an upstream named the factory's tokens come through the adapter
-    // host: the run asks no App question, makes no App and checks none.
-    let upstream_named = !g.upstream.is_empty() && g.upstream != UPSTREAM_DIRECT;
+    // host: the run asks no App question, makes no App and checks none. The
+    // load's one reading decides, so the run and the load cannot part on
+    // what names an upstream.
+    let upstream_named = load::names_upstream(&g.upstream);
     if g.endpoint.is_empty() {
         if let Some(m) = read_json(&models) {
             g.endpoint = base_url(&m, &g.provider);
@@ -1130,6 +1145,12 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
             ));
         })
     };
+    // An App given alongside an upstream is dropped with a plain word: the
+    // pair would load, but with an upstream named the run has no App step
+    // to use it in. The sign-in options are not App options: they are kept.
+    if let Some(line) = app_options_words(&g, upstream_named) {
+        say(line);
+    }
     if let Some(Way::Given { id, key }) = &way {
         if !is_number(id) {
             return Err(Bad(format!("the app ID is a number, not: {id}")));
@@ -1711,8 +1732,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     shell.load(vars)?;
     act_as_the_app(vars, shell.bash, &libexec.join("../lib/github-app.sh"))?;
     give_git_the_helper(vars)?;
-    let (login, id) = &done.bot;
-    give_git_an_identity(vars, login, id)?;
+    give_the_bot_an_identity(vars, &done.bot)?;
 
     shell.load(vars)?;
     if let Some(line) = missing_setting(vars).or_else(|| unassignable_owner(vars)) {
@@ -1773,7 +1793,35 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     }
     // One mint, the login and the reach, as every later command sees them.
     let tehasbot = Path::new(&home).join("bin/tehasbot");
-    if runnable(&tehasbot) {
+    check_the_app_token(vars, done, &tehasbot)?;
+    the_finish(vars, done, &home)
+}
+
+/// The git identity of the bot account, from the login and id GitHub
+/// answered for the App. Split from the steps so the law drives this same
+/// call the run makes, and a run with no bot looked up fails it. With no
+/// bot looked up nothing is written: an identity of an empty login would
+/// leave the host unable to commit, and the bot's login on the upstream
+/// path is the line the factory's manager writes.
+fn give_the_bot_an_identity(vars: &Vars, bot: &(String, String)) -> Result<(), Fail> {
+    let (login, id) = bot;
+    if login.is_empty() {
+        tell("git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login");
+        return Ok(());
+    }
+    give_git_an_identity(vars, login, id)
+}
+
+/// The App's token check, run as every later command on the host will see
+/// it. Split from the steps so the law drives this same call the run makes.
+/// With no bot looked up there is no App to mint: the check is said off,
+/// not run.
+fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(), Fail> {
+    if done.bot.0.is_empty() {
+        tell("no App token check: with an upstream named there is no App of the factory's to mint one");
+        return Ok(());
+    }
+    if runnable(tehasbot) {
         step(
             "tehas github check",
             program(vars, tehasbot).args(["github-token", "--check"]),
@@ -1781,7 +1829,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     } else {
         tell("bin/tehasbot is not installed, so the app's token was not checked");
     }
-    the_finish(vars, done, &home)
+    Ok(())
 }
 
 /// The end of the run: the record of the repository's id, then the words
@@ -1789,7 +1837,13 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
 /// drives this same function the run ends with, and dropping the record
 /// from the run fails it (#3437).
 fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
-    record_project_id(vars, Path::new(home), &done.repo_id)?;
+    if done.repo_id.is_empty() {
+        // The upstream path asked GitHub nothing, so no repository id was
+        // answered: an empty one would pin every later write to nothing.
+        tell("the repository's id is not put on record: with an upstream named setup asked GitHub nothing, and an empty id pins nothing");
+    } else {
+        record_project_id(vars, Path::new(home), &done.repo_id)?;
+    }
     let addr = vars.text("TEHAS_HOST_ADDR");
     let addr = if addr.is_empty() { "127.0.0.1" } else { &addr };
     tell(&format!("done. The dashboard is at http://{addr}:8080/"));
@@ -3066,6 +3120,177 @@ mod tests {
         assert!(
             d.join("models.json").is_file(),
             "the models file is written"
+        );
+    }
+
+    /// The upstream run's steps of the bot account: with no bot looked up
+    /// the identity, the pinned id and the token check have nothing to act
+    /// on, and none of them runs: no `git config --global` write from an
+    /// empty login, no empty id put on record, and no App token check.
+    /// Each skip is said in one plain line naming why.
+    #[test]
+    fn the_upstream_run_writes_no_identity_pins_no_empty_id_and_checks_no_token() {
+        let d = scratch("up-no-steps");
+        let mut vars = Vars::new([]);
+        vars.set("HOME", d.path().to_str().unwrap());
+        vars.set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        assert!(
+            matches!(give_the_bot_an_identity(&vars, &done.bot), Ok(())),
+            "the skip is not a failure"
+        );
+        assert!(
+            !d.join(".gitconfig").exists(),
+            "no git identity is written from an empty login"
+        );
+        let tehasbot = d.join("tehasbot");
+        tehas_core::testing::write_exe(
+            &tehasbot,
+            format!("#!/bin/sh\n: > {}\n", d.join("asked").display()),
+        )
+        .unwrap();
+        assert!(
+            matches!(check_the_app_token(&vars, &done, &tehasbot), Ok(())),
+            "the skip is not a failure"
+        );
+        assert!(
+            !d.join("asked").exists(),
+            "no App token check without a bot looked up"
+        );
+        let home = store_home("up-no-steps-home");
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
+        assert!(
+            matches!(
+                the_finish(&fvars, &done, home.path().to_str().unwrap()),
+                Ok(())
+            ),
+            "the upstream finish ends the run"
+        );
+        assert_eq!(shown_id(home.path()), None, "no empty id is put on record");
+    }
+
+    /// The same seams on the direct path, where a bot was looked up: the
+    /// identity is written and the token check runs. The guard speaks only
+    /// to a run with no bot.
+    #[test]
+    fn the_direct_run_writes_the_identity_and_checks_the_token() {
+        let d = scratch("up-steps-direct");
+        let mut vars = Vars::new([]);
+        vars.set("HOME", d.path().to_str().unwrap());
+        vars.set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let done = Written {
+            build: false,
+            bot: ("acme-factory[bot]".to_string(), "42".to_string()),
+            repo_id: "123456".to_string(),
+        };
+        assert!(
+            matches!(give_the_bot_an_identity(&vars, &done.bot), Ok(())),
+            "the direct run gives the identity"
+        );
+        let kept = fs::read_to_string(d.join(".gitconfig")).unwrap_or_default();
+        assert!(kept.contains("acme-factory[bot]"), "{kept}");
+        let tehasbot = d.join("tehasbot");
+        tehas_core::testing::write_exe(
+            &tehasbot,
+            format!("#!/bin/sh\n: > {}\n", d.join("asked").display()),
+        )
+        .unwrap();
+        assert!(
+            matches!(check_the_app_token(&vars, &done, &tehasbot), Ok(())),
+            "the direct run checks the token"
+        );
+        assert!(
+            d.join("asked").exists(),
+            "the App token check runs with a bot"
+        );
+    }
+
+    /// With the upstream options given and an App option among them, the
+    /// run says in one plain line that the App options are not used: no
+    /// key is installed and no App is made. The sign-in options are not
+    /// spoken of: sign-in still uses them. Without an upstream, or without
+    /// any App option, there is nothing to say.
+    #[test]
+    fn the_upstream_run_says_the_app_options_are_not_used() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let d = scratch("up-app-opts-said");
+        let app_key = d.join("github-app.pem");
+        fs::write(&app_key, "k").unwrap();
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            "http://e/v1",
+            "--app-id",
+            "9",
+            "--app-key-file",
+        ];
+        args.push(app_key.to_str().unwrap());
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        match files_law(d.path(), &a(&args), d.path()) {
+            Err(Die(m)) if m.contains("models") => {}
+            Err(Bad(m)) => panic!("the App step must be skipped, not asked: {m}"),
+            Err(Die(m)) => panic!("the run must reach the endpoint: {m}"),
+            Err(Stop(s)) => panic!("the run must not stop at {s}"),
+            Err(Fail::Usage) => panic!("the upstream run with App options is not usage"),
+            Ok(_) => panic!("the run must stop at the endpoint"),
+        }
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "the given key is not installed"
+        );
+        let given = |id: &str, key: &str, new: bool, client: &str| Given {
+            repo: "a/b".into(),
+            labelers: "alice".into(),
+            endpoint: "http://e/v1".into(),
+            upstream: UP_URL.into(),
+            upstream_spki: pins.clone(),
+            upstream_cert: UP_CERT.into(),
+            upstream_cert_key: UP_KEY.into(),
+            app_id: id.into(),
+            app_key_file: key.into(),
+            new_app: new,
+            app_client_id: client.into(),
+            ..Default::default()
+        };
+        let words = app_options_words(&given("9", "k.pem", false, ""), true);
+        assert!(words.is_some(), "the given App options are spoken of");
+        let line = words.unwrap();
+        for part in [
+            "--app-id",
+            "--app-key-file",
+            "--new-app",
+            "not used",
+            "no key",
+            "no App",
+        ] {
+            assert!(line.contains(part), "{part} missing from: {line}");
+        }
+        let new =
+            app_options_words(&given("", "", true, ""), true).expect("--new-app is spoken of too");
+        assert!(new.contains("not used"), "{new}");
+        assert_eq!(
+            app_options_words(&given("", "", false, ""), true),
+            None,
+            "nothing to say"
+        );
+        assert_eq!(
+            app_options_words(&given("", "", false, "ci"), true),
+            None,
+            "the client options are sign-in's"
+        );
+        assert_eq!(
+            app_options_words(&given("9", "k.pem", false, ""), false),
+            None,
+            "the direct path acts on the options"
         );
     }
 
