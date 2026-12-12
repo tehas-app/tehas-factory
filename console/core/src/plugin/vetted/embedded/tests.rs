@@ -638,9 +638,10 @@ fn a_plugin_installed_on_its_own_whose_manifest_names_an_annex_is_ordinary() {
     let err = manifest::read(&bytes, "panel").err().unwrap();
     assert!(err.iter().any(|e| e.contains("repo_id")), "{err:?}");
     // And the vouch widens no named blessing: the ordinary path's answer
-    // for the same repository id is unchanged.
+    // for the same repository is unchanged, by neither of its ids.
     let package = read(&panel(b"app", b"# Guide\n"));
     let blessing = vouched(&answer_for!(&package).to_string());
+    assert!(!blessing.names(REPO_ID));
     assert!(!blessing.names(REPO_NUMERIC_ID));
 }
 
