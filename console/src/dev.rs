@@ -1121,8 +1121,8 @@ mod tests {
 
     /// One kept token: the file pair the mint and the App read back, with
     /// the upstream mark when it stands on the upstream's side.
-    fn plant(home: &Path, rel: &str, token: &str, upstream: bool) {
-        let dir = home.join(rel);
+    fn plant(home: &Path, which: tehas_core::home::TokenDir, token: &str, upstream: bool) {
+        let dir = tehas_core::home::Home::new(home.to_path_buf()).token_dir(which);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("token"), format!("{token}\n")).unwrap();
         let until = tehas_core::time::now() + 3600;
@@ -1199,8 +1199,13 @@ mod tests {
     #[test]
     fn the_dev_gives_the_session_mint_alone_when_the_upstream_is_named() {
         let d = tehas_core::testdir::TestDir::new("dev-token-upstream");
-        plant(d.path(), "state/github-cycle", LAW_CYCLE, true);
-        plant(d.path(), "state/github-session", LAW_SESSION, true);
+        plant(d.path(), tehas_core::home::TokenDir::Cycle, LAW_CYCLE, true);
+        plant(
+            d.path(),
+            tehas_core::home::TokenDir::Session,
+            LAW_SESSION,
+            true,
+        );
         let (rc, out, err) = tokens_in_child(d.path(), true);
         assert_eq!(rc, 0, "{out}{err}");
         assert_eq!(
@@ -1216,8 +1221,13 @@ mod tests {
     #[test]
     fn the_dev_asks_the_app_as_it_did_with_no_upstream_named() {
         let d = tehas_core::testdir::TestDir::new("dev-token-direct");
-        plant(d.path(), "state/github", LAW_APP, false);
-        plant(d.path(), "state/github-session", LAW_SESSION, false);
+        plant(d.path(), tehas_core::home::TokenDir::App, LAW_APP, false);
+        plant(
+            d.path(),
+            tehas_core::home::TokenDir::Session,
+            LAW_SESSION,
+            false,
+        );
         let (rc, out, err) = tokens_in_child(d.path(), false);
         assert_eq!(rc, 0, "{out}{err}");
         assert_eq!(
