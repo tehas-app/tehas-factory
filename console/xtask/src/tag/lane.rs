@@ -390,7 +390,10 @@ mod tests {
     #[test]
     fn the_property_tests_run_at_their_larger_number_in_the_release_gate() {
         let body = job(GATE, "properties");
-        assert!(body.contains("    if: inputs.proofs\n"), "skipped as the proofs are, for an alpha or a beta");
+        assert!(
+            body.contains("    if: inputs.proofs\n"),
+            "skipped as the proofs are, for an alpha or a beta"
+        );
         assert!(body.contains("ref: ${{ inputs.commit }}\n"));
         assert!(body.contains("test \"$(git rev-parse HEAD)\" = \"$COMMIT\"\n"));
         assert!(body.contains("runs-on: ubuntu-24.04\n"), "a hosted runner");
@@ -413,7 +416,8 @@ mod tests {
         for entry in std::fs::read_dir(&dir).expect("test/ holds the tests") {
             let path = entry.expect("an entry").path();
             let name = path.file_name().unwrap().to_string_lossy().to_string();
-            if !name.ends_with(".mjs") || name == "fast_check.mjs" || name == "fast_check_test.mjs" {
+            if !name.ends_with(".mjs") || name == "fast_check.mjs" || name == "fast_check_test.mjs"
+            {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("a test file");
@@ -427,7 +431,8 @@ mod tests {
         }
         assert!(found > 0, "the property test files are there to be found");
         // Both sides name the same variable.
-        let fast = std::fs::read_to_string(dir.join("fast_check.mjs")).expect("test/fast_check.mjs");
+        let fast =
+            std::fs::read_to_string(dir.join("fast_check.mjs")).expect("test/fast_check.mjs");
         assert!(
             fast.contains("TEHAS_PROPERTY_RUNS"),
             "the workflow's variable is the one check() reads"
