@@ -1636,6 +1636,8 @@ mod tests {
                 Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
                 Port::Identity => site.identity(&by, caller).is_ok(),
                 Port::Board => site.board(&by, caller).is_ok(),
+                // The mint is core's port and no site handle.
+                Port::Mint => false,
             };
             assert_eq!(opened, serves(Socket::Cycle, port), "{word}");
         }
