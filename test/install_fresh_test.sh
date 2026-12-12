@@ -185,9 +185,9 @@ t_contains "$brief" 'the nearby files the cycle must not touch, by path'
 t_eq "$(cd "$th/docs" && find . -type f ! -name version.txt | LC_ALL=C sort)" \
   "$(cd "$fixture/host/docs" && find . -type f | LC_ALL=C sort)"
 
-t_case "a login that does not resolve stops the install with 78 before the first copy"
+t_case "a login that does not resolve stops the install with 78 before the first copy, also with the upstream set to direct"
 fresh
-instance
+instance TEHAS_ADAPTER_UPSTREAM=direct
 t_gh_fail 1 1 "gh: Not Found (HTTP 404)"
 t_run "$install"
 t_eq "$t_rc" 78

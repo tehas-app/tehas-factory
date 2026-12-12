@@ -26,6 +26,13 @@
   run that finds an App configured before sweeps that App's cached token,
   expiry and installation from the app, access, release, cycle and session
   places, and keeps every login file.
+- The first install of `install.sh` with an upstream named no longer
+  stops with 78 when it cannot record the accounts' user ids, and says
+  so: the record mints its token through the upstream, and the units
+  that mint travels on are not enabled yet. The first update records
+  the ids, and until then no label, tick, answer or comment counts from
+  any account. With no upstream, or `direct`, a login that does not
+  resolve still stops the install with 78.
 
 ### Adopter action
 
