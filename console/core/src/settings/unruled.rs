@@ -13,6 +13,10 @@ use super::{load, renamed, rules};
 pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_WORK_DIR", "set by the load: where a cycle works"),
     (
+        "TEHAS_FIRST_INSTALL",
+        "set by the console's setup: the installer runs its first install when it is 1",
+    ),
+    (
         "TEHAS_CYCLE_LOGIN",
         "refused by the load: a cycle's token comes from the GitHub App",
     ),
