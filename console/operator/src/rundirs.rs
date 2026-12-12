@@ -8,8 +8,9 @@
 //! kept files stand apart, in their own directory under the operator's
 //! var directory, between the runs of that plugin.
 
+use std::ffi::CStr;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -252,6 +253,47 @@ fn clean(base: &Path) -> io::Result<()> {
     }
 }
 
+/// The step of the cleaning that runs after the look said directory:
+/// the entry is opened beneath the parent's handle with the link not
+/// followed, and made writable for its owner by `fchmod` on that
+/// opened descriptor, so the walk enters what stands in the directory
+/// and reaches it by handle alone. A run that left a directory
+/// unreadable or shut still means to have it gone, and the owner may
+/// always make it writable under its own directory. An entry swapped
+/// for a link between the look and here is met at the open, which
+/// follows nothing: it answers `ELOOP` or `ENOTDIR`, and the caller
+/// takes the entry as the non directory it is.
+fn open_writable_dir<Fd: AsFd>(dir: &Fd, name: &CStr) -> io::Result<OwnedFd> {
+    match rfs::openat(dir, name, DIR_FLAGS, Mode::empty()) {
+        Ok(opened) => {
+            // The chmod rides the opened descriptor: it can reach no
+            // target a name leads to. A failure here leaves the entry
+            // as it stands; the walk goes on and the removal reports
+            // what it could not take.
+            let _ = rfs::fchmod(&opened, Mode::from_bits_retain(0o700));
+            Ok(opened)
+        }
+        Err(rustix::io::Errno::ACCESS) => {
+            // A directory the owner cannot read at all answers only to
+            // a chmod by name. The look again, with the link not
+            // followed, says it still is a directory; the open that
+            // follows the chmod answers `ENOTDIR` or `ELOOP` for a
+            // name swapped in since, and the caller takes the entry as
+            // the non directory it is and never follows it.
+            match rfs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
+                    let _ =
+                        rfs::chmodat(dir, name, Mode::from_bits_retain(0o700), AtFlags::empty());
+                    rfs::openat(dir, name, DIR_FLAGS, Mode::empty()).map_err(io::Error::from)
+                }
+                Ok(_) => Err(io::Error::from(rustix::io::Errno::NOTDIR)),
+                Err(e) => Err(e.into()),
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// One directory of the walk: each entry judged by the opened parent,
 /// files and links unlinked, directories made writable, entered by
 /// handle and removed after. The bounds are the whole walk's.
@@ -311,17 +353,21 @@ fn clean_below<Fd: AsFd>(
             }
             continue;
         }
-        // A directory is made writable and enterable for its owner
-        // first: a run that left a directory unreadable or shut still
-        // means to have it gone, and the owner may always do this much
-        // under its own directory.
-        // The name was just judged a directory with the link not
-        // followed, so the chmod goes to the directory itself. The
-        // no-follow flag is not carried: this filesystem answers it
-        // with EOPNOTSUPP, and the open below follows no link anyway.
-        let _ = rfs::chmodat(dir, name, Mode::from_bits_retain(0o700), AtFlags::empty());
-        let child_dir = match rfs::openat(dir, name, DIR_FLAGS, Mode::empty()) {
+        // The step that runs after the look said directory.
+        let child_dir = match open_writable_dir(dir, name) {
             Ok(child_dir) => child_dir,
+            Err(e)
+                if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
+                    || e.raw_os_error() == Some(rustix::io::Errno::NOTDIR.raw_os_error()) =>
+            {
+                // The entry is no directory, whatever the look read:
+                // take it as the non directory it is and never follow.
+                match rfs::unlinkat(dir, name, AtFlags::empty()) {
+                    Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+                    Err(e) => failed = failed.or(Some(e.into())),
+                }
+                continue;
+            }
             Err(e) => {
                 failed = failed.or(Some(e.into()));
                 // A directory that cannot be opened cannot be taken
@@ -341,5 +387,81 @@ fn clean_below<Fd: AsFd>(
     match failed {
         Some(e) => Err(e),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// The state a swap leaves behind: the name the look judged a
+    /// directory is a link to a directory outside the run, standing at
+    /// 0755 with a file of its own. The step after the look reports a
+    /// non directory, and what it leads to is never chmodded nor
+    /// entered: the outside directory keeps its mode and its file.
+    #[test]
+    fn the_writable_open_meets_a_swapped_link_at_the_open() {
+        let keep = tempfile::tempdir().expect("a place for the parent and the outside");
+        let outside = keep.path().join("outside");
+        fs::create_dir_all(&outside).expect("the outside directory");
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).expect("the outside mode");
+        fs::write(outside.join("keep.txt"), b"OUTSIDE_SENTINEL").expect("a file outside");
+        let parent = keep.path().join("parent");
+        fs::create_dir_all(&parent).expect("the parent directory");
+        std::os::unix::fs::symlink(&outside, parent.join("swapped"))
+            .expect("the swap makes the name a link");
+        let parent_fd =
+            rfs::openat(rfs::CWD, &parent, DIR_FLAGS, Mode::empty()).expect("the parent opens");
+        let err = open_writable_dir(&parent_fd, &CString::new("swapped").expect("a name"))
+            .expect_err("a link is no directory to open");
+        assert!(
+            [
+                rustix::io::Errno::LOOP.raw_os_error(),
+                rustix::io::Errno::NOTDIR.raw_os_error(),
+            ]
+            .contains(&err.raw_os_error().unwrap_or(0)),
+            "the swap was not met as a non directory: {err}"
+        );
+        assert_eq!(
+            fs::metadata(&outside)
+                .expect("the outside directory stands")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "the writable open chmodded through the swapped link"
+        );
+        assert_eq!(
+            fs::read(outside.join("keep.txt")).expect("the outside file reads"),
+            b"OUTSIDE_SENTINEL".to_vec(),
+            "the writable open touched what the link leads to"
+        );
+    }
+
+    /// The step after the look opens a real directory by handle and
+    /// makes it writable for its owner, the way a shut directory needs.
+    #[test]
+    fn the_writable_open_takes_a_directory_by_handle() {
+        let keep = tempfile::tempdir().expect("a place for the parent");
+        let parent = keep.path().join("parent");
+        let shut = parent.join("shut");
+        fs::create_dir_all(&shut).expect("the directories");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o500)).expect("the shut mode");
+        let parent_fd =
+            rfs::openat(rfs::CWD, &parent, DIR_FLAGS, Mode::empty()).expect("the parent opens");
+        let opened = open_writable_dir(&parent_fd, &CString::new("shut").expect("a name"))
+            .expect("a directory of one's own opens");
+        assert_eq!(
+            rfs::fstat(&opened)
+                .expect("the opened directory answers")
+                .st_mode
+                & 0o7777,
+            0o700,
+            "the opened directory was not made writable for its owner"
+        );
     }
 }

@@ -260,6 +260,8 @@ fn cleaning_never_follows_a_link_out_of_the_run_dir() {
         .expect("the var folder")
         .join("linked");
     fs::create_dir_all(&linked).expect("the sentinel directory");
+    fs::set_permissions(&linked, fs::Permissions::from_mode(0o755))
+        .expect("the sentinel directory stands open to all");
     fs::write(linked.join("keep.txt"), OUTSIDE).expect("a file in it");
     let dirs = RunDirs::fresh(&op, "p1", 5, true).expect("the run directories");
     let out = dirs.roots().out;
@@ -287,6 +289,17 @@ fn cleaning_never_follows_a_link_out_of_the_run_dir() {
     assert!(
         linked.join("keep.txt").is_file(),
         "the cleaning entered a link"
+    );
+    // The cleaning made no change even to the mode of what a link
+    // named: what stands outside is never chmodded through a name.
+    assert_eq!(
+        fs::metadata(&linked)
+            .expect("the sentinel directory stands")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755,
+        "the cleaning changed what a link named from the run"
     );
     let left: Vec<String> = fs::read_dir(op.join("runs"))
         .map(|read| {
