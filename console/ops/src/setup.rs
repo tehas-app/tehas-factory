@@ -3968,11 +3968,7 @@ mod tests {
             "",
             "the ambient helper is dropped by the empty value first"
         );
-        let want = format!(
-            "!{}/{}",
-            format!("{home}/shim"),
-            HELPER.trim_start_matches('!')
-        );
+        let want = format!("!{home}/shim/{}", HELPER.trim_start_matches('!'));
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
             want,
