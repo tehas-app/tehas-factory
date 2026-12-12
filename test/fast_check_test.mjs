@@ -233,17 +233,18 @@ for (const [what, tamper] of TAMPERS) {
 }
 
 // A global plugin wraps every run that does not ask for noGlobalPlugins:
-// armed, this one answers the runner with a pass and never calls the
-// predicate, so a check() that merged the global plugin list would report
-// 100 passes from 0 predicate calls. The module exports no way back out of
-// installGlobalPlugin (its plugin arrays are module private), so the reset
-// is the flag: disarmed, the plugin only passes the call to the run it
-// wrapped. check() runs every property with noGlobalPlugins, so the armed
-// plugin below must not reach its predicate at either number.
+// armed, this one answers the runner with null, the shape of a pass, and
+// never calls the predicate, so a check() that merged the global plugin
+// list would report 100 passes from 0 predicate calls. The module exports
+// no way back out of installGlobalPlugin (its plugin arrays are module
+// private), so the reset is the flag: disarmed, the plugin only passes the
+// call to the run it wrapped. check() runs every property with
+// noGlobalPlugins, so the armed plugin below must not reach its predicate
+// at either number.
 test("a global plugin that skips the predicate cannot shorten a check() at either number", () => {
   let skip = false;
   rawFc.installGlobalPlugin(() => ({
-    decorateRun: (run) => (v) => (skip ? true : run(v)),
+    decorateRun: (run) => (v) => (skip ? null : run(v)),
   }));
   try {
     skip = true;
