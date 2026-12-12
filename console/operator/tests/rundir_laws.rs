@@ -54,7 +54,12 @@ fn port(dirs: &RunDirs) -> Files {
 
 /// One invocation of the probe on directories made by the invocation
 /// itself: its end, the place it made, and whether it made anything.
-fn invocation(op: &Path, run: u64, export: &str, time: Duration) -> (Result<(), Ended>, Option<PathBuf>, bool) {
+fn invocation(
+    op: &Path,
+    run: u64,
+    export: &str,
+    time: Duration,
+) -> (Result<(), Ended>, Option<PathBuf>, bool) {
     let operator = Operator::new(1).expect("an operator");
     let component = Component::new(operator.engine(), PROBE).expect("the probe compiles");
     let imports = Imports::new(&operator);
@@ -116,7 +121,9 @@ fn each_run_gets_new_out_and_work_and_finds_nothing_of_an_earlier_run() {
     two.place_feeds(&feeds, &grants).expect("the feeds placed");
     let mut files = port(&two);
     for root in ["/out", "/work"] {
-        let entries = files.list(&ask(root), true).expect("a fresh directory lists");
+        let entries = files
+            .list(&ask(root), true)
+            .expect("a fresh directory lists");
         assert!(entries.is_empty(), "{root} kept something: {entries:?}");
     }
     assert!(
@@ -124,7 +131,10 @@ fn each_run_gets_new_out_and_work_and_finds_nothing_of_an_earlier_run() {
         "the out of the earlier run was still there"
     );
     assert!(
-        matches!(files.read(&ask("/work/scratch.txt")), Err(Error::Missing(_))),
+        matches!(
+            files.read(&ask("/work/scratch.txt")),
+            Err(Error::Missing(_))
+        ),
         "the work of the earlier run was still there"
     );
     let feed: Vec<String> = files
@@ -133,7 +143,11 @@ fn each_run_gets_new_out_and_work_and_finds_nothing_of_an_earlier_run() {
         .into_iter()
         .map(|e| e.path)
         .collect();
-    assert_eq!(feed, ["/feed/host.json"], "the feed copy is not the one's own");
+    assert_eq!(
+        feed,
+        ["/feed/host.json"],
+        "the feed copy is not the one's own"
+    );
 }
 
 #[test]
@@ -173,7 +187,7 @@ fn the_run_dirs_are_gone_when_the_invocation_returns() {
     thread::scope(|scope| {
         scope.spawn(move || {
             let _ = operator.run(
-                &component,
+                component,
                 &idle,
                 Limits::for_timeout(Duration::from_secs(30)),
                 (),
@@ -188,16 +202,19 @@ fn the_run_dirs_are_gone_when_the_invocation_returns() {
         }
         let made = Arc::new(AtomicBool::new(false));
         let ended = operator.run_made(
-            &component,
+            component,
             &busy,
             Limits::for_timeout(Duration::from_secs(30)),
             || {
                 made.store(true, Ordering::SeqCst);
-                Ok(RunDirs::fresh(&op, "p1", 4, true).map_err(|e| Ended::Failed(e.into()))?)
+                RunDirs::fresh(&op, "p1", 4, true).map_err(|e| Ended::Failed(e.into()))
             },
             |exports| exports.call::<(), ()>("done", ()),
         );
-        assert!(matches!(ended, Err(Ended::Full)), "the second run: {ended:?}");
+        assert!(
+            matches!(ended, Err(Ended::Full)),
+            "the second run: {ended:?}"
+        );
         assert!(
             !made.load(Ordering::SeqCst),
             "a refused run made directories"
@@ -217,7 +234,10 @@ fn the_run_dirs_are_gone_when_the_invocation_returns() {
                 .collect()
             })
             .unwrap_or_default();
-        assert!(left.is_empty(), "a refused run left {left:?} in the runs directory");
+        assert!(
+            left.is_empty(),
+            "a refused run left {left:?} in the runs directory"
+        );
         drop(hold);
     });
 }
@@ -225,7 +245,10 @@ fn the_run_dirs_are_gone_when_the_invocation_returns() {
 #[test]
 fn cleaning_never_follows_a_link_out_of_the_run_dir() {
     let (_keep, op) = var();
-    let sentinel = Path::new(&op).parent().expect("the var folder").join("sentinel");
+    let sentinel = Path::new(&op)
+        .parent()
+        .expect("the var folder")
+        .join("sentinel");
     fs::write(&sentinel, OUTSIDE).expect("the sentinel file");
     let linked = Path::new(&op)
         .parent()
@@ -271,7 +294,10 @@ fn cleaning_never_follows_a_link_out_of_the_run_dir() {
             .collect()
         })
         .unwrap_or_default();
-    assert!(left.is_empty(), "the cleaning left {left:?} in the runs directory");
+    assert!(
+        left.is_empty(),
+        "the cleaning left {left:?} in the runs directory"
+    );
 }
 
 #[test]
@@ -288,17 +314,27 @@ fn run_dirs_are_0700_and_made_new() {
         ("base", one.path().to_path_buf()),
         ("out", roots.out.clone()),
         ("work", roots.work.expect("the run gets a work directory")),
-        ("state", roots.state.expect("the run gets a state directory")),
-        ("given", roots.given.expect("the run gets a given directory")),
         (
-            "view",
-            roots.product.expect("the run with a view gets one"),
+            "state",
+            roots.state.expect("the run gets a state directory"),
         ),
+        (
+            "given",
+            roots.given.expect("the run gets a given directory"),
+        ),
+        ("view", roots.product.expect("the run with a view gets one")),
     ];
     let mut modes: Vec<(&str, u32)> = Vec::new();
     for (name, dir) in dirs.drain(..) {
         assert!(dir.is_dir(), "the {name} directory was not made");
-        modes.push((name, fs::metadata(&dir).expect("the directory").permissions().mode() & 0o777));
+        modes.push((
+            name,
+            fs::metadata(&dir)
+                .expect("the directory")
+                .permissions()
+                .mode()
+                & 0o777,
+        ));
     }
     for (name, mode) in modes {
         assert_eq!(mode, 0o700, "the {name} run directory is not made 0700");
@@ -315,8 +351,6 @@ fn run_dirs_are_0700_and_made_new() {
     drop(one);
     let again = RunDirs::fresh(&op, "p1", 9, true).expect("a cleaned name is fresh again");
     let mut files = port(&again);
-    let entries = files
-        .list(&ask("/out"), true)
-        .expect("the fresh out lists");
+    let entries = files.list(&ask("/out"), true).expect("the fresh out lists");
     assert!(entries.is_empty(), "the name came back with {entries:?}");
 }

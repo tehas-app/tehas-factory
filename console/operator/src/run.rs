@@ -288,6 +288,35 @@ impl Operator {
         body: impl FnOnce(&mut Exports<'_, T>) -> wasmtime::Result<R>,
     ) -> Result<R, Ended> {
         let slot = Arc::new(self.slots.take().ok_or(Ended::Full)?);
+        self.run_taken(slot, component, imports, limits, data, body)
+    }
+
+    /// Runs `component` once as [`run`](Self::run) does, but makes the
+    /// store's data only once the run has its slot: a run refused `Full`
+    /// makes nothing, so the invocation that builds the run's
+    /// directories through `make` leaves no directory behind.
+    pub fn run_made<T: 'static, R>(
+        &self,
+        component: &Component,
+        imports: &Imports<T>,
+        limits: Limits,
+        make: impl FnOnce() -> Result<T, Ended>,
+        body: impl FnOnce(&mut Exports<'_, T>) -> wasmtime::Result<R>,
+    ) -> Result<R, Ended> {
+        let slot = Arc::new(self.slots.take().ok_or(Ended::Full)?);
+        let data = make()?;
+        self.run_taken(slot, component, imports, limits, data, body)
+    }
+
+    fn run_taken<T: 'static, R>(
+        &self,
+        slot: Arc<Slot>,
+        component: &Component,
+        imports: &Imports<T>,
+        limits: Limits,
+        data: T,
+        body: impl FnOnce(&mut Exports<'_, T>) -> wasmtime::Result<R>,
+    ) -> Result<R, Ended> {
         let time = run_time(limits.time);
         let run = Run {
             memory: Memory::new(limits.memory),
