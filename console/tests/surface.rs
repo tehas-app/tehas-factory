@@ -454,6 +454,28 @@ fn surface_2_1_lists_the_adapter_upstream_and_nothing_of_adapter_egress() {
     }
 }
 
+/// 2.1 freezes the five commands of `tehas plugin` and the two flags of
+/// `tehas setup` that keep the App's client id and secret for the gate's
+/// sign-in. The names froze at the first rc: a later release may only add.
+#[test]
+fn surface_2_1_lists_the_plugin_commands_and_setup_flags() {
+    let text = read("api/surface-2.1.txt");
+    let lines: Vec<&str> = rows(&text).collect();
+    for want in [
+        "command plugin",
+        "command plugin check",
+        "command plugin review",
+        "command plugin skills",
+        "command plugin test",
+        "flag plugin skills --chat",
+        "flag plugin test --filter",
+        "flag setup --app-client-id",
+        "flag setup --app-secret-file",
+    ] {
+        assert!(lines.contains(&want), "api/surface-2.1.txt has no {want:?}");
+    }
+}
+
 /// What the gate says of public names no baseline lists.
 fn append_message(new: &[String]) -> String {
     format!(

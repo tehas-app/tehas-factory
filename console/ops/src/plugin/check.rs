@@ -88,7 +88,8 @@ impl Checked {
     }
 }
 
-/// What `tehas plugin check --json` answers.
+/// What `tehas plugin check --json` answers, held to
+/// api/plugin-check.schema.json.
 #[derive(Debug, PartialEq, Serialize)]
 struct Answer<'a> {
     api: u8,
@@ -285,6 +286,71 @@ mod tests {
         let text = c.text();
         assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");
         assert!(text.last().unwrap().starts_with("not checked here:"));
+    }
+
+    /// The ways `value` breaks a schema whose JSON text is `schema`, as
+    /// the one check of the api schemas, test/schema.jq, prints them: ""
+    /// when it fits. The same call the console's json contract makes.
+    fn schema_errors(schema: &str, value: &str) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let filter = format!("{}/../../test/schema.jq", env!("CARGO_MANIFEST_DIR"));
+        let mut child = Command::new("jq")
+            .args([
+                "-r",
+                "--argjson",
+                "schema",
+                &format!("[{schema}]"),
+                "-f",
+                &filter,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(value.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// The json answer of `tehas plugin check` fits api/plugin-check.schema.json:
+    /// the folder that keeps the rules, one whose manifest is no JSON at
+    /// all and one with a field the reader does not know.
+    #[test]
+    fn the_check_answer_fits_its_schema() {
+        let schema = fs::read_to_string(format!(
+            "{}/../../api/plugin-check.schema.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let answers = |name: &str, files: &[(&str, &str)]| {
+            let d = folder(name, files);
+            check(&d, None).unwrap().json().unwrap()
+        };
+        let kept = answers(
+            "schema-ok",
+            &[("tehas-plugin.json", &manifest(r#""product""#))],
+        );
+        assert_eq!(schema_errors(&schema, &kept), "", "{kept}");
+        let no_manifest = answers(
+            "schema-not-json",
+            &[("tehas-plugin.json", "not json at all")],
+        );
+        assert_eq!(schema_errors(&schema, &no_manifest), "", "{no_manifest}");
+        let j: Value = serde_json::from_str(&no_manifest).unwrap();
+        assert!(j["name"].is_null());
+        assert!(j["dist_sha256"].is_null());
+        let mut extra = manifest(r#""product""#);
+        extra = extra.replace("\"asks\"", "\"kit\": true, \"asks\"");
+        let refused = answers("schema-extra-field", &[("tehas-plugin.json", &extra)]);
+        assert_eq!(schema_errors(&schema, &refused), "", "{refused}");
     }
 
     #[test]

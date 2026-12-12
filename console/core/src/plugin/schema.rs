@@ -228,6 +228,32 @@ fn the_samples_of_tehas_plugin_review_fit_its_schema() {
 }
 
 #[test]
+fn the_samples_of_tehas_plugin_check_fit_its_schema() {
+    let s = api("plugin-check.schema.json");
+    assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        s["$id"],
+        "https://github.com/tehas-app/tehas-factory/api/plugin-check.schema.json"
+    );
+    closed(&s);
+    for name in ["ok", "refused"] {
+        assert!(
+            fits(&api(&format!("plugin-check.{name}.json")), &s),
+            "{name}"
+        );
+    }
+    let mut more = api("plugin-check.ok.json");
+    more["extra"] = json!(1);
+    assert!(!fits(&more, &s), "the schema takes a key it does not name");
+    let mut short = api("plugin-check.ok.json");
+    short["manifest_sha256"] = json!("0123");
+    assert!(!fits(&short, &s), "a sha256 that is not a whole one");
+    let mut named = api("plugin-check.refused.json");
+    named["name"] = json!("Demo Plugin");
+    assert!(!fits(&named, &s), "a name of no grammar");
+}
+
+#[test]
 fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
     let s = api("plugin-skills.schema.json");
     assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
