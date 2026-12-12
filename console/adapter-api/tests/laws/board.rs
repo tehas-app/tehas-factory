@@ -569,7 +569,7 @@ fn list_len(i: &WorkItem, list: List) -> usize {
         List::Comments => i.blueprints.iter().map(|b| b.comments.items.len()).sum(),
         List::History => i.ticket.history.items.len(),
         List::Changes => i.changes.items.len(),
-        List::Files | List::Siblings | List::Activity => 0,
+        List::Files | List::Siblings | List::Activity | List::Closing => 0,
     }
 }
 
@@ -873,5 +873,61 @@ fn board_change_lists_past_the_ask_cut_the_read() {
         let told = changes_of(&w, &last, more).unwrap();
         let told = told.items().iter().find(|c| c.change.no == cn(ch)).unwrap();
         assert!(told.activity.as_ref().unwrap().more, "activity, last");
+    }
+}
+
+/// A change item's closing blueprints held to the ask: the ask's `closing`
+/// flag is what asked means. Not asked, the honest read answers every
+/// closing empty and passes, and a served board answering a closing list
+/// cuts the read. Asked, the same answer passes whole.
+#[test]
+fn board_a_change_items_closing_not_asked_cuts_the_read() {
+    for w in both() {
+        let w = windows(w);
+        let (_, ch) = firsts(&w);
+        let site = FakeSite::new(&w);
+        let not_asked = ChangeAsk {
+            closing: false,
+            ..change_ask()
+        };
+        let asked = change_ask();
+        let want = site
+            .board(&full(), C)
+            .unwrap()
+            .open_changes(&not_asked, b(50));
+        let want_asked = site.board(&full(), C).unwrap().open_changes(&asked, b(50));
+        assert!(want.is_ok() && want_asked.is_ok(), "the world reads");
+        let whole = want_asked.as_ref().unwrap();
+        assert!(
+            whole
+                .items()
+                .iter()
+                .find(|c| c.change.no == cn(ch))
+                .is_some_and(|c| !c.closing.is_empty()),
+            "the asked read names a closing list"
+        );
+        for (shape, lie) in shapes() {
+            assert!(
+                changes_of(&w, &not_asked, lie.clone()) == want,
+                "{shape}: within the ask"
+            );
+            assert!(
+                changes_of(&w, &asked, lie) == want_asked,
+                "{shape}: the ask asks closing"
+            );
+        }
+        for c in want.unwrap().items() {
+            assert!(c.closing.is_empty(), "the ask names none");
+        }
+        let over = Lie::Item(Item::Change(cn(ch)), Over::Unasked(List::Closing));
+        assert_eq!(
+            changes_of(&w, &not_asked, over.clone()),
+            Err(Outcome::Unread(Unread::Cut)),
+            "a closing list where the ask names none"
+        );
+        assert!(
+            changes_of(&w, &asked, over) == want_asked,
+            "the same answer where the ask asks it"
+        );
     }
 }

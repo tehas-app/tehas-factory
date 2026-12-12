@@ -9,8 +9,8 @@ use std::num::NonZeroU64;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
 use tehas_ports::{
-    At, Board, BoardAsk, ChangeItem, Got, Happened, HappenedKind, Item, TargetId, TicketKey,
-    WorkItem,
+    At, Blueprint, Board, BoardAsk, ChangeAsk, ChangeItem, Got, Happened, HappenedKind, Item,
+    TargetId, TicketDigest, TicketKey, WorkItem,
 };
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
@@ -34,6 +34,8 @@ pub enum List {
     Siblings,
     /// A change item's activity.
     Activity,
+    /// A change item's closing blueprints.
+    Closing,
 }
 
 /// How the served board answers one item past what was asked.
@@ -47,6 +49,9 @@ pub enum Over {
     /// no window for: its first event again, retitled, or marked where
     /// the ask names a window of retitles.
     Stray,
+    /// The list answers where the ask named none: the closing blueprints
+    /// of a change item, where the ask did not ask for them.
+    Unasked(List),
 }
 
 const TWICE: Lie = Lie::Twice;
@@ -107,8 +112,15 @@ fn work_items(
         .collect()
 }
 
-/// A change item as the lie answers it.
-fn change_item(lie: &Lie, mut c: ChangeItem) -> ChangeItem {
+/// A change item as the lie answers it, asked `ask`. `filled` is the
+/// item's closing blueprints read with the list asked, for the lie that
+/// answers a closing list where the ask named none.
+fn change_item(
+    lie: &Lie,
+    ask: &ChangeAsk,
+    filled: Option<&Vec<(Blueprint, Option<TicketDigest>)>>,
+    mut c: ChangeItem,
+) -> ChangeItem {
     let Lie::Item(Item::Change(no), over) = lie else {
         return c;
     };
@@ -125,6 +137,11 @@ fn change_item(lie: &Lie, mut c: ChangeItem) -> ChangeItem {
     }
     if *over == Over::Twice(List::Siblings) {
         c.siblings = twice(&TWICE, c.siblings);
+    }
+    if *over == Over::Unasked(List::Closing) && !ask.closing {
+        if let Some(closing) = filled {
+            c.closing = closing.clone();
+        }
     }
     c
 }
@@ -219,9 +236,33 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let ask = arg(from::change_ask(ask))?;
             let lie = s.data().lie().clone();
             let answer = board(&mut s, &h)?.open_changes(&ask, bound(n)?);
+            // The lie that answers a closing list the ask did not name
+            // takes the list from the same world read with it asked.
+            let filled = match &lie {
+                Lie::Item(Item::Change(no), Over::Unasked(List::Closing)) if !ask.closing => {
+                    let asked = ChangeAsk {
+                        closing: true,
+                        ..ask.clone()
+                    };
+                    board(&mut s, &h)?
+                        .open_changes(&asked, bound(n)?)
+                        .ok()
+                        .and_then(|l| {
+                            l.into_items()
+                                .into_iter()
+                                .find(|c| c.change.no == *no)
+                                .map(|c| c.closing)
+                        })
+                }
+                _ => None,
+            };
             let answer = twice_whole(&lie, answer).map(|l| {
                 let items = l.into_items().into_iter();
-                tehas_ports::Whole::new(items.map(|c| change_item(&lie, c)).collect())
+                tehas_ports::Whole::new(
+                    items
+                        .map(|c| change_item(&lie, &ask, filled.as_ref(), c))
+                        .collect(),
+                )
             });
             Ok(got(answer, |l| to::whole(&l, to::change_item)))
         },
