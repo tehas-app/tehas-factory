@@ -1,8 +1,7 @@
 //! What a run has left of its budgets. The run's top `Host` and every
 //! `run.module` child hold the same `Budget`, so a child spends only what
 //! its parent left. The read pool (part 1.4, H3) is the run's own too:
-//! the `fs.*` port of the operator charges it. The `git.*` port does not
-//! charge it yet; it is to charge the same one.
+//! the `fs.*` and `git.*` ports of the operator charge it.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,11 +18,11 @@ use crate::grant::Grants;
 /// call with `budget` before the limiter would trap the run.
 pub const MODULES: u32 = 16;
 
-/// The bytes a run may read (part 1.4, H3): 256 MiB through `fs.*` now,
-/// and through `git.*` once its calls charge the pool, from one pool. A
-/// read past it answers `budget`, which fails the call, not the run; a
-/// read that earns no bytes (an empty file) spends nothing. The number
-/// leaves this module only as a whole pool: [`Budget::new`] gives it.
+/// The bytes a run may read (part 1.4, H3): 256 MiB from one pool,
+/// through `fs.*` and through `git.*`. A read past it answers `budget`,
+/// which fails the call, not the run; a read that earns no bytes (an
+/// empty file) spends nothing. The number leaves this module only as a
+/// whole pool: [`Budget::new`] gives it.
 const READ_MAX: usize = 256 << 20;
 
 /// The tokens left of `model:<tokens>`, the issues of `files:<n>` read,

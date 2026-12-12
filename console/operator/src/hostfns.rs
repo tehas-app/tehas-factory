@@ -10,13 +10,15 @@
 //! answers. The `git` and `model` ports of a real run are the run's
 //! channel to core (`crate::channel::CoreChannel`): what passes the rules
 //! is forwarded there inside the call, and what does not is never
-//! written to it.
+//! written to it. Each `git.*` answer's bytes are charged to the run's
+//! read pool before the plugin sees the answer.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use tehas_core::plugin::channel::LOG_MAX;
 use tehas_plugin_api::bindings::tehas::plugin::fs::Entry;
+use tehas_plugin_api::bindings::tehas::plugin::git::{Change, Commit, TreeEntry};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
@@ -110,87 +112,185 @@ pub fn add_fs<P: Fs + Clone + Send + Sync + 'static>(
     Ok(())
 }
 
+/// The bytes of a `git.*` answer that the run's read pool pays for,
+/// defined once here for all ten rows: the bytes of the answer as the
+/// plugin receives it, the bytes of every string in it among them.
+trait AnswerBytes {
+    fn answer_bytes(&self) -> usize;
+}
+
+impl AnswerBytes for String {
+    fn answer_bytes(&self) -> usize {
+        self.len()
+    }
+}
+
+impl AnswerBytes for Vec<u8> {
+    fn answer_bytes(&self) -> usize {
+        self.len()
+    }
+}
+
+impl AnswerBytes for bool {
+    fn answer_bytes(&self) -> usize {
+        1
+    }
+}
+
+impl AnswerBytes for Vec<TreeEntry> {
+    fn answer_bytes(&self) -> usize {
+        self.iter().map(|t| t.path.len() + t.sha.len()).sum()
+    }
+}
+
+impl AnswerBytes for Vec<Change> {
+    fn answer_bytes(&self) -> usize {
+        self.iter().map(|c| c.path.len()).sum()
+    }
+}
+
+impl AnswerBytes for Vec<Commit> {
+    fn answer_bytes(&self) -> usize {
+        self.iter()
+            .map(|c| {
+                c.sha.len()
+                    + c.subject.len()
+                    + c.author.len()
+                    + c.paths.iter().map(|p| p.len()).sum::<usize>()
+            })
+            .sum()
+    }
+}
+
+impl AnswerBytes for Vec<String> {
+    fn answer_bytes(&self) -> usize {
+        self.iter().map(String::len).sum()
+    }
+}
+
+/// The read pool charge of a `git.*` answer, between the port and the
+/// plugin: an answer the pool holds is spent and passes on, and an
+/// answer past it is dropped and the call answers `budget`, which fails
+/// the call, not the run. An error from the port charges nothing and
+/// passes unchanged.
+fn charged<T: AnswerBytes>(budget: &Budget, answer: Result<T, Error>) -> Result<T, Error> {
+    match answer {
+        Ok(answer) => budget.charge_read(answer.answer_bytes()).map(|()| answer),
+        Err(error) => Err(error),
+    }
+}
+
+/// A `git.*` call its rules let through: the run's `git` port to ask,
+/// and the run's read pool to charge the answer to.
+struct GitCall<P> {
+    git: P,
+    budget: Budget,
+}
+
 /// The rules of every `git.*` call, on the run's thread: the grant (a
 /// `git.*` call needs `product` or `history`), then the run's `git` port
-/// to call. The arguments are parsed by the caller after it, each with
-/// the parser of `tehas_plugin_api::grant`, so a revision is never an
-/// option and a path is never one that leaves the tree or a pathspec
-/// magic. Err answers the call and nothing is sent.
-fn git_port<P: Git + Clone>(host: &mut Host<P>) -> Result<P, Error> {
+/// to call and its read pool to charge. The arguments are parsed by the
+/// caller after it, each with the parser of `tehas_plugin_api::grant`, so
+/// a revision is never an option and a path is never one that leaves the
+/// tree or a pathspec magic. Err answers the call, nothing is sent and
+/// nothing is charged.
+fn git_port<P: Git + Clone>(host: &mut Host<P>) -> Result<GitCall<P>, Error> {
     host.grants().git()?;
-    Ok(host.ports().clone())
+    Ok(GitCall {
+        git: host.ports().clone(),
+        budget: host.budget(),
+    })
 }
 
 /// Links all ten `git.*` functions of the world, each forwarded inside its
 /// call to the run's `git` port (a real run's is its channel to core,
-/// `crate::channel::CoreChannel`) once its rules have passed. A
+/// `crate::channel::CoreChannel`) once its rules have passed, and each
+/// answer charged to the run's read pool before the plugin sees it. A
 /// `git.log` asks at most `LOG_MAX` commits, whatever it names.
 pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
     imports: &mut Imports<Host<P>>,
 ) -> wasmtime::Result<()> {
     imports.func("git.head", |host: &mut Host<P>, (): ()| {
-        let mut git = git_port(host)?;
-        Ok((move || git.head(), || ()))
+        let mut call = git_port(host)?;
+        Ok((move || charged(&call.budget, call.git.head()), || ()))
     })?;
     imports.func("git.default-branch", |host: &mut Host<P>, (): ()| {
-        let mut git = git_port(host)?;
-        Ok((move || git.default_branch(), || ()))
+        let mut call = git_port(host)?;
+        Ok((
+            move || charged(&call.budget, call.git.default_branch()),
+            || (),
+        ))
     })?;
     imports.func(
         "git.diff",
         |host: &mut Host<P>, (base, head): (String, String)| {
-            let mut git = git_port(host)?;
+            let mut call = git_port(host)?;
             let (base, head) = (Rev::parse(&base)?, Rev::parse(&head)?);
-            Ok((move || git.diff(&base, &head), || ()))
+            Ok((
+                move || charged(&call.budget, call.git.diff(&base, &head)),
+                || (),
+            ))
         },
     )?;
     imports.func(
         "git.show",
         |host: &mut Host<P>, (rev, path): (String, String)| {
-            let mut git = git_port(host)?;
+            let mut call = git_port(host)?;
             let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
-            Ok((move || git.show(&rev, &path), || ()))
+            Ok((
+                move || charged(&call.budget, call.git.show(&rev, &path)),
+                || (),
+            ))
         },
     )?;
     imports.func(
         "git.tree",
         |host: &mut Host<P>, (rev, path): (String, String)| {
-            let mut git = git_port(host)?;
+            let mut call = git_port(host)?;
             let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
-            Ok((move || git.tree(&rev, &path), || ()))
+            Ok((
+                move || charged(&call.budget, call.git.tree(&rev, &path)),
+                || (),
+            ))
         },
     )?;
     imports.func("git.blob", |host: &mut Host<P>, (sha,): (String,)| {
-        let mut git = git_port(host)?;
+        let mut call = git_port(host)?;
         let sha = Sha::parse(&sha)?;
-        Ok((move || git.blob(&sha), || ()))
+        Ok((move || charged(&call.budget, call.git.blob(&sha)), || ()))
     })?;
     imports.func(
         "git.is-ancestor",
         |host: &mut Host<P>, (ancestor, rev): (String, String)| {
-            let mut git = git_port(host)?;
+            let mut call = git_port(host)?;
             let (ancestor, rev) = (Rev::parse(&ancestor)?, Rev::parse(&rev)?);
-            Ok((move || git.is_ancestor(&ancestor, &rev), || ()))
+            Ok((
+                move || charged(&call.budget, call.git.is_ancestor(&ancestor, &rev)),
+                || (),
+            ))
         },
     )?;
     imports.func("git.status", |host: &mut Host<P>, (): ()| {
-        let mut git = git_port(host)?;
-        Ok((move || git.status(), || ()))
+        let mut call = git_port(host)?;
+        Ok((move || charged(&call.budget, call.git.status()), || ()))
     })?;
     imports.func(
         "git.log",
         |host: &mut Host<P>, (rev, path, max): (String, Option<String>, u32)| {
-            let mut git = git_port(host)?;
+            let mut call = git_port(host)?;
             let rev = Rev::parse(&rev)?;
             let path = path.as_deref().map(RepoPath::parse).transpose()?;
             let max = max.min(LOG_MAX);
-            Ok((move || git.log(&rev, path.as_ref(), max), || ()))
+            Ok((
+                move || charged(&call.budget, call.git.log(&rev, path.as_ref(), max)),
+                || (),
+            ))
         },
     )?;
     imports.func("git.files", |host: &mut Host<P>, (rev,): (String,)| {
-        let mut git = git_port(host)?;
+        let mut call = git_port(host)?;
         let rev = Rev::parse(&rev)?;
-        Ok((move || git.files(&rev), || ()))
+        Ok((move || charged(&call.budget, call.git.files(&rev)), || ()))
     })?;
     Ok(())
 }
