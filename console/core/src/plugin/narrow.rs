@@ -71,7 +71,10 @@ pub fn repository_rules(clone: &Path, commit: &str) -> Result<Rules, String> {
     if !listed.status.success() {
         return Err(format!("no commit {commit} in {}", clone.display()));
     }
-    let object = match tracked(&listed.stdout)?.into_iter().find(|t| t.path == TABLE_FILE) {
+    let object = match tracked(&listed.stdout)?
+        .into_iter()
+        .find(|t| t.path == TABLE_FILE)
+    {
         None => return Rules::new(&[]),
         Some(t) if matches!(t.mode, Mode::File | Mode::Exec) => t.object,
         Some(_) => return Err(format!("{TABLE_FILE} is not a plain file of the tree")),
@@ -97,7 +100,11 @@ fn plugin_table(text: &str) -> Result<Vec<String>, String> {
     const REFUSED_MAX: usize = 80;
     let refused = |what: &str, line: &str| -> String {
         let shown: String = line.chars().take(REFUSED_MAX).map(super::printed).collect();
-        let cut = if line.chars().count() > REFUSED_MAX { "…" } else { "" };
+        let cut = if line.chars().count() > REFUSED_MAX {
+            "…"
+        } else {
+            ""
+        };
         format!("{TABLE_FILE} {what}: \"{shown}{cut}\"")
     };
     let mut added: Vec<String> = Vec::new();
@@ -198,7 +205,10 @@ fn plugin_table(text: &str) -> Result<Vec<String>, String> {
                 }
                 b'\'' => return Err(refused("holds an entry in single quotes", raw)),
                 _ => {
-                    return Err(refused("holds a left-out entry that is no quoted string", raw));
+                    return Err(refused(
+                        "holds a left-out entry that is no quoted string",
+                        raw,
+                    ));
                 }
             }
         }
@@ -838,7 +848,10 @@ mod tests {
             "{args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        String::from_utf8(out.stdout).expect("text").trim().to_string()
+        String::from_utf8(out.stdout)
+            .expect("text")
+            .trim()
+            .to_string()
     }
 
     fn put(repo: &Path, path: &str, text: &str) {
@@ -903,7 +916,10 @@ mod tests {
         assert!(r.left_out("deep/secrets/key.txt"));
         assert!(r.left_out("notes/private/plan.md"));
         assert!(!r.left_out("notes/public.md"));
-        assert!(r.left_out(".env"), "a default stays whatever the table adds");
+        assert!(
+            r.left_out(".env"),
+            "a default stays whatever the table adds"
+        );
         assert!(!r.left_out("README.md"));
     }
 
@@ -912,10 +928,16 @@ mod tests {
         let t = TestDir::new("narrow-table-none");
         let plain = Rules::new(&[]).expect("the defaults").key();
         let (clone, head) = clone_with_table(&t, "no-file", None);
-        assert_eq!(repository_rules(&clone, &head).expect("the defaults").key(), plain);
+        assert_eq!(
+            repository_rules(&clone, &head).expect("the defaults").key(),
+            plain
+        );
         let (clone, head) =
             clone_with_table(&t, "no-table", Some("[standard]\nversion = \"std4\"\n"));
-        assert_eq!(repository_rules(&clone, &head).expect("the defaults").key(), plain);
+        assert_eq!(
+            repository_rules(&clone, &head).expect("the defaults").key(),
+            plain
+        );
         let (clone, head) = clone_with_table(
             &t,
             "other-table",
@@ -932,7 +954,10 @@ mod tests {
         let text = format!("[plugin]\nkeep = \"\u{1b}[2J{}\"\n", "x".repeat(200));
         let (clone, head) = clone_with_table(&t, "cut", Some(&text));
         let why = repository_rules(&clone, &head).expect_err("the table is refused");
-        assert!(why.starts_with("tehas.toml holds a key other than left-out"), "{why}");
+        assert!(
+            why.starts_with("tehas.toml holds a key other than left-out"),
+            "{why}"
+        );
         assert!(why.contains("\\u{1b}") && why.contains('…'), "{why}");
         assert!(!why.contains('\u{1b}'), "{why}");
         assert!(!why.contains(&"x".repeat(80)), "{why}");
@@ -999,7 +1024,10 @@ mod tests {
     fn a_left_out_path_that_is_not_plain_is_refused() {
         let added = read("[plugin]\nleft-out = [\"../up\", \"a//b\"]\n");
         assert_eq!(added, vec!["../up".to_string(), "a//b".to_string()]);
-        assert!(Rules::new(&added).is_err(), "the rules refuse what the parser read");
+        assert!(
+            Rules::new(&added).is_err(),
+            "the rules refuse what the parser read"
+        );
     }
 
     #[test]
@@ -1051,7 +1079,9 @@ mod tests {
         let at_first = repository_rules(&repo, &first).expect("the first table");
         assert_eq!(
             at_first.key(),
-            Rules::new(&["secrets".to_string()]).expect("the rules").key()
+            Rules::new(&["secrets".to_string()])
+                .expect("the rules")
+                .key()
         );
         let at_second = repository_rules(&repo, &second).expect("the second table");
         assert_eq!(
@@ -1072,18 +1102,32 @@ mod tests {
         named_git(&clone, &["add", "-A"]);
         named_git(&clone, &["commit", "--quiet", "-m", "link"]);
         let head = named_git(&clone, &["rev-parse", "HEAD"]);
-        assert!(repository_rules(&clone, &head).is_err(), "a link is not a table");
+        assert!(
+            repository_rules(&clone, &head).is_err(),
+            "a link is not a table"
+        );
         let long = format!("[plugin]\n# {}\n", "p".repeat(70 * 1024));
         let (clone, head) = clone_with_table(&t, "long", Some(&long));
-        assert!(repository_rules(&clone, &head).is_err(), "a table over the cap is refused");
+        assert!(
+            repository_rules(&clone, &head).is_err(),
+            "a table over the cap is refused"
+        );
         let (clone, _) = clone_with_table(&t, "sub", None);
         let other = "1".repeat(40);
         named_git(
             &clone,
-            &["update-index", "--add", "--cacheinfo", &format!("160000,{other},tehas.toml")],
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{other},tehas.toml"),
+            ],
         );
         named_git(&clone, &["commit", "--quiet", "-m", "sub"]);
         let head = named_git(&clone, &["rev-parse", "HEAD"]);
-        assert!(repository_rules(&clone, &head).is_err(), "a submodule is not a table");
+        assert!(
+            repository_rules(&clone, &head).is_err(),
+            "a submodule is not a table"
+        );
     }
 }

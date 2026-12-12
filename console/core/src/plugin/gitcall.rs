@@ -1499,7 +1499,10 @@ mod tests {
             "{args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        String::from_utf8(out.stdout).expect("text").trim().to_string()
+        String::from_utf8(out.stdout)
+            .expect("text")
+            .trim()
+            .to_string()
     }
 
     /// A clone of three commits: the first holds `README.md`,
@@ -1522,7 +1525,10 @@ mod tests {
         put("notes/private/plan.md", "p1\n");
         put("secrets/keys.txt", "k1\n");
         put(".env", "S=1\n");
-        put("tehas.toml", "[plugin]\nleft-out = [\"secrets\", \"notes/private\"]\n");
+        put(
+            "tehas.toml",
+            "[plugin]\nleft-out = [\"secrets\", \"notes/private\"]\n",
+        );
         table_git(&repo, &["add", "-A"]);
         table_git(&repo, &["commit", "--quiet", "-m", "one"]);
         let first = table_git(&repo, &["rev-parse", "HEAD"]);
@@ -1559,26 +1565,39 @@ mod tests {
                 .key()
         );
         for rev in [run.as_str(), second.as_str(), first.as_str()] {
-            match respond(&clone, &run, &rules, &Request::Files { rev: rev.to_string() }) {
+            match respond(
+                &clone,
+                &run,
+                &rules,
+                &Request::Files {
+                    rev: rev.to_string(),
+                },
+            ) {
                 Reply::Answer(Answer::Paths(paths)) => {
                     assert!(paths.iter().any(|p| p == "README.md"), "{rev}: {paths:?}");
                     assert!(paths.iter().any(|p| p == "tehas.toml"), "{rev}: {paths:?}");
-                    assert!(paths.iter().any(|p| p == "notes/public.md"), "{rev}: {paths:?}");
                     assert!(
-                        !paths
-                            .iter()
-                            .any(|p| p.starts_with("secrets/")
-                                || p.starts_with("notes/private/")
-                                || p == ".env"),
+                        paths.iter().any(|p| p == "notes/public.md"),
+                        "{rev}: {paths:?}"
+                    );
+                    assert!(
+                        !paths.iter().any(|p| p.starts_with("secrets/")
+                            || p.starts_with("notes/private/")
+                            || p == ".env"),
                         "{rev}: {paths:?}"
                     );
                 }
                 other => panic!("git.files at {rev} answered {other:?}"),
             }
         }
-        for (path, gone, kept) in [("", "secrets", "notes"), ("notes", "notes/private", "notes/public.md")]
-        {
-            let request = Request::Tree { rev: "HEAD".into(), path: path.into() };
+        for (path, gone, kept) in [
+            ("", "secrets", "notes"),
+            ("notes", "notes/private", "notes/public.md"),
+        ] {
+            let request = Request::Tree {
+                rev: "HEAD".into(),
+                path: path.into(),
+            };
             match respond(&clone, &run, &rules, &request) {
                 Reply::Answer(Answer::Tree(entries)) => {
                     let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
@@ -1589,7 +1608,10 @@ mod tests {
             }
         }
         for path in ["secrets/keys.txt", "notes/private/plan.md"] {
-            let request = Request::Show { rev: "HEAD".into(), path: path.into() };
+            let request = Request::Show {
+                rev: "HEAD".into(),
+                path: path.into(),
+            };
             match respond(&clone, &run, &rules, &request) {
                 Reply::Failure(ErrorName::Refused, _) => {}
                 other => panic!("git.show {path} answered {other:?}"),
@@ -1605,28 +1627,44 @@ mod tests {
             respond(&clone, &run, &rules, &Request::Blob { sha: read_me }),
             Reply::Answer(_)
         ));
-        let request = Request::Diff { base: first.clone(), head: second.clone() };
+        let request = Request::Diff {
+            base: first.clone(),
+            head: second.clone(),
+        };
         match respond(&clone, &run, &rules, &request) {
             Reply::Answer(Answer::Text(text)) => {
                 assert!(text.is_empty(), "the diff of two left out files: {text:?}");
             }
             other => panic!("git.diff of the secret answered {other:?}"),
         }
-        let request = Request::Diff { base: first.clone(), head: run.clone() };
+        let request = Request::Diff {
+            base: first.clone(),
+            head: run.clone(),
+        };
         match respond(&clone, &run, &rules, &request) {
             Reply::Answer(Answer::Text(text)) => {
                 assert!(text.contains("README.md"), "{text:?}");
-                assert!(!text.contains("secrets") && !text.contains("notes/private"), "{text:?}");
+                assert!(
+                    !text.contains("secrets") && !text.contains("notes/private"),
+                    "{text:?}"
+                );
             }
             other => panic!("git.diff to the run answered {other:?}"),
         }
-        let request =
-            Request::Log { rev: "HEAD".into(), path: Some("secrets/keys.txt".into()), max: 5 };
+        let request = Request::Log {
+            rev: "HEAD".into(),
+            path: Some("secrets/keys.txt".into()),
+            max: 5,
+        };
         match respond(&clone, &run, &rules, &request) {
             Reply::Failure(ErrorName::Refused, _) => {}
             other => panic!("git.log of the secret answered {other:?}"),
         }
-        let request = Request::Log { rev: "HEAD".into(), path: None, max: 10 };
+        let request = Request::Log {
+            rev: "HEAD".into(),
+            path: None,
+            max: 10,
+        };
         match respond(&clone, &run, &rules, &request) {
             Reply::Answer(Answer::Commits(commits)) => {
                 for c in &commits {
@@ -1638,7 +1676,9 @@ mod tests {
                         c.paths
                     );
                 }
-                assert!(commits.iter().any(|c| c.paths.iter().any(|p| p == "README.md")));
+                assert!(commits
+                    .iter()
+                    .any(|c| c.paths.iter().any(|p| p == "README.md")));
             }
             other => panic!("git.log answered {other:?}"),
         }
