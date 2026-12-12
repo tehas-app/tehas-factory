@@ -71,6 +71,12 @@ pub const MESSAGES_MAX: usize = 64;
 /// together: the prompt's size.
 pub const PROMPT_MAX: usize = 1 << 20;
 
+/// The most tokens one `model.chat` may ask for its answer, the bound of
+/// the security spec. The operator keeps the same bound in `chat_rules`
+/// (its `TOKENS_MAX` in the plugin-api's `host.rs`), so an ask over it
+/// never reaches the channel: core refuses one too.
+const TOKENS_MAX: u32 = 16384;
+
 /// Why bytes are not a frame, a request or an answer of the channel. A
 /// decoder answers this and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,9 +326,10 @@ pub struct Chat {
 impl Chat {
     /// Whether the request is one the channel carries: one to
     /// [`MESSAGES_MAX`] messages of at most [`PROMPT_MAX`] bytes in all,
-    /// and at least one token asked. Err names why not.
+    /// and a token ask of one to 16384, the bound above. Err names why
+    /// not.
     pub fn check(&self) -> Result<(), Bad> {
-        if self.messages.is_empty() || self.max_tokens == 0 {
+        if self.messages.is_empty() || self.max_tokens == 0 || self.max_tokens > TOKENS_MAX {
             return Err(Bad::Shape);
         }
         if self.messages.len() > MESSAGES_MAX {

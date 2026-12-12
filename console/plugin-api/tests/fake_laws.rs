@@ -722,7 +722,8 @@ fn the_error_budget() {
     fake.file("/given/7/a", b"a".to_vec()).expect("file");
     fake.file("/given/8/b", b"b".to_vec()).expect("file");
     // "hello" is five bytes: the call holds two tokens of prompt and its
-    // ask, so 12 pays for the first and none is left for the second.
+    // ask, so 12 pays for the first. It uses ten and two are given back,
+    // and the second call, holding twelve again, does not fit.
     let grants = [Grant::Model { tokens: 12 }, Grant::Files { issues: 1 }];
     let mut p = Probe::new(grants, fake);
     assert!(p.chat(10).is_ok());

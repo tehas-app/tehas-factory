@@ -467,7 +467,8 @@ fn a_log_over_its_cap_is_refused() {
 }
 
 /// Law: the prompt is bounded: at most `MESSAGES_MAX` messages of at most
-/// `PROMPT_MAX` bytes together, at least one message and one token.
+/// `PROMPT_MAX` bytes together, at least one message, and a token ask of
+/// one to 16384.
 #[test]
 fn a_prompt_past_its_bounds_is_refused() {
     assert!(chat(MESSAGES_MAX, "x").check().is_ok());
@@ -476,6 +477,15 @@ fn a_prompt_past_its_bounds_is_refused() {
     let mut none = chat(1, "x");
     none.max_tokens = 0;
     assert_eq!(none.check(), Err(Bad::Shape));
+    // The token ask is bounded too: at the bound it reads, one over is
+    // refused as a request of the wrong shape.
+    let mut at_bound = chat(1, "x");
+    at_bound.max_tokens = 16384;
+    assert!(at_bound.check().is_ok());
+    let mut over = chat(1, "x");
+    over.max_tokens = 16385;
+    assert_eq!(over.check(), Err(Bad::Shape));
+    assert_eq!(Request::Chat(over).encode(), Err(Bad::Shape));
     // Each message under the cap, all of them over it.
     let half = "y".repeat(PROMPT_MAX / 2 + 1);
     let split = chat(2, &half);

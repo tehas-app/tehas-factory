@@ -89,9 +89,12 @@ impl<T> Run<T> {
     /// an abandoned call never runs it. The call past the run's cap answers
     /// `budget` before the port is asked anything (part 1.4, H3): a spent
     /// budget fails the call, not the run. This thread runs
-    /// `never_started` instead, on each path where the call never starts
+    /// `never_started` instead, on each path where the call never starts:
+    /// no time left, no host call place free, and no thread for the call
     /// (`crate::deadline`); the call counts against the cap there too, as
-    /// it always has.
+    /// it always has. This method's own early return on the cap is reached
+    /// only before anything is reserved: the import of the call checks the
+    /// cap before it prepares.
     pub(crate) fn call<R: Send + 'static>(
         &mut self,
         own: Duration,
