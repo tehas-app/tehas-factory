@@ -962,6 +962,43 @@ fn an_answer_carrying_no_token_or_no_expiry_keeps_nothing() {
     }
 }
 
+/// The expiry an answer carries is bounded by the longest token the
+/// upstream may give ([`MAX_MINT_LIFE`]): one further ahead, the
+/// greatest of all times and a day ahead included, is an unreadable
+/// answer. The ask says its words, the command keeps nothing and the
+/// refusal cools down like any other.
+#[test]
+fn an_expiry_past_the_longest_mint_is_no_answer() {
+    for far in [i64::MAX, time::now() + 86_400] {
+        let d = law_dir("far-until-ask");
+        let (_rig, sock) = rig_with(vec![Reply::Yes(PLANTED.to_string(), far)]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
+            assert_eq!(
+                mint.ask(&sock_of(&sock), false).unwrap_err(),
+                "its answer held an expiry past the longest mint",
+                "{far}"
+            );
+        });
+        let d = law_dir("far-until-main");
+        let (rig, sock) = rig_with(vec![Reply::Yes(PLANTED.to_string(), far)]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            assert_eq!(main(&words(&["--cycle"])), 1, "{far} was kept");
+            let kept = kept_dir(&d, TokenDir::Cycle);
+            for name in ["token", "token.expires", UPSTREAM_MARK, READ_ONLY_MARK] {
+                assert!(!kept.join(name).exists(), "{far}: {name} stands");
+            }
+            assert!(kept.join(FAILED_FILE).exists(), "{far}: no minute was kept");
+            assert_eq!(rig.ask().len(), 1);
+            // Inside the minute nothing is asked again: it cooled down.
+            assert_eq!(main(&words(&["--cycle"])), 1, "{far}");
+            assert_eq!(rig.ask().len(), 1, "{far}: asked again inside the minute");
+        });
+    }
+}
+
 /// The kept mint is handed out as the direct path hands out its kept
 /// token: the mint is asked once and both commands read the same one.
 #[test]
