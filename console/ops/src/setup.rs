@@ -1840,8 +1840,8 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     }
     vars.set("GIT_CONFIG_GLOBAL", "/dev/null");
     vars.set("GIT_CONFIG_NOSYSTEM", "1");
-    let gh_config = crate::github::own_gh_config_dir(Path::new(&vars.text("TEHAS_HOME")))
-        .map_err(|why| {
+    let gh_config =
+        crate::github::own_gh_config_dir(Path::new(&vars.text("TEHAS_HOME"))).map_err(|why| {
             Die(format!(
                 "the run's gh config directory cannot be made under {}: {why}",
                 vars.text("TEHAS_HOME")
@@ -1910,10 +1910,7 @@ fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
 /// one place a child of the run reads settings on this path.
 fn give_children_their_commit_identity(vars: &mut Vars, login: &str, id: &str) {
     let noreply = format!("{id}+{login}@users.noreply.github.com");
-    for (name, value) in [
-        ("GIT_AUTHOR_NAME", login),
-        ("GIT_COMMITTER_NAME", login),
-    ] {
+    for (name, value) in [("GIT_AUTHOR_NAME", login), ("GIT_COMMITTER_NAME", login)] {
         vars.set(name, value);
     }
     for name in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
@@ -2056,7 +2053,11 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
 /// bot looked up nothing is written: an identity of an empty login would
 /// leave the host unable to commit, and the bot's login on the upstream
 /// path is the line the factory's manager writes.
-fn give_the_bot_an_identity(upstream: bool, vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
+fn give_the_bot_an_identity(
+    upstream: bool,
+    vars: &mut Vars,
+    bot: &(String, String),
+) -> Result<(), Fail> {
     let (login, id) = bot;
     if login.is_empty() {
         tell("git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login");
@@ -3482,7 +3483,10 @@ mod tests {
             repo_id: String::new(),
         };
         assert!(
-            matches!(give_the_bot_an_identity(false, &mut vars.clone(), &done.bot), Ok(())),
+            matches!(
+                give_the_bot_an_identity(false, &mut vars.clone(), &done.bot),
+                Ok(())
+            ),
             "the skip is not a failure"
         );
         assert!(
@@ -3520,7 +3524,10 @@ mod tests {
             repo_id: "123456".to_string(),
         };
         assert!(
-            matches!(give_the_bot_an_identity(false, &mut vars.clone(), &done.bot), Ok(())),
+            matches!(
+                give_the_bot_an_identity(false, &mut vars.clone(), &done.bot),
+                Ok(())
+            ),
             "the direct run gives the identity"
         );
         let kept = fs::read_to_string(d.join(".gitconfig")).unwrap_or_default();
@@ -3961,7 +3968,11 @@ mod tests {
             "",
             "the ambient helper is dropped by the empty value first"
         );
-        let want = format!("!{}/{}", format!("{home}/shim"), HELPER.trim_start_matches('!'));
+        let want = format!(
+            "!{}/{}",
+            format!("{home}/shim"),
+            HELPER.trim_start_matches('!')
+        );
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
             want,
@@ -4016,7 +4027,11 @@ mod tests {
         let person = d.join("person");
         fs::create_dir_all(person.join(".config/gh")).unwrap();
         let askpass = person.join("askpass");
-        fs::write(&askpass, "#!/bin/sh\necho password=personal-file-askpass-token\n").unwrap();
+        fs::write(
+            &askpass,
+            "#!/bin/sh\necho password=personal-file-askpass-token\n",
+        )
+        .unwrap();
         fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(
             person.join(".gitconfig"),
@@ -4026,11 +4041,7 @@ mod tests {
             ),
         )
         .unwrap();
-        fs::write(
-            person.join(".config/gh/config.yml"),
-            "git_protocol: ssh\n",
-        )
-        .unwrap();
+        fs::write(person.join(".config/gh/config.yml"), "git_protocol: ssh\n").unwrap();
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", home.as_str());
         vars.set("HOME", person.to_str().unwrap());
@@ -4079,7 +4090,12 @@ mod tests {
         // No extra header of the person's rides on the run's https.
         let header = asked(
             program(&vars, "git")
-                .args(["config", "--get-urlmatch", "http.extraheader", "https://github.com/"])
+                .args([
+                    "config",
+                    "--get-urlmatch",
+                    "http.extraheader",
+                    "https://github.com/",
+                ])
                 .stderr(Stdio::null()),
         );
         assert!(
@@ -4163,11 +4179,7 @@ mod tests {
             "GIT_COMMITTER_NAME"
         );
         let noreply = "88112233+tehasbot@users.noreply.github.com";
-        assert_eq!(
-            vars.text("GIT_AUTHOR_EMAIL"),
-            noreply,
-            "GIT_AUTHOR_EMAIL"
-        );
+        assert_eq!(vars.text("GIT_AUTHOR_EMAIL"), noreply, "GIT_AUTHOR_EMAIL");
         assert_eq!(
             vars.text("GIT_COMMITTER_EMAIL"),
             noreply,

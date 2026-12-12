@@ -1528,7 +1528,11 @@ pub fn token_env() -> Result<String, u8> {
 pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, u8> {
     if let Some(mint) = UpstreamMint::of(lookup, law_resolve()) {
         for name in NEEDS_WITHOUT_APP {
-            if lookup(name).unwrap_or_default().trim_matches(' ').is_empty() {
+            if lookup(name)
+                .unwrap_or_default()
+                .trim_matches(' ')
+                .is_empty()
+            {
                 let mut dir = lookup("TEHAS_INSTANCE_DIR").unwrap_or_default();
                 if dir.is_empty() {
                     dir = "?".to_string();

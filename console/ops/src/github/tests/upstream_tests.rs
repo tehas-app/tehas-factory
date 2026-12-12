@@ -1886,7 +1886,11 @@ impl SetupRun {
         // The run's git and systemctl: the pin is what the law drives, not
         // git's clone or systemd's units.
         tehas_core::testing::write_exe(stubs.join("git"), "#!/bin/sh\nexit 0\n").unwrap();
-        tehas_core::testing::write_exe(stubs.join("systemctl"), "#!/bin/sh\necho \"STUB-SYSTEMCTL $*\" >> \"$TEHAS_INSTANCE_DIR/calls.log\"\nexit 0\n").unwrap();
+        tehas_core::testing::write_exe(
+            stubs.join("systemctl"),
+            "#!/bin/sh\necho \"STUB-SYSTEMCTL $*\" >> \"$TEHAS_INSTANCE_DIR/calls.log\"\nexit 0\n",
+        )
+        .unwrap();
         // The factory's shim, which the optional install would have put:
         // the run's gh clone and helper calls answer through it.
         fs::create_dir_all(home.join("shim")).unwrap();
@@ -2057,7 +2061,8 @@ fn the_setup_run_with_an_upstream_named_mints_the_pin_through_the_port() {
         "the pin asked its one mint through the port"
     );
     assert_eq!(
-        run.fake.count("GET /installation/repositories?per_page=100&page=1"),
+        run.fake
+            .count("GET /installation/repositories?per_page=100&page=1"),
         1,
         "GitHub was not read behind the minted token"
     );
@@ -2316,10 +2321,7 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
         "gh got a config directory of the factory's own"
     );
     assert!(
-        run
-            .home
-            .join("state/account-ids")
-            .exists(),
+        run.home.join("state/account-ids").exists(),
         "the ids were recorded"
     );
     let kept = fs::read_to_string(run.home.join("state/account-ids")).unwrap();
