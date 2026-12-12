@@ -1773,7 +1773,7 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
         drop(reader);
         assert_eq!(
             held.as_deref(),
-            Some("ghs_direct_old\n"),
+            Some("ghs_direct_old"),
             "the kept token was absent at the instant between the two kept files"
         );
         assert_eq!(got.as_deref(), Some("ghs_new"), "the renewal failed");

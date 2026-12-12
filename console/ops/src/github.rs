@@ -777,21 +777,25 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
         eprintln!("tehas: GitHub's answer for the app's token held no token and expiry");
         return None;
     };
-    // The token about to be kept is the App's: the other path's token,
-    // its expiry and its mark all go before it is written, under the
-    // lock, so no reader on either path ever sees a token beside the
-    // other path's mark. A mark that will not go is a failure: no
-    // token is handed out beside it.
-    for name in ["token", "token.expires"] {
-        let _ = fs::remove_file(dir.join(name));
-    }
+    // The token about to be kept is the App's. Only a kept token of the
+    // other path goes before it, under the lock, with its expiry and
+    // its mark: no reader on either path ever sees a token beside the
+    // other path's mark, and a mark that will not go is a failure that
+    // hands out no token. With no mark the old token stays where the
+    // container reads it until keep() moves the new one over it, so a
+    // renewal that cannot keep takes nothing away.
     let mark = dir.join(UPSTREAM_MARK);
-    if fs::remove_file(&mark).is_err() && mark.exists() {
-        eprintln!(
-            "tehas: the upstream's mark would not come down in {}",
-            dir.display()
-        );
-        return None;
+    if fs::symlink_metadata(&mark).is_ok() {
+        for name in ["token", "token.expires"] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        if fs::remove_file(&mark).is_err() && mark.exists() {
+            eprintln!(
+                "tehas: the upstream's mark would not come down in {}",
+                dir.display()
+            );
+            return None;
+        }
     }
     if !keep(dir, &token, until, read_only) {
         eprintln!(
