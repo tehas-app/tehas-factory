@@ -969,9 +969,12 @@ pub enum ReleaseRefusal {
 /// Whether `plugin`'s `entry` is a release the host takes, against every
 /// binding the record remembers (tehas-app/tehas-factory#4145). In this
 /// order: a moved tag (R2), another repository (R3), a grown binding
-/// (R5), a new grant without a minor bump (R6). Pure: the record and the
-/// entry in, the answer out. An entry whose version does not read has no
-/// place among the releases and is refused, naming every grant it asks.
+/// (R5), a new grant without a minor bump (R6). A version carrying a
+/// pre-release is measured against the highest taken release on its whole
+/// major.minor line; a plain version against the highest taken below it.
+/// Pure: the record and the entry in, the answer out. An entry whose
+/// version does not read has no place among the releases and is refused,
+/// naming every grant it asks.
 pub fn release_check(
     record: &AcceptedRecord,
     plugin: &str,
@@ -1119,11 +1122,19 @@ fn release_refusal<'a>(
             grants: entry.grants.clone(),
         });
     };
-    let (_, (prior, asked)) = memory
-        .lines
-        .get(&(plugin, v.major, v.minor))?
-        .range(..&v)
-        .next_back()?;
+    let line = memory.lines.get(&(plugin, v.major, v.minor))?;
+    // A pre-release sorts below its release, so a release taken above it
+    // sits on the same side of the line: the measure for it is the
+    // highest taken release on the whole line, so a new commit cannot
+    // arrive as a pre-release of a taken patch and widen grants through
+    // the gap below that patch. A plain version keeps the highest taken
+    // release below it.
+    let highest = if v.pre.is_some() {
+        line.last_key_value()
+    } else {
+        line.range(..&v).next_back()
+    };
+    let (_, (prior, asked)) = highest?;
     let more: Vec<String> = entry
         .grants
         .iter()

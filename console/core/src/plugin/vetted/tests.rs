@@ -2716,6 +2716,84 @@ fn a_grant_dropped_in_a_patch_comes_back_only_with_a_minor() {
     assert_eq!(check("1.3.0"), Ok(()));
 }
 
+/// R6: a version carrying a pre-release is measured against the highest
+/// taken release on its whole major.minor line, above or below its own
+/// version, so a new commit cannot arrive as a pre-release of a taken
+/// patch and widen grants through the gap below that patch. A plain
+/// version keeps the highest taken release below it.
+#[test]
+fn a_pre_release_is_measured_against_the_highest_taken_on_its_line() {
+    // A wide 1.2.0, then a 1.2.1 taken narrow: the rc of that patch asks
+    // the grant the patch dropped, and the taken patch is the measure,
+    // though it sorts above the rc.
+    let wide = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view", "menu"]),
+    );
+    let narrow = accept(&wide, &release_list(9, "1.2.1", OTHER, &["view"]));
+    let rc = release_list(10, "1.2.1-rc.1", THIRD, &["view", "menu"]);
+    let rc_entry = rc.plugins[0].vetted.clone().expect("vetted");
+    assert_eq!(
+        release_check(&narrow, rc.plugins[0].name.as_str(), &rc_entry),
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: rc_entry.repo.clone(),
+            version: "1.2.1-rc.1".to_string(),
+            prior: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    );
+    // A pre-release below the only taken release of its line: that
+    // release is still the measure, and which_entry never runs the entry.
+    let taken = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.0", COMMIT, &["view"]),
+    );
+    let rc = release_list(9, "1.2.0-rc.1", OTHER, &["view", "record"]);
+    let rc_entry = rc.plugins[0].vetted.clone().expect("vetted");
+    let name = rc.plugins[0].name.as_str();
+    assert_eq!(
+        release_check(&taken, name, &rc_entry),
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: rc_entry.repo.clone(),
+            version: "1.2.0-rc.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["record".to_string()],
+        })
+    );
+    let merged = accept(&taken, &rc);
+    assert_eq!(
+        which_of(&rc, name, &merged),
+        Err(HoldReason::Release(ReleaseRefusal::GrantNeedsMinor {
+            repo: rc_entry.repo.clone(),
+            version: "1.2.0-rc.1".to_string(),
+            prior: "1.2.0".to_string(),
+            grants: vec!["record".to_string()],
+        }))
+    );
+    // A pre-release before its release still passes: with nothing taken
+    // on its line, and with only a lower release taken, asking the same.
+    let early = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.1.0", COMMIT, &["view"]),
+    );
+    let rc = release_list(9, "1.2.0-rc.1", OTHER, &["view", "record"]);
+    assert_eq!(
+        release_check(&early, rc.plugins[0].name.as_str(), &named_vetted(&rc)),
+        Ok(())
+    );
+    let lower = accept(&early, &release_list(9, "1.2.0", OTHER, &["view"]));
+    let rc = release_list(10, "1.2.1-rc.1", THIRD, &["view"]);
+    assert_eq!(
+        release_check(&lower, rc.plugins[0].name.as_str(), &named_vetted(&rc)),
+        Ok(())
+    );
+}
+
+/// The vetted entry of the first row of a release fixture list.
+fn named_vetted(list: &VettedList) -> Entry {
+    list.plugins[0].vetted.clone().expect("the row is vetted")
+}
+
 #[test]
 fn the_entry_version_is_the_manifest_version() {
     let accepted = record_with(Vec::new(), Vec::new());
