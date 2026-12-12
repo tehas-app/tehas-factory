@@ -1798,13 +1798,18 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
 
 /// The credential sources of the person that must not reach a child of
 /// an upstream run: gh and git read these before they ask the factory's
-/// shim, and an askpass program or an environment-level helper answers
-/// even when the shim fails closed, so every one of them goes before the
-/// run's first child runs. The git config pairs go with their count, so
-/// what stands afterwards is only the tehas helper pair the shim's own
-/// script sets. The two prompt settings stop gh and git from asking the
-/// person anything at a terminal.
-fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) {
+/// shim, and an askpass program, an environment-level helper, a file of
+/// theirs or the ssh agent answers even when the shim fails closed, so
+/// every one of them goes before the run's first child runs. The git
+/// config pairs go with their count, so what stands afterwards is only
+/// the tehas helper pair the shim's own script sets; the file sources
+/// go too, so git reads no askpass, no insteadOf and no extra header of
+/// the person's, and sees no agent. gh gets a config directory of the
+/// run's own, made empty under the run's state, so no hosts file, no
+/// git_protocol line and no token of the person's stands behind it. The
+/// two prompt settings stop gh and git from asking the person anything
+/// at a terminal.
+fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fail> {
     for name in [
         "GH_TOKEN",
         "GITHUB_TOKEN",
@@ -1813,6 +1818,9 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) {
         "TEHAS_GH_TOKEN",
         "GH_HOST",
         "GH_CONFIG_DIR",
+        "SSH_AUTH_SOCK",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
         "GIT_ASKPASS",
         "SSH_ASKPASS",
         "GIT_CONFIG_PARAMETERS",
@@ -1835,8 +1843,26 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) {
     for name in pairs {
         vars.unset(&name);
     }
+    vars.set("GIT_CONFIG_GLOBAL", "/dev/null");
+    vars.set("GIT_CONFIG_NOSYSTEM", "1");
+    let gh_config = Path::new(&vars.text("TEHAS_HOME")).join("state/gh-config");
+    fs::create_dir_all(&gh_config).map_err(|why| {
+        Die(format!(
+            "the run's gh config directory cannot be made at {}: {why}",
+            gh_config.display()
+        ))
+    })?;
+    fs::set_permissions(&gh_config, fs::Permissions::from_mode(0o700)).map_err(|why| {
+        Die(format!(
+            "the run's gh config directory at {} cannot be closed to the run alone: {why}",
+            gh_config.display()
+        ))
+    })?;
+    let gh_config = gh_config.display().to_string();
+    vars.set("GH_CONFIG_DIR", gh_config.as_str());
     vars.set("GIT_TERMINAL_PROMPT", "0");
     vars.set("GH_PROMPT_DISABLED", "1");
+    Ok(())
 }
 
 /// The gh shim and git's helper for the run, on both paths: the run's
@@ -1861,7 +1887,7 @@ fn give_the_run_the_app_shim(
     // command of the run, and gh and git act only on the token minted
     // through the upstream, of which the run says a plain line.
     if upstream {
-        take_the_person_s_credentials_from_the_run(vars);
+        take_the_person_s_credentials_from_the_run(vars)?;
     }
     act_as_the_app(vars, bash, &libexec.join("../lib/github-app.sh"))?;
     give_git_the_helper(upstream, vars)?;
@@ -1887,6 +1913,26 @@ fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
         "the factory's gh shim is missing at {}: the run asks no gh, askpass or git helper of the person's, so nothing of the person's is used and the run goes no further",
         shim.display()
     )))
+}
+
+/// The commit identity of the run's children, from the bot's own login and
+/// id: the run reads no gitconfig file, so an identity for a commit cannot
+/// come from one. The factory's own values go in by the environment, the
+/// one place a child of the run reads settings on this path.
+fn give_children_their_commit_identity(vars: &mut Vars, login: &str, id: &str) {
+    let noreply = format!("{id}+{login}@users.noreply.github.com");
+    for (name, value) in [
+        ("GIT_AUTHOR_NAME", login),
+        ("GIT_COMMITTER_NAME", login),
+    ] {
+        vars.set(name, value);
+    }
+    for name in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+        vars.set(name, noreply.as_str());
+    }
+    tell(&format!(
+        "git commits as {login} <{noreply}> through the environment: the run reads no gitconfig of the person's"
+    ));
 }
 
 /// Who makes the labels on the upstream path. The one sentence the run's
@@ -1932,7 +1978,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // reading of the setting the load just carried into the environment.
     let upstream = load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM"));
     give_the_run_the_app_shim(upstream, vars, shell.bash, libexec)?;
-    give_the_bot_an_identity(vars, &done.bot)?;
+    give_the_bot_an_identity(upstream, vars, &done.bot)?;
 
     shell.load(vars)?;
     if let Some(line) = missing_setting(vars).or_else(|| unassignable_owner(vars)) {
@@ -2021,10 +2067,16 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
 /// bot looked up nothing is written: an identity of an empty login would
 /// leave the host unable to commit, and the bot's login on the upstream
 /// path is the line the factory's manager writes.
-fn give_the_bot_an_identity(vars: &Vars, bot: &(String, String)) -> Result<(), Fail> {
+fn give_the_bot_an_identity(upstream: bool, vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
     let (login, id) = bot;
     if login.is_empty() {
         tell("git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login");
+        return Ok(());
+    }
+    if upstream {
+        // The run reads no gitconfig file, so the identity goes by the
+        // environment, from the bot's own login and id alone.
+        give_children_their_commit_identity(vars, login, id);
         return Ok(());
     }
     give_git_an_identity(vars, login, id)
@@ -3425,9 +3477,10 @@ mod tests {
     /// the identity and the token check have nothing to act on, and none
     /// of them runs: no `git config --global` write from an empty login,
     /// and no App token check. Each skip is said in one plain line
-    /// naming why. The project pin is no part of them: the finish of an
-    /// upstream run records it through the minted token, law'd beside
-    /// the finish.
+    /// naming why. The project pin is no part of them: the rule that the
+    /// upstream finish records it through the minted token is held by
+    /// the test `the_upstream_finish_records_the_answered_id_through_the_minted_token`
+    /// beside the finish.
     #[test]
     fn the_upstream_run_writes_no_identity_and_checks_no_token() {
         let d = scratch("up-no-steps");
@@ -3440,7 +3493,7 @@ mod tests {
             repo_id: String::new(),
         };
         assert!(
-            matches!(give_the_bot_an_identity(&vars, &done.bot), Ok(())),
+            matches!(give_the_bot_an_identity(false, &mut vars.clone(), &done.bot), Ok(())),
             "the skip is not a failure"
         );
         assert!(
@@ -3478,7 +3531,7 @@ mod tests {
             repo_id: "123456".to_string(),
         };
         assert!(
-            matches!(give_the_bot_an_identity(&vars, &done.bot), Ok(())),
+            matches!(give_the_bot_an_identity(false, &mut vars.clone(), &done.bot), Ok(())),
             "the direct run gives the identity"
         );
         let kept = fs::read_to_string(d.join(".gitconfig")).unwrap_or_default();
@@ -3819,8 +3872,10 @@ mod tests {
     #[test]
     fn the_upstream_run_gives_its_children_the_shim_and_no_token_of_the_person_s() {
         let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let d = scratch("up-shim");
+        let home = d.path().to_str().unwrap().to_string();
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
-        vars.set("TEHAS_HOME", "/h");
+        vars.set("TEHAS_HOME", home.as_str());
         // The person's own credentials: gh's tokens, host and config
         // directory, the askpass programs, git's environment-level
         // config, an ambient helper as a pair and a pair beyond the
@@ -3831,7 +3886,10 @@ mod tests {
         vars.set("GITHUB_ENTERPRISE_TOKEN", "personal-enterprise-token");
         vars.set("TEHAS_GH_TOKEN", "personal-tehas-token");
         vars.set("GH_HOST", "ghe.example");
-        vars.set("GH_CONFIG_DIR", "/home/personal/.config/gh");
+        vars.set("GH_CONFIG_DIR", "/opt/personal/gh-config");
+        vars.set("SSH_AUTH_SOCK", "/run/user/personal/ssh-agent");
+        vars.set("GIT_SSH", "/opt/personal/ssh");
+        vars.set("GIT_SSH_COMMAND", "ssh -i /opt/personal/id_ed25519");
         vars.set("GIT_ASKPASS", "/opt/personal/askpass");
         vars.set("SSH_ASKPASS", "/opt/personal/ssh-askpass");
         vars.set(
@@ -3858,7 +3916,9 @@ mod tests {
             "GITHUB_ENTERPRISE_TOKEN",
             "TEHAS_GH_TOKEN",
             "GH_HOST",
-            "GH_CONFIG_DIR",
+            "SSH_AUTH_SOCK",
+            "GIT_SSH",
+            "GIT_SSH_COMMAND",
             "GIT_ASKPASS",
             "SSH_ASKPASS",
             "GIT_CONFIG_PARAMETERS",
@@ -3878,8 +3938,28 @@ mod tests {
         );
         assert_eq!(vars.text("GH_PROMPT_DISABLED"), "1", "gh asks no terminal");
         assert_eq!(
+            vars.text("GIT_CONFIG_GLOBAL"),
+            "/dev/null",
+            "git reads no file config of the person's"
+        );
+        assert_eq!(
+            vars.text("GIT_CONFIG_NOSYSTEM"),
+            "1",
+            "git reads no system file config"
+        );
+        let gh_config = format!("{home}/state/gh-config");
+        assert_eq!(
+            vars.text("GH_CONFIG_DIR"),
+            gh_config,
+            "gh gets a config directory of the run's own"
+        );
+        assert!(
+            Path::new(&gh_config).is_dir(),
+            "the run's gh config directory was made"
+        );
+        assert_eq!(
             vars.text("PATH"),
-            "/h/shim:/usr/bin:/bin",
+            format!("{home}/shim:/usr/bin:/bin"),
             "the shim stands first"
         );
         assert_eq!(
@@ -3892,7 +3972,7 @@ mod tests {
             "",
             "the ambient helper is dropped by the empty value first"
         );
-        let want = format!("!{}/{}", "/h/shim", HELPER.trim_start_matches('!'));
+        let want = format!("!{}/{}", format!("{home}/shim"), HELPER.trim_start_matches('!'));
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
             want,
@@ -3912,9 +3992,12 @@ mod tests {
             );
         }
         for line in [
-            "PATH=/h/shim:/usr/bin:/bin",
+            &format!("PATH={home}/shim:/usr/bin:/bin"),
             "GIT_TERMINAL_PROMPT=0",
             "GH_PROMPT_DISABLED=1",
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_CONFIG_NOSYSTEM=1",
+            &format!("GH_CONFIG_DIR={gh_config}"),
             &format!("GIT_CONFIG_VALUE_1={want}"),
         ] {
             assert!(
@@ -3927,6 +4010,209 @@ mod tests {
             said.iter()
                 .any(|l| l.contains("shim") && l.contains("minted through the upstream")),
             "the run's own words name the shim and the owed mint: {said:?}"
+        );
+    }
+
+    /// With an upstream named the run's children read no files of the
+    /// person's: a hostile gitconfig (an askpass that prints a token, a
+    /// helper of the person's, an insteadOf that sends github over ssh,
+    /// an http extra header, an ssh command of theirs), a gh config that
+    /// picks the ssh protocol and a standing ssh agent answer nothing a
+    /// child of the run asks, even when the shim itself fails.
+    #[test]
+    fn the_upstream_run_keeps_the_person_s_files_and_agent_from_its_children() {
+        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let d = scratch("up-hostile");
+        let home = d.path().to_str().unwrap().to_string();
+        let person = d.join("person");
+        fs::create_dir_all(person.join(".config/gh")).unwrap();
+        let askpass = person.join("askpass");
+        fs::write(&askpass, "#!/bin/sh\necho password=personal-file-askpass-token\n").unwrap();
+        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            person.join(".gitconfig"),
+            format!(
+                "[core]\n\taskPass = {}\n\tsshCommand = /opt/personal/ssh\n\thelper = /opt/personal/helper\n[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n[http \"https://github.com/\"]\n\textraHeader = AUTHORIZATION: basic cGVyc29uYWw=\n",
+                askpass.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            person.join(".config/gh/config.yml"),
+            "git_protocol: ssh\n",
+        )
+        .unwrap();
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", home.as_str());
+        vars.set("HOME", person.to_str().unwrap());
+        vars.set("SSH_AUTH_SOCK", "/run/user/personal/ssh-agent");
+        said_reset();
+        assert!(
+            matches!(
+                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
+                Ok(())
+            ),
+            "the hostile files do not stop the run"
+        );
+        // The shim's gh fails closed, so a helper or an askpass of the
+        // person's would be the only answer left to a child.
+        fs::create_dir_all(format!("{home}/shim")).unwrap();
+        let gh = Path::new(&home).join("shim/gh");
+        fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        // git asks for a credential and gets none of the person's.
+        let mut child = program(&vars, "git")
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the credential probe starts");
+        child
+            .stdin
+            .take()
+            .expect("the probe's input")
+            .write_all(b"protocol=https\nhost=github.com\n\n")
+            .expect("the probe's question");
+        let filled = String::from_utf8_lossy(
+            &child
+                .wait_with_output()
+                .expect("the credential probe ends")
+                .stdout,
+        )
+        .to_string();
+        assert!(
+            !filled.contains("password=personal-file-askpass-token")
+                && !filled.contains("token=")
+                && !filled.contains("personal"),
+            "the person's gitconfig answers no credential of the run's: {filled}"
+        );
+        // No extra header of the person's rides on the run's https.
+        let header = asked(
+            program(&vars, "git")
+                .args(["config", "--get-urlmatch", "http.extraheader", "https://github.com/"])
+                .stderr(Stdio::null()),
+        );
+        assert!(
+            header.is_empty(),
+            "no extra header of the person's stands for github: {header}"
+        );
+        // The person's insteadOf does not send the run over ssh.
+        let url = asked(
+            program(&vars, "git")
+                .args(["ls-remote", "--get-url", "https://github.com/acme/widget"])
+                .stderr(Stdio::null()),
+        );
+        assert_eq!(
+            url.trim(),
+            "https://github.com/acme/widget",
+            "the run's github remote stays https"
+        );
+        // No agent of the person's stands behind a child, and the gh
+        // protocol line of theirs is not read.
+        let seen = String::from_utf8_lossy(
+            &program(&vars, "sh")
+                .arg("-c")
+                .arg("env")
+                .output()
+                .expect("the env probe starts")
+                .stdout,
+        )
+        .to_string();
+        assert!(
+            !seen.lines().any(|l| l.starts_with("SSH_AUTH_SOCK=")),
+            "no ssh agent of the person's is left to a child: {seen}"
+        );
+        let protocol = asked(
+            program(&vars, "git")
+                .args(["config", "--get", "user.name"])
+                .stderr(Stdio::null()),
+        );
+        assert!(
+            protocol.is_empty(),
+            "a child of the run reads no user of the person's file: {protocol}"
+        );
+    }
+
+    /// With an upstream named the run's children commit as the bot from
+    /// the environment alone: the run writes no identity into a file,
+    /// and a gitconfig of the person's that names another author reaches
+    /// no commit of the run.
+    #[test]
+    fn the_upstream_run_gives_its_children_a_commit_identity_from_the_bot_alone() {
+        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let d = scratch("up-identity");
+        let home = d.path().to_str().unwrap().to_string();
+        let person = d.join("person");
+        fs::create_dir_all(&person).unwrap();
+        let gitconfig = person.join(".gitconfig");
+        fs::write(
+            &gitconfig,
+            "[user]\n\tname = Person\n\temail = person@example.org\n",
+        )
+        .unwrap();
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", home.as_str());
+        vars.set("HOME", person.to_str().unwrap());
+        said_reset();
+        assert!(
+            matches!(
+                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
+                Ok(())
+            ),
+            "the run takes its hygiene"
+        );
+        let bot = ("tehasbot".to_string(), "88112233".to_string());
+        assert!(
+            matches!(give_the_bot_an_identity(true, &mut vars, &bot), Ok(())),
+            "the bot's identity is given to the run"
+        );
+        assert_eq!(vars.text("GIT_AUTHOR_NAME"), "tehasbot", "GIT_AUTHOR_NAME");
+        assert_eq!(
+            vars.text("GIT_COMMITTER_NAME"),
+            "tehasbot",
+            "GIT_COMMITTER_NAME"
+        );
+        let noreply = "88112233+tehasbot@users.noreply.github.com";
+        assert_eq!(
+            vars.text("GIT_AUTHOR_EMAIL"),
+            noreply,
+            "GIT_AUTHOR_EMAIL"
+        );
+        assert_eq!(
+            vars.text("GIT_COMMITTER_EMAIL"),
+            noreply,
+            "GIT_COMMITTER_EMAIL"
+        );
+        let told = said_lines();
+        assert!(
+            told.iter()
+                .any(|l| l.contains("tehasbot") && l.contains("through the environment")),
+            "the run says the bot's identity goes by the environment: {told:?}"
+        );
+        let kept = fs::read_to_string(&gitconfig).expect("the person's gitconfig");
+        assert!(
+            kept.contains("person@example.org") && !kept.contains("tehasbot"),
+            "the run writes no identity into a file of the person's: {kept}"
+        );
+        // A child of the run carries the bot's identity and nothing of
+        // the person's.
+        let seen = String::from_utf8_lossy(
+            &program(&vars, "sh")
+                .arg("-c")
+                .arg("env")
+                .output()
+                .expect("the env probe starts")
+                .stdout,
+        )
+        .to_string();
+        assert!(
+            seen.contains(&format!("GIT_AUTHOR_EMAIL={noreply}")),
+            "the child carries the bot's identity: {seen}"
+        );
+        assert!(
+            !seen.contains("Person") && !seen.contains("person@example.org"),
+            "the child carries nothing of the person's identity: {seen}"
         );
     }
 
