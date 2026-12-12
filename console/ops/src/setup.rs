@@ -1399,6 +1399,21 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
             }
         }
     }
+    // An App configured before the upstream stays in instance.env beside
+    // it: nothing on this path mints with it, so what its token cache
+    // holds is stale. The sweep runs, as it does for a changed App, and
+    // the kept pair is said in one plain line.
+    if upstream_named && configured {
+        say(&format!(
+            "the App {kept_id} configured before stays in instance.env beside the upstream: its cached tokens are swept"
+        ));
+        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+            let kept = Home::new(&tehas_home).token_dir(dir);
+            for name in ["token", "token.expires", "installation", "login"] {
+                let _ = fs::remove_file(kept.join(name));
+            }
+        }
+    }
     if let Some((id, secret)) = &client {
         let same = client_files
             .iter()
@@ -1737,14 +1752,49 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The App's gh shim and git's helper for the run, or the words that say
+/// them off. With an upstream named the factory acts through no App of its
+/// own: gh does not act as one and git asks no App for credentials, and
+/// each skip is said in one plain line, as the identity and the token
+/// check are. Split from the steps so the law drives this same call the
+/// run makes.
+fn give_the_run_the_app_shim(
+    upstream: bool,
+    vars: &mut Vars,
+    bash: &str,
+    libexec: &Path,
+) -> Result<(), Fail> {
+    // With an upstream named no App of the factory's stands behind gh or
+    // git: the token comes through the upstream, which the ops part
+    // adds. Each step is said off as the identity and the token check
+    // are, and neither runs.
+    if upstream {
+        tell("no App shim: with an upstream named gh does not act as an App of the factory's");
+        tell("git keeps no helper: with an upstream named the token comes through the upstream, which the ops part adds");
+        return Ok(());
+    }
+    act_as_the_app(vars, bash, &libexec.join("../lib/github-app.sh"))?;
+    give_git_the_helper(vars)?;
+    Ok(())
+}
+
+/// The one word the upstream path owes a person: the product clone and
+/// tehas labels act with a token minted through the upstream, which the
+/// ops part adds. Said before the steps that need it.
+fn say_the_mint_is_owed(upstream: bool) {
+    if upstream {
+        tell("the product clone and tehas labels act with the token minted through the upstream, which the ops part adds");
+    }
+}
+
 /// Steps 3 to 7 of the text. Each load is this process's, so install.sh still
 /// builds and judges its own console.
 fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Result<(), Fail> {
-    // From here gh acts as the app through the shim, as every later command on
-    // the host does.
     shell.load(vars)?;
-    act_as_the_app(vars, shell.bash, &libexec.join("../lib/github-app.sh"))?;
-    give_git_the_helper(vars)?;
+    // Whether this run has an upstream to act through, by the load's one
+    // reading of the setting the load just carried into the environment.
+    let upstream = load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM"));
+    give_the_run_the_app_shim(upstream, vars, shell.bash, libexec)?;
     give_the_bot_an_identity(vars, &done.bot)?;
 
     shell.load(vars)?;
@@ -1761,6 +1811,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     if no_shim && has_install {
         step("install.sh", &mut program(vars, &install))?;
     }
+    say_the_mint_is_owed(upstream);
     clone_the_product(vars)?;
     if has_install {
         step("install.sh", &mut program(vars, &install))?;
@@ -3330,6 +3381,164 @@ mod tests {
             app_options_words(&given("9", "k.pem", false, ""), false),
             None,
             "the direct path acts on the options"
+        );
+    }
+
+    /// With an upstream named the run acts through no App: the gh shim
+    /// and git's App helper stand off, each said in one plain line as the
+    /// identity and the token check are, and nothing of the shim enters
+    /// the environment.
+    #[test]
+    fn the_upstream_steps_say_off_the_app_shim_and_the_git_helper() {
+        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", "/h");
+        said_reset();
+        assert!(
+            matches!(
+                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
+                Ok(())
+            ),
+            "the skip is not a failure"
+        );
+        assert_ne!(
+            vars.text("PATH"),
+            "/h/shim:/usr/bin:/bin",
+            "the shim never stands with an upstream named"
+        );
+        assert!(!vars.is_set("GIT_CONFIG_COUNT"), "no git config from the shim");
+        let said = said_lines();
+        assert!(
+            said.iter().any(|l| l.contains("no App shim") && l.contains("upstream")),
+            "the shim skip is said: {said:?}"
+        );
+        assert!(
+            said.iter().any(|l| l.contains("git keeps no helper") && l.contains("upstream")),
+            "the helper skip is said: {said:?}"
+        );
+    }
+
+    /// The direct path keeps both steps: the run acts as the App through
+    /// the shim and git is given the App's helper. Neither skip is said
+    /// there.
+    #[test]
+    fn the_direct_steps_act_as_the_app_and_give_git_the_helper() {
+        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", "/h");
+        said_reset();
+        assert!(
+            matches!(
+                give_the_run_the_app_shim(false, &mut vars, "bash", &libexec),
+                Ok(())
+            ),
+            "the direct path takes the shim"
+        );
+        assert_eq!(vars.text("PATH"), "/h/shim:/usr/bin:/bin", "the shim stands");
+        assert_eq!(vars.text("GIT_CONFIG_COUNT"), "2", "git gets the helper config");
+        let said = said_lines();
+        assert!(
+            !said.iter().any(|l| l.contains("no App shim") || l.contains("git keeps no helper")),
+            "the direct path says no skip: {said:?}"
+        );
+    }
+
+    /// The upstream run says in one plain line that the product clone and
+    /// tehas labels act with a token minted through the upstream, which
+    /// the ops part adds. The direct path says nothing of it.
+    #[test]
+    fn the_upstream_steps_say_the_mint_is_owed_through_the_upstream() {
+        said_reset();
+        say_the_mint_is_owed(true);
+        let said = said_lines();
+        assert_eq!(said.len(), 1, "one plain line: {said:?}");
+        assert!(
+            said[0].contains("clone")
+                && said[0].contains("tehas labels")
+                && said[0].contains("minted through the upstream"),
+            "{}",
+            said[0]
+        );
+        said_reset();
+        say_the_mint_is_owed(false);
+        assert!(said_lines().is_empty(), "the direct path says nothing of it");
+    }
+
+    /// A factory that had an App keeps it in instance.env beside the
+    /// upstream: the run says so in one plain line and sweeps what the
+    /// token cache holds, so no later command acts on the stale token. A
+    /// fresh upstream run says and sweeps nothing.
+    #[test]
+    fn the_upstream_run_sweeps_the_tokens_of_an_app_configured_before() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let d = scratch("up-sweep");
+        fs::write(d.join("instance.env"), "TEHAS_GITHUB_APP_ID=7\n").unwrap();
+        let config = d.join(".config/tehas");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("github-app.pem"), "k").unwrap();
+        let stale = ["token", "token.expires", "installation", "login"];
+        // The run sweeps where it keeps the tokens: the home it is given,
+        // or tehas under it when the environment names no TEHAS_HOME.
+        let tehas = d.join("tehas");
+        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+            let kept = Home::new(&tehas).token_dir(dir);
+            fs::create_dir_all(&kept).unwrap();
+            for name in stale {
+                fs::write(kept.join(name), "stale").unwrap();
+            }
+        }
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            &endpoint,
+            "--model",
+            "m1",
+        ];
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        said_reset();
+        match files_law(d.path(), &a(&args), d.path()) {
+            Ok(_) => {}
+            Err(Bad(m)) => panic!("the kept App must not ask for options: {m}"),
+            Err(Die(m)) => panic!("the upstream run must not stop with 1: {m}"),
+            Err(Stop(s)) => panic!("the upstream run must not stop at {s}"),
+            Err(Fail::Usage) => panic!("the upstream run is not usage"),
+        }
+        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+            let kept = Home::new(&tehas).token_dir(dir);
+            for name in stale {
+                assert!(
+                    !kept.join(name).exists(),
+                    "the stale {name} of the kept App is swept from {}",
+                    kept.display()
+                );
+            }
+        }
+        let said = said_lines();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("App 7") && l.contains("beside the upstream") && l.contains("swept")),
+            "the kept App is said: {said:?}"
+        );
+        // A fresh upstream factory keeps an App nowhere: nothing is said
+        // and nothing is swept.
+        let f = scratch("up-sweep-fresh");
+        said_reset();
+        match files_law(f.path(), &a(&args), f.path()) {
+            Ok(_) => {}
+            Err(Bad(m)) => panic!("the fresh upstream run must load: {m}"),
+            Err(Die(m)) => panic!("the fresh upstream run must load: {m}"),
+            Err(Stop(s)) => panic!("the fresh upstream run must not stop at {s}"),
+            Err(Fail::Usage) => panic!("the fresh upstream run is not usage"),
+        }
+        let said = said_lines();
+        assert!(
+            !said.iter().any(|l| l.contains("swept")),
+            "no kept App, no sweep word: {said:?}"
         );
     }
 
