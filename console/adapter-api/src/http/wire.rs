@@ -174,7 +174,8 @@ impl Cause {
     /// The cause an answer names in its upstream error header, found by
     /// name in any case; None where it names none. The word is read
     /// trimmed and in lower case, and a word the host does not know is
-    /// `Other`.
+    /// `Other`. The words of the mint's own route name the mint's own
+    /// cause there alone, and are read by the mint, not here.
     pub fn named(headers: &[(String, String)]) -> Option<Cause> {
         let (_, word) = headers
             .iter()
@@ -188,12 +189,6 @@ impl Cause {
             "not-served" => Cause::NotServed,
             "destination" => Cause::Destination,
             "protocol" => Cause::Unformed,
-            // The contract's own words for a mint that did not happen:
-            // `mint` for an answer the supplier did not give, and
-            // `permissions` for a bound asked wider than the route
-            // takes. Neither has a cause of its own, so each names the
-            // mint's own, as a refused answer of the mint's does.
-            "mint" | "permissions" => Cause::MintFailed,
             "timeout" | "resolve" | "address" | "connect" | "tls" | "answer" | "encoding"
             | "body-cap" => Cause::Supplier,
             _ => Cause::Other,
