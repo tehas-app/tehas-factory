@@ -13,7 +13,8 @@ use tehas_ports::{Sent, Token};
 use url::Url;
 
 use crate::bindings::tehas::adapter::http::{Error, Host, Outbound, Rule};
-use crate::http::grant::{self, Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var};
+use crate::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var};
+use crate::http::rules;
 use crate::http::wire::{dns_name, Fault, Keys, Outgoing, Wire};
 use crate::http::Gate;
 
@@ -488,17 +489,6 @@ impl Keys for NoKeys {
         false
     }
 }
-
-// The path, value and header rules, compiled into this module from the
-// one file that owns them: the same source `http.rs` names as its private
-// `rules`, named again here so the bodies above feed the gate the very
-// functions it calls. The file stays owned by `http.rs`: read again, not
-// copied, and every rule of it is a body's subject, none carried unused.
-// The second reading of one file is the point, so the one lint that reads
-// it as a mistake is answered by name.
-#[allow(clippy::duplicate_mod)]
-#[path = "http/rules.rs"]
-mod rules;
 
 #[cfg(test)]
 mod corpora {
