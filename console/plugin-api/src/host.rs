@@ -297,25 +297,45 @@ pub const MESSAGES_MAX: usize = 64;
 /// more (`tehas_core::plugin::channel::PROMPT_MAX`, the same number).
 pub const PROMPT_MAX: usize = 1 << 20;
 
+/// The most tokens one `model.chat` may ask for its answer, the bound of
+/// the security spec (`max_tokens` is required, at most 16384). An ask
+/// past it is `refused` before anything is reserved.
+const TOKENS_MAX: u32 = 16384;
+
+/// The prompt bytes one reserved token stands for: the security spec
+/// holds a request's bytes divided by three beside its `max_tokens`.
+const BYTES_PER_TOKEN: usize = 3;
+
 impl<P> Host<P> {
     /// The rules of a `model.chat` call, before the model is asked: the
     /// grant of `model:<tokens>`, then the request's shape (one message
-    /// at least and a token at least, `refused` without; at most
+    /// at least and a token at least, `refused` without, and a token ask
+    /// of at most 16384, `refused` past it with the bound named; at most
     /// [`MESSAGES_MAX`] messages of at most [`PROMPT_MAX`] bytes in all,
-    /// `too-large` past them), then the run's tokens. Err answers the call
-    /// and asks no one, and spends nothing. Ok is the request to ask, its
-    /// token ask cut to what the run has left, and the tokens reserved for
-    /// it, taken from the budget in the same step under its lock, so calls
+    /// `too-large` past them), then the run's tokens. The whole call is
+    /// held before it is sent: the prompt's bytes over three, rounded up,
+    /// plus the token ask, and a call
+    /// whose whole is more than the run has left answers `budget`, is
+    /// never sent and reserves nothing. The ask is sent whole, never cut
+    /// to what is left. Err answers the call and asks no one, and spends
+    /// nothing. Ok is the request to ask and the tokens held for it,
+    /// taken from the budget in the same step under its lock, so calls
     /// that run at once cannot pass the grant. The caller ends the call
-    /// with [`Budget::settle_tokens`]. The operator runs this on the
-    /// run's thread, in the prepare step, and asks later, inside the
-    /// call's deadline.
+    /// with [`Budget::settle_tokens`], whose charge is then the answer's
+    /// usage, the prompt among it, replacing the hold. The operator runs
+    /// this on the run's thread, in the prepare step, and asks later,
+    /// inside the call's deadline.
     pub fn chat_rules(&self, req: &model::ChatRequest) -> Result<(model::ChatRequest, u32), Error> {
         let tokens = self.grants.model()?;
         if req.messages.is_empty() || req.max_tokens == 0 {
             return Err(refused(
                 "model.chat: a request asks one message and one token at least",
             ));
+        }
+        if req.max_tokens > TOKENS_MAX {
+            return Err(refused(format!(
+                "model.chat: a token ask is at most {TOKENS_MAX}"
+            )));
         }
         let size = req
             .messages
@@ -326,17 +346,18 @@ impl<P> Host<P> {
                 "model.chat: a prompt is at most {MESSAGES_MAX} messages of {PROMPT_MAX} bytes"
             )));
         }
+        let held = u32::try_from(size.div_ceil(BYTES_PER_TOKEN))
+            .expect("a bounded prompt has bounded tokens")
+            .saturating_add(req.max_tokens);
         let mut spent = self.budget.spent();
-        if spent.tokens_left == 0 {
+        if held > spent.tokens_left {
             return Err(Error::Budget(format!(
-                "model:{tokens}: the run has spent its tokens"
+                "model:{tokens}: the call holds {held} tokens of prompt and ask, and the run has {} left",
+                spent.tokens_left
             )));
         }
-        let reserved = req.max_tokens.min(spent.tokens_left);
-        spent.tokens_left -= reserved;
-        let mut asked = req.clone();
-        asked.max_tokens = reserved;
-        Ok((asked, reserved))
+        spent.tokens_left -= held;
+        Ok((req.clone(), held))
     }
 }
 

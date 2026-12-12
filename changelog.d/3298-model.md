@@ -8,7 +8,11 @@
   that failed, or that the run stopped waiting for, keeps its
   reservation spent; a call that never started gives back its whole
   reservation; an answer with no usage figures counts as the
-  tokens asked. Core answers it with the instance's own model and key,
+  tokens asked. The whole call is held before it is sent: the prompt's
+  tokens (its bytes over three, rounded up) beside the token ask, and a
+  call that is more than the run has left is refused with `budget` and
+  sends nothing and reserves nothing, and a token ask over 16384 is
+  refused too. Core answers it with the instance's own model and key,
   which never travel on the channel. A prompt is at most 64 messages
   of 1 MiB together; a call refused by these rules sends nothing and
   spends nothing (#3298).

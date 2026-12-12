@@ -83,10 +83,12 @@ impl Budget {
         self.spent().tokens_left
     }
 
-    /// The end of a model call that took `reserved` tokens before it was
-    /// asked (`crate::host::Host::chat_rules`): a call that answers in
-    /// time gives back what it reserved and did not use, and what was
-    /// used past the reservation is spent too, down to none left. A call
+    /// The end of a model call that held `reserved` tokens before it was
+    /// asked, the tokens of its prompt and its ask together
+    /// (`crate::host::Host::chat_rules`): the answer's usage, the prompt
+    /// among it, replaces the hold, so a call that answers in time gives
+    /// back what it reserved and did not use, and what was used past the
+    /// reservation is spent too, down to none left. A call
     /// that failed, or that the run stopped waiting for, keeps its
     /// reservation spent: the caller settles a failed call with all of it
     /// used, and never settles an abandoned one at all. A call that never

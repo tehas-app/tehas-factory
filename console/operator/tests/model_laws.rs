@@ -211,14 +211,15 @@ fn scripted(outs: Vec<Out>) -> (CoreChannel, Seen) {
 }
 
 /// Law: a `model.chat` call is forwarded to the core with the run's
-/// messages and its token ask cut to what the run has left, and answers
-/// the model's text; the tokens it used are spent, the rest of the ask
-/// goes back to the run.
+/// messages and its token ask whole, and answers the model's text; the
+/// tokens it used are spent, the rest of the hold goes back to the run.
 #[test]
 fn model_chat_is_forwarded_and_answered_and_spends_the_tokens_it_used() {
     let (channel, seen) = scripted(vec![said("the text", 30), said("again", 5)]);
+    // The first call holds four tokens of prompt ("be brief", "hi") and
+    // its ask, the second two tokens and its ask.
     let (first, after_first, second, after_second) = law(channel, 100, |e| {
-        let first = chat(e, request(&["be brief", "hi"], 500));
+        let first = chat(e, request(&["be brief", "hi"], 90));
         let after_first = left(e);
         let second = chat(e, request(&["more"], 20));
         assert_eq!(after(e), 7, "the run did not go on");
@@ -236,7 +237,7 @@ fn model_chat_is_forwarded_and_answered_and_spends_the_tokens_it_used() {
     assert_eq!(after_second, 65);
     let chats = seen.chats();
     assert_eq!(chats.len(), 2);
-    assert_eq!(chats[0].max_tokens, 100, "the ask was not cut to the grant");
+    assert_eq!(chats[0].max_tokens, 90, "the ask was cut");
     assert_eq!(chats[1].max_tokens, 20);
     let contents: Vec<&str> = chats[0]
         .messages
@@ -276,7 +277,7 @@ fn model_chat_without_its_grant_is_not_granted_and_sends_nothing() {
 fn a_run_that_spent_its_tokens_is_budget_and_sends_nothing() {
     let (channel, seen) = scripted(vec![said("long", 40)]);
     let (first, spent, second) = law(channel, 25, |e| {
-        let first = chat(e, request(&["hi"], 500));
+        let first = chat(e, request(&["hi"], 20));
         let spent = left(e);
         Ok((first, spent, chat(e, request(&["hi"], 1))))
     });
@@ -284,6 +285,65 @@ fn a_run_that_spent_its_tokens_is_budget_and_sends_nothing() {
     assert_eq!(spent, 0);
     assert_eq!(named(&second), "budget");
     assert_eq!(seen.frames().len(), 1, "a spent run reached the core");
+}
+
+/// Law: a model call holds its prompt's tokens before it is sent: the
+/// bytes of the messages over three, rounded up, plus `max_tokens`, must
+/// fit what the run has left. A request exactly at the tokens left is
+/// sent, its ask whole; one token over answers `budget`, writes nothing
+/// to the channel and reserves nothing. The settle with the answer's
+/// usage gives back what the answer did not use.
+#[test]
+fn the_prompt_is_held_before_the_call_is_sent() {
+    let (channel, seen) = scripted(vec![said("the text", 30), said("over", 1)]);
+    let prompt = "a".repeat(30);
+    let (first, after_first, over, after_over) = law(channel, 110, |e| {
+        let first = chat(e, request(&[&prompt], 100));
+        let after_first = left(e);
+        let over = named(&chat(e, request(&[&prompt], 71))).to_string();
+        Ok((first, after_first, over, left(e)))
+    });
+    assert_eq!(named(&first), "ok");
+    assert_eq!(after_first, 80, "the answer did not give back its rest");
+    assert_eq!(over, "budget");
+    assert_eq!(after_over, 80, "the refused call spent tokens");
+    let chats = seen.chats();
+    assert_eq!(chats.len(), 1, "the refused call reached the core");
+    assert_eq!(chats[0].max_tokens, 100, "the ask was cut");
+}
+
+/// Law: a run granted `model:100` cannot send a prompt of `PROMPT_MAX`
+/// bytes with an ask of one token: the prompt's tokens are held beside
+/// the ask before the call is sent, so the call answers `budget`, writes
+/// nothing to the channel and reserves nothing.
+#[test]
+fn a_prompt_the_run_cannot_hold_is_budget_and_sends_nothing() {
+    let (channel, seen) = scripted(vec![said("small", 1)]);
+    let big = "z".repeat(PROMPT_MAX);
+    let (answer, spent) = law(channel, 100, |e| {
+        let answer = chat(e, request(&[&big], 1));
+        Ok((answer, left(e)))
+    });
+    assert_eq!(named(&answer), "budget", "{answer:?}");
+    assert_eq!(spent, 100, "the refused call reserved tokens");
+    assert!(
+        seen.frames().is_empty(),
+        "a call the hold refused reached the core"
+    );
+}
+
+/// Law: a token ask over the bound of 16384 is `refused` before anything
+/// is reserved, and sends nothing.
+#[test]
+fn a_token_ask_over_the_bound_is_refused_and_reserves_nothing() {
+    let (channel, seen) = scripted(vec![said("wide", 1)]);
+    let (answer, spent) = law(channel, 100000, |e| {
+        let answer = chat(e, request(&["hi"], 16385));
+        Ok((answer, left(e)))
+    });
+    assert_eq!(named(&answer), "refused", "{answer:?}");
+    assert_eq!(spent, 100000, "the refused ask reserved tokens");
+    assert!(seen.frames().is_empty(), "a refused ask reached the core");
 }
 
 /// Law: a call past the run's host call cap is refused before its rules
@@ -374,7 +434,10 @@ fn the_prompts_bounds_are_the_channels() {
     assert_eq!(MESSAGES_MAX, channel::MESSAGES_MAX);
     let (channel, seen) = scripted(vec![said("ok", 1)]);
     let at_cap = "z".repeat(PROMPT_MAX);
-    let answer = law(channel, 10, |e| Ok(chat(e, request(&[&at_cap], 10))));
+    // Enough for the whole call: the prompt's bytes over three, rounded
+    // up, plus the ten tokens asked.
+    let tokens = (PROMPT_MAX.div_ceil(3) + 10) as u32;
+    let answer = law(channel, tokens, |e| Ok(chat(e, request(&[&at_cap], 10))));
     assert_eq!(named(&answer), "ok");
     assert_eq!(seen.chats()[0].messages[0].content.len(), PROMPT_MAX);
 }
@@ -401,7 +464,8 @@ fn each_named_error_the_core_answers_comes_back_and_keeps_its_reservation() {
     });
     let names: Vec<&str> = ErrorName::ALL.iter().map(|e| e.name()).collect();
     assert_eq!(answers, names);
-    assert_eq!(spent, 30, "a failed call gave its reservation back");
+    // Each call held one token of prompt ("hi") and its ask of ten.
+    assert_eq!(spent, 23, "a failed call gave its reservation back");
     assert_eq!(seen.frames().len(), ErrorName::ALL.len());
 }
 
@@ -427,7 +491,8 @@ fn an_answer_that_breaks_the_channel_is_unavailable_for_good() {
     });
     assert_eq!(named(&first), "unavailable");
     assert_eq!(named(&second), "unavailable");
-    assert_eq!(spent, 30, "a failed call gave its reservation back");
+    // Each call held one token of prompt ("hi") and its ask of ten.
+    assert_eq!(spent, 28, "a failed call gave its reservation back");
     assert_eq!(seen.frames().len(), 1);
 }
 
@@ -452,7 +517,8 @@ fn a_model_call_past_its_deadline_is_timeout_and_keeps_its_reservation() {
     .expect("the run ends well");
     let took = start.elapsed();
     assert_eq!(named(&answer), "timeout", "{answer:?}");
-    assert_eq!(spent, 60);
+    // The call held one token of prompt ("hi") and its ask of forty.
+    assert_eq!(spent, 59);
     assert!(took >= Duration::from_secs(2), "early: {took:?}");
     assert!(
         took < Duration::from_secs(6),
@@ -495,9 +561,10 @@ fn a_late_answer_never_gives_the_reservation_back() {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(operator.running(), 0, "{case}: the call never ended");
+        // The call held one token of prompt ("hi") and its ask of forty.
         assert_eq!(
             budget.tokens_left(),
-            60,
+            59,
             "{case}: the late answer gave the reservation back"
         );
     }
@@ -547,9 +614,10 @@ fn a_call_that_does_not_answer_ok_in_time_keeps_its_whole_reservation() {
             },
         );
         ended.expect("the run ends well");
+        // The call held one token of prompt ("hi") and its ask of forty.
         assert_eq!(
             budget.tokens_left(),
-            60,
+            59,
             "{case}: the failed call gave its reservation back"
         );
     }
