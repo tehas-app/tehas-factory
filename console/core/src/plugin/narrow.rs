@@ -1060,6 +1060,76 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_quoted_plugin_header_is_refused() {
+        refused("['plugin']\n");
+        refused("[\"plugin\"]\n");
+        refused("[plugin]\nleft-out = [\"secrets\"]\n['plugin']\n");
+    }
+
+    #[test]
+    fn an_array_of_plugin_tables_is_refused() {
+        refused("[[plugin]]\n");
+        refused("[[\"plugin\"]]\n");
+        refused("[['plugin']]\n");
+        refused("[plugin]\nleft-out = [\"secrets\"]\n[[plugin]]\n");
+    }
+
+    #[test]
+    fn a_quoted_plugin_subtable_is_refused() {
+        refused("[\"plugin\".x]\n");
+        refused("['plugin'.x]\n");
+        refused("[plugin . x]\nleft-out = [\"secrets\"]\n");
+    }
+
+    #[test]
+    fn a_root_dotted_plugin_key_is_refused() {
+        refused("plugin.left-out = [\"secrets\"]\n");
+        refused("\"plugin\".left-out = [\"secrets\"]\n");
+        refused("'plugin'.left-out = [\"secrets\"]\n");
+        refused("plugin . left-out = [\"secrets\"]\n");
+    }
+
+    #[test]
+    fn a_root_inline_plugin_table_is_refused() {
+        refused("plugin = { left-out = [\"secrets\"] }\n");
+        refused("\"plugin\" = { left-out = [\"secrets\"] }\n");
+        refused("'plugin' = { left-out = [\"secrets\"] }\n");
+    }
+
+    #[test]
+    fn a_root_plugin_key_of_any_value_is_refused() {
+        refused("plugin = \"secrets\"\n");
+        refused("plugin = 1\n");
+        refused("plugin = true\n");
+        refused("plugin = [\"secrets\"]\n");
+        refused("'plugin' = 2\n");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_refused() {
+        refused("\u{feff}[plugin]\nleft-out = [\"secrets\"]\n");
+        refused("\u{feff}");
+    }
+
+    #[test]
+    fn a_header_with_a_space_inside_its_name_is_refused() {
+        refused("[plu gin]\nleft-out = [\"secrets\"]\n");
+        refused("[a . b c]\n");
+    }
+
+    #[test]
+    fn a_header_with_a_trailing_comment_is_read() {
+        assert_eq!(
+            read("[plugin] # ours\nleft-out = [\"secrets\"]\n[other] # x\nleft-out = [\"gone\"]\n"),
+            vec!["secrets".to_string()],
+        );
+        assert_eq!(
+            read("[plugin] # ours\nleft-out = [\"a\"] # here too\n"),
+            vec!["a".to_string()],
+        );
+    }
+
+    #[test]
     fn the_tables_rules_are_read_at_the_runs_commit() {
         let t = TestDir::new("narrow-table-commit");
         let repo = t.join("runs");
