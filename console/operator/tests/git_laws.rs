@@ -31,6 +31,7 @@ use tehas_plugin_api::bindings::tehas::plugin::git::{
     Change, ChangeKind, Commit, ObjectKind, TreeEntry,
 };
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Grant, Grants};
 use tehas_plugin_api::host::Host;
 use wasmtime::component::Component;
@@ -55,6 +56,20 @@ fn run<R>(
     limits: Limits,
     body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<R>,
 ) -> Result<R, Ended> {
+    let grants = Grants::new(grants);
+    let budget = Budget::new(&grants);
+    run_with(channel, grants, budget, limits, body)
+}
+
+/// One run of the probe over this channel, its host made from these
+/// grants and this budget.
+fn run_with<R>(
+    channel: CoreChannel,
+    grants: Grants,
+    budget: Budget,
+    limits: Limits,
+    body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<R>,
+) -> Result<R, Ended> {
     let operator = Operator::new(1).expect("an operator");
     let component = Component::new(operator.engine(), include_str!("git_laws/probe.wat"))
         .expect("the probe compiles");
@@ -64,7 +79,7 @@ fn run<R>(
         &component,
         &imports,
         limits,
-        Host::new(Grants::new(grants), channel),
+        Host::with_budget(grants, channel, budget),
         body,
     )
 }
@@ -72,6 +87,17 @@ fn run<R>(
 /// One law with a run that ends well, under `history`.
 fn law<R>(channel: CoreChannel, body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<R>) -> R {
     run(channel, vec![Grant::History], limits(), body).expect("the run ends well")
+}
+
+/// One law with a run that ends well, under `history` and a read pool
+/// of its own making.
+fn law_pool<R>(
+    channel: CoreChannel,
+    pool: Budget,
+    body: impl FnOnce(&mut Probe<'_>) -> wasmtime::Result<R>,
+) -> R {
+    let grants = Grants::new(vec![Grant::History]);
+    run_with(channel, grants, pool, limits(), body).expect("the run ends well")
 }
 
 fn limits() -> Limits {
@@ -1579,4 +1605,39 @@ fn the_cores_end_answers_nothing_for_a_frame_that_is_not_one() {
     let ended = core.join().expect("the core's end ends");
     assert!(matches!(ended, Err(Broken::Bad(_))), "{ended:?}");
     assert!(matches!(read_frame(&mut ours), Err(Broken::Closed)));
+}
+
+/// Law: the bytes of every `git.*` answer are charged to the run's read
+/// pool before the plugin sees the answer: a `git.show` of a file larger
+/// than the pool answers `budget` every time and the run goes on, and
+/// the answers that fit leave the pool short by exactly their bytes.
+#[test]
+fn every_git_answer_is_charged_to_the_runs_read_pool() {
+    let c = clone();
+    write(c.dir.path(), "big", &"x".repeat(4096));
+    git(c.dir.path(), &["add", "big"]);
+    git(c.dir.path(), &["commit", "-q", "-m", "The big file"]);
+    let at = git(c.dir.path(), &["rev-parse", "HEAD"]);
+    let pool = Budget::with_read_cap(8);
+    let (first, second, third, went_on) = law_pool(core_at(&c, &at), pool.clone(), |e| {
+        Ok((
+            show(e, &at, "big"),
+            show(e, &at, "big"),
+            show(e, &at, "big"),
+            after(e),
+        ))
+    });
+    for answer in [&first, &second, &third] {
+        assert_eq!(named(answer), "budget", "{answer:?}");
+    }
+    assert_eq!(went_on, 7, "a spent pool failed the call, not the run");
+    let small = clone();
+    let pool = Budget::with_read_cap(8);
+    law_pool(core(&small), pool.clone(), |e| {
+        // `git.show` of `docs/b.md` (4 bytes) and `git.is-ancestor` (1).
+        assert_eq!(show(e, "HEAD", "docs/b.md"), Ok(b"# B\n".to_vec()));
+        assert_eq!(is_ancestor(e, "HEAD~1", "HEAD"), Ok(true));
+        Ok(())
+    });
+    assert_eq!(pool.read_left(), 8 - 4 - 1, "short by the answers' bytes");
 }
