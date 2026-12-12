@@ -98,7 +98,7 @@ pub fn respond(
         }
         Err(_) => return unavailable("model.chat: the model could not be asked"),
     };
-    answer(&out)
+    answer(&out, u64::from(request.max_tokens))
 }
 
 /// The upstream as a request may be sent to it, its URL without a
@@ -154,10 +154,11 @@ fn config(auth: &str, body: &str) -> String {
 
 /// The status line and answer curl printed, as the world's answer: the
 /// status is taken from curl's own trailing digits, and only the model's
-/// text and token count pass on. Nothing of an upstream body is echoed:
-/// its words are untrusted data, and the errors here are this program's
-/// own.
-fn answer(out: &str) -> Reply {
+/// text and token count pass on. Usage figures absent or not numbers
+/// count as `asked`, the tokens core sent upstream: the run is charged
+/// for the call it made. Nothing of an upstream body is echoed: its
+/// words are untrusted data, and the errors here are this program's own.
+fn answer(out: &str, asked: u64) -> Reply {
     let Some(at) = out.rfind('\n') else {
         return unavailable("model.chat: the model gave no status");
     };
@@ -193,7 +194,7 @@ fn answer(out: &str) -> Reply {
     let tokens = u32::try_from(
         figure("total_tokens")
             .or_else(|| Some(figure("prompt_tokens")?.saturating_add(figure("completion_tokens")?)))
-            .unwrap_or(0),
+            .unwrap_or(asked),
     )
     .unwrap_or(u32::MAX);
     Reply::Answer(Answer::Chat(ChatAnswer {
@@ -380,14 +381,15 @@ mod tests {
         let reply = ask(&sent, &upstream(), &request(500, &["hi"]));
         assert_eq!(tokens(&reply), 500, "no usage figures count as the ask");
         let sent = Sent::answering(vec![completion(
-            said(
-                "three",
-                Some(serde_json::json!({"total_tokens": "many"})),
-            ),
+            said("three", Some(serde_json::json!({"total_tokens": "many"}))),
             200,
         )]);
         let reply = ask(&sent, &upstream(), &request(30, &["hi"]));
-        assert_eq!(tokens(&reply), 30, "figures that are not numbers count as the ask");
+        assert_eq!(
+            tokens(&reply),
+            30,
+            "figures that are not numbers count as the ask"
+        );
     }
 
     /// The heart of the rule: caller text chooses nothing. The sent

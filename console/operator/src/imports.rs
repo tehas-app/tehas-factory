@@ -86,28 +86,33 @@ impl<T: 'static> Imports<T> {
 
     /// Links the function `name` of the world, which answers `result<R,
     /// error>`. `prepare` takes the call's arguments and the run's data and
-    /// answers the call to make, or the error that stops it; the call
-    /// answers within the function's deadline or is `timeout`. `prepare`
-    /// runs on the run's thread, outside any deadline, so it must not
-    /// block: no I/O, no waiting on a lock and no sleep. Those belong in
-    /// the call it answers.
-    pub fn func<P, R, J>(
+    /// answers the call to make and a hook besides, or the error that
+    /// stops it; the call answers within the function's deadline or is
+    /// `timeout`. The run's thread runs the hook once it has received the
+    /// answer inside the deadline, before the answer goes back to the
+    /// plugin; a call the run abandoned at its deadline never runs it.
+    /// Rows with nothing to hand on answer pass `|| ()`. `prepare` runs on
+    /// the run's thread, outside any deadline, so it must not block: no
+    /// I/O, no waiting on a lock and no sleep. Those belong in the call it
+    /// answers.
+    pub fn func<P, R, J, H>(
         &mut self,
         name: &str,
-        prepare: impl Fn(&mut T, P) -> Result<J, Error> + Send + Sync + 'static,
+        prepare: impl Fn(&mut T, P) -> Result<(J, H), Error> + Send + Sync + 'static,
     ) -> wasmtime::Result<()>
     where
         P: ComponentNamedList + Lift + 'static,
         R: ComponentType + Lower + Send + 'static,
         J: FnOnce() -> Result<R, Error> + Send + 'static,
+        H: FnOnce(),
     {
         let (deadline, interface, function) = Self::of_world(name)?;
         self.linker.instance(&interface)?.func_wrap(
             &function,
             move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
                 let run = store.data_mut();
-                let answer =
-                    prepare(run.data_mut(), params).and_then(|call| run.call(deadline, call));
+                let answer = prepare(run.data_mut(), params)
+                    .and_then(|(call, handed)| run.call(deadline, call, handed));
                 Ok((answer,))
             },
         )
@@ -131,7 +136,8 @@ impl<T: 'static> Imports<T> {
             move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
                 let run = store.data_mut();
                 // Nothing to answer: the world gives the plugin no error here.
-                let _ = prepare(run.data_mut(), params).and_then(|call| run.call(deadline, call));
+                let _ = prepare(run.data_mut(), params)
+                    .and_then(|call| run.call(deadline, call, || ()));
                 Ok(())
             },
         )

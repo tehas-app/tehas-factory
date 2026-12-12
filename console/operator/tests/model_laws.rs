@@ -87,13 +87,7 @@ fn held_run(
     add_model(&mut imports).expect("the model function links");
     let host = Host::new(Grants::new(vec![Grant::Model { tokens }]), channel);
     let budget = host.budget();
-    let ended = operator.run(
-        &component,
-        &imports,
-        Limits::for_timeout(time),
-        host,
-        body,
-    );
+    let ended = operator.run(&component, &imports, Limits::for_timeout(time), host, body);
     (budget, ended)
 }
 
@@ -434,17 +428,11 @@ fn a_late_answer_never_gives_the_reservation_back() {
         ),
     ] {
         let (channel, _seen) = scripted(vec![Out::Late(Duration::from_secs(4), late)]);
-        let (budget, ended) = held_run(
-            &operator,
-            channel,
-            100,
-            Duration::from_secs(3),
-            |e| {
-                let answer = chat(e, request(&["hi"], 40));
-                assert_eq!(named(&answer), "timeout", "{case}: {answer:?}");
-                Ok(())
-            },
-        );
+        let (budget, ended) = held_run(&operator, channel, 100, Duration::from_secs(3), |e| {
+            let answer = chat(e, request(&["hi"], 40));
+            assert_eq!(named(&answer), "timeout", "{case}: {answer:?}");
+            Ok(())
+        });
         ended.expect("the run ends well");
         // The abandoned call goes on to its late answer; wait for its
         // thread to end: it holds the run's slot until it does.
@@ -525,9 +513,8 @@ fn an_upstream_answer_with_no_usage_figures_is_charged_the_ask() {
             ",\"usage\":{\"total_tokens\":\"many\",\"prompt_tokens\":false}",
         ),
     ] {
-        let document = format!(
-            "{{\"choices\":[{{\"message\":{{\"content\":\"the text\"}}}}]{usage}}}\n200"
-        );
+        let document =
+            format!("{{\"choices\":[{{\"message\":{{\"content\":\"the text\"}}}}]{usage}}}\n200");
         let operator = Operator::new(1).expect("an operator");
         let (budget, ended) = held_run(
             &operator,

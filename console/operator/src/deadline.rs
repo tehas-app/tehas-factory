@@ -36,10 +36,16 @@ pub(crate) fn within_run(own: Duration, end: Instant, now: Instant) -> Duration 
 /// after the run. A call past the run's `CALLS` is `unavailable` and never
 /// starts. A call that ends with no answer, as by a panic, is
 /// `unavailable`. `slot` is the run's: each call holds it until it ends.
+/// The run's thread runs `handed` once it has received the answer inside
+/// its deadline, before the answer goes back to the run. A call the run
+/// stopped waiting for never runs it: what a caller owes only for an
+/// answer its run took, as the model row's settling of the token
+/// reservation, belongs there and nowhere else.
 pub(crate) fn call<R: Send + 'static>(
     limit: Duration,
     slot: &Arc<Slot>,
     call: impl FnOnce() -> Result<R, Error> + Send + 'static,
+    handed: impl FnOnce(),
 ) -> Result<R, Error> {
     if limit.is_zero() {
         return Err(Error::Timeout(
@@ -66,7 +72,10 @@ pub(crate) fn call<R: Send + 'static>(
         })
         .map_err(|e| Error::Unavailable(format!("no thread for the call: {e}")))?;
     match rx.recv_timeout(limit) {
-        Ok(answer) => answer,
+        Ok(answer) => {
+            handed();
+            answer
+        }
         Err(RecvTimeoutError::Timeout) => Err(Error::Timeout(format!(
             "the call ran past its deadline of {} ms",
             limit.as_millis()
@@ -106,10 +115,15 @@ mod tests {
         let slots = Slots::new(1);
         let ran = Arc::new(AtomicBool::new(false));
         let set = ran.clone();
-        let answer: Result<(), Error> = call(Duration::ZERO, &held(&slots), move || {
-            set.store(true, Ordering::Release);
-            Ok(())
-        });
+        let answer: Result<(), Error> = call(
+            Duration::ZERO,
+            &held(&slots),
+            move || {
+                set.store(true, Ordering::Release);
+                Ok(())
+            },
+            || (),
+        );
         assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
         thread::sleep(Duration::from_millis(50));
         assert!(!ran.load(Ordering::Acquire), "it ran");
@@ -119,10 +133,15 @@ mod tests {
     fn a_call_past_its_deadline_answers_timeout_at_it() {
         let slots = Slots::new(1);
         let start = Instant::now();
-        let answer: Result<(), Error> = call(Duration::from_millis(100), &held(&slots), || {
-            thread::sleep(Duration::from_secs(3));
-            Ok(())
-        });
+        let answer: Result<(), Error> = call(
+            Duration::from_millis(100),
+            &held(&slots),
+            || {
+                thread::sleep(Duration::from_secs(3));
+                Ok(())
+            },
+            || (),
+        );
         match answer {
             Err(Error::Timeout(why)) => assert!(why.contains("100 ms"), "{why}"),
             other => panic!("not a timeout: {other:?}"),
@@ -143,22 +162,32 @@ mod tests {
         let running = Arc::new(AtomicUsize::new(0));
         for _ in 0..CALLS {
             let (release, running) = (release.clone(), running.clone());
-            let answer: Result<(), Error> = call(Duration::from_millis(10), &slot, move || {
-                running.fetch_add(1, Ordering::AcqRel);
-                while !release.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(2));
-                }
-                running.fetch_sub(1, Ordering::AcqRel);
-                Ok(())
-            });
+            let answer: Result<(), Error> = call(
+                Duration::from_millis(10),
+                &slot,
+                move || {
+                    running.fetch_add(1, Ordering::AcqRel);
+                    while !release.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    running.fetch_sub(1, Ordering::AcqRel);
+                    Ok(())
+                },
+                || (),
+            );
             assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
         }
         let ran = Arc::new(AtomicBool::new(false));
         let set = ran.clone();
-        let answer: Result<(), Error> = call(FS_CALL, &slot, move || {
-            set.store(true, Ordering::Release);
-            Ok(())
-        });
+        let answer: Result<(), Error> = call(
+            FS_CALL,
+            &slot,
+            move || {
+                set.store(true, Ordering::Release);
+                Ok(())
+            },
+            || (),
+        );
         assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
         // The run ends; its abandoned calls keep its slot.
         drop(slot);
@@ -180,7 +209,7 @@ mod tests {
         let slots = Slots::new(1);
         let slot = held(&slots);
         for n in 0..(CALLS * 50) {
-            let answer = call(FS_CALL, &slot, move || Ok(n));
+            let answer = call(FS_CALL, &slot, move || Ok(n), || ());
             assert_eq!(answer, Ok(n));
         }
         drop(slot);
@@ -191,17 +220,58 @@ mod tests {
     fn a_call_that_panics_is_unavailable_and_frees_its_place() {
         let slots = Slots::new(1);
         let slot = held(&slots);
-        let answer: Result<(), Error> = call(FS_CALL, &slot, || panic!("a port's bug"));
+        let answer: Result<(), Error> = call(FS_CALL, &slot, || panic!("a port's bug"), || ());
         assert!(matches!(answer, Err(Error::Unavailable(_))), "{answer:?}");
         drop(slot);
         assert_eq!(slots.taken(), 0, "a call that panicked kept the slot");
     }
 
     #[test]
+    fn the_hook_runs_only_on_an_answer_the_run_received() {
+        let slots = Slots::new(1);
+        let ran = Arc::new(AtomicBool::new(false));
+        let fired = ran.clone();
+        let answer: Result<(), Error> = call(
+            FS_CALL,
+            &held(&slots),
+            || Ok(()),
+            || {
+                fired.store(true, Ordering::Release);
+            },
+        );
+        assert!(answer.is_ok());
+        assert!(
+            ran.load(Ordering::Acquire),
+            "a delivered answer ran no hook"
+        );
+        let ran = Arc::new(AtomicBool::new(false));
+        let fired = ran.clone();
+        let answer: Result<(), Error> = call(
+            Duration::from_millis(10),
+            &held(&slots),
+            || {
+                thread::sleep(Duration::from_millis(300));
+                Ok(())
+            },
+            || fired.store(true, Ordering::Release),
+        );
+        assert!(matches!(answer, Err(Error::Timeout(_))), "{answer:?}");
+        thread::sleep(Duration::from_millis(350));
+        assert!(
+            !ran.load(Ordering::Acquire),
+            "an abandoned call ran the hook"
+        );
+    }
+
+    #[test]
     fn a_failed_call_keeps_its_own_error() {
         let slots = Slots::new(1);
-        let answer: Result<(), Error> =
-            call(FS_CALL, &held(&slots), || Err(Error::Missing("x".into())));
+        let answer: Result<(), Error> = call(
+            FS_CALL,
+            &held(&slots),
+            || Err(Error::Missing("x".into())),
+            || (),
+        );
         assert!(matches!(answer, Err(Error::Missing(_))), "{answer:?}");
     }
 

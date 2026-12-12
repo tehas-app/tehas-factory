@@ -12,6 +12,9 @@
 //! is forwarded there inside the call, and what does not is never
 //! written to it.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
 use tehas_core::plugin::channel::LOG_MAX;
 use tehas_plugin_api::bindings::tehas::plugin::fs::Entry;
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
@@ -76,30 +79,33 @@ pub fn add_fs<P: Fs + Clone + Send + Sync + 'static>(
 ) -> wasmtime::Result<()> {
     imports.func("fs.read", |host: &mut Host<P>, (text,): (String,)| {
         let call = rules(host, &text, Access::Read)?;
-        Ok(move || call.run(|ports, path| ports.read(path)))
+        Ok((move || call.run(|ports, path| ports.read(path)), || ()))
     })?;
     imports.func(
         "fs.list",
         |host: &mut Host<P>, (text, recursive): (String, bool)| {
             let call = rules(host, &text, Access::Read)?;
             let grants = host.grants().clone();
-            Ok(move || call.list(recursive, &grants))
+            Ok((move || call.list(recursive, &grants), || ()))
         },
     )?;
     imports.func("fs.stat", |host: &mut Host<P>, (text,): (String,)| {
         let call = rules(host, &text, Access::Read)?;
-        Ok(move || call.run(|ports, path| ports.stat(path)))
+        Ok((move || call.run(|ports, path| ports.stat(path)), || ()))
     })?;
     imports.func(
         "fs.write",
         |host: &mut Host<P>, (text, data): (String, Vec<u8>)| {
             let call = rules(host, &text, Access::Write)?;
-            Ok(move || call.run(|ports, path| ports.write(path, data)))
+            Ok((
+                move || call.run(|ports, path| ports.write(path, data)),
+                || (),
+            ))
         },
     )?;
     imports.func("fs.remove", |host: &mut Host<P>, (text,): (String,)| {
         let call = rules(host, &text, Access::Write)?;
-        Ok(move || call.run(|ports, path| ports.remove(path)))
+        Ok((move || call.run(|ports, path| ports.remove(path)), || ()))
     })?;
     Ok(())
 }
@@ -124,18 +130,18 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
 ) -> wasmtime::Result<()> {
     imports.func("git.head", |host: &mut Host<P>, (): ()| {
         let mut git = git_port(host)?;
-        Ok(move || git.head())
+        Ok((move || git.head(), || ()))
     })?;
     imports.func("git.default-branch", |host: &mut Host<P>, (): ()| {
         let mut git = git_port(host)?;
-        Ok(move || git.default_branch())
+        Ok((move || git.default_branch(), || ()))
     })?;
     imports.func(
         "git.diff",
         |host: &mut Host<P>, (base, head): (String, String)| {
             let mut git = git_port(host)?;
             let (base, head) = (Rev::parse(&base)?, Rev::parse(&head)?);
-            Ok(move || git.diff(&base, &head))
+            Ok((move || git.diff(&base, &head), || ()))
         },
     )?;
     imports.func(
@@ -143,7 +149,7 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
         |host: &mut Host<P>, (rev, path): (String, String)| {
             let mut git = git_port(host)?;
             let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
-            Ok(move || git.show(&rev, &path))
+            Ok((move || git.show(&rev, &path), || ()))
         },
     )?;
     imports.func(
@@ -151,25 +157,25 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
         |host: &mut Host<P>, (rev, path): (String, String)| {
             let mut git = git_port(host)?;
             let (rev, path) = (Rev::parse(&rev)?, RepoPath::parse(&path)?);
-            Ok(move || git.tree(&rev, &path))
+            Ok((move || git.tree(&rev, &path), || ()))
         },
     )?;
     imports.func("git.blob", |host: &mut Host<P>, (sha,): (String,)| {
         let mut git = git_port(host)?;
         let sha = Sha::parse(&sha)?;
-        Ok(move || git.blob(&sha))
+        Ok((move || git.blob(&sha), || ()))
     })?;
     imports.func(
         "git.is-ancestor",
         |host: &mut Host<P>, (ancestor, rev): (String, String)| {
             let mut git = git_port(host)?;
             let (ancestor, rev) = (Rev::parse(&ancestor)?, Rev::parse(&rev)?);
-            Ok(move || git.is_ancestor(&ancestor, &rev))
+            Ok((move || git.is_ancestor(&ancestor, &rev), || ()))
         },
     )?;
     imports.func("git.status", |host: &mut Host<P>, (): ()| {
         let mut git = git_port(host)?;
-        Ok(move || git.status())
+        Ok((move || git.status(), || ()))
     })?;
     imports.func(
         "git.log",
@@ -178,13 +184,13 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
             let rev = Rev::parse(&rev)?;
             let path = path.as_deref().map(RepoPath::parse).transpose()?;
             let max = max.min(LOG_MAX);
-            Ok(move || git.log(&rev, path.as_ref(), max))
+            Ok((move || git.log(&rev, path.as_ref(), max), || ()))
         },
     )?;
     imports.func("git.files", |host: &mut Host<P>, (rev,): (String,)| {
         let mut git = git_port(host)?;
         let rev = Rev::parse(&rev)?;
-        Ok(move || git.files(&rev))
+        Ok((move || git.files(&rev), || ()))
     })?;
     Ok(())
 }
@@ -194,8 +200,11 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
 /// and the run's tokens, the token ask cut to what is left and reserved
 /// from the budget. A call they stop is never sent. The call itself asks
 /// the run's `model` port (a real run's is its channel to core) inside the
-/// row's deadline, and its end gives back what it reserved and did not
-/// use; a call abandoned at its deadline keeps its reservation spent.
+/// row's deadline. The run settles the reservation on its own thread,
+/// once it has received the answer inside its deadline: a call that
+/// answers in time gives back what it reserved and did not use, and a
+/// call that failed keeps its reservation spent. A call the run stopped
+/// waiting for is never settled and keeps its reservation spent too.
 pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
     imports: &mut Imports<Host<P>>,
 ) -> wasmtime::Result<()> {
@@ -205,12 +214,20 @@ pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
             let (asked, reserved) = host.chat_rules(&request)?;
             let mut model = host.ports().clone();
             let budget = host.budget();
-            Ok(move || {
-                let answer = model.chat(asked);
-                let used = answer.as_ref().map_or(0, |a| a.tokens);
-                budget.settle_tokens(reserved, used);
-                answer
-            })
+            // What the call used rides to the hook beside the answer: a
+            // call that did not answer Ok is charged its whole reservation,
+            // the run paying for the call it made, not for what came back.
+            let used = Arc::new(AtomicU32::new(reserved));
+            let call_used = used.clone();
+            Ok((
+                move || {
+                    let answer = model.chat(asked);
+                    let took = answer.as_ref().map_or(reserved, |a| a.tokens);
+                    call_used.store(took, Ordering::Release);
+                    answer
+                },
+                move || budget.settle_tokens(reserved, used.load(Ordering::Acquire)),
+            ))
         },
     )
 }

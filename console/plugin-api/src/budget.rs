@@ -46,11 +46,13 @@ impl Budget {
     }
 
     /// The end of a model call that took `reserved` tokens before it was
-    /// asked (`crate::host::Host::chat_rules`): it spends the `used` it
-    /// answered, so what was reserved and not used goes back, and what was
+    /// asked (`crate::host::Host::chat_rules`): a call that answers in
+    /// time gives back what it reserved and did not use, and what was
     /// used past the reservation is spent too, down to none left. A call
-    /// that failed used nothing. A call abandoned at its deadline never
-    /// ends here, and its reservation stays spent.
+    /// that failed, or that the run stopped waiting for, keeps its
+    /// reservation spent: the caller settles a failed call with all of it
+    /// used, and never settles an abandoned one at all. An answer with no
+    /// usage figures counts as the tokens asked.
     pub fn settle_tokens(&self, reserved: u32, used: u32) {
         let mut spent = self.spent();
         let back = reserved.saturating_sub(used);

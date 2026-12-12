@@ -79,14 +79,17 @@ impl<T> Run<T> {
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
-    /// past it the call answers `timeout` and is abandoned.
+    /// past it the call answers `timeout` and is abandoned. This thread
+    /// runs `handed` once it has received the answer inside the deadline;
+    /// an abandoned call never runs it.
     pub(crate) fn call<R: Send + 'static>(
         &self,
         own: Duration,
         call: impl FnOnce() -> Result<R, Error> + Send + 'static,
+        handed: impl FnOnce(),
     ) -> Result<R, Error> {
         let limit = deadline::within_run(own, self.end, Instant::now());
-        deadline::call(limit, &self.slot, call)
+        deadline::call(limit, &self.slot, call, handed)
     }
 }
 

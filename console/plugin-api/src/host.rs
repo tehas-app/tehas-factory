@@ -347,7 +347,9 @@ impl<P: Model> model::Host for Host<P> {
             Err(e) => return Ok(Err(e)),
         };
         let answer = self.ports.chat(asked);
-        let used = answer.as_ref().map_or(0, |a| a.tokens);
+        // A call that passed the rules and did not answer Ok keeps its
+        // whole reservation spent.
+        let used = answer.as_ref().map_or(reserved, |a| a.tokens);
         self.budget.settle_tokens(reserved, used);
         Ok(answer)
     }
