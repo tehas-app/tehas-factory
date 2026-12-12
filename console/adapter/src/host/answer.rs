@@ -1,31 +1,91 @@
-// Every node of a persisted read's answer belongs to the instance's
-// repository, or the whole answer is refused before the adapter sees it.
-// The check runs on the host's answer
-// path, `Data::request`, where every answer of every port call passes:
-// after the gate let the request out, and before a byte of the answer
-// reaches the component. A persisted read is known by the route it must
-// take, a POST to the endpoint alone (`located`); a rest answer is no
-// persisted read and passes unwalked.
+// Every node of a persisted read's answer is proved by the request, or
+// the whole answer is refused before the adapter sees it. The check runs
+// on the host's answer path, `Data::request`, where every answer of
+// every port call passes: after the gate let the request out, and before
+// a byte of the answer reaches the component. A persisted read is known
+// by the route it must take, a POST to the endpoint alone (`located`); a
+// rest answer is no persisted read and passes unwalked.
 //
-// The walk reads the whole answer with the host's own strict reader
-// (mint's, which keeps a name that came twice rather than quietly
-// keeping the last): every object carrying an `id`, a `repository` or a
-// `nameWithOwner` must belong to the instance's repository, an account
-// node must be its owner, and anything else foreign or unprovable
-// refuses the whole answer. The reason names the count alone: no id
-// value, no name of another repository and nothing else of the answer
-// reaches a line or the adapter.
+// The proof is the request, at two layers the adapter cannot reach: the
+// gate fills the repository's owner and name from the instance alone,
+// and the table sends only the corpus's own text, whose rooted reads ask
+// `repository(owner: $owner, name: $name)`. So the root of the answer is
+// the instance's by construction, and the walk starts there: it reads
+// the whole answer with the host's own strict reader (mint's, which
+// keeps a name that came twice rather than quietly keeping the last),
+// and classifies every key of the data by what the request reaches.
+// Nodes under the root inherit its proof: they are read as the instance
+// says they are. A reference to another repository passes as a stub of
+// its coordinates alone, for the frozen port carries those, and the
+// adapter cannot choose them; with content under them the answer is
+// refused. An account carries its login and number alone, and proves
+// nothing, no one's. The `viewer` passes as the account of the
+// credential the host itself attaches, of its login and number alone.
+// An item of `nodes(ids:)` is refused whoever it is, for the ids come
+// from the adapter and no request anchored them. A `repository`, a
+// `baseRepository` or a `nameWithOwner` met under an anchored node must
+// name the instance's own, by the root's number or, where the root
+// carries none, the instance's name apart from ASCII case. Anything else
+// of the answer, a root the request has no anchor for as much as a node
+// of another repository, refuses the whole answer. The reason names the
+// count alone: no id value, no name of another repository and nothing
+// else of the answer reaches a line or the adapter.
 
-use crate::egress::config::mint::{read, Word};
+use crate::egress::config::mint::{read, Number, Word};
 
-/// Whether `value` is the text `want`, GitHub names comparing apart from
-/// ASCII case.
-fn own_text(value: &Word, want: &str) -> bool {
-    matches!(value, Word::Text(t) if t.eq_ignore_ascii_case(want))
-}
+/// The response keys of reference positions: nodes that other
+/// repositories may link to the instance's, which pass as stubs of
+/// their coordinates alone and carry nothing else foreign.
+const REFERENCE_KEYS: [&str; 9] = [
+    "closingIssuesReferences",
+    "closers",
+    "closedByPullRequestsReferences",
+    "blockedBy",
+    "subIssues",
+    "parent",
+    "source",
+    "closer",
+    "blockingIssue",
+];
+
+/// The response keys of accounts: actors of content, which carry a
+/// login and a number and prove nothing.
+const ACCOUNT_KEYS: [&str; 7] = [
+    "author", "editor", "actor", "assignee", "assignees", "mergedBy", "tagger",
+];
+
+/// The keys an account object may carry.
+const ACCOUNT_VALUE_KEYS: [&str; 4] = ["__typename", "login", "databaseId", "date"];
+
+/// The keys a foreign reference may carry to pass as a stub: coordinates
+/// and links, no content.
+const STUB_KEYS: [&str; 7] = [
+    "__typename",
+    "number",
+    "state",
+    "merged",
+    "url",
+    "repository",
+    "baseRepository",
+];
+
+/// The keys an identity of a repository may carry.
+const IDENTITY_KEYS: [&str; 2] = ["databaseId", "nameWithOwner"];
+
+/// The keys of a connection around a list of nodes, and of a count of
+/// them.
+const CONNECTION_KEYS: [&str; 3] = ["totalCount", "pageInfo", "nodes"];
+
+/// The keys the `viewer` may carry: the credential's own account, which
+/// no argument reaches.
+const VIEWER_KEYS: [&str; 3] = ["login", "databaseId", "__typename"];
+
+/// The keys a node with no identity may carry: a commit is no node, and
+/// a typename alone is none either.
+const COMMIT_KEYS: [&str; 2] = ["__typename", "oid"];
 
 /// Why the answer of a persisted read is refused, or None when every
-/// node of it can be proved the instance's. `repository` is the
+/// node of it can be proved from the request. `repository` is the
 /// instance's, `owner/name`, as the loaded table holds it. The reason
 /// names the count of the nodes the check could not prove and nothing
 /// else of the answer.
@@ -47,7 +107,21 @@ fn refused_persisted_answer(body: &[u8], repository: Option<&str>) -> Option<Str
             )
         }
     };
-    let (foreign, _) = held_nodes(&top, false, owner, name);
+    // The `data` alone is walked: an `errors` entry names a node the
+    // upstream did not resolve, an `extensions` one is the upstream's
+    // own, and a `data` of none, or of none at all, resolves to nothing
+    // there is to prove.
+    let mut foreign = 0;
+    for (key, value) in &top {
+        if key != "data" {
+            continue;
+        }
+        foreign += match value {
+            Word::Object(entries) => held_root(entries, owner, name),
+            Word::Null => 0,
+            _ => 1,
+        };
+    }
     (foreign > 0).then(|| {
         format!(
             "the answer of a persisted read is held: {foreign} {} of it cannot be proved the instance's",
@@ -56,90 +130,257 @@ fn refused_persisted_answer(body: &[u8], repository: Option<&str>) -> Option<Str
     })
 }
 
-/// The count of nodes of the object `entries` the check cannot prove the
-/// instance's, and whether the object itself is proven. An object is
-/// proven by a `nameWithOwner` that is the instance's repository, by a
-/// `repository` that is proven in turn, by an `owner` login beside a
-/// `name` that are the instance's, or by a `login` of the instance's
-/// owner. An object that carries only an `id` is proven under an object
-/// already proven. A `login` under nothing proven is the instance's
-/// owner alone: a `login` argument can reach any account. Children of a
-/// proven object are seen under it; a `repository` value is seen under
-/// nothing, whatever its parent is.
-fn held_nodes(entries: &[(String, Word)], under: bool, owner: &str, name: &str) -> (usize, bool) {
+/// The count of nodes the check cannot prove at the root of the data:
+/// each key is checked as the request anchors it, and an entry of a name
+/// that came twice is checked as twice.
+fn held_root(entries: &[(String, Word)], owner: &str, name: &str) -> usize {
     let mut foreign = 0;
-    let mut proven = false;
-    let mut named = false;
-    let mut id = false;
     for (key, value) in entries {
         match key.as_str() {
-            "nameWithOwner" => {
-                named = true;
-                if own_text(value, &format!("{owner}/{name}")) {
-                    proven = true;
-                } else {
-                    foreign += 1;
+            "repository" => match value {
+                Word::Null => {}
+                Word::Object(repo) => {
+                    let here = number_of(repo, "databaseId");
+                    foreign += own_root(repo, here, owner, name);
                 }
-            }
-            "repository" => {
-                named = true;
-                match value {
-                    Word::Object(repo) => {
-                        let (of, is) = held_nodes(repo, false, owner, name);
-                        foreign += of;
-                        if !is {
-                            foreign += 1;
-                        }
-                    }
-                    _ => foreign += 1,
-                }
-            }
-            "id" => match value {
-                Word::Text(_) => id = true,
                 _ => foreign += 1,
             },
-            "login" => {
-                if own_text(value, owner) {
-                    proven = true;
-                } else if !under {
-                    foreign += 1;
-                }
-            }
-            _ => {}
+            "search" => match value {
+                Word::Null => {}
+                Word::Object(search) => foreign += own(search, None, owner, name),
+                _ => foreign += 1,
+            },
+            "viewer" => foreign += held_viewer(value),
+            "nodes" => foreign += held_ids(value),
+            _ => foreign += 1,
         }
     }
-    if !proven {
-        let owns = entries.iter().find(|(k, _)| k == "owner").is_some_and(|(_, o)| {
-            matches!(o, Word::Object(o) if o.iter().any(|(k, v)| k == "login" && own_text(v, owner)))
-        });
-        let named_own = entries
-            .iter()
-            .any(|(k, v)| k == "name" && own_text(v, name));
-        if owns && named_own {
-            proven = true;
-        }
-    }
-    if id && !named && !(under || proven) {
-        foreign += 1;
-    }
+    foreign
+}
+
+/// The count within the root's own object. Its `nameWithOwner`,
+/// `repository` and `baseRepository` are not read again: the request
+/// named this repository by owner and name, and reading its name off the
+/// answer again would refuse a repository the instance renamed.
+fn own_root(entries: &[(String, Word)], here: Option<u64>, owner: &str, name: &str) -> usize {
+    let mut foreign = 0;
     for (key, value) in entries {
-        if key == "repository" {
+        if matches!(key.as_str(), "repository" | "baseRepository" | "nameWithOwner") {
             continue;
         }
-        foreign += held_value(value, under || proven, owner, name);
+        foreign += own_entry(key, value, here, owner, name);
     }
-    (foreign, proven)
+    foreign
+}
+
+/// The count within an object the request proved: a reference position
+/// and an account are read as their own classes, an identity met here
+/// must name the instance, and anything else is read under it, deeper.
+fn own(entries: &[(String, Word)], here: Option<u64>, owner: &str, name: &str) -> usize {
+    let mut foreign = 0;
+    for (key, value) in entries {
+        foreign += own_entry(key, value, here, owner, name);
+    }
+    foreign
+}
+
+/// The count within one key and value of a proven object.
+fn own_entry(key: &str, value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
+    if REFERENCE_KEYS.contains(&key) {
+        return reference(value, here, owner, name);
+    }
+    if ACCOUNT_KEYS.contains(&key) {
+        return account(value);
+    }
+    match key {
+        "repository" | "baseRepository" => {
+            if identity_owns(value, here, owner, name) {
+                0
+            } else {
+                1
+            }
+        }
+        "nameWithOwner" => match value {
+            Word::Text(t) if t.eq_ignore_ascii_case(&format!("{owner}/{name}")) => 0,
+            _ => 1,
+        },
+        _ => held_value(value, here, owner, name),
+    }
 }
 
 /// The count of nodes the check cannot prove within `value`, seen under
-/// a proven object when `under` says so.
-fn held_value(value: &Word, under: bool, owner: &str, name: &str) -> usize {
+/// an object the request proved.
+fn held_value(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
     match value {
-        Word::Object(entries) => held_nodes(entries, under, owner, name).0,
+        Word::Object(entries) => own(entries, here, owner, name),
         Word::Array(items) => items
             .iter()
-            .map(|i| held_value(i, under, owner, name))
+            .map(|i| held_value(i, here, owner, name))
             .sum(),
         _ => 0,
     }
+}
+
+/// The count within a reference position: a connection of nodes, a count
+/// of them, or the one node the position names.
+fn reference(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
+    match value {
+        Word::Null => 0,
+        Word::Object(entries) => {
+            let connection = entries
+                .iter()
+                .all(|(k, _)| CONNECTION_KEYS.contains(&k.as_str()));
+            if connection {
+                match entries.iter().find(|(k, _)| k == "nodes").map(|(_, v)| v) {
+                    Some(Word::Array(items)) => items
+                        .iter()
+                        .map(|i| reference_node(i, here, owner, name))
+                        .sum(),
+                    Some(Word::Null) | None => 0,
+                    _ => 1,
+                }
+            } else {
+                reference_node(value, here, owner, name)
+            }
+        }
+        _ => 1,
+    }
+}
+
+/// The count within one node of a reference position. The instance's
+/// own, by the root's number or by its name where the root carries none,
+/// is read under itself. A node of no identity at all is a commit or a
+/// typename, and no node. A foreign one passes as a stub of coordinates
+/// alone; anything it carries beyond them is unproven.
+fn reference_node(item: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
+    let entries = match item {
+        Word::Object(entries) => entries,
+        Word::Null => return 0,
+        _ => return 1,
+    };
+    let id = entries
+        .iter()
+        .find(|(k, _)| k == "repository" || k == "baseRepository");
+    match id {
+        Some((_, v)) if identity_owns(v, here, owner, name) => own(entries, here, owner, name),
+        Some((_, v)) => {
+            if entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str())) && stub_identity(v) {
+                0
+            } else {
+                1
+            }
+        }
+        None => {
+            if entries.iter().all(|(k, _)| COMMIT_KEYS.contains(&k.as_str()))
+                || entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()))
+            {
+                0
+            } else {
+                1
+            }
+        }
+    }
+}
+
+/// The count within an account: its login and number alone, or a
+/// connection of accounts so shaped. An id, an object or a proof key
+/// under an account is unproven: an account proves nothing, whoever it
+/// is.
+fn account(value: &Word) -> usize {
+    match value {
+        Word::Null => 0,
+        Word::Object(entries) => {
+            if entries
+                .iter()
+                .all(|(k, _)| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
+            {
+                0
+            } else if entries
+                .iter()
+                .all(|(k, _)| CONNECTION_KEYS.contains(&k.as_str()))
+            {
+                match entries.iter().find(|(k, _)| k == "nodes").map(|(_, v)| v) {
+                    Some(Word::Array(items)) => items.iter().map(account).sum(),
+                    Some(Word::Null) | None => 0,
+                    _ => 1,
+                }
+            } else {
+                1
+            }
+        }
+        _ => 1,
+    }
+}
+
+/// The count for a root `viewer`: the credential's own account, which no
+/// argument reaches, of its login and number alone.
+fn held_viewer(value: &Word) -> usize {
+    match value {
+        Word::Null => 0,
+        Word::Object(entries) => {
+            let keys = entries.iter().all(|(k, _)| VIEWER_KEYS.contains(&k.as_str()));
+            let scalars = entries
+                .iter()
+                .all(|(_, v)| !matches!(v, Word::Object(_) | Word::Array(_)));
+            if keys && scalars {
+                0
+            } else {
+                1
+            }
+        }
+        _ => 1,
+    }
+}
+
+/// The count for a root `nodes(ids:)`: the ids come from the adapter, so
+/// every item the upstream resolved is unproven, and only items of none
+/// resolved pass.
+fn held_ids(value: &Word) -> usize {
+    match value {
+        Word::Null => 0,
+        Word::Array(items) => items
+            .iter()
+            .filter(|i| !matches!(i, Word::Null))
+            .count(),
+        _ => 1,
+    }
+}
+
+/// Whether `value` is the identity of the instance's own repository: a
+/// `databaseId` equal to the root's, or, where the root carries none or
+/// the identity does not, a `nameWithOwner` that is the instance's
+/// apart from ASCII case. An identity of any other key proves nothing.
+fn identity_owns(value: &Word, here: Option<u64>, owner: &str, name: &str) -> bool {
+    let entries = match value {
+        Word::Object(entries) => entries,
+        _ => return false,
+    };
+    if !entries
+        .iter()
+        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str()))
+    {
+        return false;
+    }
+    if let (Some(here), Some(id)) = (here, number_of(entries, "databaseId")) {
+        return id == here;
+    }
+    matches!(
+        entries.iter().find(|(k, _)| k == "nameWithOwner").map(|(_, v)| v),
+        Some(Word::Text(t)) if t.eq_ignore_ascii_case(&format!("{owner}/{name}"))
+    )
+}
+
+/// Whether `value` is an identity of the keys a stub's may carry.
+fn stub_identity(value: &Word) -> bool {
+    matches!(value, Word::Object(entries) if entries
+        .iter()
+        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str())))
+}
+
+/// The number `key` of `entries`, where it is one.
+fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
+    entries.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
+        Word::Number(Number::Pos(n)) => Some(*n),
+        _ => None,
+    })
 }

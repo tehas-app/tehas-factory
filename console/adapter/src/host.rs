@@ -991,6 +991,12 @@ mod replay_tests;
 #[cfg(test)]
 mod answer_tests;
 
+/// Laws over the factory's corpus as the answer check reads it: every
+/// operation classified, and every operation replayed own through the
+/// host's request path.
+#[cfg(test)]
+mod corpus_laws_tests;
+
 #[cfg(test)]
 mod plugin_laws_tests;
 
