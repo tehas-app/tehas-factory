@@ -607,6 +607,14 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
         // still names /state/github/login, not a path under the cwd.
         let path = format!("{}/{}", vars.text("TEHAS_HOME"), State::BotLogin.relative());
         if let Some(login) = host.read(&path).as_deref().and_then(super::login_of) {
+            if upstream_named(vars) {
+                // Decision 1515 keeps the file's answer when the line is
+                // absent; decision 1551 names it once: the factory acts
+                // as its App era login until its manager writes the line.
+                host.warn(&format!(
+                    "TEHAS_BOT_LOGIN is not set: the factory acts as its App era login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
+                ));
+            }
             vars.set("TEHAS_BOT_LOGIN", login.clone());
             vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
         }
