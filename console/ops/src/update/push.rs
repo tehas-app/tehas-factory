@@ -416,7 +416,8 @@ mod tests {
                 "fatal: https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123456789@github.com/a/b denied",
             ),
         ]);
-        let Proof::Refused(_, said) = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false)
+        let Proof::Refused(_, said) =
+            prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false)
         else {
             panic!("not refused");
         };
@@ -483,7 +484,10 @@ mod tests {
         // read. A good dry-run push: two asks, the token and the push.
         let mut sh = Fake::answering(&[(0, "ghs_cycle\n", ""), (0, "", "ok")]);
         let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, true);
-        assert_eq!(got, Proof::Pushes("the cycle token through the upstream".into()));
+        assert_eq!(
+            got,
+            Proof::Pushes("the cycle token through the upstream".into())
+        );
         assert!(got.starts());
         assert_eq!(sh.asked.len(), 2, "{:?}", sh.asked);
         assert!(
@@ -495,9 +499,7 @@ mod tests {
         );
         assert_eq!(
             lines(&got, "acme/widget", true),
-            [
-                "Cycle token:  OK (the cycle token through the upstream can push to origin)"
-            ]
+            ["Cycle token:  OK (the cycle token through the upstream can push to origin)"]
         );
         // A refused push names the same account and no unread login.
         let mut sh = Fake::answering(&[(0, "ghs_cycle", ""), (128, "", PUSH_403)]);
@@ -508,7 +510,8 @@ mod tests {
         assert_eq!(account, "the cycle token through the upstream");
         let said = lines(&got, "acme/widget", true);
         assert!(
-            said.iter().all(|l| !l.contains("its login could not be read")),
+            said.iter()
+                .all(|l| !l.contains("its login could not be read")),
             "{said:?}"
         );
         // Read-only, no push is asked and still no login ask.
@@ -518,10 +521,10 @@ mod tests {
             got,
             Proof::ReadOnly("the cycle token through the upstream".into())
         );
-        assert!(
-            sh.asked
-                .iter()
-                .all(|(words, _)| !words.contains(&"--login".to_string())));
+        assert!(sh
+            .asked
+            .iter()
+            .all(|(words, _)| !words.contains(&"--login".to_string())));
     }
 
     #[test]
@@ -572,8 +575,10 @@ mod tests {
             "the upstream words call the token the App's: {up:?}"
         );
         assert!(
-            up.iter().any(|l| l.contains("The cycle token is minted through the adapter host")
-                && l.contains("narrowed to acme/widget")),
+            up.iter().any(
+                |l| l.contains("The cycle token is minted through the adapter host")
+                    && l.contains("narrowed to acme/widget")
+            ),
             "the first line must name the upstream as where the token is minted: {up:?}"
         );
         assert!(

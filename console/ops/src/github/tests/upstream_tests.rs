@@ -630,7 +630,10 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             ),
             "{err}"
         );
-        assert!(!err.contains("mints it alone"), "--check mints nothing: {err}");
+        assert!(
+            !err.contains("mints it alone"),
+            "--check mints nothing: {err}"
+        );
     });
 }
 
@@ -767,7 +770,10 @@ fn release_token_gives_nothing_and_asks_github_nothing_with_an_upstream() {
 #[test]
 fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
     let d = law_dir("lib-nofall-token-env");
-    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed))]);
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+        Sent::No,
+        Cause::MintFailed,
+    ))]);
     law(&[SLUG, INSTALLED, MINTED], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(token_env().unwrap_err(), 1);
@@ -790,7 +796,10 @@ fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
 #[test]
 fn session_token_env_asks_the_app_nothing_when_its_mint_refuses() {
     let d = law_dir("lib-nofall-session");
-    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed))]);
+    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
+        Sent::No,
+        Cause::MintFailed,
+    ))]);
     law(&[SLUG, INSTALLED, MINTED], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(session_token_env().unwrap_err(), 1);
@@ -941,7 +950,10 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
         // Ends with no cause at all: the fixed line of the outcome is
         // what the ask says, and the command prints that line whole.
         (Fault::TooLarge, "the site failed; it may have been sent"),
-        (Fault::Unavailable(Sent::No), "the site could not be reached"),
+        (
+            Fault::Unavailable(Sent::No),
+            "the site could not be reached",
+        ),
     ];
     for (fault, cause) in cases {
         let d = law_dir("refusal");
@@ -1162,7 +1174,10 @@ fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
         let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
         let got = token(&app, &kept, &kept, &narrowing).expect("the App mints");
         assert_eq!(got, "ghs_new");
-        assert!(!kept.join(UPSTREAM_MARK).exists(), "the other path's mark stands");
+        assert!(
+            !kept.join(UPSTREAM_MARK).exists(),
+            "the other path's mark stands"
+        );
         assert_eq!(
             fs::read_to_string(kept.join("token")).unwrap().trim(),
             "ghs_new",
@@ -1477,7 +1492,11 @@ fn a_minute_behind_a_symlink_is_no_recent_failure() {
         let target = d.join("target.time");
         fs::write(&target, (time::now() - 5).to_string()).unwrap();
         std::os::unix::fs::symlink(&target, kept.join(FAILED_FILE)).unwrap();
-        assert_eq!(main(&words(&["--cycle"])), 0, "the ask was blocked by the link");
+        assert_eq!(
+            main(&words(&["--cycle"])),
+            0,
+            "the ask was blocked by the link"
+        );
         assert_eq!(rig.ask().len(), 1, "no mint was asked through the link");
     });
 }
@@ -1508,7 +1527,9 @@ fn a_fifo_at_the_minute_does_not_block_the_ask() {
             Ok(rc) => rc,
             Err(_) => {
                 // Free the blocked ask so the harness can end, then fail.
-                let _ = fs::OpenOptions::new().write(true).open(kept.join(FAILED_FILE));
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .open(kept.join(FAILED_FILE));
                 panic!("the ask blocked on the fifo");
             }
         };

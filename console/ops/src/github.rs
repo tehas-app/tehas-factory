@@ -1036,11 +1036,10 @@ impl UpstreamMint {
     /// nothing.
     fn recently_failed(&self, dir: &Path) -> bool {
         let now = (self.now)();
-        failure_time(&dir.join(FAILED_FILE))
-            .is_some_and(|at| {
-                now.checked_sub(at)
-                    .is_some_and(|age| (-CLOCK_SLACK..FAILED_WAIT).contains(&age))
-            })
+        failure_time(&dir.join(FAILED_FILE)).is_some_and(|at| {
+            now.checked_sub(at)
+                .is_some_and(|age| (-CLOCK_SLACK..FAILED_WAIT).contains(&age))
+        })
     }
 
     /// The time of a refusal, kept so that no ask inside the minute
