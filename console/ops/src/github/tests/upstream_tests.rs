@@ -18,10 +18,9 @@
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, env_lookup, give_gh_the_app, give_session_tokens, kept_direct,
-    law_resolve, main, no_route, refused_line, release_token, session_token_env, set_law_resolver,
-    time, token, token_env, Caller, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK,
-    UPSTREAM_MARK,
+    clear_law_resolver, env_lookup, give_gh_the_app, give_session_tokens, kept_direct, law_resolve,
+    main, no_route, refused_line, release_token, session_token_env, set_law_resolver, time, token,
+    token_env, Caller, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
 use serde_json::Value;
@@ -1059,8 +1058,8 @@ fn the_child_gives_the_session_tokens() {
         Ok(()) => 0,
         Err(rc) => rc as i32,
     };
-    let cycle = std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
-        .unwrap_or_else(|_| "(none)".to_string());
+    let cycle =
+        std::env::var(tehas_core::sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
     println!("rc={rc} cycle={cycle}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     std::process::exit(rc);

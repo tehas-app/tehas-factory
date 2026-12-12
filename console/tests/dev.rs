@@ -1003,7 +1003,10 @@ fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
     );
     let session = d.w.at().token_dir(TokenDir::Session);
     assert!(session.to_string_lossy().ends_with("state/github-session"));
-    assert_eq!(d.exactly(&format!("{}:/run/tehas/github:ro", session.display())), 1);
+    assert_eq!(
+        d.exactly(&format!("{}:/run/tehas/github:ro", session.display())),
+        1
+    );
 }
 
 #[test]
