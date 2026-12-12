@@ -3459,7 +3459,7 @@ mod tests {
         );
         assert!(
             !vars.is_set("GIT_CONFIG_COUNT"),
-            "no git config from the shim"
+            "no shim config is set: the direct run gives the helper, not a config"
         );
         let said = said_lines();
         assert!(
