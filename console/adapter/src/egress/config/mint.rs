@@ -64,7 +64,14 @@ impl Upstream {
         }
         let request = mint_head(inner, ask, (inner.clock)())?;
         let addresses = super::send::resolved_addresses(inner, ask.resolved)?;
-        let answered = super::send::answered(inner, request, ask.deadline, ask.answer, addresses)?;
+        let answered = super::send::answered(inner, request, ask.deadline, ask.answer, addresses)
+            .map_err(|why| match why {
+                // An answer past the cap is no answer at all: it leaves
+                // the mint's own named cause, as any other refused
+                // answer does, and no bytes of it are kept.
+                Fault::TooLarge => Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+                why => why,
+            })?;
         // The request went out and an answer came: anything refused
         // after it is `Sent::Maybe`.
         check(inner, &answered, ask).map_err(|cause| Fault::Upstream(Sent::Maybe, cause))
@@ -197,8 +204,13 @@ fn is_token(secret: &str) -> bool {
 /// calendar takes them; None for any other text.
 fn expiry(text: &str) -> Option<i64> {
     let b = text.as_bytes();
-    let shape = b.len() == 20
-        && b[4] == b'-'
+    // The form is twenty bytes or it is no expiry, read before any
+    // byte: a shorter text names nothing and indexes nothing, so no
+    // answer can panic the check.
+    if b.len() != 20 {
+        return None;
+    }
+    let shape = b[4] == b'-'
         && b[7] == b'-'
         && b[10] == b'T'
         && b[13] == b':'
@@ -544,7 +556,13 @@ impl Reading<'_> {
             while matches!(self.peek(), Some(b'0'..=b'9')) {
                 self.at += 1;
             }
-            whole &= self.at == digits;
+            // A marker with no digit after it is no number at all, and
+            // a number with a fraction is no whole one: neither reads
+            // as the contract's `id`.
+            if self.at == digits {
+                return None;
+            }
+            whole = false;
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
             self.at += 1;
@@ -555,7 +573,10 @@ impl Reading<'_> {
             while matches!(self.peek(), Some(b'0'..=b'9')) {
                 self.at += 1;
             }
-            whole &= self.at == digits;
+            if self.at == digits {
+                return None;
+            }
+            whole = false;
         }
         let text = std::str::from_utf8(&self.body[start..self.at]).ok()?;
         match (whole, text.parse::<u64>()) {

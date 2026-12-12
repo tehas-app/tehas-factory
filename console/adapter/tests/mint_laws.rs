@@ -849,3 +849,43 @@ fn the_mint_needs_no_lent_token() {
     }
     assert_eq!(f.accepts(), 2);
 }
+
+// --- an answer past the cap -----------------------------------------
+
+/// An answer past the cap leaves the mint's own named cause on the host
+/// too: the end names it, the told line says only that, and no byte of
+/// the body reaches the end or a line.
+#[test]
+fn an_answer_past_the_cap_tells_the_mints_own_cause() {
+    let fat = mint_body(
+        &format!("PLANTED{}", "a".repeat(17 << 20)),
+        FUTURE,
+        false,
+    );
+    let (up, f) = Loopback::start(vec![answer_bytes(200, &[], &fat)]);
+    let rig = Rig::start(Some(up), Some(REPO));
+    let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(UNTIL))
+        .expect("the frame is answered");
+    assert_eq!(
+        end,
+        End::Outcome(
+            p::Outcome::Unavailable {
+                why: p::Passing::Unreachable,
+                sent: p::Sent::Maybe,
+            },
+            Some("mint failed".to_string())
+        ),
+        "a past-cap answer ends as the mint's own cause"
+    );
+    assert_eq!(
+        rig.lines(),
+        vec!["mint: mint failed".to_string()],
+        "the told line names the cause alone"
+    );
+    let lines = rig.lines();
+    assert!(
+        lines.iter().all(|l| !l.contains("PLANTED") && !l.contains("ghs-")),
+        "no byte of the body is a line's: {lines:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}

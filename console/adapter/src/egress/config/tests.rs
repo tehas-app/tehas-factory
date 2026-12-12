@@ -2541,6 +2541,38 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
             whole(&t(), &q("2999-12-31T23:59:59"), &p, &format!("[{e}]")),
         ),
         (
+            "an expiry of nothing",
+            whole(&t(), &q(""), &p, &format!("[{e}]")),
+        ),
+        (
+            "an expiry of a year alone",
+            whole(&t(), &q("2026"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an expiry of a date alone",
+            whole(&t(), &q("2026-12-11"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an expiry one byte short",
+            whole(&t(), &q("2999-12-31T23:59:5Z"), &p, &format!("[{e}]")),
+        ),
+        (
+            "an id with a point and no digit",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1.")),
+        ),
+        (
+            "an id with an exponent and no digit",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1e")),
+        ),
+        (
+            "an id with a signed exponent and no digit",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1e+")),
+        ),
+        (
+            "an id of a fraction with an exponent",
+            whole(&t(), &q(FUTURE), &p, &one_repo("1.5e3")),
+        ),
+        (
             "a permission of admin",
             whole(
                 &t(),
@@ -2784,8 +2816,9 @@ fn a_status_that_is_not_a_mint_of_its_own_mints_nothing() {
     }
 }
 
-/// An answer past the host's cap is no answer at all: its bytes never
-/// reached the reading, and the fault of a cap holds no body to hold.
+/// An answer past the host's cap is no answer at all: it leaves the
+/// mint's own named cause, as any refused answer does, and its bytes
+/// never reached the reading or leave the fault.
 #[test]
 fn an_answer_past_the_cap_mints_nothing() {
     let f = fake(
@@ -2796,9 +2829,12 @@ fn an_answer_past_the_cap_mints_nothing() {
             good_body(false).as_bytes(),
         ))],
     );
-    assert_eq!(
-        mint_at(&f, &cycle_bound(false), 64).expect_err("a body past the cap leaves no token"),
-        Fault::TooLarge
+    let why =
+        mint_at(&f, &cycle_bound(false), 64).expect_err("a body past the cap leaves no token");
+    assert_eq!(why, Fault::Upstream(Sent::Maybe, Cause::MintFailed));
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
     );
 }
 
@@ -3042,4 +3078,112 @@ fn a_host_with_no_repository_mints_nothing() {
         up.mint(&ask).expect_err("no token"),
         Fault::Upstream(Sent::Maybe, Cause::MintFailed)
     );
+}
+
+/// The answer check on its own bytes: the contract's whole answer cut
+/// at every length, and the whole answer with one byte turned into a
+/// quote, a backslash and a non-ASCII byte, at every position. Each
+/// body ends as a refusal or the token, never a panic: no byte of an
+/// answer, however broken, takes the check's index past what it holds.
+#[test]
+fn the_answer_check_never_panics_on_a_malformed_answer() {
+    let bytes = good_body(false).into_bytes();
+    let bound = cycle_bound(false);
+    let mut bodies: Vec<Vec<u8>> = (0..=bytes.len()).map(|at| bytes[..at].to_vec()).collect();
+    for at in 0..bytes.len() {
+        for mark in [b'"', b'\\', 0xe9] {
+            let mut one = bytes.clone();
+            one[at] = mark;
+            bodies.push(one);
+        }
+    }
+    for body in bodies {
+        let f = fake(A, vec![Act::Answer(answer_bytes(FINE, &[], &body))]);
+        match mint_of(&f, &bound) {
+            Ok(token) => {
+                assert_eq!(token.secret.expose(), TOKEN, "only the whole answer mints")
+            }
+            Err(why) => {
+                assert!(
+                    matches!(why, Fault::Upstream(Sent::Maybe, _)),
+                    "a body that came is refused by the upstream's own cause: {why:?}"
+                );
+                assert!(
+                    !format!("{why:?}").contains("PLANTED"),
+                    "the fault holds no answer: {why:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A clock standing the day the contract's example answer was written,
+/// inside the fixtures' dates and before the example's expiry: the one
+/// time that example is an answer still in the future.
+fn before_the_example() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_947_200)
+}
+
+/// The contract's own example answer, as its words write it, is the
+/// mint's whole: taken, with that token and that expiry, for a cycle's
+/// writable bound.
+#[test]
+fn the_contract_example_answer_is_accepted() {
+    let example = r#"{"token": "ghs_example", "expires_at": "2026-12-11T13:00:00Z", "permissions": {"contents": "write", "pull_requests": "write", "issues": "read", "metadata": "read"}, "repositories": [{"id": 123456789, "name": "web", "full_name": "acme/web"}]}"#;
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(FINE, &[], example.as_bytes()))],
+    );
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let ask = mint::Mint {
+        request: Some([9; 16]),
+        bound: &cycle_bound(false),
+        resolved: &resolved,
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        repository: Some(REPO),
+    };
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", before_the_example);
+    let got = up.mint(&ask).expect("the contract's example mints");
+    assert_eq!(got.secret.expose(), "ghs_example");
+    assert_eq!(got.until.secs(), 1_796_994_000);
+}
+
+/// The answer's one repository is the factory's own, case apart: the
+/// owner written in another case is the same repository, and the answer
+/// is whole.
+#[test]
+fn an_answer_naming_the_repository_in_another_case_is_accepted() {
+    let body = mint_body(
+        &format!("\"{TOKEN}\""),
+        &format!("\"{FUTURE}\""),
+        &perms_within(false),
+        "[{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"ACME/web\"}]",
+    );
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
+    );
+    let got = mint_of(&f, &cycle_bound(false)).expect("case is not difference");
+    assert_eq!(got.secret.expose(), TOKEN);
+}
+
+/// An answer may ask less than the bound asked: levels below the ones
+/// the bound holds are the upstream narrowing its own token, which the
+/// mint takes at any name.
+#[test]
+fn an_answer_below_the_asked_level_is_accepted() {
+    let body = mint_body(
+        &format!("\"{TOKEN}\""),
+        &format!("\"{FUTURE}\""),
+        "{ \"contents\": \"read\", \"pull_requests\": \"read\", \"issues\": \"read\", \"metadata\": \"read\" }",
+        &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+    );
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
+    );
+    let got = mint_of(&f, &cycle_bound(false)).expect("narrower is still within");
+    assert_eq!(got.secret.expose(), TOKEN);
 }
