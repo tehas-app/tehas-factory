@@ -872,7 +872,9 @@ pub struct Defaults {
 }
 
 /// Read the release's default entries. They are gate material: closed
-/// objects, and every entry must stand as a list entry would.
+/// objects, every entry must stand as a list entry would, and no plugin
+/// and commit stands twice: the row that would read it never takes the
+/// first of two.
 pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
     let d: Defaults = serde_json::from_slice(bytes).map_err(|e| {
         format!(
@@ -883,6 +885,7 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
     if d.api != 1 {
         return Err(format!("the default entries' api is {}, not 1", d.api));
     }
+    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     for d in &d.entries {
         if !is_plugin_name(&d.plugin) {
             return Err(format!(
@@ -893,6 +896,12 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
         if d.list_serial < 1 {
             return Err(format!(
                 "the default entry of {} names no list serial",
+                super::shown(&d.plugin, true)
+            ));
+        }
+        if !seen.insert((d.plugin.as_str(), d.entry.commit.as_str())) {
+            return Err(format!(
+                "the default entry of {} at its commit is there twice",
                 super::shown(&d.plugin, true)
             ));
         }

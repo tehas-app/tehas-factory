@@ -1783,6 +1783,28 @@ fn default_entries_parse_under_the_same_entry_rule() {
     assert!(parse_defaults(bad.as_bytes()).is_err());
 }
 
+/// Two default entries of the same plugin at the same commit are refused
+/// as a malformed file: the row that would read them never takes the
+/// first of the two.
+#[test]
+fn two_default_entries_at_one_plugin_and_commit_are_refused() {
+    let one = |commit: &str| {
+        format!(
+            "{{\"plugin\":\"review\",\"list_serial\":3,\"entry\":{}}}",
+            entry_json(commit, &["view"], &plugin_world())
+        )
+    };
+    let file = |entries: &str| format!("{{\"api\":1,\"entries\":[{entries}]}}");
+    assert!(parse_defaults(file(&one(COMMIT)).as_bytes()).is_ok());
+    assert!(
+        parse_defaults(file(&format!("{},{}", one(COMMIT), one(COMMIT))).as_bytes()).is_err(),
+        "the same plugin and commit twice is refused"
+    );
+    // Two entries of one plugin at two commits stand: the rule is per
+    // plugin and commit.
+    assert!(parse_defaults(file(&format!("{},{}", one(COMMIT), one(OTHER))).as_bytes()).is_ok());
+}
+
 /// A key the list or the defaults do not know and a state none of the
 /// list's words are copied into the reason: quoted, every character that
 /// does not print escaped, and cut.
