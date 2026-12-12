@@ -131,7 +131,8 @@ export function check(property, larger) {
   // true (the default is false), because the global plugin list is module
   // private and survives every handle the view refuses; markInterruptAsFailure
   // is true (the default is false), so a run cut short by an interrupt
-  // fails instead of passing as a complete run the count would accept. All
+  // fails with fast-check's own interrupt report; the count would refuse
+  // it anyway, this only names the cause. All
   // the other named fields hold the constructor's own default, and seed and
   // numRuns hold this run's own values: the fixed seed and the asked
   // number, which are the run, not a setting to defend.
@@ -173,8 +174,8 @@ export function check(property, larger) {
 // throwIfFailed does, and the async one with the awaited
 // asyncDefaultReportMessage, as its asyncThrowIfFailed does, so a
 // counterexample that is or holds a Promise, or carries
-// fc.asyncToStringMethod, prints as it prints under assert ("a resolved
-// Promise", not "a pending one"). Both build the error as the module's
+// fc.asyncToStringMethod, prints as it prints under assert (as
+// Promise.resolve(50), not as a Promise of unknown state). Both build the error as the module's
 // buildError does when includeErrorInReport is false: an Error with the
 // message and the run's error as the cause. The message is fast-check's
 // own, so it holds the seed and the shrunk counterexample. The failed

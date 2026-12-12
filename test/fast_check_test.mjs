@@ -203,10 +203,11 @@ test("check() sets no global settings: they are its own", () => {
 // check() must not have thrown: a run that threw was cut short by the
 // tamper as much as one that quietly ran less. The tampered limits are 0
 // on purpose: a leak then stops the run at once, instead of only when the
-// cases happen to be slow. endOnFailure is no row here: it only nils the
-// shrink stream of a FAILING run, so on these always-true predicates a
-// leak would cut nothing and the count could not see it; its own law is
-// below, on a failing property.
+// cases happen to be slow. endOnFailure has no row of its own here: it
+// only nils the shrink stream of a FAILING run, so on these always-true
+// predicates a leak would cut nothing and the count could not see it (the
+// combined row holds it only beside settings the count does see); its own
+// law is below, on a failing property.
 function ranExactly(tamper, envValue, larger, asked) {
   const [property, seen] = counting();
   rawFc.configureGlobal(tamper);
