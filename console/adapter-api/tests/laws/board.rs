@@ -936,14 +936,7 @@ fn board_a_change_items_closing_not_asked_cuts_the_read() {
 /// link that does not read, its lists as `over` says: in each read that
 /// holds it that item answers `want`, and every other item stays whole as
 /// the fake answers it. The honest reads pass whole in both shapes.
-fn broken_item(
-    w: &World,
-    ask: &BoardAsk,
-    n: u64,
-    over: Option<Over>,
-    want: &Outcome,
-    what: &str,
-) {
+fn broken_item(w: &World, ask: &BoardAsk, n: u64, over: Option<Over>, want: &Outcome, what: &str) {
     let key = w.key(n);
     let site = FakeSite::new(w);
     let mut direct = site.board(&full(), C).unwrap();
@@ -963,18 +956,18 @@ fn broken_item(
             .as_ref()
             .unwrap_or_else(|o| panic!("{what}: read {read}: {o:?}"));
         let whole = whole.as_ref().unwrap();
-        assert_eq!(got.items().len(), whole.items().len(), "{what}: read {read}");
+        assert_eq!(
+            got.items().len(),
+            whole.items().len(),
+            "{what}: read {read}"
+        );
         for ((k, item), (_, answered)) in got.items().iter().zip(whole.items()) {
             if *k != key {
                 assert!(item == answered, "{what}: read {read}: {k:?} is not whole");
                 continue;
             }
             seen += 1;
-            assert_eq!(
-                item.as_ref().map(drop),
-                Err(want),
-                "{what}: read {read}"
-            );
+            assert_eq!(item.as_ref().map(drop), Err(want), "{what}: read {read}");
         }
     }
     assert!(seen >= 2, "{what}: {key:?} read {seen} times");
@@ -1029,7 +1022,14 @@ fn board_an_unreadable_item_past_its_window_is_cut_and_within_it_malformed() {
             ask
         };
         let one_kind = by_kind(vec![(HappenedKind::Marked, Window::Whole(b(50)))]);
-        broken_item(&w, &one_kind, 2, Some(Over::Stray), &cut, "a kind not named");
+        broken_item(
+            &w,
+            &one_kind,
+            2,
+            Some(Over::Stray),
+            &cut,
+            "a kind not named",
+        );
         let both_kinds = by_kind(vec![
             (HappenedKind::Marked, Window::Whole(b(50))),
             (HappenedKind::Retitled, Window::Whole(b(50))),
@@ -1100,6 +1100,10 @@ fn board_an_unreadable_change_past_the_ask_is_cut_before_malformed() {
             Box::new(Lie::Broken(Item::Change(cn(ch + 1)), None)),
             Box::new(Lie::Item(Item::Change(cn(ch)), Over::Twice(List::Files))),
         );
-        assert_eq!(changes_of(&w, &exact, mixed), cut, "one unreadable, one past");
+        assert_eq!(
+            changes_of(&w, &exact, mixed),
+            cut,
+            "one unreadable, one past"
+        );
     }
 }
