@@ -519,11 +519,11 @@ fn folder_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Opti
     None
 }
 
-/// A view's entry: an `.html` page under `dist/view/`, which the host
-/// frames as it is. The name is more than the extension. The check runs
-/// only after [`file_path`]'s, so a bad prefix or shape is said once.
-fn page_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
-    let s = file_path(v, field, "dist/view/", out)?;
+/// The page end of a view's entry: the last name ends `.html` with
+/// something beyond the extension. It runs only after [`file_path`], so
+/// an entry that is not a file under the prefix is refused once, and a
+/// script entry once more by this rule alone.
+fn view_page(s: String, field: &str, out: &mut Refusals) -> Option<String> {
     let page = s.rsplit('/').next().is_some_and(|f| {
         f.strip_suffix(".html")
             .is_some_and(|stem| stem.chars().any(|c| c != '.'))
@@ -533,7 +533,7 @@ fn page_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     }
     out.say(format!(
         "{field} {}: expected an HTML page under dist/view/, a .html file the host frames",
-        json_shown(v.to_string())
+        shown(&s, false)
     ));
     None
 }
@@ -1571,8 +1571,9 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
             }
             Some(g.id.clone())
         });
-        let entry =
-            need(o, "entry", &at, out).and_then(|v| page_path(v, &format!("{at}.entry"), out));
+        let entry = need(o, "entry", &at, out)
+            .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/view/", out))
+            .and_then(|s| view_page(s, &format!("{at}.entry"), out));
         let open = need(o, "open", &at, out).and_then(|v| match v.as_str() {
             Some("dock") => Some(Open::Dock),
             Some("page") => Some(Open::Page),
