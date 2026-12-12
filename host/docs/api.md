@@ -691,7 +691,10 @@ needs no GitHub login of its own: the approval is a row of the state store of
 its own kind, `host`. It reads the issue on the tickets port, the way the
 poll's reads ask: a read is a few calls on the port, each held to 20 seconds,
 to refuse a number that is no open issue, and to bind the title and text the
-approval covers. On a host with the adapter host on, the read goes to the
+approval covers. A read is at least three calls one after another, and a call
+that runs over its 20 seconds is given 5 more to stop, so a read where GitHub
+hangs can take 75 seconds or more before the command says it had no answer.
+On a host with the adapter host on, the read goes to the
 operator's host, as the poll's reads do. Where the read has no site, the
 command names that and records nothing; it never asks GitHub another way.
 
