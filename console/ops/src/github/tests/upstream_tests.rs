@@ -1954,8 +1954,8 @@ impl SetupRun {
             d,
             rig,
             fake,
-            _sock,
-            endpoint,endpoint,
+            _sock: sock,
+            endpoint,
         }
     }
 
