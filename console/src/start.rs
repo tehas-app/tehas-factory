@@ -32,7 +32,7 @@ use std::time::Duration;
 use tehas_core::approval::{body_sum, title_sum};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, time};
-use tehas_ports::{Depth, Item, Outcome, TicketState, Tickets};
+use tehas_ports::{Depth, Item, Outcome, TicketState, Tickets, Unread};
 
 const USAGE: &str = "usage: tehas start <issue> [--clear] [--json]";
 
@@ -154,9 +154,12 @@ fn issue_of(
         ));
     }
     // The text as the site holds it, our markers in it: the sum a start is
-    // held to is of that text, and where the site gives none, the reader's
-    // text is the text.
-    let body = issue.raw.as_deref().unwrap_or(&issue.text);
+    // held to is of that text. A site that gives no raw text gives none to
+    // sum, and the reader's text is no substitute: at this depth it is cut
+    // to 200 characters, so the answer does not read.
+    let Some(body) = issue.raw.as_deref() else {
+        return Err(not_read(repo, n, &Outcome::Unread(Unread::Malformed)));
+    };
     Ok((body_sum(body), title_sum(Some(issue.digest.title.as_str()))))
 }
 
@@ -401,6 +404,212 @@ mod tests {
         site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
             .map(|h| h as Box<dyn Tickets>)
             .map_err(|_| "no site serves the tickets port".to_string())
+    }
+
+    /// The fake's read handle with the site's raw text taken away: a site
+    /// that answers none, which the approval must refuse instead of
+    /// binding a reader's text. The approval read asks the kind and the
+    /// ticket; nothing else is asked of it, and nothing else answers.
+    struct NoRaw(Box<dyn Tickets>);
+
+    impl Tickets for NoRaw {
+        fn ticket(
+            &mut self,
+            key: &tehas_ports::TicketKey,
+            depth: Depth,
+            history: Option<tehas_ports::Window>,
+        ) -> tehas_ports::Got<tehas_ports::Ticket> {
+            self.0
+                .ticket(key, depth, history)
+                .map(|mut t| {
+                    t.raw = None;
+                    t
+                })
+        }
+        fn what_is(&mut self, number: std::num::NonZeroU64) -> tehas_ports::Got<Item> {
+            self.0.what_is(number)
+        }
+        fn what_are(
+            &mut self,
+            _numbers: &[std::num::NonZeroU64],
+        ) -> Vec<(std::num::NonZeroU64, tehas_ports::Got<Item>)> {
+            panic!("the approval read asks the kind of one number")
+        }
+        fn list(
+            &mut self,
+            _filter: &tehas_ports::Filter,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketDigest>> {
+            panic!("the approval read lists nothing")
+        }
+        fn recent(
+            &mut self,
+            _filter: &tehas_ports::Filter,
+            _first: std::num::NonZeroU32,
+        ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
+            panic!("the approval read takes no recent page")
+        }
+        fn recently_closed(
+            &mut self,
+            _first: std::num::NonZeroU32,
+        ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::ClosedTicket>> {
+            panic!("the approval read takes no closed page")
+        }
+        fn count(&mut self, _filter: &tehas_ports::Filter) -> tehas_ports::Got<u64> {
+            panic!("the approval read counts nothing")
+        }
+        fn several(
+            &mut self,
+            _keys: &[tehas_ports::TicketKey],
+        ) -> Vec<(tehas_ports::TicketKey, tehas_ports::Got<tehas_ports::TicketDigest>)> {
+            panic!("the approval read asks one ticket")
+        }
+        fn several_with_closers(
+            &mut self,
+            _keys: &[tehas_ports::TicketKey],
+        ) -> Vec<(tehas_ports::TicketKey, tehas_ports::Got<tehas_ports::WithCloser>)> {
+            panic!("the approval read asks one ticket")
+        }
+        fn history(
+            &mut self,
+            _key: &tehas_ports::TicketKey,
+            _window: tehas_ports::Window,
+            _only: Option<&[tehas_ports::HappenedKind]>,
+        ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketEvent>> {
+            panic!("the approval read reads no history")
+        }
+        fn notes(
+            &mut self,
+            _key: &tehas_ports::TicketKey,
+            _window: tehas_ports::Window,
+        ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::Comment>> {
+            panic!("the approval read reads no notes")
+        }
+        fn note_edits(
+            &mut self,
+            _id: &tehas_ports::CommentId,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
+            panic!("the approval read reads no note edits")
+        }
+        fn blockers(
+            &mut self,
+            _key: &tehas_ports::TicketKey,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Blocker>> {
+            panic!("the approval read asks no blockers")
+        }
+        fn parts(
+            &mut self,
+            _key: &tehas_ports::TicketKey,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Part>> {
+            panic!("the approval read asks no parts")
+        }
+        fn closed_since(
+            &mut self,
+            _filter: &tehas_ports::Filter,
+            _since: tehas_ports::At,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::ClosedTicket>> {
+            panic!("the approval read lists no closes")
+        }
+        fn search(
+            &mut self,
+            _words: &str,
+            _within: tehas_ports::Within,
+            _open: Option<bool>,
+            _first: std::num::NonZeroU32,
+        ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
+            panic!("the approval read searches nothing")
+        }
+        fn filed_by(
+            &mut self,
+            _by: &tehas_ports::AccountId,
+            _since: tehas_ports::At,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Filed>> {
+            panic!("the approval read asks no filings")
+        }
+        fn find_marked(
+            &mut self,
+            _mark: &tehas_ports::Mark,
+            _kind: &tehas_ports::MarkerKind,
+            _key: &tehas_ports::MarkerKey,
+            _open: Option<bool>,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketKey>> {
+            panic!("the approval read finds no marker")
+        }
+        fn kinds(&mut self) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Kind>> {
+            panic!("the approval read asks no types")
+        }
+        fn marks(
+            &mut self,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::MarkHeld>> {
+            panic!("the approval read asks no marks")
+        }
+        fn targets(
+            &mut self,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Target>> {
+            panic!("the approval read asks no targets")
+        }
+        fn members(
+            &mut self,
+            _target: &tehas_ports::TargetId,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketDigest>> {
+            panic!("the approval read asks no target")
+        }
+        fn changed(
+            &mut self,
+            _since: Option<&tehas_ports::ChangeToken>,
+        ) -> tehas_ports::Got<(bool, tehas_ports::ChangeToken)> {
+            panic!("the approval read does not ask what changed")
+        }
+        fn delta(
+            &mut self,
+            _from: Option<&tehas_ports::Cursor>,
+            _bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::TicketDelta> {
+            panic!("the approval read takes no delta")
+        }
+        fn new_ticket_link(&self, _title: &str, _text: &str) -> tehas_ports::WebLink {
+            panic!("the approval writes no ticket")
+        }
+    }
+
+    impl tehas_ports::Reports for NoRaw {
+        fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+            panic!("the approval read reports nothing")
+        }
+    }
+
+    impl tehas_ports::Cites for NoRaw {
+        fn cite(&self, _what: &tehas_ports::Cite) -> String {
+            panic!("the approval writes no body")
+        }
+        fn link(&self, _what: &tehas_ports::Cite) -> Option<tehas_ports::WebLink> {
+            panic!("the approval writes no body")
+        }
+    }
+
+    /// The site gives no raw text: the sum a start is held to is of the
+    /// text as the site holds it, and a reader's text is no base for it,
+    /// so the read refuses as unread instead of binding a sum of a cut.
+    #[test]
+    fn a_site_that_gives_no_raw_text_is_unread_not_a_cut_sum() {
+        let long = (0..60)
+            .map(|i| format!("line {i} of the text"))
+            .collect::<Vec<String>>()
+            .join("\n");
+        let world = World::new().ticket(12, |t| t.title("A title").text(&long));
+        let mut tickets = NoRaw(opener(&world)(REPO, READ_BOUND).expect("the site serves the port"));
+        let (rc, line) = issue_of(&mut tickets, REPO, 12).unwrap_err();
+        assert_eq!(rc, exit::FAILED);
+        assert_eq!(
+            line,
+            "GitHub did not answer for #12: the answer does not read"
+        );
     }
 
     /// An opener over the ports' fake.
