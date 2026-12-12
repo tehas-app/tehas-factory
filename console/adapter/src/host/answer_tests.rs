@@ -180,10 +180,11 @@ fn a_nodes_answer_with_an_id_of_another_repository_is_refused() {
     assert_eq!(seen.all().len(), 1);
 }
 
-/// An account node of another login is refused: a `login` argument can
-/// reach any account, and only the instance's owner's is the instance's.
+/// An account at the root of an answer is no node the request anchored:
+/// a `user` root is refused whole, whoever its login is. A login
+/// argument can reach any account, which is why none proves anything.
 #[test]
-fn an_account_node_of_another_login_is_refused() {
+fn a_user_root_is_refused_whatever_its_login() {
     let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
     let (seen, mut d) = answered(body.as_bytes());
     enter(&mut d);
@@ -450,11 +451,13 @@ fn a_foreign_database_id_with_the_own_name_is_refused() {
 /// node no edge of the instance reaches.
 #[test]
 fn a_foreign_identity_injected_at_an_own_position_is_refused() {
-    let body =
-        format!(
-            r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{{"number":7,{FOREIGN_ID}}}}}}}}}"#
-        );
-    assert!(refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(), "repository");
+    let body = format!(
+        r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{{"number":7,{FOREIGN_ID}}}}}}}}}"#
+    );
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "repository"
+    );
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"nameWithOwner":"other/things"}}}}"#;
     assert!(
         refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
@@ -469,9 +472,7 @@ fn a_foreign_identity_injected_at_an_own_position_is_refused() {
 #[test]
 fn a_root_of_no_anchor_is_refused() {
     for key in ["user", "organization", "owner", "node", "repositoryOwner"] {
-        let body = format!(
-            r#"{{"data":{{{ROOT},"{key}":{{"id":"U_1","login":"acme"}}}}}}"#
-        );
+        let body = format!(r#"{{"data":{{{ROOT},"{key}":{{"id":"U_1","login":"acme"}}}}}}"#);
         let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
             .unwrap_or_else(|| panic!("root {key} passed"));
         assert!(why.contains("1 node"), "{key}: {why}");
@@ -493,7 +494,8 @@ fn an_item_of_nodes_is_refused_and_null_passes() {
         refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
         "a typename of nothing else passes"
     );
-    let body = r#"{"data":{"nodes":[null,null]},"errors":[{"message":"Could not resolve to a node"}]}"#;
+    let body =
+        r#"{"data":{"nodes":[null,null]},"errors":[{"message":"Could not resolve to a node"}]}"#;
     assert_eq!(
         refused_persisted_answer(body.as_bytes(), Some(REPO)),
         None,

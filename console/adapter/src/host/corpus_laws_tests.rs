@@ -1,8 +1,8 @@
-//! The corpus laws of the host's answer check
-//! (tehas-app/tehas-factory#4610). The walk classifies response keys by
-//! name, so it is sound only while every object-valued key of every
-//! corpus operation is classified: a test-only tokenizer over the
-//! compiled-in corpus holds it to that. Every operation of the corpus is
+//! The corpus laws of the host's answer check. The walk classifies
+//! response keys by name, so it is sound only while every object-valued
+//! key of every corpus operation is classified: a test-only tokenizer
+//! over the compiled-in corpus holds it to that. Every operation of
+//! the corpus is
 //! a query rooted at the instance's repository, at `search`, at `viewer`
 //! or at `nodes(ids:)`, names no fragment spread, aliases no proof key,
 //! classifies every response key, and selects its references' identity.
@@ -21,8 +21,8 @@ use tehas_adapter_api::lend::Desk;
 use tehas_ports::At;
 
 use super::table_tests::{given, loaded, ENDPOINT, REPO};
-use super::{limits, now_secs, operations, refused_persisted_answer, CORPUS};
 use super::Data;
+use super::{limits, now_secs, operations, refused_persisted_answer, CORPUS};
 
 /// The response keys the walk treats as reference positions: their nodes
 /// compare against the root, and a foreign one passes as a stub alone.
@@ -41,7 +41,13 @@ const REFERENCE_KEYS: [&str; 9] = [
 /// The response keys of accounts: they carry an identity and prove
 /// nothing.
 const ACCOUNT_KEYS: [&str; 7] = [
-    "author", "editor", "actor", "assignee", "assignees", "mergedBy", "tagger",
+    "author",
+    "editor",
+    "actor",
+    "assignee",
+    "assignees",
+    "mergedBy",
+    "tagger",
 ];
 
 /// The keys the walk proves by the request's anchor: nodes reached by an
@@ -248,8 +254,7 @@ impl<'a> Reader<'a> {
     }
 
     fn slice(&self, from: usize, to: usize) -> Result<&'a str, String> {
-        std::str::from_utf8(&self.t[from..to])
-            .map_err(|_| "the name is not text".to_string())
+        std::str::from_utf8(&self.t[from..to]).map_err(|_| "the name is not text".to_string())
     }
 
     fn ws(&mut self) {
@@ -324,8 +329,7 @@ impl<'a> Reader<'a> {
             return Ok("...".to_string());
         }
         let from = self.i;
-        while self.i < self.t.len()
-            && !matches!(self.t[self.i], b',' | b')' | b' ' | b'\n' | b'\t')
+        while self.i < self.t.len() && !matches!(self.t[self.i], b',' | b')' | b' ' | b'\n' | b'\t')
         {
             self.i += 1;
         }
@@ -460,9 +464,7 @@ fn corpus() -> Result<Vec<Parsed>, String> {
         .iter()
         .map(|o| {
             let mut r = Reader::new(&o.text);
-            let p = r
-                .operation()
-                .map_err(|why| format!("{}: {why}", o.name))?;
+            let p = r.operation().map_err(|why| format!("{}: {why}", o.name))?;
             if p.name != o.name {
                 return Err(format!("{}: names itself {}", o.name, p.name));
             }
@@ -612,9 +614,10 @@ fn walk_law(sel: &Selection, root: bool, path: &str) -> Result<(), String> {
                                 keys.extend(fields(&fr.sel).into_iter().map(|(k, _)| k));
                             }
                         }
-                        if !keys.iter().all(|k| {
-                            ACCOUNT_VALUE_KEYS.contains(k) || CONNECTION_KEYS.contains(k)
-                        }) {
+                        if !keys
+                            .iter()
+                            .all(|k| ACCOUNT_VALUE_KEYS.contains(k) || CONNECTION_KEYS.contains(k))
+                        {
                             return Err(format!("{here}: an account of {keys:?}"));
                         }
                         continue;
@@ -676,7 +679,10 @@ fn root_law(p: &Parsed) -> Result<(), String> {
                 if !keys.iter().all(|k| V.contains(k)) {
                     return why(&format!("a viewer of {keys:?}"));
                 }
-                if sel.iter().any(|i| matches!(i, Item::Field(x) if x.sel.is_some())) {
+                if sel
+                    .iter()
+                    .any(|i| matches!(i, Item::Field(x) if x.sel.is_some()))
+                {
                     return why("a viewer holding an object");
                 }
             }
@@ -724,11 +730,7 @@ fn every_operation_of_the_corpus_is_classified() {
         walk_law(&p.roots, true, "").unwrap_or_else(|why| panic!("{why}"));
         let keys = all_keys(&p.roots);
         if group.contains('N') {
-            assert!(
-                keys.iter().any(|k| k == "nodes"),
-                "{}: of no nodes",
-                p.name
-            );
+            assert!(keys.iter().any(|k| k == "nodes"), "{}: of no nodes", p.name);
         }
         if group.contains('R') {
             assert!(
@@ -865,7 +867,7 @@ fn field_value(f: &Field, root: bool) -> Value {
 /// An account, or a connection of accounts, as an own answer gives it.
 fn account_value(sel: &Selection) -> Value {
     if is_connection(sel) {
-        return connection_of(sel, |inner| account_object(inner));
+        return connection_of(sel, account_object);
     }
     account_object(sel)
 }
@@ -908,7 +910,7 @@ fn connection_of(sel: &Selection, of: impl Fn(&Selection) -> Value) -> Value {
 /// of every fragment merged into one node, the identity proving it.
 fn reference_value(sel: &Selection) -> Value {
     if is_connection(sel) {
-        return connection_of(sel, |inner| node(inner));
+        return connection_of(sel, node);
     }
     node(sel)
 }
@@ -972,11 +974,7 @@ fn every_operation_replays_own_through_the_host() {
     for p in &ops {
         let body = own_answer_of(p);
         let why = refused_persisted_answer(body.as_bytes(), Some(REPO));
-        assert_eq!(
-            why, None,
-            "{}: the own answer was held: {why:?}",
-            p.name
-        );
+        assert_eq!(why, None, "{}: the own answer was held: {why:?}", p.name);
         let got = through_host(body.as_bytes()).expect("the own answer answers");
         assert_eq!(got, body.as_bytes(), "{}: not byte equal", p.name);
     }
@@ -1013,11 +1011,11 @@ fn every_name_of_the_corpus_has_a_replay_case() {
         serde_json::json!([null]),
         "ChangeComments answers null nodes"
     );
-    assert!(read.get("errors").is_some(), "ChangeComments carries errors");
-    let si = ops
-        .iter()
-        .find(|p| p.name == "SearchIssues")
-        .expect("one");
+    assert!(
+        read.get("errors").is_some(),
+        "ChangeComments carries errors"
+    );
+    let si = ops.iter().find(|p| p.name == "SearchIssues").expect("one");
     let body = own_answer_of(si);
     let read: Value = serde_json::from_str(&body).expect("the answer reads");
     let labels = &read["data"]["search"]["nodes"][0]["labels"]["nodes"][0];
@@ -1055,10 +1053,7 @@ fn every_name_of_the_corpus_has_a_replay_case() {
 /// than a stub's coordinates.
 #[test]
 fn every_recorded_graphql_answer_replays_through_the_host() {
-    let base = format!(
-        "{}/../github/tests/recorded",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
     let mut seen = 0;
     let mut held = 0;
     for file in recorded_files(&base) {
@@ -1096,7 +1091,8 @@ fn every_recorded_graphql_answer_replays_through_the_host() {
             continue;
         }
         assert_eq!(
-            why, None,
+            why,
+            None,
             "{}: the recorded answer was held: {why:?}",
             file.display()
         );
@@ -1126,11 +1122,12 @@ fn unprovable_shape(data: &Value, repository: &str) -> bool {
                     }
                     continue;
                 };
-                let here = repo
-                    .get("databaseId")
-                    .and_then(|d| d.as_u64());
+                let here = repo.get("databaseId").and_then(|d| d.as_u64());
                 for (k, v) in repo {
-                    if matches!(k.as_str(), "repository" | "baseRepository" | "nameWithOwner") {
+                    if matches!(
+                        k.as_str(),
+                        "repository" | "baseRepository" | "nameWithOwner"
+                    ) {
                         continue;
                     }
                     if unprovable_entry(k, v, here, repository) {
@@ -1175,9 +1172,7 @@ fn unprovable_value(value: &Value, here: Option<u64>, repository: &str) -> bool 
         Value::Object(entries) => entries
             .iter()
             .any(|(k, v)| unprovable_entry(k, v, here, repository)),
-        Value::Array(items) => items
-            .iter()
-            .any(|i| unprovable_value(i, here, repository)),
+        Value::Array(items) => items.iter().any(|i| unprovable_value(i, here, repository)),
         _ => false,
     }
 }
@@ -1192,9 +1187,7 @@ fn unprovable_entry(key: &str, value: &Value, here: Option<u64>, repository: &st
         return unprovable_account(value);
     }
     match key {
-        "repository" | "baseRepository" => {
-            !identity_own(value, here, repository)
-        }
+        "repository" | "baseRepository" => !identity_own(value, here, repository),
         "nameWithOwner" => !matches!(value, Value::String(t) if t.eq_ignore_ascii_case(repository)),
         _ => unprovable_value(value, here, repository),
     }
@@ -1205,7 +1198,9 @@ fn unprovable_reference(value: &Value, here: Option<u64>, repository: &str) -> b
     match value {
         Value::Null => false,
         Value::Object(entries) => {
-            let connection = entries.keys().all(|k| CONNECTION_KEYS.contains(&k.as_str()));
+            let connection = entries
+                .keys()
+                .all(|k| CONNECTION_KEYS.contains(&k.as_str()));
             if connection {
                 match entries.get("nodes") {
                     Some(Value::Array(items)) => items
@@ -1232,7 +1227,9 @@ fn unprovable_reference_node(item: &Value, here: Option<u64>, repository: &str) 
         .iter()
         .find(|(k, _)| *k == "repository" || *k == "baseRepository");
     match id {
-        Some((_, v)) if identity_own(v, here, repository) => unprovable_value(item, here, repository),
+        Some((_, v)) if identity_own(v, here, repository) => {
+            unprovable_value(item, here, repository)
+        }
         Some((_, v)) => {
             let stub = entries.keys().all(|k| STUB_KEYS.contains(&k.as_str()))
                 && matches!(v, Value::Object(id) if id.keys().all(|k| IDENTITY_KEYS.contains(&k.as_str())));
@@ -1251,9 +1248,15 @@ fn unprovable_account(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Object(entries) => {
-            if entries.keys().all(|k| ACCOUNT_VALUE_KEYS.contains(&k.as_str())) {
+            if entries
+                .keys()
+                .all(|k| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
+            {
                 false
-            } else if entries.keys().all(|k| CONNECTION_KEYS.contains(&k.as_str())) {
+            } else if entries
+                .keys()
+                .all(|k| CONNECTION_KEYS.contains(&k.as_str()))
+            {
                 match entries.get("nodes") {
                     Some(Value::Array(items)) => items.iter().any(unprovable_account),
                     Some(Value::Null) | None => false,
