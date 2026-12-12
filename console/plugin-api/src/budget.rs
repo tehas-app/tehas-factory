@@ -1,8 +1,8 @@
 //! What a run has left of its budgets. The run's top `Host` and every
 //! `run.module` child hold the same `Budget`, so a child spends only what
 //! its parent left. The read pool (part 1.4, H3) is the run's own too:
-//! the `fs.*` port of the operator charges it, and the `git.*` port of
-//! part b will charge the same one.
+//! the `fs.*` port of the operator charges it, and the `git.*` port will
+//! charge the same one.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

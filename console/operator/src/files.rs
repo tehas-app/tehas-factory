@@ -1417,7 +1417,7 @@ mod tests {
     }
 
     #[test]
-    fn the_state_bounds_are_the_ruling() {
+    fn the_state_bounds_are_64_levels_and_10_000_entries() {
         assert_eq!(STATE_DEPTH_MAX, 64);
         assert_eq!(STATE_ENTRIES_MAX, 10_000);
     }

@@ -389,8 +389,8 @@ fn metadata_answers_after_the_reads_are_spent() {
 #[test]
 fn the_read_pool_is_the_runs_own_and_shared_with_its_budget() {
     // One pool: the same `Budget` the run's `Host` spends tokens and
-    // modules from caps the reads, so the `run.module` children of part
-    // c and the git path of part b read from what is left.
+    // modules from caps the reads, so the `run.module` children and the
+    // `git.*` path read from what is left.
     let (_keep, roots) = roots_with(&[("a", b"12345678")]);
     let grants = Grants::new([Grant::Model { tokens: 10 }]);
     let pool = Budget::with_read_cap_of(&grants, 8);
