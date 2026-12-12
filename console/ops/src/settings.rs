@@ -178,11 +178,19 @@ pub(crate) fn refused(line: String, dir: &str, config: &str) -> Vec<String> {
 }
 
 /// Every row of api/renames-1.0.tsv the instance and the credential file still
-/// set, as the load words each.
+/// set, as the load words each. A file that names an upstream, by the load's
+/// one reading of the setting, does not have the bot login row listed: the
+/// line the factory's manager writes is read, not refused (load.rs
+/// `renamed`), and telling the operator to take it out would break the
+/// factory it stands on.
 fn renamed_lines(dir: &str, config: &str) -> Vec<String> {
     [format!("{dir}/instance.env"), format!("{config}/env")]
         .iter()
-        .flat_map(|file| renamed::found_in(&fs::read(file).unwrap_or_default(), file))
+        .flat_map(|file| {
+            let text = fs::read(file).unwrap_or_default();
+            let value = renamed::value_in(&text, "TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+            renamed::found_in(&text, file, load::names_upstream(&value))
+        })
         .map(|line| format!("tehas: {line}"))
         .collect()
 }
@@ -760,5 +768,76 @@ mod tests {
     #[test]
     fn a_line_with_two_lines_in_it_stays_one_value() {
         assert_eq!(pairs(b"A=1\n2\0"), [(b"A".to_vec(), b"1\n2".to_vec())]);
+    }
+
+    const PIN_A: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const PIN_B: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+    /// The refused lines of an instance that holds the four upstream lines,
+    /// the bot login line the factory's manager writes, and a refusal of
+    /// its own (the workarounds pair). The same reading that lets the load
+    /// read the line keeps it out of the refused list: with an upstream
+    /// named the bot login is not listed as no longer read.
+    #[test]
+    fn refused_does_not_list_the_bot_login_when_an_upstream_is_named() {
+        let bot = "TEHAS_BOT_LOGIN is no longer read:";
+        let found = refused_with("https://adapter.example.org");
+        assert!(
+            !found.iter().any(|l| l.contains(bot)),
+            "the line the manager writes must not be listed: {found:?}"
+        );
+        assert!(
+            found.iter().any(|l| l.contains("both above 1")),
+            "the refusal the load stopped on is still said: {found:?}"
+        );
+    }
+
+    /// `direct` and an empty line name no upstream: the refused list says
+    /// the renames words for the bot login line exactly as it does when no
+    /// upstream line is there at all. The values the rule refuses are
+    /// listed as they read: the file's reader trims, so a value of a
+    /// leading space is the none word, and `DIRECT` names an upstream.
+    #[test]
+    fn refused_says_the_renames_words_for_direct_and_empty_as_today() {
+        let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
+        for none in ["direct", "", " direct"] {
+            let found = refused_with(none);
+            assert!(
+                found.iter().any(|l| l.starts_with(words)),
+                "TEHAS_ADAPTER_UPSTREAM={none:?} must give the renames words: {found:?}"
+            );
+        }
+        let found = refused_with("DIRECT");
+        assert!(
+            !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
+            "DIRECT names an upstream: {found:?}"
+        );
+    }
+
+    /// `refused` on an instance.env made of the four upstream lines (with
+    /// `upstream` as TEHAS_ADAPTER_UPSTREAM), the bot login line and the
+    /// pair the load refuses for another reason. The line is what the load
+    /// stopped on.
+    fn refused_with(upstream: &str) -> Vec<String> {
+        let d = tehas_core::testdir::TestDir::new("settings-refused-bot-login");
+        fs::write(
+            d.path().join("instance.env"),
+            format!(
+                "TEHAS_ADAPTER_UPSTREAM={upstream}\n\
+                 TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_A} {PIN_B}\"\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key\n\
+                 TEHAS_BOT_LOGIN=acme-gateway[bot]\n\
+                 TEHAS_WORKSTREAMS=2\n\
+                 TEHAS_MAX_CYCLES=2\n"
+            ),
+        )
+        .unwrap();
+        let line = "tehas: TEHAS_WORKSTREAMS (2) and TEHAS_MAX_CYCLES (2) are both above 1";
+        refused(
+            line.to_string(),
+            &d.path().display().to_string(),
+            &d.path().join("config").display().to_string(),
+        )
     }
 }

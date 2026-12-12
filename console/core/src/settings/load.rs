@@ -594,7 +594,7 @@ fn tokens(vars: &Vars, host: &dyn Host, instance: &[u8]) -> Result<(), String> {
 /// upstream named and a TEHAS_BOT_LOGIN line in instance.env, the line gives
 /// both logins in place of the file: the bot is the upstream's bot.
 fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), String> {
-    if names_upstream(vars) && vars.is_set("TEHAS_BOT_LOGIN") {
+    if upstream_named(vars) && vars.is_set("TEHAS_BOT_LOGIN") {
         let login = vars.text("TEHAS_BOT_LOGIN");
         if !bot_login_shape(&login) {
             return Err(format!(
@@ -756,14 +756,14 @@ fn ignored_kinds(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str)]) {
 /// names are not the instance's, and a renamed one there is swept before the
 /// instance is sourced.
 fn renamed(vars: &mut Vars, host: &dyn Host, file: &str) -> Result<(), String> {
-    let upstream = names_upstream(vars);
+    let upstream = upstream_named(vars);
     for row in renamed::rows() {
         if !vars.is_set(row.old) {
             continue;
         }
         // The bot's login: with an upstream named the line the factory's
         // manager writes is read in place of state/github/login (app_login).
-        if upstream && row.old == "TEHAS_BOT_LOGIN" {
+        if upstream && renamed::read_when_upstream(row.old) {
             continue;
         }
         if renamed::quiet(row.old, &vars.text(row.old)) {
@@ -772,9 +772,14 @@ fn renamed(vars: &mut Vars, host: &dyn Host, file: &str) -> Result<(), String> {
         }
         return Err(format!("{} (see {file})", row.why()));
     }
+    // The credential file is the host's, not the manager's: no line of it
+    // is read, with an upstream named or not.
     let creds_file = credential_file(vars);
     let creds = host.read(&creds_file).unwrap_or_default();
-    match renamed::found_in(&creds, &creds_file).into_iter().next() {
+    match renamed::found_in(&creds, &creds_file, false)
+        .into_iter()
+        .next()
+    {
         Some(line) => Err(line),
         None => Ok(()),
     }
@@ -1047,15 +1052,22 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether TEHAS_ADAPTER_UPSTREAM names an upstream: not unset, empty or
-/// the word its rule holds for none.
-fn names_upstream(vars: &Vars) -> bool {
-    let value = vars.text("TEHAS_ADAPTER_UPSTREAM");
+/// Whether this value of TEHAS_ADAPTER_UPSTREAM names an upstream: not
+/// empty and not the word its rule holds for none. The one decision of
+/// the setting: the load, its bot login reading, the setup run and the
+/// refused list all ask this function, so none of them can part from the
+/// others on what an upstream is.
+pub fn names_upstream(value: &str) -> bool {
     !value.is_empty()
         && !TABLE.iter().any(|s| {
             s.name == "TEHAS_ADAPTER_UPSTREAM"
                 && matches!(s.rule, rules::Rule::Upstream(none) if none == value)
         })
+}
+
+/// Whether the instance names an upstream, by the one decision.
+fn upstream_named(vars: &Vars) -> bool {
+    names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM"))
 }
 
 fn number(vars: &Vars, name: &str) -> u64 {
@@ -1070,7 +1082,7 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
     workarounds(vars, file)?;
     // With an upstream named the factory's tokens come through the adapter
     // host: no GitHub App is needed, and none is asked for.
-    if !some("TEHAS_GITHUB_APP_ID") && !names_upstream(vars) {
+    if !some("TEHAS_GITHUB_APP_ID") && !upstream_named(vars) {
         return Err(format!(
             "TEHAS_GITHUB_APP_ID is not set: run tehas setup --new-app, or give --app-id and --app-key-file (see {file})"
         ));
@@ -1084,7 +1096,7 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
         "TEHAS_ADAPTER_UPSTREAM_CERT",
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
     );
-    if names_upstream(vars) {
+    if upstream_named(vars) {
         for (name, give) in [
             (
                 "TEHAS_ADAPTER_UPSTREAM_SPKI",
@@ -3137,6 +3149,8 @@ mod tests {
             "acme\"[bot]",     // a quote inside the value
             "acme[bot]\nrest", // a newline in the value
             "a--b[bot]",       // hyphens run together are not single
+            "-ab[bot]",        // a slug does not start with a hyphen
+            "ab-[bot]",        // a slug does not end with one
         ] {
             let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={value}")]);
             assert_eq!(
@@ -3163,6 +3177,36 @@ mod tests {
         assert_eq!(got, Ok(()));
         assert!(!vars.is_set("TEHAS_BOT_LOGIN"));
         assert!(!vars.is_set("TEHAS_MILLWRIGHT_LOGIN"));
+    }
+
+    /// The same decision answers the bot login line everywhere: `direct`
+    /// and an empty line name no upstream, so with the line set the load
+    /// stops with the renames words exactly as it does when no upstream
+    /// line is there at all. A value the rule refuses but that is neither
+    /// empty nor `direct` names an upstream: the line is then read, and
+    /// the load stops on the upstream's own refusal, or on the line's
+    /// shape when the value of the line fails it.
+    #[test]
+    fn the_upstream_value_decides_the_bot_login_line_alone() {
+        let renames = "TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out (see /i/instance.env)";
+        for none in ["direct", ""] {
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={none}");
+            let got = refused_upstream(&[line.as_str(), "TEHAS_BOT_LOGIN=acme-gateway[bot]"]);
+            assert_eq!(got, renames, "TEHAS_ADAPTER_UPSTREAM={none}");
+        }
+        for odd in [" direct", "DIRECT"] {
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={odd}");
+            let got = refused_upstream(&[line.as_str(), "TEHAS_BOT_LOGIN=acme-gateway[bot]"]);
+            assert!(
+                got.starts_with("TEHAS_ADAPTER_UPSTREAM is not valid: "),
+                "{odd:?}: {got}"
+            );
+            let bad = refused_upstream(&[line.as_str(), "TEHAS_BOT_LOGIN=not a bot"]);
+            assert!(
+                bad.starts_with("TEHAS_BOT_LOGIN is not valid: "),
+                "{odd:?}: {bad}"
+            );
+        }
     }
 
     #[test]
