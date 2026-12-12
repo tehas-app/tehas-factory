@@ -526,23 +526,38 @@ fn start_tickets(
     repo: &str,
     bound: std::time::Duration,
 ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
-    start_tickets_over(
+    start_opener(
         &tehas_core::features::env_lookup,
         crate::wiring::home_pin,
         crate::wiring::host_gh(),
-        repo,
-        bound,
-    )
+    )(repo, bound)
     .0
 }
 
-/// The opener's composition with its parts given: the environment
-/// `lookup`, the read of the instance home and the project's `pin`
-/// (`home_pin`), the `program` of the direct path, the repository and the
-/// `bound` of one call all come from the caller, so a law drives the very
-/// function the command hands `start::main` and sees the program and the
-/// bound it forwards to the read, and what a refusal left behind. The
-/// answer is the read's, pair included.
+/// The opener the command hands `start::main`, with its parts given: the
+/// environment `lookup`, the read of the instance home and the project's
+/// `pin` (`home_pin`), and the `program` of the direct path. The repository
+/// comes when `start::main` calls it; the bound of one call is the read's
+/// own READ_BOUND, named once in the read's chain below and not by the
+/// caller, so a law driving this very opener pins the constant the
+/// production read runs under.
+fn start_opener<'a>(
+    lookup: &'a dyn Fn(&str) -> Option<String>,
+    home_pin: impl FnOnce() -> (
+            Option<std::path::PathBuf>,
+            Result<Option<tehas_ports::ProjectId>, String>,
+        ) + 'a,
+    program: &'a str,
+) -> impl FnOnce(&str, std::time::Duration) -> (Result<Box<dyn tehas_ports::Tickets>, String>, Handed) + 'a
+{
+    move |repo, _bound| start_tickets_over(lookup, home_pin, program, repo)
+}
+
+/// The read driven with its parts given: the environment `lookup`, the
+/// read of the instance home and the project's `pin` (`home_pin`), the
+/// `program` of the direct path and the repository. The bound of one call
+/// is the read's own READ_BOUND, the one constant in the opener's chain,
+/// so no caller can hand another. The answer is the read's, pair included.
 fn start_tickets_over(
     lookup: &dyn Fn(&str) -> Option<String>,
     home_pin: impl FnOnce() -> (
@@ -551,10 +566,16 @@ fn start_tickets_over(
     ),
     program: &str,
     repo: &str,
-    bound: std::time::Duration,
 ) -> (Result<Box<dyn tehas_ports::Tickets>, String>, Handed) {
     let (home, pin) = home_pin();
-    start_read(lookup, home.as_deref(), pin, repo, program, bound)
+    start_read(
+        lookup,
+        home.as_deref(),
+        pin,
+        repo,
+        program,
+        crate::start::READ_BOUND,
+    )
 }
 
 /// What the direct path handed its runner: the program and the bound of
@@ -758,27 +779,25 @@ mod tests {
     }
 
     /// The opener the command hands `start::main` is the read driven with
-    /// the environment, the home and pin, and the host's gh: a law sees
-    /// the program and the bound it forwards, which are the ones it was
-    /// given. Nothing here runs a gh: the direct path only records what it
-    /// would hand its runner.
+    /// the environment, the home and pin, and the host's gh: a law sees the
+    /// program and the bound the direct path is handed, the read's own
+    /// READ_BOUND. Nothing here runs a gh: the direct path only records
+    /// what it would hand its runner.
     #[test]
-    fn the_opener_forwards_the_program_and_the_bound_to_the_read() {
+    fn the_opener_hands_the_direct_path_the_program_and_the_bound() {
         let home = adapter_home("opener");
         let person = temp_home("person-opener");
         let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_tickets_over(
+        let (answer, handed) = start_opener(
             &fixed(&pairs),
             || (Some(home.clone()), Ok(None)),
             "gh-under-law",
-            "acme/widget",
-            crate::start::READ_BOUND,
-        );
+        )("acme/widget", crate::start::READ_BOUND);
         answer.expect("the direct path answers a handle");
         assert_eq!(
             handed,
             Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
-            "the opener forwards the program and the bound of one call it was given"
+            "the direct path of the opener is handed the given program under the read's own bound"
         );
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person);
@@ -793,13 +812,11 @@ mod tests {
         let person = temp_home("person-bareplug");
         plant_drop_in(&person, "[Service]\n");
         let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_tickets_over(
+        let (answer, handed) = start_opener(
             &fixed(&pairs),
             || (Some(home.clone()), Ok(None)),
             "gh-under-law",
-            "acme/widget",
-            crate::start::READ_BOUND,
-        );
+        )("acme/widget", crate::start::READ_BOUND);
         let Err(why) = answer else {
             panic!("the opener built a gh handle where the read refuses");
         };
@@ -810,6 +827,30 @@ mod tests {
         assert_eq!(
             handed, None,
             "the refusal built no runner through the opener"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
+    }
+
+    /// The direct path of the opener runs under the read's own bound,
+    /// READ_BOUND, whatever bound the caller hands the opener: the constant
+    /// is owned by the opener's chain, so a law driving the very opener the
+    /// command hands `start::main` catches a wrong bound there.
+    #[test]
+    fn the_opener_builds_the_direct_runner_under_the_read_s_own_bound() {
+        let home = adapter_home("bound");
+        let person = temp_home("person-bound");
+        let pairs = vec![pair("HOME", person.to_str().unwrap())];
+        let (answer, handed) = start_opener(
+            &fixed(&pairs),
+            || (Some(home.clone()), Ok(None)),
+            "gh-under-law",
+        )("acme/widget", std::time::Duration::from_secs(3));
+        answer.expect("the direct path answers a handle");
+        assert_eq!(
+            handed,
+            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
+            "the runner of the direct path carries the read's own bound, not the caller's"
         );
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person);
