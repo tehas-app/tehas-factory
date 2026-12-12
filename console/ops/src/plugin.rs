@@ -1460,27 +1460,21 @@ mod tests {
     }
 
     /// A signed vetted list the host would have accepted: one row of
-    /// `plugin` with its vetted entry at `commit`, under `serial`.
+    /// `plugin` with its vetted entry at `commit`, under `serial`. The
+    /// serial lookup reads the plugin and the commit and nothing else, so
+    /// the entry's other words are the release's own.
     fn signed_list(serial: u64, plugin: &str, commit: &str) -> VettedList {
         use tehas_core::plugin::vetted::{Entry, Needs, Plugin, Word as ListWord};
+        let shipped = tehas_core::plugin::vetted::parse_defaults(RELEASE_DEFAULTS.as_bytes())
+            .expect("the shipped default entries parse")
+            .entries
+            .into_iter()
+            .next()
+            .expect("the release ships one entry")
+            .entry;
         let entry = Entry {
-            repo: "tehas-app/tehas-plugin-github".to_string(),
             commit: commit.to_string(),
-            version: "1.0.0-rc.6".to_string(),
-            dist_sha256: "d".repeat(64),
-            manifest_sha256: "e".repeat(64),
-            routes_sha256: Some("f".repeat(64)),
-            vendor: BTreeMap::new(),
-            wasm: BTreeMap::new(),
-            origins: None,
-            grants: vec!["http".to_string()],
-            policy: "tehas:adapter@2.0.0".to_string(),
-            tests: "passed".to_string(),
-            blessed: true,
-            state: ListWord::Vetted,
-            at: "2026-12-11T09:27:45Z".to_string(),
-            by: "vet.yml".to_string(),
-            refusal: None,
+            ..shipped
         };
         VettedList {
             api: 1,
