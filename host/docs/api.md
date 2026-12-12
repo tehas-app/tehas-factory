@@ -689,14 +689,20 @@ Approves an open issue for a start, from the host, in place of a
 `tehas:ready` label from an allowed account. It runs as the factory's user and
 needs no GitHub login of its own: the approval is a row of the state store of
 its own kind, `host`. It reads the issue on the tickets port, the way the
-poll's reads ask: a read is a few calls on the port, each held to 20 seconds,
-to refuse a number that is no open issue, and to bind the title and text the
-approval covers. A read is at least three calls one after another, and a call
-that runs over its 20 seconds is given 5 more to stop, so a read where GitHub
-hangs can take 75 seconds or more before the command says it had no answer.
-On a host with the adapter host on, the read goes to the
-operator's host, as the poll's reads do. Where the read has no site, the
-command names that and records nothing; it never asks GitHub another way.
+poll's reads ask, to refuse a number that is no open issue, and to bind the
+title and text the approval covers. Without the adapter host the read is at
+least three calls one after another, each held to 20 seconds, and a call
+that runs over its 20 seconds is given 5 more to stop, so a read where
+GitHub hangs can take 75 seconds or more before the command says it had no
+answer. On a host with the adapter host on, the read goes to the
+operator's host, as the poll's reads do; each call there is held to the
+operator host's own limit for one request, 20 seconds by default, not to
+the bound of the direct path. On such a host the shell that runs the
+command needs `TEHAS_ADAPTER_SOCK_DIR` in its environment, the way the
+units have it in their drop in, `/var/lib/tehas/<id>/sock`; a shell without
+it is refused by name and nothing is recorded. Where the read has no site,
+the command names that and records nothing; it never asks GitHub another
+way.
 
 Nothing starts at once and nothing passes a hold. The next poll starts the
 issue under the rules every start passes: the slots and the limit, a pause or
