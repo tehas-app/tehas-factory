@@ -352,6 +352,14 @@ installer of every release since 2.0 take it. Releases up to v2.1.0-beta.2
 also published `install`, the front and the plugin lists as files of their
 own, each signed; those releases keep them.
 
+The adapter's component is read by a job of its own: the job that
+downloads the github plugin's released asset, checks its hash and
+unpacks it holds only read access to the repository and waits in no
+approval queue, and hands the component to the release job as an
+artifact kept for a week. The release job checks that file against
+the pin's component hash before the pack, and the pack checks it
+again.
+
 The release is made as a draft and published only when every file is on it.
 Everything is fetched, checked and packed before then, and nothing is added
 to a release after it is published: a bad release is followed by a new
