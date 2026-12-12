@@ -405,9 +405,9 @@ fn env_bot(var: &dyn Fn(&str) -> String) -> Option<String> {
 /// factory's manager writes wins over the file, and with no such line the
 /// run that has loaded carries the file's answer in the environment
 /// already, because the load takes it from state/github/login and says it
-/// once there (decision 1515 with the line named by decision 1551). A
-/// reader whose own environment holds no usable line gets no bot, never
-/// the file of its own accord.
+/// once there, and says so while the line is absent. A reader whose own
+/// environment holds no usable line gets no bot, never the file of its
+/// own accord.
 fn bot_login(home: &Path, var: &dyn Fn(&str) -> String) -> String {
     if upstream_named(var) {
         return env_bot(var).unwrap_or_default();
@@ -1880,7 +1880,7 @@ mod upstream_bot_tests {
     const PIN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
     /// An upstream factory loaded for the law: the four upstream lines and
-    /// the App ID (the pair loads, decision 1433), the bot login line only
+    /// the App ID beside them (the pair loads), the bot login line only
     /// when `bot` is Some. The state files stand where the home keeps
     /// them, and the load reads them as its own reader does.
     fn loaded(
@@ -1918,11 +1918,10 @@ mod upstream_bot_tests {
 
     /// The load to the readers, over a loaded environment and not a
     /// synthetic one: with an upstream named, no line and the file
-    /// keeping a login, the load takes the file's answer (decision 1515)
-    /// and says once on standard error that the factory acts as that App
-    /// era login until its manager writes the TEHAS_BOT_LOGIN line
-    /// (decision 1551), and the readers answer the file's login with the
-    /// id it recorded.
+    /// keeping a login, the load takes the file's answer and says once
+    /// on standard error that the factory acts as that App era login
+    /// until its manager writes the TEHAS_BOT_LOGIN line, and the
+    /// readers answer the file's login with the id it recorded.
     #[test]
     fn the_loaded_upstream_run_answers_the_file_login_and_says_it_once() {
         let d = home_with(Some("old-app[bot]\n"), Some("old-app[bot] 7\n"));
@@ -1952,7 +1951,10 @@ mod upstream_bot_tests {
     /// the load's shape refuses (`a--b[bot]`) is not exported by the load
     /// with an upstream named, so the load and the readers answer alike:
     /// no bot, and the file in no answer. The load does not stop: no line
-    /// never stops it (decision 1515).
+    /// never stops it. And it is not silent either: once on standard
+    /// error, naming the setting and the file and never the raw value,
+    /// it says the file holds no App login and the factory acts as no
+    /// bot until its manager writes the line.
     #[test]
     fn a_login_the_rule_passes_and_the_shape_refuses_answers_alike() {
         let d = home_with(Some("a--b[bot]\n"), Some("a--b[bot] 7\n"));
@@ -1963,10 +1965,17 @@ mod upstream_bot_tests {
             "",
             "the load exported no login"
         );
+        let said: Vec<&String> = warned
+            .iter()
+            .filter(|l| l.contains("TEHAS_BOT_LOGIN"))
+            .collect();
+        assert_eq!(said.len(), 1, "the refused file login is named once: {warned:?}");
         assert!(
-            warned.iter().all(|l| !l.contains("TEHAS_BOT_LOGIN")),
-            "nothing is said of a login the factory does not act as: {warned:?}"
+            said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+            "{}",
+            said[0]
         );
+        assert!(!said[0].contains("a--b"), "the raw value is not echoed: {}", said[0]);
         let var = |k: &str| vars.text(k);
         assert_eq!(bot_with(d.path(), &var), (String::new(), None));
         let bots = known_bots_with(d.path(), &var).unwrap();
@@ -1974,9 +1983,8 @@ mod upstream_bot_tests {
     }
 
     /// An empty line or a refused one stops the load with 78, and the
-    /// file never answers in its place (decision 1528 as built): the
-    /// environment holds no login of the file's, and the readers get no
-    /// bot.
+    /// file never answers in its place: the environment holds no login
+    /// of the file's, and the readers get no bot.
     #[test]
     fn an_empty_or_refused_line_stops_the_load_before_the_file_answers() {
         for line in ["", "not a bot"] {
