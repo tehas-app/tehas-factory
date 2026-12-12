@@ -1,22 +1,28 @@
-//! The fuzz surface (#3352): the bodies the three adapter targets of the
+//! The fuzz surface (#3352): the bodies the five adapter targets of the
 //! workspace in ../../fuzz drive and the fixed-corpus tests at the foot of
 //! this module run: the URL and path builder of the request gate, its
-//! request and answer header filters, and the origin reader and host name
-//! check of the grants. Each body holds the property of its parser, so the
-//! target, the corpus and the law have one owner. The default-off
-//! `fuzzing` feature names this module for the fuzz workspace, and `test`
-//! for the corpora: a build for shipping leaves it out.
+//! request and answer header filters, the origin reader and host name
+//! check of the grants, the persisted operation reader and the adapter's
+//! own body reader, and the search rule that holds a search to one
+//! repository. Each body holds the property of its parser, so the target,
+//! the corpus and the law have one owner. The default-off `fuzzing`
+//! feature names this module for the fuzz workspace, and `test` for the
+//! corpora: a build for shipping leaves it out.
 
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tehas_ports::{Sent, Token};
 use url::Url;
 
 use crate::bindings::tehas::adapter::http::{Error, Host, Outbound, Rule};
-use crate::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var};
+use crate::http::grant::{
+    Body, Call, Credential, Grant, Kind, Limits, Operation, Origin, Route, Type, Var,
+};
 use crate::http::rules;
 use crate::http::wire::{dns_name, Fault, Keys, Outgoing, Wire};
-use crate::http::Gate;
+use crate::http::{fuzz_one_repository, fuzz_operation_body, Gate};
 
 /// The rules of 10.3 as the fuzz bodies name them: the lists and byte
 /// rules restated here as the oracle the filters are held to, so a filter
@@ -490,6 +496,386 @@ impl Keys for NoKeys {
     }
 }
 
+/// The most bytes of one text or body the two operation readers take.
+const TEXT_MAX: usize = 64 * 1024;
+
+/// The one operation's name mode A reads every text as defining, and the
+/// fixed route's persisted operation's name besides.
+const OP_NAME: &str = "Op";
+
+/// The body of the `graphql_operation` target: a persisted operation's
+/// text and a kind bit through the operation reader `Operation::new`, or
+/// the adapter's own body bytes through the reader the gate calls on a
+/// graphql route, `operation_body` (http.rs:264). The first byte chooses
+/// the reader (bit 0) and, for the operation reader, the kind (bit 1);
+/// the rest is the text or the body, capped at 64 KiB. The sha256 is
+/// computed from the text, so the hash check (grant.rs:220-226) passes
+/// and the reader runs on what the bytes say.
+pub fn graphql_operation(bytes: &[u8]) {
+    let Some((head, rest)) = bytes.split_first() else {
+        return;
+    };
+    let rest = &rest[..rest.len().min(TEXT_MAX)];
+    if head & 1 == 0 {
+        let kind = if head & 2 == 0 {
+            Kind::Query
+        } else {
+            Kind::Mutation
+        };
+        let text = String::from_utf8_lossy(rest);
+        read_operation(&text, kind);
+    } else {
+        read_body_bytes(rest);
+    }
+}
+
+/// What `Operation::new` keeps is held to its own words (grant.rs:209-241
+/// and the doc of `defines`, grant.rs:293-299): exactly one operation of
+/// the kind and name it was given, fragments beside it alone, no
+/// subscription at an operation head, a text whose every search reads one
+/// variable (`searched`, which `new` needs to answer Some, grant.rs:231),
+/// and declared and search variables that are words of letters, digits
+/// and `_`, none empty. The head check is the body's own counter
+/// (`heads`), which never reads the parser's decisions.
+fn read_operation(text: &str, kind: Kind) {
+    let sum: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let Ok(op) = Operation::new(OP_NAME, kind, &sum, text) else {
+        return;
+    };
+    assert_eq!(op.name, OP_NAME, "{text:?} kept another name");
+    assert_eq!(op.kind, kind, "{text:?} kept another kind");
+    assert_eq!(op.text, text, "{text:?} is not the text kept");
+    let searches = op
+        .searches
+        .as_ref()
+        .expect("a kept text the search rule refused");
+    // What `declared` (grant.rs:247-291) and the token read of `searched`
+    // guarantee: a name of word characters, never empty. That a variable
+    // may open with a digit, where a GraphQL name may not, is a known gap
+    // of the reader (tehas-app/tehas-factory#3352): a text like
+    // `query Op ($1x: String!) { a }` is kept with the variable `1x`. It
+    // is not claimed here either way; the seed digit-named-variable.gql
+    // stands as one.
+    for name in op.variables.iter().chain(searches.iter()) {
+        assert!(
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "{name:?} is no word of the reader's own taking in {text:?}",
+        );
+    }
+    let (tail, heads) = heads(text);
+    assert!(tail.is_empty(), "{text:?} holds words outside a definition");
+    let mut count = 0;
+    for head in heads {
+        match head.as_slice() {
+            [word, name] => {
+                assert_ne!(
+                    word, "subscription",
+                    "{text:?} subscribes at an operation head"
+                );
+                assert!(
+                    word == "query" || word == "mutation",
+                    "{text:?} opens with {word:?}, no operation word",
+                );
+                let head_kind = if word == "query" {
+                    Kind::Query
+                } else {
+                    Kind::Mutation
+                };
+                assert!(name_ok(name), "{name:?} of {text:?} is no name");
+                assert_eq!(name, OP_NAME, "{text:?} names {name:?}, not {OP_NAME:?}");
+                assert_eq!(head_kind, kind, "{text:?} is of no asked kind");
+                count += 1;
+            }
+            [word, f, on, ty] => {
+                assert!(word == "fragment" && on == "on", "{text:?} heads {head:?}");
+                assert!(
+                    name_ok(f) && f != "on" && name_ok(ty),
+                    "{head:?} of {text:?} names no fragment"
+                );
+            }
+            other => {
+                panic!("the head {other:?} of {text:?} is no named query, mutation or fragment")
+            }
+        }
+    }
+    assert_eq!(count, 1, "{text:?} defines {count} operations");
+}
+
+/// Whether `s` is a GraphQL name: a letter or `_`, then those and digits
+/// (the rule `name_ok` holds at grant.rs:429-432, written here again for
+/// the body to hold the reader to).
+fn name_ok(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The body's own counter of the heads of `text`: the words at the top,
+/// between the braces that open a selection, strings and block strings
+/// skipped. It returns the words of each definition's head and, last, the
+/// words after the last one. It reads the bytes as they stand and never
+/// asks `defines` (grant.rs:300), so it can hold the reader to its word.
+fn heads(text: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize, s: &str| {
+        s.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(i + k) == Some(&c))
+    };
+    let mut heads: Vec<Vec<String>> = vec![Vec::new()];
+    let mut word = String::new();
+    let mut depth = 0usize;
+    let mut i = 0;
+    let push = |heads: &mut Vec<Vec<String>>, word: &mut String| {
+        if !word.is_empty() {
+            heads
+                .last_mut()
+                .expect("the first head is always open")
+                .push(std::mem::take(word));
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            if at(i, "\"\"\"") {
+                i += 3;
+                while !at(i, "\"\"\"") {
+                    assert!(i < chars.len(), "a block string of {text:?} does not close");
+                    i += if at(i, "\\\"\"\"") { 4 } else { 1 };
+                }
+                i += 3;
+            } else {
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None | Some('\n' | '\r') => {
+                            panic!("a string of {text:?} does not close")
+                        }
+                        Some('\\') => i += 2,
+                        Some('"') => break,
+                        Some(_) => i += 1,
+                    }
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if matches!(c, '{' | '}' | '(' | '[' | ')' | ']') {
+            push(&mut heads, &mut word);
+            match c {
+                '{' => {
+                    if depth == 0 {
+                        heads.push(Vec::new());
+                    }
+                    depth += 1;
+                }
+                '(' | '[' => depth += 1,
+                _ => {
+                    assert!(depth > 0, "a bracket of {text:?} closes none");
+                    depth -= 1;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if depth == 0 {
+            if matches!(c, ' ' | '\t' | '\n' | '\r') {
+                push(&mut heads, &mut word);
+            } else {
+                word.push(c);
+            }
+        }
+        i += 1;
+    }
+    push(&mut heads, &mut word);
+    let (tail, defs) = heads.split_last().expect("the first head is always open");
+    (tail.clone(), defs.to_vec())
+}
+
+/// The fixed route of mode B: one POST holding one persisted search
+/// operation, its one search variable filled from the instance with a
+/// string the search rule holds, and no other variable.
+const SEARCH_TEXT: &str = "query Op ($q: String!) { search(type: ISSUE, query: $q) { nodes { ... on Issue { title } } } }";
+const REPOSITORY: &str = "acme/widgets";
+const HELD_QUERY: &str = "repo:acme/widgets is:open";
+
+/// The fixed route, made new each time: its operation goes through the
+/// reader that keeps it, so the route holds what a host's table would.
+fn search_route() -> Route {
+    let sum: String = Sha256::digest(SEARCH_TEXT.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let op = Operation::new(OP_NAME, Kind::Query, &sum, SEARCH_TEXT)
+        .expect("the fixed search operation is one");
+    Route {
+        origin: "api".to_string(),
+        method: "POST".to_string(),
+        path: "/operations".to_string(),
+        vars: vec![("q".to_string(), Var::Instance(HELD_QUERY.to_string()))],
+        query: Vec::new(),
+        body: Some(4096),
+        write: false,
+        idempotent: false,
+        persisted: Some(op),
+    }
+}
+
+/// The adapter's own body bytes given to `operation_body` (http.rs:264)
+/// against the fixed route: the answer is Ok exactly when the bytes are
+/// one JSON object of `operation`, a string naming the route's operation,
+/// and `variables`, an empty object (http.rs:270-283, and the name check
+/// at :284-291); the body sent then holds the route's text as its query
+/// and the operation's name (http.rs:327-331), and every search variable
+/// of the operation passes `one_repository` of the repository
+/// (http.rs:321-326).
+fn read_body_bytes(bytes: &[u8]) {
+    let route = search_route();
+    let op = route
+        .persisted
+        .as_ref()
+        .expect("the fixed route holds one operation");
+    let alone = serde_json::from_slice::<Value>(bytes).is_ok_and(|top| match top {
+        Value::Object(top) => {
+            top.len() == 2
+                && top.get("operation") == Some(&Value::String(OP_NAME.to_string()))
+                && top.get("variables") == Some(&Value::Object(serde_json::Map::new()))
+        }
+        _ => false,
+    });
+    match fuzz_operation_body([&route].into_iter(), Some(bytes), Some(REPOSITORY)) {
+        Ok((r, out)) => {
+            assert!(
+                alone,
+                "an Ok for bytes that are no object of the two fields: {bytes:?}"
+            );
+            assert_eq!(
+                r.path, "/operations",
+                "the fixed route answered another path"
+            );
+            let sent: Value = serde_json::from_slice(&out).expect("the sent body is JSON");
+            let fields = sent.as_object().expect("the sent body is an object");
+            assert_eq!(
+                fields.get("query").and_then(|v| v.as_str()),
+                Some(SEARCH_TEXT),
+                "the sent query is no longer the route's text",
+            );
+            assert_eq!(
+                fields.get("operationName").and_then(|v| v.as_str()),
+                Some(OP_NAME),
+                "the sent body names another operation",
+            );
+            let vars = fields
+                .get("variables")
+                .and_then(|v| v.as_object())
+                .expect("the sent body holds its variables");
+            for name in op
+                .searches
+                .as_ref()
+                .expect("the fixed operation reads its searches")
+            {
+                let given = vars
+                    .get(name)
+                    .and_then(|v| v.as_str())
+                    .expect("a search variable filled from the instance");
+                assert!(
+                    fuzz_one_repository(given, REPOSITORY),
+                    "the search variable {name:?} asks more than one repository: {given:?}",
+                );
+            }
+        }
+        Err(rule) => assert!(
+            !alone,
+            "a body of its two exact fields was refused {rule:?}: {bytes:?}"
+        ),
+    }
+}
+
+/// The body of the `adapter_search` target: a search string and a
+/// repository's name, split at NUL, through `one_repository` (the search
+/// rule, search_rule.rs:170). It never panics; what it keeps asks the
+/// issues of one repository alone, as its own doc says (search_rule.rs:154
+/// to 169): a plain `repo:` term naming the repository once, in any case,
+/// beside words, phrases and qualifiers that name none.
+pub fn adapter_search(bytes: &[u8]) {
+    let mut fields = bytes.split(|b| *b == 0);
+    let query = String::from_utf8_lossy(fields.next().unwrap_or_default());
+    let repo = String::from_utf8_lossy(fields.next().unwrap_or_default());
+    holds_one_repository(&query, &repo);
+}
+
+/// What `one_repository` keeps is held to the rule its doc states and its
+/// code holds (search_rule.rs:154-169, with the `repo` term at :254-263
+/// and the count at :303): the terms, split by the body's own read of the
+/// same split (search_rule.rs:172-229), hold exactly one plain `repo:`
+/// term, its value one owner and one repository name, and it is the given
+/// repository in any case; a term of no `:` that opens with a quote is a
+/// closed phrase.
+fn holds_one_repository(query: &str, repo: &str) {
+    let held = fuzz_one_repository(query, repo);
+    if !held {
+        return;
+    }
+    let (terms, closed) = terms(query);
+    assert!(closed, "a held search {query:?} leaves a quote open");
+    let mut named = 0;
+    let mut value = String::new();
+    for term in &terms {
+        if term.is_empty() {
+            continue;
+        }
+        if term.starts_with('"') {
+            assert!(
+                term.len() >= 2 && term.ends_with('"') && term.matches('"').count() == 2,
+                "{query:?} holds {term:?}, no closed phrase",
+            );
+            continue;
+        }
+        if let Some(("repo", v)) = term.split_once(':') {
+            named += 1;
+            value = v.to_string();
+        }
+    }
+    assert_eq!(
+        named, 1,
+        "a held search {query:?} names {named} repositories"
+    );
+    assert_eq!(
+        value.split('/').count(),
+        2,
+        "{query:?} asks {value:?}, not one owner and one repository",
+    );
+    assert!(
+        value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')),
+        "{query:?} asks {value:?}, spelt otherwise than plain",
+    );
+    assert!(
+        value.eq_ignore_ascii_case(repo),
+        "{query:?} asks {value:?}, not {repo:?}",
+    );
+}
+
+/// The body's own read of the split the search rule makes
+/// (search_rule.rs:172-229): terms at the spaces outside quotes, the
+/// quote marks kept in their term, and whether the last quote closed.
+fn terms(q: &str) -> (Vec<String>, bool) {
+    let mut terms = vec![String::new()];
+    let mut quoted = false;
+    for c in q.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == ' ' && !quoted {
+            terms.push(String::new());
+        }
+        terms.last_mut().expect("a term is always open").push(c);
+    }
+    (terms, !quoted)
+}
+
 #[cfg(test)]
 mod corpora {
     //! The fixed corpora of #3352, run as ordinary tests in CI: every file
@@ -498,7 +884,7 @@ mod corpora {
     //! refuses fails the gate without a campaign. The long nightly runs
     //! are the fuzz workspace's; this is the floor.
 
-    use super::{adapter_headers, adapter_origin, adapter_url};
+    use super::{adapter_headers, adapter_origin, adapter_search, adapter_url, graphql_operation};
     use std::path::PathBuf;
 
     /// Every file of one corpus, through one body.
@@ -539,5 +925,15 @@ mod corpora {
     #[test]
     fn the_adapter_origin_corpus_reads_only_exact_origins() {
         run("adapter_origin", adapter_origin);
+    }
+
+    #[test]
+    fn the_graphql_operation_corpus_reads_only_single_operations() {
+        run("graphql_operation", graphql_operation);
+    }
+
+    #[test]
+    fn the_adapter_search_corpus_holds_one_repository() {
+        run("adapter_search", adapter_search);
     }
 }
