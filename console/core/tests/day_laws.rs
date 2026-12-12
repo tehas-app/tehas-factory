@@ -46,12 +46,17 @@ fn concurrent_runs_of_one_plugin_never_pass_the_day() {
     let now = noon();
     let runs = 12;
     let root = Arc::new(h.root().to_path_buf());
+    // A write is a read, a change and an atomic replace with fsyncs: on
+    // a slow disk a queue of twelve can outlast the 5 s of a normal
+    // wait, which the lock law holds by itself. The race tests the day.
+    const RACE_WAIT: Duration = Duration::from_secs(120);
     let won = thread::scope(|s| {
         let tries: Vec<_> = (0..runs)
             .map(|at| {
                 let root = Arc::clone(&root);
                 s.spawn(move || {
-                    let book = DayBook::open_at(&Home::new((*root).clone()), now);
+                    let book = DayBook::open_at(&Home::new((*root).clone()), now)
+                        .with_wait(RACE_WAIT);
                     book.reserve("calc", 200, at as u64 + 1, 2000, now)
                 })
             })
