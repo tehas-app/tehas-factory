@@ -1069,8 +1069,18 @@ fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() 
         job.contains("permissions:\n      contents: read\n"),
         "the component job's permissions:\n{job}"
     );
-    for word in ["environment", "secrets", "token", "TOKEN", "Authorization", "${{ secrets"] {
-        assert!(!job.contains(word), "the component job names {word}:\n{job}");
+    for word in [
+        "environment",
+        "secrets",
+        "token",
+        "TOKEN",
+        "Authorization",
+        "${{ secrets",
+    ] {
+        assert!(
+            !job.contains(word),
+            "the component job names {word}:\n{job}"
+        );
     }
     // The checkout of the same ref keeps no credentials, and the job's fetch
     // of the asset is the step that reads the pin and unpacks.
