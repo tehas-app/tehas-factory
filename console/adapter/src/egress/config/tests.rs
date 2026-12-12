@@ -667,6 +667,10 @@ enum Act {
     Slow(Vec<u8>, Duration),
     /// Resets the connection.
     Reset,
+    /// Answers these bytes, lets them reach the client, then resets the
+    /// connection without closing its record neatly: the head and the
+    /// bytes it sent came, the answer did not end.
+    AnswerThenReset(Vec<u8>),
     /// Answers these bytes again and again, until the client lets go.
     Flood(Vec<u8>),
 }
@@ -835,6 +839,14 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
             {}
         }
         Act::Reset => {
+            let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
+        }
+        Act::AnswerThenReset(bytes) => {
+            let _ = stream.write_all(&bytes);
+            let _ = stream.flush();
+            // The reset waits for the bytes to reach the client: an
+            // answer that broke mid body, not one that never came.
+            std::thread::sleep(Duration::from_millis(200));
             let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
         }
     }
@@ -2896,6 +2908,121 @@ fn an_answer_in_an_unknown_encoding_mints_nothing() {
         "the fault holds no answer: {why:?}"
     );
     assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// A 200 whose body ends short of the length its head promised is an
+/// answer that cannot be read, not a connection lost: the mint's own
+/// named cause, no token, and nothing of the body in the fault.
+#[test]
+fn a_two_hundred_whose_body_ends_early_mints_nothing() {
+    let short = format!(
+        "HTTP/1.1 {FINE} x\r\ncontent-length: 400\r\n\r\n\"token\": \"{TOKEN}\", \"expires_at\":"
+    );
+    let f = fake(A, vec![Act::Answer(short.into_bytes())]);
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "a body that ends short of its length is the mint's own cause, not the host's"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// A connection that breaks in the middle of an answer is an answer
+/// that cannot be read, not a connection that never was: the mint's
+/// own named cause, no token, and nothing of the body in the fault.
+#[test]
+fn a_reset_in_the_middle_of_an_answer_mints_nothing() {
+    let mut bytes = format!("HTTP/1.1 {FINE} x\r\ncontent-length: 400\r\n\r\n").into_bytes();
+    bytes.extend_from_slice(format!("\"token\": \"{TOKEN}\"").as_bytes());
+    let f = fake(A, vec![Act::AnswerThenReset(bytes)]);
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "an answer broken mid body is the mint's own cause, not a lost connection"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// The answer's error header names the cause on any status, and it is
+/// read before the body fails: an answer the host cannot read that
+/// carried a named cause leaves that cause, neither the mint's own nor
+/// the host's catch-all. A body that does not inflate, and an encoding
+/// the host does not know, each under its named word.
+#[test]
+fn the_error_header_names_its_cause_over_an_answer_that_cannot_be_read() {
+    let junk = format!("PLANTED-not-gzip-{}", "x".repeat(64));
+    let rows: [(u16, &str, Vec<(&str, &str)>, Vec<u8>, Cause); 2] = [
+        (
+            UNSERVED,
+            "not-served",
+            vec![("content-encoding", "br")],
+            good_body(false).into_bytes(),
+            Cause::NotServed,
+        ),
+        (
+            UNSERVED,
+            "busy",
+            vec![("content-encoding", "gzip")],
+            junk.into_bytes(),
+            Cause::Busy,
+        ),
+    ];
+    for (status, word, headers, body, want) in rows {
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(status, &headers, &body))],
+        );
+        let why = mint_fault(&f, &cycle_bound(false));
+        assert_eq!(
+            why,
+            Fault::Upstream(Sent::Maybe, want),
+            "{word} with {headers:?}"
+        );
+        assert!(
+            !format!("{why:?}").contains("PLANTED"),
+            "the fault holds no answer: {why:?}"
+        );
+    }
+}
+
+/// The contract's words for a mint that did not happen name the mint's
+/// own cause on the mint's route alone: an adapter call of another
+/// class answered with the word `mint` or `permissions` leaves the
+/// host's catch-all, as any word the shared table does not know, and
+/// not a mint failure of a call that mints nothing.
+#[test]
+fn the_mint_words_name_only_the_mint_route() {
+    for word in ["mint", "permissions"] {
+        let act = Act::Answer(answer_bytes(
+            UNSERVED,
+            &[("tehas-upstream-error", word)],
+            b"{}",
+        ));
+        let f = fake(A, vec![act]);
+        let mut g = gate_on(upstream_on(f.port, &["upstream-a"], "client-long", today));
+        let got = g.request(outbound("GET")).map(|_| ());
+        assert_eq!(got, Err(WError::Unavailable(WSent::Maybe)), "{word}");
+        assert_eq!(
+            last(&g),
+            Decision::Failed(Fault::Upstream(Sent::Maybe, Cause::Other)),
+            "{word}"
+        );
+        assert_eq!(
+            g.keys().failed,
+            vec![Cause::Other],
+            "{word} names no mint of this call"
+        );
+    }
 }
 
 /// The mint dials what core resolved and nothing else: no name of the
