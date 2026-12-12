@@ -535,6 +535,65 @@ fn the_component_is_held_before_the_routes_file() {
     );
 }
 
+/// Where a routes file stands beside the component, the installed
+/// component is held to the pin before its bytes are ever given to the
+/// engine: bytes the engine would refuse to compile, of another sha256
+/// than the release pins, name the pin's cause and not the engine's.
+#[test]
+fn a_component_off_the_pin_is_held_before_the_engine_compiles_it() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    let asked = component(Kind::Ask);
+    let sha = tehas_core::sum::sha256_hex(&asked);
+    fs::write(&wasm, b"not a component of any release").expect("the bytes are written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let routes = tehas_core::sum::sha256_hex(table.as_bytes());
+    let (pin, defaults) = pinned_release(&sha, &routes);
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Pinned { pin, defaults },
+    )
+    .expect("the engine starts");
+    let why = rt.held().expect("a component off the pin is held").to_string();
+    assert!(
+        why.starts_with(
+            "the route table is refused: the component's sha256 is not the one this release pins"
+        ),
+        "{why}: the pin names the hold, not the engine"
+    );
+}
+
+/// The scope of that hold, named plain: the release's holds run on the
+/// route table's path alone. A release host with no routes file
+/// installed loads a component of another sha256 than its pin names,
+/// with no table and no wire, and says no hold: with no table there is
+/// nothing to hold and no request to route.
+#[test]
+fn a_release_host_with_no_routes_file_loads_a_component_off_the_pin() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    let (pin, defaults) = pinned_release(&"a".repeat(64), &"b".repeat(64));
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Pinned { pin, defaults },
+    )
+    .expect("the engine starts");
+    assert_eq!(rt.held(), None, "no table installed is no hold");
+    assert!(rt.table.is_none(), "no table installed is no wire");
+}
+
 /// The release's own entry is the host's source of the hash: the pin it
 /// ships and the default entries it ships stand together on commit,
 /// version and component, the entry names the very component the pin

@@ -648,12 +648,13 @@ pub struct Runtime {
 /// (`Table::load`). `component_sha` is the sha256 of the installed
 /// component's own bytes. The host holds an installed routes file to the
 /// routes hash of the default entry the release ships for the adapter's
-/// plugin, built in beside the corpus, and the installed component to
-/// the sha256 the release's pin names: the instance's own vetted entry
-/// sits in the state store the unit hides from this process (10.5), so
-/// the release's entry and pin are the host's source, and a component or
-/// an installed plugin that is not theirs holds the adapter with a named
-/// reason.
+/// plugin, built in beside the corpus, and, beside an installed routes
+/// file, the installed component to the sha256 the release's pin names:
+/// the instance's own vetted entry sits in the state store the unit
+/// hides from this process (10.5), so the release's entry and pin are
+/// the host's source, and where a routes file stands beside the
+/// component, a component or an installed plugin that is not theirs
+/// holds the adapter with a named reason.
 fn table_beside(
     component: &Path,
     repository: Option<&str>,
@@ -737,7 +738,10 @@ impl Runtime {
     /// is `repository`: `TEHAS_REPO`, as the host's config reads it
     /// (`Config::repo`). An installed route table is held to the routes
     /// hash of the release's own vetted entry for the adapter's plugin
-    /// ([`Held::Release`]).
+    /// ([`Held::Release`]), and the component beside an installed
+    /// routes file to the sha256 the release's pin names, before its
+    /// bytes are compiled. Where no routes file is installed there is
+    /// no table, no wire and no hold.
     pub fn open(
         component: &Path,
         plugin: &str,
@@ -803,26 +807,32 @@ impl Runtime {
             tick.increment_epoch();
             std::thread::sleep(shim::TICK);
         });
-        // The bytes are hashed as they are read, before any of them is
-        // given to the engine: the table load holds the installed
-        // component to the sha256 the release pins.
-        let (made, why, sha) = match std::fs::read(component)
+        // The bytes are hashed as they are read, and the route table's
+        // checks run before any of them is given to the engine: where a
+        // routes file is installed, the release holds the installed
+        // component to the sha256 the release pins, and a component
+        // that is not the pinned one is held before its bytes are ever
+        // compiled. Where no routes file is installed there is no table
+        // and no wire, the host serves as it did before tables, and the
+        // component is not compared.
+        let (made, why, table) = match std::fs::read(component)
             .map_err(|why| format!("the component {} does not read: {why}", component.display()))
-            .and_then(|bytes| {
-                let sha = tehas_core::sum::sha256_hex(&bytes);
-                Component::new(&engine, bytes)
-                    .map(|component| (component, sha))
-                    .map_err(|why| format!("the component does not compile: {why}"))
-            }) {
-            Ok((component, sha)) => (Some(Arc::new(component)), None, Some(sha)),
+        {
             Err(why) => (None, Some(why), None),
-        };
-        let (made, why, table) = match why {
-            Some(why) => (made, Some(why), None),
-            None => match table_beside(component, repository, &held, &sha.expect("read whole")) {
-                Ok(table) => (made, None, table.map(Arc::new)),
-                Err(held) => (None, Some(held), None),
-            },
+            Ok(bytes) => {
+                let sha = tehas_core::sum::sha256_hex(&bytes);
+                match table_beside(component, repository, &held, &sha) {
+                    Err(held) => (None, Some(held), None),
+                    Ok(table) => match Component::new(&engine, bytes) {
+                        Ok(compiled) => (Some(Arc::new(compiled)), None, table.map(Arc::new)),
+                        Err(why) => (
+                            None,
+                            Some(format!("the component does not compile: {why}")),
+                            None,
+                        ),
+                    },
+                }
+            }
         };
         Ok(Runtime {
             engine,
