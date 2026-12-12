@@ -2095,13 +2095,15 @@ names none.
 empty, `direct` or a well formed upstream: naming an upstream never turns
 the feature off.
 
-In this release no part of tehas speaks to an upstream yet. The adapter
-host's unit carries the four when `bootstrap.sh` writes them on it; the
-host then loads them when it starts, the certificate and its key as
-systemd credentials, stops with exit 78 when one is missing or
-malformed, and sends nothing to an upstream.
+The mint port exists; the factory choosing it is ops' change, and until
+that lands the factory asks the adapter host for nothing on the upstream
+path. The adapter host's unit carries the four when `bootstrap.sh` writes
+them on it; the host then loads them when it starts, the certificate and
+its key as systemd credentials, stops with exit 78 when one is missing or
+malformed, and sends nothing to an upstream until the factory asks.
 
-- `tehas api --json` has the word `adapter-upstream` in `features`.
+- `tehas api --json` has the words `adapter-upstream` and
+  `adapter-upstream-login` in `features`.
 - A value of a shape its row refuses stops every command with exit 78 and
   names the setting.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
@@ -2126,7 +2128,18 @@ malformed, and sends nothing to an upstream.
   naming the upstream and the missing setting. With no upstream named,
   either of the two without the other stops every command with exit 78,
   naming both.
-- This release still needs `TEHAS_GITHUB_APP_ID` with an upstream named.
+- With an upstream named the load needs no `TEHAS_GITHUB_APP_ID`: the
+  factory's tokens come through the adapter host. With no upstream named
+  it is still needed, and nothing else about the App path changes on the
+  upstream one.
+- The word `adapter-upstream-login` says the load reads a `TEHAS_BOT_LOGIN`
+  line of instance.env when an upstream is named: its value must be
+  `<slug>[bot]`, the slug letters, digits and single hyphens, up to 39, and
+  it gives the bot's and the millwright's login in place of
+  `state/github/login`, where `TEHAS_MILLWRIGHT_APP` still wins for the
+  millwright. A value of another shape stops every command with exit 78,
+  naming the setting and never echoing the value. With an upstream named
+  and no line, `state/github/login` answers as without one.
 - The hosts the adapter's egress refuses and each plugin's origin are
   [adapter-egress](#adapter-egress), still being built.
 - `bootstrap.sh root` and `plugins`, and the release installer, take
