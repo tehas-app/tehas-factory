@@ -717,6 +717,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(&person);
     }
 
+    /// The drop in stands where it should be but nothing of it can be
+    /// read, the directory holding it giving no search: that is the refusal
+    /// naming the file and the setting, never the direct path. A run of
+    /// root reads a directory closed to everyone else: the law then prints
+    /// its reason and steps aside.
+    #[test]
+    fn a_drop_in_under_an_unsearchable_directory_refuses_without_a_runner() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = adapter_home("noperm");
+        let person = temp_home("person-noperm");
+        plant_drop_in(
+            &person,
+            "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/x/sock\n",
+        );
+        let dir = person.join(".config/systemd/user/tehas-dispatch.service.d");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
+            .expect("the directory is closed");
+        if std::fs::read_dir(&dir).is_ok() {
+            eprintln!(
+                "skipped: this run reads a directory closed to others, so no refusal can stand"
+            );
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+                .expect("the directory opens again");
+            let _ = std::fs::remove_dir_all(&home);
+            let _ = std::fs::remove_dir_all(&person);
+            return;
+        }
+        let pairs = vec![pair("HOME", person.to_str().unwrap())];
+        let (answer, handed) = start_read(
+            &fixed(&pairs),
+            Some(&home),
+            Ok(None),
+            "acme/widget",
+            "gh-under-law",
+            crate::start::READ_BOUND,
+        );
+        let Err(why) = answer else {
+            panic!("the start ran gh where its drop in cannot be read");
+        };
+        assert!(why.contains("cannot be read"), "{why}");
+        assert!(
+            why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
+            "{why}"
+        );
+        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+            .expect("the directory opens again");
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
+    }
+
+    /// tehas-adapter.conf is a link whose target is gone: the entry stands
+    /// where the drop in should be and its read fails, so the start gives
+    /// the refusal naming the file and the setting, and makes no runner.
+    #[test]
+    fn a_drop_in_that_is_a_link_to_nothing_refuses_without_a_runner() {
+        let home = adapter_home("dangle");
+        let person = temp_home("person-dangle");
+        let dir = person.join(".config/systemd/user/tehas-dispatch.service.d");
+        std::fs::create_dir_all(&dir).expect("the directory is made");
+        std::os::unix::fs::symlink(
+            "/nonexistent/tehas-adapter.conf",
+            dir.join("tehas-adapter.conf"),
+        )
+        .expect("the link is made");
+        let pairs = vec![pair("HOME", person.to_str().unwrap())];
+        let (answer, handed) = start_read(
+            &fixed(&pairs),
+            Some(&home),
+            Ok(None),
+            "acme/widget",
+            "gh-under-law",
+            crate::start::READ_BOUND,
+        );
+        let Err(why) = answer else {
+            panic!("the start ran gh beside a drop in that cannot be read");
+        };
+        assert!(why.contains("cannot be read"), "{why}");
+        assert!(
+            why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
+            "{why}"
+        );
+        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person);
+    }
+
     /// The adapter branch with a socket directory that holds no answering
     /// host: the branch goes to the operator, the refusal is by name, and
     /// the gh program never becomes a runner: nothing of the direct path

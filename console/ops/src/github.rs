@@ -1644,8 +1644,16 @@ pub(crate) fn adapter_sock_dir(
     let drop_in = std::path::Path::new(&home)
         .join(".config/systemd/user/tehas-dispatch.service.d")
         .join("tehas-adapter.conf");
-    if !drop_in.try_exists().unwrap_or(false) {
-        return Ok(None);
+    // What stands where the drop in should be is itself the answer only
+    // when it says it is gone: a directory on the path that gives no
+    // search, and a link whose target is gone, are not an absent drop in.
+    // Only the plain NotFound is the absence; every other failed sight,
+    // and every failed read of an entry that was sighted, is the refusal
+    // by name, so no half-seen drop in sends the caller to gh.
+    match std::fs::symlink_metadata(&drop_in) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(refuse_the_drop_in(&drop_in, "cannot be read")),
+        Ok(_) => {}
     }
     let text = std::fs::read_to_string(&drop_in)
         .map_err(|_| refuse_the_drop_in(&drop_in, "cannot be read"))?;
