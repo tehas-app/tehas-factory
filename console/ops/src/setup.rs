@@ -898,18 +898,34 @@ fn check_app(
 }
 
 /// The files half as `tehas setup` runs it: the home the app's files live
-/// under is the process's, and the asks are allowed when standard input is
-/// a terminal.
+/// under is the process's, the tehas home the process's `TEHAS_HOME` names
+/// when it names one and the given home's `tehas` otherwise, and the asks
+/// are allowed when standard input is a terminal. `TEHAS_HOME` is read
+/// here, at the edge of the process, not inside `files_in`: a law gives
+/// both homes of its own, so what the test host happens to export cannot
+/// move the files a law checks out from under it.
 fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    files_in(dir, args, &home, io::stdin().is_terminal())
+    let tehas_home = std::env::var_os("TEHAS_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("tehas"));
+    files_in(dir, args, &home, &tehas_home, io::stdin().is_terminal())
 }
 
-/// The settings, the checks and the files, with the home and the terminal
-/// given: production takes them through `files` from the process, a law
-/// gives a home of its own and false, so no law changes the process's
-/// environment and none waits on a question.
-fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Written, Fail> {
+/// The settings, the checks and the files, with the two homes and the
+/// terminal given: production takes them through `files` from the process,
+/// a law gives homes of its own and false, so no law changes the process's
+/// environment and none waits on a question. `tehas_home` is the home the
+/// run owns: where the token caches, the shim and the store live, the one
+/// the cycle's supervisor is later given as `TEHAS_HOME`.
+fn files_in(
+    dir: &Path,
+    args: &[String],
+    home: &Path,
+    tehas_home: &Path,
+    is_tty: bool,
+) -> Result<Written, Fail> {
+    let tehas_home = tehas_home.to_path_buf();
     let mut g = parse(args)?;
     let given_app = !(g.app_id.is_empty() && g.app_key_file.is_empty());
     if given_app && (g.app_id.is_empty() || g.app_key_file.is_empty()) {
@@ -964,9 +980,6 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     let config = home.join(".config/tehas");
     let env_file = config.join("env");
     let app_key = config.join("github-app.pem");
-    let tehas_home = std::env::var_os("TEHAS_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("tehas"));
     let inst = dir.join("instance.env");
     let models = dir.join("models.json");
 
@@ -3031,7 +3044,7 @@ mod tests {
     /// environment.
     fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
         said_reset();
-        files_in(dir, args, home, false)
+        files_in(dir, args, home, &home.join("tehas"), false)
     }
 
     /// Start the record of what the run says: the laws ask for the lines
