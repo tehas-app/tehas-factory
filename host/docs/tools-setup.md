@@ -127,7 +127,8 @@ In order, stopping at the first step that fails:
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
    unless git already has a name or an email, which it keeps. git's credential
-   helper for `github.com` is the app's `~/tehas/shim/gh`, given as
+   helper for `github.com` is the app's `~/tehas/shim/gh` (with an upstream
+   named, the factory's), given as
    environment-level configuration, which outranks git's files: nothing is
    written to them. That helper is what lets plain git read a private
    product's remote: the clone in step 4 and the fetches of
@@ -144,7 +145,9 @@ In order, stopping at the first step that fails:
    a line `no fast-forward of the product checkout <path> (<why>); the checkout
    was left as it is`, and goes on with its status unchanged.
 5. It runs `install.sh` from the same tree as the command, then
-   [tehas labels](#tehas-labels).
+   [tehas labels](#tehas-labels). With an upstream named neither the run nor
+   `install.sh` makes labels, and each says the skip: the labels need issues
+   write, wider than the cycle's table. LABELS_MAKER_WORDS
 6. Unless `--no-build`: it builds the sandbox image when there is none, when
    it is not on the commit `PI_RUKAS_FOLLOW` resolves to, when the instance's
    `sandbox.Dockerfile`, or a file it copies, is not the one the image was

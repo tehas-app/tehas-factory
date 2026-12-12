@@ -15,11 +15,17 @@
   that App era login until its manager writes the line, and a file login
   of another shape gives the factory no bot, which the load says once
   too, naming the setting and the file and never the value.
-- `tehas setup` on the upstream path keeps the person's gh token off the
-  run and gives its gh and git the factory's shim, so both fail closed
-  without the token minted through the upstream. It makes no labels and
-  says the skip: the labels need issues write, wider than the cycle's
-  table.
+- `tehas setup` on the upstream path drops every credential source of the
+  person's from the run (gh tokens, host and config directory, the askpass
+  programs, git's environment-level helpers and config, with no prompt left
+  open) and gives its gh and git only the factory's shim, so both fail
+  closed without the token minted through the upstream; a run that finds no
+  shim installed stops, naming the missing file. Neither the run nor the
+  first install of `install.sh` makes labels there, and each says the skip:
+  the labels need issues write, wider than the cycle's table. An upstream
+  run that finds an App configured before sweeps that App's cached token,
+  expiry and installation from the app, access, release, cycle and session
+  places, and keeps every login file.
 
 ### Adopter action
 
