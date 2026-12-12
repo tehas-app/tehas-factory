@@ -1439,6 +1439,22 @@ pub(crate) const GH_NAMES_OF_THE_PERSON: [&str; 7] = [
 pub(crate) fn own_gh_config_dir(home: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let dir = home.join("state/gh-config");
+    // A link at the name is refused, never followed: gh would read
+    // whatever the link names. A directory that stands there with files
+    // in it (a stored token, a hosts file from a gh run under this same
+    // name) goes out before the hand, so what gh reads is the run's own.
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} is a link: it must be a directory of the run's own", dir.display()),
+            ))
+        }
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&dir)?,
+        Ok(_) => {}
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+        Err(why) => return Err(why),
+    }
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     Ok(dir)
@@ -1949,6 +1965,55 @@ mod tests {
     fn put(d: &TestDir, token: &str, until: &str) {
         fs::write(d.join("token"), token).unwrap();
         fs::write(d.join("token.expires"), until).unwrap();
+    }
+
+    /// The gh config directory of the factory's own is handed out as the
+    /// doc says: a link at the name is refused, never followed, a
+    /// directory found with files in it goes out empty, and what is made
+    /// is readable only by the run.
+    #[test]
+    fn own_gh_config_dir_refuses_a_link_and_hands_out_an_empty_directory() {
+        let d = dir("gh-config");
+        let outside = d.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("hosts.yml"), "oauth_token: personal\n").unwrap();
+        let state = d.join("state");
+        fs::create_dir_all(&state).unwrap();
+        let at = state.join("gh-config");
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+        assert!(
+            own_gh_config_dir(d.path()).is_err(),
+            "a link at state/gh-config is refused, not handed to gh"
+        );
+        assert!(
+            outside.join("hosts.yml").exists(),
+            "the refused link was not followed into its target"
+        );
+        // A directory found with files in it is emptied before the hand.
+        fs::remove_file(&at).unwrap();
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("config.yml"), "git_protocol: ssh\n").unwrap();
+        fs::write(at.join("hosts.yml"), "oauth_token: personal\n").unwrap();
+        let got = own_gh_config_dir(d.path()).expect("the directory is handed out");
+        assert_eq!(got, at, "the run's directory is named by its owner");
+        assert!(
+            fs::read_dir(&got)
+                .expect("the directory is readable")
+                .next()
+                .is_none(),
+            "a directory found with files in it goes out empty"
+        );
+        fs::remove_dir_all(&got).unwrap();
+        let fresh = own_gh_config_dir(d.path()).expect("the directory is made");
+        assert_eq!(
+            fresh, at,
+            "the made directory stands at the one name"
+        );
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "the fresh directory is readable only by the run"
+        );
     }
 
     #[test]
