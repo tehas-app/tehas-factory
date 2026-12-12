@@ -550,10 +550,9 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   an indirect eval refused for caution. The loader refuses each of these
   reaches as well, in the module it compiles, with the parse's reason,
   and so it does a dynamic `import()` whose argument names no
-  specifier (anything but a string literal or a template literal with no
-  substitution; the parse already refused every argument but a string
-  literal): before, such a module loaded and could call an interface of
-  the world its list did not name.
+  specifier, anything but a string literal or a template literal with no
+  substitution, which the parse already refused: before, such a module
+  loaded and could call an interface of the world its list did not name.
 - The loader now takes code compiled from strings away before a plugin's
   module runs: the `Function` constructor, the async, generator and async
   generator function constructors, reached as globals or as the
