@@ -2096,7 +2096,7 @@ impl SetupRun {
         let owed = owed.display().to_string();
         tehas_core::testing::write_exe(
             run.d.join("install.sh"),
-            &format!(
+            format!(
                 "#!/bin/sh\n                 n=$(cat \"$TEHAS_INSTANCE_DIR/install-count\" 2>/dev/null || echo 0)\n                 n=$((n+1))\n                 echo \"$n\" > \"$TEHAS_INSTANCE_DIR/install-count\"\n                 if [ \"$n\" = 1 ]; then\n                   mkdir -p \"$TEHAS_HOME/shim\"\n                   : > \"$TEHAS_HOME/env.sh\"\n                   : > \"{owed}\"\n                   printf '#!/bin/sh\\nexit 0\\n' > \"$TEHAS_HOME/shim/gh\"\n                   chmod +x \"$TEHAS_HOME/shim/gh\"\n                 fi\n                 first_run=0\n                 if [ \"${{TEHAS_FIRST_INSTALL:-}}\" = 1 ] || {{ [ ! -f \"$TEHAS_HOME/env.sh\" ] || [ -f \"{owed}\" ]; }}; then\n                   first_run=1\n                 fi\n                 TEHAS_IDS_RECORD_CHILD=1 \"{exe}\" --exact github::tests::upstream_tests::the_ids_record_child --nocapture >/dev/null 2>&1\n                 rc=$?\n                 if [ \"$rc\" != 0 ]; then\n                   if [ \"$rc\" = 75 ] && [ \"$first_run\" = 1 ]; then\n                     echo \"tehas: the ids of the accounts come with the first update, which records them\"\n                   else\n                     echo \"tehas: nothing was installed\" >&2\n                     exit 78\n                   fi\n                 fi\n                 if [ \"$n\" = 1 ]; then\n                   rm -f \"{owed}\"\n                 fi\n                 exit 0\n",
                 owed = owed,
             ),
@@ -2511,7 +2511,6 @@ fn the_update_gate_records_the_deferred_ids_and_pin_through_the_mint() {
         "the App was entered neither for the mint nor for the pin"
     );
     let shown = crate::store::call(&run.home, &tehas_core::verb::Verb::ProjectPinShow)
-        .ok()
         .expect("the pin reads");
     assert_eq!(
         shown["id"].as_str(),
