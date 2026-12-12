@@ -629,17 +629,38 @@ fn no_byte_of_an_overlapping_chain_of_held_values_prints_on_a_sums_path() {
     }
 }
 
+/// Times `run` on an entry of `n` lines and one of `4 * n`, `n` doubling
+/// from 10000 until the short run takes 50 ms or reaches 1280000 lines,
+/// and holds the long run under ten times the short. `run` times only the
+/// write and returns its text; the long entry's text is returned.
+fn grows_at_its_length(what: &str, run: impl Fn(usize) -> (String, std::time::Duration)) -> String {
+    let mut n = 10_000;
+    let mut quarter = run(n).1;
+    while quarter.as_millis() < 50 && n < 1_280_000 {
+        n *= 2;
+        quarter = run(n).1;
+    }
+    let (text, whole) = run(4 * n);
+    assert!(
+        whole.as_secs_f64() < quarter.as_secs_f64() * 10.0,
+        "{} lines {what} took {whole:?}, the {n}-line entry {quarter:?}",
+        4 * n
+    );
+    text
+}
+
 // One held value covering a whole entry, with a second value on each
 // line: the cursor walk drops a span once it has ended, so the long span
 // costs one visit per line it covers and the entry is written in its
 // length, not in the square of it. The law times an entry against one of
-// its quarter length: a walk of the live spans costs about four times for
-// four times the lines, and a walk that revisits every span on every line
-// costs about sixteen, which misses the bound below with room.
+// its quarter length, the sizes growing until the short run is long enough
+// to time: a walk of the live spans costs about four times for four times
+// the lines, and a walk that revisits every span on every line costs about
+// sixteen, which misses the bound with room.
 #[test]
 fn a_held_value_over_a_whole_entry_is_written_at_its_length() {
     let short = "Qz9plainValue4242";
-    let given = |n: usize| -> (Values, String) {
+    let text = grows_at_its_length("under one long held value", |n| {
         let body = (0..n)
             .map(|i| format!("Zt7Vm4Qp9Xe{i:05}Kq2W pull {short} ok"))
             .collect::<Vec<String>>()
@@ -652,58 +673,36 @@ fn a_held_value_over_a_whole_entry_is_written_at_its_length() {
             .into_iter(),
             &[],
         );
-        (values, body)
-    };
-    let (values_small, small) = given(10_000);
-    let (values, long) = given(40_000);
-    let start = std::time::Instant::now();
-    let mut state = KeyState::new();
-    state.mask_entry_by(&values_small, None, &small);
-    let quarter = start.elapsed();
-    let start = std::time::Instant::now();
-    let mut state = KeyState::new();
-    let text = state.mask_entry_by(&values, None, &long);
-    let whole = start.elapsed();
+        let start = std::time::Instant::now();
+        let text = KeyState::new().mask_entry_by(&values, None, &body);
+        (text, start.elapsed())
+    });
     assert!(!text.contains(short), "a held value printed");
     assert!(
         !text.contains("Zt7Vm4Qp9Xe00000Kq2W"),
         "the long value printed"
     );
-    assert!(
-        quarter.as_millis() >= 50 && whole.as_secs_f64() < quarter.as_secs_f64() * 10.0,
-        "40000 lines under one long held value took {whole:?}, the 10000-line entry {quarter:?}"
-    );
 }
 
 // The held spans of an entry are sorted once and the walk carries a cursor
 // as the lines advance: an entry four times as long costs about four times
-// as much. A walk that revisits every span on every line costs about
-// sixteen times as much, and misses the bound below with room.
+// as much, the sizes growing until the short run is long enough to time.
+// A walk that revisits every span on every line costs about sixteen times
+// as much, and misses the bound with room.
 #[test]
 fn a_long_entry_of_held_values_is_written_at_its_length() {
     let value = "Qz9plainValue4242";
     let s = setup(&[("OTHER_SECRET", value)], &[]);
-    let entry = |n: usize| -> String {
-        (0..n)
+    let text = grows_at_its_length("each holding a value", |n| {
+        let entry = (0..n)
             .map(|i| format!("pull {i}% Qz9plainValue4242 ok"))
             .collect::<Vec<String>>()
-            .join("\n")
-    };
-    let small = entry(10_000);
-    let big = entry(40_000);
-    let start = std::time::Instant::now();
-    let mut state = KeyState::new();
-    state.mask_entry_by(&s.masks.whole, None, &small);
-    let quarter = start.elapsed();
-    let start = std::time::Instant::now();
-    let mut state = KeyState::new();
-    let text = state.mask_entry_by(&s.masks.whole, None, &big);
-    let whole = start.elapsed();
+            .join("\n");
+        let start = std::time::Instant::now();
+        let text = KeyState::new().mask_entry_by(&s.masks.whole, None, &entry);
+        (text, start.elapsed())
+    });
     assert!(!text.contains("Qz9plainValue4242"), "a held value printed");
-    assert!(
-        quarter.as_millis() >= 50 && whole.as_secs_f64() < quarter.as_secs_f64() * 10.0,
-        "40000 lines each holding a value took {whole:?}, the 10000-line entry {quarter:?}"
-    );
 }
 
 // The seed's private copy of the console prefix rule must cut where the
