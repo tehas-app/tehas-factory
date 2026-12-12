@@ -19,8 +19,9 @@ const WORD_MAX: usize = 64;
 const CLOCK_WORD_MAX: usize = 128;
 /// The bound for building a login (`Viewer::new`): 1 to 39 ASCII
 /// letters, digits or `-`, with single inner hyphens only, as the code
-/// host's accounts are (operator spec 10.1). Reading a ctx still accepts
-/// a login of up to 64 characters, as the schema does.
+/// host's accounts are (operator spec 10.1). A read instead holds a
+/// login to the read bound: 1 to 64 characters, as the schema does, and
+/// no control character.
 pub const LOGIN_MAX: usize = 39;
 /// The longest issue number, as stable ids are.
 const NUMBER_MAX: usize = 256;
@@ -109,24 +110,43 @@ pub struct Clock {
     pub missed: u32,
 }
 
-/// Who pressed. The login field is private: [`Viewer::new`] builds a
-/// viewer held to the code host's shape, and serde builds one from any
-/// text, as a ctx read does. Only [`Viewer::new`] holds that shape;
-/// [`Ctx::read`] holds a read login to 1 to 64 characters and to a
-/// press, and a serde call outside it holds no bound at all.
+/// Who pressed. The login field is private. Every read of a login
+/// holds the read bound: 1 to 64 characters and no control character.
+/// [`Ctx::read`] holds it, and so does a serde read of a `Viewer` or of
+/// a `Ctx` outside `Ctx::read`: an empty login, a control character or
+/// a login past 64 characters is refused wherever it is read.
+/// [`Viewer::new`] holds the code host's shape on top of the read
+/// bound, and is the only way to build a viewer by hand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ViewerRead")]
 pub struct Viewer {
     login: String,
+}
+
+/// The plain form a `Viewer` reads through: serde fills its one field
+/// from any text, and the `TryFrom` below holds the read bound before a
+/// `Viewer` exists.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewerRead {
+    login: String,
+}
+
+impl TryFrom<ViewerRead> for Viewer {
+    type Error = String;
+    fn try_from(read: ViewerRead) -> Result<Viewer, String> {
+        login_bound("viewer.login", &read.login)?;
+        Ok(Viewer { login: read.login })
+    }
 }
 
 impl Viewer {
     /// A viewer of `login`, held to the code host's own shape: 1 to
     /// [`LOGIN_MAX`] ASCII letters, digits or `-`, with single inner
     /// hyphens only, and no `[bot]` suffix (operator spec 10.1). A bot
-    /// has no signed-in session, so a pressed run never carries one. This
-    /// is the only place the shape holds: a viewer that serde builds, as
-    /// a ctx read does, is not held to it.
+    /// has no signed-in session, so a pressed run never carries one.
+    /// This is the only place the code host's shape holds; every read
+    /// of a login holds the read bound on top, here included.
     pub fn new(login: &str) -> Result<Viewer, String> {
         let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
         let shape = !login.is_empty()
@@ -289,15 +309,25 @@ impl Ctx {
             if self.trigger != Trigger::Press {
                 return Err("viewer is only on a press".to_string());
             }
-            // The schema lets a login of 64 characters through, so a read
-            // holds that bound; a host builds one of 39 (`Viewer::new`).
-            bounded("viewer.login", v.login(), WORD_MAX)?;
+            login_bound("viewer.login", v.login())?;
         }
         if let Some(i) = &self.item {
             bounded("item.number", &i.number, NUMBER_MAX)?;
         }
         Ok(())
     }
+}
+
+/// The bound every read holds a login to: 1 to `WORD_MAX` characters
+/// and no control character. The serde read of a `Viewer` and
+/// `Ctx::read` hold it through this one check, so the two paths agree
+/// on every login.
+fn login_bound(what: &str, text: &str) -> Result<(), String> {
+    bounded(what, text, WORD_MAX)?;
+    if text.chars().any(char::is_control) {
+        return Err(format!("{what} holds a control character"));
+    }
+    Ok(())
 }
 
 fn bounded(what: &str, text: &str, max: usize) -> Result<(), String> {

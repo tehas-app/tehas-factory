@@ -253,7 +253,10 @@ fn a_serde_read_of_a_viewer_holds_the_read_bound() {
     ];
     for login in &refused {
         let text = json!({"login": login}).to_string();
-        assert!(serde_json::from_str::<Viewer>(&text).is_err(), "viewer {login:?}");
+        assert!(
+            serde_json::from_str::<Viewer>(&text).is_err(),
+            "viewer {login:?}"
+        );
         let text = json!({"trigger": "press", "viewer": {"login": login}}).to_string();
         assert!(serde_json::from_str::<Ctx>(&text).is_err(), "ctx {login:?}");
     }
@@ -268,7 +271,10 @@ fn a_serde_read_of_a_viewer_holds_the_read_bound() {
     }
     let press: Ctx =
         serde_json::from_str(&sample("press")).expect("the press sample reads through serde");
-    assert_eq!(press.viewer, Some(Viewer::new("octocat").expect("a viewer")));
+    assert_eq!(
+        press.viewer,
+        Some(Viewer::new("octocat").expect("a viewer"))
+    );
 }
 
 /// Law: a serde read and `Ctx::read` agree on every login: for each
@@ -324,7 +330,10 @@ fn a_viewer_and_a_ctx_round_trip_through_serde() {
     let viewer: Viewer = serde_json::from_str(&text).expect(&login);
     let written = serde_json::to_string(&viewer).expect("a viewer is JSON");
     assert_eq!(doc!(&written), json!({"login": login}), "{login:?}");
-    assert_eq!(serde_json::from_str::<Viewer>(&written).expect(&login), viewer);
+    assert_eq!(
+        serde_json::from_str::<Viewer>(&written).expect(&login),
+        viewer
+    );
 }
 
 /// Law: a viewer rides only on a press. The clock and hook samples, given
