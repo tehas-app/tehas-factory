@@ -1503,6 +1503,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1dc"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5b0ebf6537e3e8db8bb7d21ecb6d7399738c953c757945c6b95e46c4e95df7b"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1710,8 +1716,10 @@ dependencies = [
  "oxc_span",
  "pulldown-cmark",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
+ "sha1dc",
  "sha2 0.10.9",
  "tehas-ports",
  "url",
