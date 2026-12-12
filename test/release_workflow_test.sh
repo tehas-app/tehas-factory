@@ -100,10 +100,12 @@ for step in 'minisign at a pinned version' 'jq at the pinned version' 'rust at t
   [ "$(pos "$step")" -lt "$build" ] || t_bad "$step runs after the build"
 done
 
-# step NAME: the run script of the step NAME, as the runner gets it.
+# step NAME: the run script of the step NAME, as the runner gets it. A job key
+# ends it too: a step of the last job has no step after it.
 step() {
   awk -v n="      - name: $1" '$0 == n {s = 1; next}
     s && /^      - (name|uses):/ {exit}
+    s && /^  [a-z][a-z-]*:$/ {exit}
     s == 2 {print substr($0, 11)}
     s && /^        run: \|$/ {s = 2}' "$workflow"
 }
