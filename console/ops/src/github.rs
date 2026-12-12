@@ -1054,6 +1054,27 @@ impl UpstreamMint {
     /// Written to a temporary name and moved into place: a symlink
     /// planted at the name is replaced, never followed into its target.
     fn failed(&self, dir: &Path) {
+        // Anything other than a plain file at the name would make the
+        // move into place fail and the minute be lost, so it goes
+        // first: a link or a pipe by remove_file, an empty directory
+        // by remove_dir. A directory with contents stays, and is said
+        // once on standard error.
+        let at = dir.join(FAILED_FILE);
+        if let Ok(meta) = fs::symlink_metadata(&at) {
+            if !meta.file_type().is_file() {
+                let gone = if meta.file_type().is_dir() {
+                    fs::remove_dir(&at).is_ok()
+                } else {
+                    fs::remove_file(&at).is_ok()
+                };
+                if !gone && at.exists() {
+                    eprintln!(
+                        "tehas: the refusal minute could not replace what stands in {}",
+                        dir.display()
+                    );
+                }
+            }
+        }
         let _ = keep_line(dir, FAILED_FILE, &(self.now)().to_string());
     }
 

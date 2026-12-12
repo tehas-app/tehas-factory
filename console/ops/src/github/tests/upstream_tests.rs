@@ -1635,7 +1635,11 @@ fn a_directory_at_the_minute_keeps_the_cooldown() {
             .recursive(true)
             .create(kept.join(FAILED_FILE))
             .unwrap();
-        assert_eq!(main(&words(&["--cycle"])), 1, "the refused mint kept a token");
+        assert_eq!(
+            main(&words(&["--cycle"])),
+            1,
+            "the refused mint kept a token"
+        );
         assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
         let said = fs::read_to_string(kept.join(FAILED_FILE)).expect("the minute is kept");
         assert!(said.trim().parse::<i64>().is_ok(), "{said}");
