@@ -54,6 +54,16 @@ t_eq "$(grep -rl TEHAS_ADAPTER_SOCK_DIR "$home/.config/systemd" "$fixture/host/s
 # The run that makes the home leaves the mark that says it is tehas's.
 t_eq "$([ -f "$th/$install_marker" ] && echo there)" "there"
 
+# An upstream run holds no token that may write issues, so no labels here.
+t_case "a first install with an upstream named enables the units and makes no labels"
+fresh
+instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
+t_run "$install"
+t_eq "$t_rc" 0
+t_lacks "$(t_calls gh)" "label create tehas:ready"
+t_contains "$t_out" "first install: enabled tehas-dispatch.timer tehas-dispatch.path, no labels made here: the labels need issues write, wider than the cycle's table. LABELS_MAKER_WORDS"
+t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
+
 t_case "another update holding the lock stops a real run before it installs anything"
 fresh
 instance

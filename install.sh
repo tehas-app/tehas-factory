@@ -1296,14 +1296,20 @@ first_index() {
 
 # The labels and the core units, once, on a first install. The optional units
 # only when their setting is on. Every later change to a unit file is the units
-# step's, which `tehas update` runs.
+# step's, which `tehas update` runs. With an upstream named no labels are made
+# here, and none need be: the labels need issues write, wider than the cycle's
+# table, and the run holds no token that may write issues (the same reason the
+# setup run says its skip with). The units are still enabled and the owed file
+# still cleared.
 first_install() {
   [ -f "$first_owed" ] || return 0
-  local units=() why="" line
+  local units=() why="" line no_labels=""
   line=$(export "${!TEHAS_@}"; "$loaded_console" update units) || line=""
   read -ra units <<<"$line"
   if [ "${#units[@]}" = 0 ]; then
     why="the console at $loaded_console did not name the units"
+  elif [ -n "$(upstream_opts)" ]; then
+    no_labels=1
   elif ! "$TEHAS_HOME/bin/tehas" labels >/dev/null; then
     why="tehas labels failed"
   elif ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
@@ -1314,7 +1320,11 @@ first_install() {
     return 0
   fi
   rm -f "$first_owed"
-  echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
+  if [ -n "$no_labels" ]; then
+    echo "first install: enabled ${units[*]}, no labels made here: the labels need issues write, wider than the cycle's table. LABELS_MAKER_WORDS"
+  else
+    echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
+  fi
 }
 
 # A unit systemd gave up on stays failed until it is reset: a failed
