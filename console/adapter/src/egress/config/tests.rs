@@ -2761,6 +2761,8 @@ fn the_error_header_names_its_cause_on_any_status() {
         ("protocol", FORM, Cause::Unformed),
         ("timeout", GATEWAY, Cause::Supplier),
         ("a word no one knows", FINE, Cause::Other),
+        ("mint", GATEWAY, Cause::MintFailed),
+        ("permissions", DESTINATION, Cause::MintFailed),
     ];
     for (word, status, want) in cases {
         let f = fake(
@@ -2840,6 +2842,60 @@ fn an_answer_past_the_cap_mints_nothing() {
         !format!("{why:?}").contains("PLANTED"),
         "the fault holds no answer: {why:?}"
     );
+}
+
+/// A 200 whose gzip body does not inflate is an answer that cannot be
+/// read, and so the mint's own refused answer: the mint's own named
+/// cause, no token, and nothing of the body in the fault.
+#[test]
+fn a_gzip_body_that_does_not_inflate_mints_nothing() {
+    let junk = format!("PLANTED-not-gzip-{}", "x".repeat(64));
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(
+            FINE,
+            &[("content-encoding", "gzip")],
+            junk.as_bytes(),
+        ))],
+    );
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "a body that will not inflate is the mint's own cause, not the host's"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+/// A 200 in an encoding the host does not know is no answer to read:
+/// the mint's own named cause, no token, and nothing of the body in
+/// the fault. The request asked `gzip` alone: what came in another
+/// coding is refused as the mint's own failure to answer.
+#[test]
+fn an_answer_in_an_unknown_encoding_mints_nothing() {
+    let f = fake(
+        A,
+        vec![Act::Answer(answer_bytes(
+            FINE,
+            &[("content-encoding", "br")],
+            good_body(false).as_bytes(),
+        ))],
+    );
+    let why = mint_fault(&f, &cycle_bound(false));
+    assert_eq!(
+        why,
+        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        "an unreadable coding is the mint's own cause, not the host's"
+    );
+    assert!(
+        !format!("{why:?}").contains("PLANTED"),
+        "the fault holds no answer: {why:?}"
+    );
+    assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
 }
 
 /// The mint dials what core resolved and nothing else: no name of the

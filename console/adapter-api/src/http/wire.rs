@@ -188,6 +188,12 @@ impl Cause {
             "not-served" => Cause::NotServed,
             "destination" => Cause::Destination,
             "protocol" => Cause::Unformed,
+            // The contract's own words for a mint that did not happen:
+            // `mint` for an answer the supplier did not give, and
+            // `permissions` for a bound asked wider than the route
+            // takes. Neither has a cause of its own, so each names the
+            // mint's own, as a refused answer of the mint's does.
+            "mint" | "permissions" => Cause::MintFailed,
             "timeout" | "resolve" | "address" | "connect" | "tls" | "answer" | "encoding"
             | "body-cap" => Cause::Supplier,
             _ => Cause::Other,
