@@ -202,8 +202,9 @@ fn a_pressed_ctx_carries_the_session_login_only_with_the_grant() {
     }
 }
 
-/// Law: a login is 1 to 39 ASCII letters, digits or `-`, not starting
-/// with `-` (the code host's own shape, operator spec 10.1).
+/// Law: a login is 1 to 39 ASCII letters, digits or `-` with single
+/// inner hyphens, and no `[bot]` suffix (the code host's own shape,
+/// operator spec 10.1).
 #[test]
 fn a_viewer_login_out_of_shape_is_refused() {
     assert_eq!(LOGIN_MAX, 39);
@@ -217,6 +218,10 @@ fn a_viewer_login_out_of_shape_is_refused() {
         "octocät".into(),
         "octo\ncat".into(),
         "octo\u{7f}cat".into(),
+        "a-".into(),
+        "a--b".into(),
+        "-a".into(),
+        "octocat[bot]".into(),
     ];
     for login in &refused {
         assert!(Viewer::new(login).is_err(), "{login:?}");
@@ -226,6 +231,7 @@ fn a_viewer_login_out_of_shape_is_refused() {
         "a".repeat(39),
         "octo-cat".into(),
         "Octo9".into(),
+        "a-b-c".into(),
     ] {
         assert_eq!(
             Viewer::new(&login),

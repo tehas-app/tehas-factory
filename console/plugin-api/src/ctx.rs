@@ -18,8 +18,8 @@ use tehas_ports::{StableId, WebLink, WorkOrderId};
 const WORD_MAX: usize = 64;
 const CLOCK_WORD_MAX: usize = 128;
 /// The longest login of the code host, as its accounts are: 1 to 39
-/// ASCII letters, digits or `-`, not starting with `-` (operator spec
-/// 10.1).
+/// ASCII letters, digits or `-`, with single inner hyphens only
+/// (operator spec 10.1).
 pub const LOGIN_MAX: usize = 39;
 /// The longest issue number, as stable ids are.
 const NUMBER_MAX: usize = 256;
@@ -117,20 +117,24 @@ pub struct Viewer {
 
 impl Viewer {
     /// A viewer of `login`, held to the code host's own shape: 1 to
-    /// [`LOGIN_MAX`] ASCII letters, digits or `-`, not starting with `-`.
+    /// [`LOGIN_MAX`] ASCII letters, digits or `-`, with single inner
+    /// hyphens only, and no `[bot]` suffix (operator spec 10.1). A bot
+    /// has no signed-in session, so a pressed run never carries one.
     pub fn new(login: &str) -> Result<Viewer, String> {
         let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
-        if !login.is_empty()
+        let shape = !login.is_empty()
             && login.len() <= LOGIN_MAX
             && !login.starts_with('-')
-            && login.bytes().all(ok)
-        {
+            && !login.ends_with('-')
+            && !login.contains("--")
+            && login.bytes().all(ok);
+        if shape {
             Ok(Viewer {
                 login: login.to_string(),
             })
         } else {
             Err(format!(
-                "{login:?} is not a login: 1 to {LOGIN_MAX} ASCII letters, digits or `-`, not starting with `-`"
+                "{login:?} is not a login: 1 to {LOGIN_MAX} ASCII letters, digits or `-` with single inner hyphens, and no `[bot]` suffix (operator spec 10.1)"
             ))
         }
     }
