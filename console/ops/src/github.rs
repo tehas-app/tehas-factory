@@ -1613,25 +1613,46 @@ fn lender_with(
 /// units settled (`tehas_core::features::adapter_host_in`): with the adapter
 /// host installed and its socket directory given, the operator's site over
 /// the console's own caller socket, asked as the factory by `caller`, and
-/// None when that host answers no tickets port or does not answer at all.
-/// The caller refuses on a None and asks GitHub no other way. On every other
-/// host `direct` is the handle, and on the adapter branch it never runs, so
-/// no runner of gh is made there. `pin` is the project's id on record as the
-/// caller read it, which the site holds its writes to.
+/// `Err` with the reason when there is no handle: a host that is down or
+/// silent, an empty socket directory, an unreadable project pin, or a site
+/// that serves no tickets port. The caller refuses on an `Err` and asks
+/// GitHub no other way. On every other host `direct` is the handle, and on
+/// the adapter branch it never runs, so no runner of gh is made there. `pin`
+/// is the project's id on record as the caller read it, which the site holds
+/// its writes to.
 pub fn operator_tickets(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
     caller: &'static str,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
     direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
-) -> Option<Box<dyn tehas_ports::Tickets>> {
+) -> Result<Box<dyn tehas_ports::Tickets>, String> {
     if !tehas_core::features::adapter_host_in(lookup, home) {
-        return Some(direct());
+        return Ok(direct());
     }
-    // The adapter branch asks the operator's host and no gh: a host that
-    // is down, silent or serving no tickets port answers no handle, as the
-    // poll's preflight stops on it. The id on record names the factory to
-    // the host, as the poll's site names it.
+    operator_site(lookup, home, caller, pin)
+}
+
+/// The operator's tickets handle over the console's own caller socket, or
+/// the reason its site could not be had: the host down or silent, the
+/// socket directory given but empty, or the project's id on record
+/// unreadable, each said as the poll's preflight says its `down.why`; and
+/// the reason the site serves no tickets port. The id on record names the
+/// factory to the host, as the poll's site names it, and the site holds its
+/// writes to that id.
+fn operator_site(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    caller: &'static str,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+    // An id on record that cannot be read is refused before the host is
+    // asked, in the store's own words: the site holds its writes to a pin
+    // it does not have, and a read that cannot say what it pins is no read
+    // to answer with the host's silence or health.
+    if let Err(why) = pin.as_ref() {
+        return Err(why.clone());
+    }
     let bot = home.map(|home| tehas_core::accounts::bot(home).1);
     let site = tehas_adapter_api::operator::connect_with(
         lookup,
@@ -1640,11 +1661,11 @@ pub fn operator_tickets(
         bot.flatten(),
         tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
     )
-    .ok()?;
+    .map_err(|down| down.why)?;
     use tehas_ports::{Actor, Caller, Scope, Site};
     site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
-        .ok()
         .map(|h| h as Box<dyn tehas_ports::Tickets>)
+        .map_err(|_| "no site serves the tickets port".to_string())
 }
 
 /// The token of the update's read of tehas's own releases, when the instance

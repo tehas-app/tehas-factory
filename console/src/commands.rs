@@ -516,13 +516,16 @@ fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::
 
 /// A tickets read handle on `repo` for the approval read of `tehas start`,
 /// on the branch the poll takes: with the adapter host on, the operator's
-/// handle over the console's own caller socket, and None when that host
-/// answers no tickets port or does not answer at all; the start refuses on
-/// a None, it does not ask GitHub another way. On every other host the
-/// built-in handle asks with gh of `PATH` each call in `bound`:
-/// `host/env.sh` puts the GitHub App shim first there, so the read asks as
-/// the factory's App.
-fn start_tickets(repo: &str, bound: std::time::Duration) -> Option<Box<dyn tehas_ports::Tickets>> {
+/// handle over the console's own caller socket, and `Err` with the reason
+/// when that host answers no tickets port, does not answer at all, or was
+/// given no socket directory; the start refuses on an `Err`, it does not ask
+/// GitHub another way. On every other host the built-in handle asks with gh
+/// of `PATH` each call in `bound`: `host/env.sh` puts the GitHub App shim
+/// first there, so the read asks as the factory's App.
+fn start_tickets(
+    repo: &str,
+    bound: std::time::Duration,
+) -> Result<Box<dyn tehas_ports::Tickets>, String> {
     let (home, pin) = crate::wiring::home_pin();
     tehas_ops::github::operator_tickets(
         &tehas_core::features::env_lookup,

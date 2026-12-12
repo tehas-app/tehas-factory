@@ -144,9 +144,9 @@ fn the_adapter_branch_reads_the_operator_and_runs_no_maker() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The adapter branch on a host that serves no tickets port: no handle,
-/// and the caller's maker never runs, so the start refuses by name and no
-/// gh is asked.
+/// The adapter branch on a host that serves no tickets port: the reason
+/// says no site serves the tickets port, and the caller's maker never runs,
+/// so the start refuses by name and no gh is asked.
 #[test]
 fn an_operator_that_serves_no_tickets_port_answers_no_handle() {
     let world = world();
@@ -164,17 +164,18 @@ fn an_operator_that_serves_no_tickets_port_answers_no_handle() {
             .map(|h| h as Box<dyn Tickets>)
             .expect("the caller's site serves the port")
     });
-    assert!(
-        handle.is_none(),
-        "a site with no tickets port answers no handle"
-    );
+    let Err(why) = handle else {
+        panic!("a site with no tickets port answers no handle");
+    };
+    assert!(why.contains("no site serves the tickets port"), "{why}");
     assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The adapter branch on a host that does not answer at all: no handle,
-/// and no gh runner made.
+/// The adapter branch on a host that does not answer at all: the reason is
+/// the host's own down reason, as the poll's preflight prints it, and no gh
+/// runner is made.
 #[test]
 fn an_operator_that_does_not_answer_answers_no_handle() {
     let silent = temp("silent");
@@ -190,11 +191,73 @@ fn an_operator_that_does_not_answer_answers_no_handle() {
             .map(|h| h as Box<dyn Tickets>)
             .expect("the caller's site serves the port")
     });
-    assert!(
-        handle.is_none(),
-        "a host that does not answer serves no port"
-    );
+    let Err(why) = handle else {
+        panic!("a host that does not answer serves no port");
+    };
+    assert!(why.contains("does not answer"), "{why}");
     assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     let _ = std::fs::remove_dir_all(&silent);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The adapter branch with the socket directory set but empty: the reason
+/// says the directory is empty, as the poll's preflight stops on it, and no
+/// gh runner is made.
+#[test]
+fn an_empty_socket_directory_says_its_own_reason() {
+    let pairs = adapter("");
+    let home = installed();
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let site = FakeSite::new(&World::new());
+    let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+            .expect("the caller's site serves the port")
+    });
+    let Err(why) = handle else {
+        panic!("a socket directory set but empty answers no handle");
+    };
+    assert!(why.contains("empty"), "{why}");
+    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The adapter branch with the project's id on record unreadable: the
+/// reason carries the record's own words, not the site's, and no gh runner
+/// is made. A served host answers, so only the pin can be the reason.
+#[test]
+fn an_unreadable_project_pin_is_said_by_name() {
+    let world = world();
+    let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+    let pairs = adapter(served.dir().to_str().unwrap());
+    let home = installed();
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let site = FakeSite::new(&World::new());
+    let handle = operator_tickets(
+        &lookup(&pairs),
+        Some(&home),
+        "start",
+        Err("the store did not answer the id".to_string()),
+        move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+                .ok()
+                .map(|h| h as Box<dyn Tickets>)
+                .expect("the caller's site serves the port")
+        },
+    );
+    let Err(why) = handle else {
+        panic!("an unreadable project pin answers no handle");
+    };
+    assert!(
+        why.contains("the store did not answer the id"),
+        "the reason carries the record's words: {why}"
+    );
+    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    drop(served);
     let _ = std::fs::remove_dir_all(&home);
 }

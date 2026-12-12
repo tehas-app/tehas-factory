@@ -10,8 +10,10 @@
 //! starts here. `--clear` takes back an approval no cycle has used.
 //!
 //! The issue is read on the tickets port with the handle the command's
-//! opener hands it: the command runs no gh of its own, and where no site
-//! serves the port it refuses instead of asking GitHub some other way.
+//! opener hands it: the opener answers a handle or the reason it had none,
+//! the command runs no gh of its own, and where no site serves the port it
+//! says the opener's reason and records nothing instead of asking GitHub
+//! some other way.
 //!
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.
@@ -171,11 +173,13 @@ fn not_read(repo: &str, n: u64, why: &Outcome) -> (u8, String) {
 }
 
 /// The handle of the issue read, and the repository it reads, or the status
-/// and the line that say why there is none. Nothing falls back to a gh run
-/// here: a start either asks the site or refuses.
+/// and the line that say why there is none: the opener answers a handle or
+/// the reason it had none, and the line names the repository and the reason
+/// as the opener said them. Nothing falls back to a gh run here: a start
+/// either asks the site or refuses.
 fn read_site(
     repo: Option<String>,
-    open: impl FnOnce(&str, Duration) -> Option<Box<dyn Tickets>>,
+    open: impl FnOnce(&str, Duration) -> Result<Box<dyn Tickets>, String>,
 ) -> Result<(String, Box<dyn Tickets>), (u8, String)> {
     let Some(repo) = repo else {
         return Err((
@@ -184,11 +188,8 @@ fn read_site(
         ));
     };
     match open(&repo, READ_BOUND) {
-        Some(tickets) => Ok((repo, tickets)),
-        None => Err((
-            exit::FAILED,
-            format!("{repo}: no site serves the tickets port"),
-        )),
+        Ok(tickets) => Ok((repo, tickets)),
+        Err(why) => Err((exit::FAILED, format!("{repo}: {why}"))),
     }
 }
 
@@ -298,7 +299,10 @@ fn clear(here: &Path, a: &Asked) -> u8 {
     0
 }
 
-pub fn main(given: &[String], open: impl FnOnce(&str, Duration) -> Option<Box<dyn Tickets>>) -> u8 {
+pub fn main(
+    given: &[String],
+    open: impl FnOnce(&str, Duration) -> Result<Box<dyn Tickets>, String>,
+) -> u8 {
     let asked = match words(given) {
         Ok(a) => a,
         Err(rc) => return rc,
@@ -376,15 +380,16 @@ mod tests {
     }
 
     /// The factory's handle of the ports' fake, as the wiring hands one to
-    /// the command.
-    fn tickets_of(site: &dyn tehas_ports::Site) -> Option<Box<dyn Tickets>> {
+    /// the command: the same reason an opener gives when its site serves no
+    /// tickets port.
+    fn tickets_of(site: &dyn tehas_ports::Site) -> Result<Box<dyn Tickets>, String> {
         site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
-            .ok()
             .map(|h| h as Box<dyn Tickets>)
+            .map_err(|_| "no site serves the tickets port".to_string())
     }
 
     /// An opener over the ports' fake.
-    fn opener(world: &World) -> impl Fn(&str, Duration) -> Option<Box<dyn Tickets>> {
+    fn opener(world: &World) -> impl Fn(&str, Duration) -> Result<Box<dyn Tickets>, String> {
         let site = FakeSite::new(world);
         move |_repo, _bound| tickets_of(&site)
     }
@@ -394,7 +399,7 @@ mod tests {
         world: &World,
         op: TicketsOp,
         fault: Fault,
-    ) -> impl Fn(&str, Duration) -> Option<Box<dyn Tickets>> {
+    ) -> impl Fn(&str, Duration) -> Result<Box<dyn Tickets>, String> {
         let site = Faulty::new(FakeSite::new(world)).on(Op::Tickets(op), fault);
         move |_repo, _bound| tickets_of(&site)
     }
@@ -539,7 +544,7 @@ mod tests {
         let seen = std::cell::Cell::new(Duration::from_secs(0));
         let (rc, line) = read_site(Some(REPO.to_string()), |_repo, bound| {
             seen.set(bound);
-            None
+            Err("no site serves the tickets port".to_string())
         })
         .err()
         .expect("no opener answers a handle");
@@ -676,7 +681,7 @@ mod tests {
         let asked_site = std::cell::Cell::new(false);
         let (rc, line) = read_site(None, |_repo, _bound| {
             asked_site.set(true);
-            None
+            Err("the opener was asked without a repository".to_string())
         })
         .err()
         .expect("no repository named answers no handle");
