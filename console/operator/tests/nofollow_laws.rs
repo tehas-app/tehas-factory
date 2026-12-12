@@ -74,7 +74,7 @@ impl World {
 /// Makes a fifo at `path`: no read of the port may wait on it.
 fn make_fifo(path: &Path) {
     rustix::fs::mknodat(
-        &rustix::fs::CWD,
+        rustix::fs::CWD,
         path,
         rustix::fs::FileType::Fifo,
         rustix::fs::Mode::from_bits_retain(0o600),
@@ -158,22 +158,22 @@ fn refuse_a_link_at(step: &str) {
         "a call came through the link at {step}: {text}"
     );
     assert!(
-        matches!(read, Err(_)),
+        read.is_err(),
         "a read answered through the link at {step}: {read:?}"
     );
     assert!(
-        matches!(written, Err(_)),
+        written.is_err(),
         "a write landed through the link at {step}: {written:?}"
     );
     if deep {
         // A link on the way is not a directory on the way either: no
         // call answers as what stands behind the link.
         assert!(
-            matches!(stat, Err(_)),
+            stat.is_err(),
             "a stat answered through the link at {step}: {stat:?}"
         );
         assert!(
-            matches!(removed, Err(_)),
+            removed.is_err(),
             "a remove came through the link at {step}: {removed:?}"
         );
         if let Ok(entries) = &listed {
@@ -194,7 +194,11 @@ fn refuse_a_link_at(step: &str) {
         // The link at the last step answers as the link it is, and the
         // remove that takes the link takes the link alone.
         match &stat {
-            Ok(stat) => assert_eq!(stat.kind, Kind::Other, "the link was not named a link: {stat:?}"),
+            Ok(stat) => assert_eq!(
+                stat.kind,
+                Kind::Other,
+                "the link was not named a link: {stat:?}"
+            ),
             Err(why) => assert!(
                 matches!(why, Error::Missing(_) | Error::Refused(_)),
                 "the link's stat: {stat:?}"
@@ -272,12 +276,11 @@ fn a_link_swapped_in_after_the_look_is_not_followed() {
     });
     let mut files = world.files();
     for round in 0..10_000 {
-        match files.read(&ask("/out/a/b/c.txt")) {
-            Ok(bytes) => assert!(
+        if let Ok(bytes) = files.read(&ask("/out/a/b/c.txt")) {
+            assert!(
                 !bytes.windows(OUTSIDE.len()).any(|w| w == OUTSIDE),
                 "read {round} came through a link swapped in after the look"
-            ),
-            Err(_) => {}
+            );
         }
     }
     drop(racer);
@@ -309,20 +312,20 @@ fn a_listing_never_enters_a_directory_swapped_for_a_link() {
     // directory and enter the link that stands in its place a moment
     // later, and answer nothing from behind it.
     let racer = Racer::start(move |stop| {
-            let mut link = true;
-            while !stop.load(Ordering::Relaxed) {
-                let _ = fs::remove_file(&d);
-                let _ = fs::remove_dir_all(&d);
-                if link {
-                    let _ = unix_fs::symlink(&hidden, &d);
-                    // Stand in the link's shape long enough for a
-                    // listing that read the parent a moment ago to
-                    // open this name again while it is still a link.
-                    thread::sleep(Duration::from_micros(150));
-                } else {
-                    let _ = fs::create_dir(&d);
-                    let _ = fs::write(d.join("f"), b"f");
-                }
+        let mut link = true;
+        while !stop.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&d);
+            let _ = fs::remove_dir_all(&d);
+            if link {
+                let _ = unix_fs::symlink(&hidden, &d);
+                // Stand in the link's shape long enough for a
+                // listing that read the parent a moment ago to
+                // open this name again while it is still a link.
+                thread::sleep(Duration::from_micros(150));
+            } else {
+                let _ = fs::create_dir(&d);
+                let _ = fs::write(d.join("f"), b"f");
+            }
             link = !link;
         }
     });
@@ -357,9 +360,7 @@ fn a_fifo_or_socket_in_a_root_is_refused_without_waiting() {
     for name in ["/out/pipe", "/out/sock", "/given/12/pipe"] {
         let start = Instant::now();
         let mut files = world.files();
-        let answer = answered_within(Duration::from_millis(100), move || {
-            files.read(&ask(name))
-        });
+        let answer = answered_within(Duration::from_millis(100), move || files.read(&ask(name)));
         let took = start.elapsed();
         let answer = answer.expect("a read waited on an open instead of refusing");
         assert!(

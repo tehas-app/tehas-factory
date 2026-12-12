@@ -23,19 +23,32 @@
 //! changes the disk: past it the call starts no change to the disk,
 //! under any root. A step already started may still finish after the
 //! answer.
+//!
+//! No open under a root follows a link, at any step or in any race:
+//! every open is made by handle from the root's own descriptor, with
+//! openat2 refusing anything the root does not hold beneath it, and a
+//! per part walk with O_NOFOLLOW where the kernel lacks it. Every open
+//! adds O_NONBLOCK and O_CLOEXEC, and the kind of an entry is judged on
+//! the open handle, never on an earlier look: only a regular file is
+//! read, only a directory is listed, and a device, fifo or socket is
+//! refused, never opened for reading and never waited on.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags};
 
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
-use tehas_plugin_api::grant::{refused, Grants, Live, Name, Rel, Root, RunPath};
+use tehas_plugin_api::grant::{refused, Grants, Live, Name, Root, RunPath};
 use tehas_plugin_api::port::Fs;
 
 use tehas_core::lock::Held;
@@ -119,27 +132,60 @@ impl Roots {
     ) -> io::Result<()> {
         let into = into.into();
         fs::create_dir(&into)?;
-        let read = match fs::read_dir(source) {
-            Ok(read) => read,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+        // The copy is made by handle at both ends: the source is read
+        // as one open directory, each feed is judged and read on a
+        // handle opened without following a link, and each copy is
+        // made new in the opened place, at once readable by all.
+        let source = match rfs::openat(rfs::CWD, source, DIR_FLAGS, Mode::empty()) {
+            Ok(source) => source,
+            Err(rustix::io::Errno::NOENT) => {
                 self.feed = Some(into);
                 return Ok(());
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         };
-        for child in read {
-            let child = child?;
-            let Some(name) = child.file_name().to_str().map(str::to_string) else {
+        let into_dir = rfs::openat(rfs::CWD, &into, DIR_FLAGS, Mode::empty())?;
+        let read = Dir::read_from(&source)?;
+        for child in read.flatten() {
+            if is_dot(child.file_name()) {
+                continue;
+            }
+            let Some(name) = child.file_name().to_str().ok().map(str::to_string) else {
                 continue;
             };
             let granted = json_name(&name)
                 .is_some_and(|stem| Name::parse(stem).is_ok() && grants.has_feed(stem));
-            if !granted || !child.file_type()?.is_file() {
+            if !granted {
                 continue;
             }
-            let placed = into.join(&name);
-            fs::write(&placed, fs::read(child.path())?)?;
-            fs::set_permissions(&placed, fs::Permissions::from_mode(0o444))?;
+            let open = OFlags::RDONLY
+                .union(OFlags::NOFOLLOW)
+                .union(OFlags::NONBLOCK)
+                .union(OFlags::NOCTTY)
+                .union(OFlags::CLOEXEC);
+            let Ok(handle) = rfs::openat(&source, child.file_name(), open, Mode::empty()) else {
+                continue;
+            };
+            if !rfs::fstat(&handle)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
+            {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            fs::File::from(handle).read_to_end(&mut bytes)?;
+            let create = OFlags::WRONLY
+                .union(OFlags::CREATE)
+                .union(OFlags::EXCL)
+                .union(OFlags::NOFOLLOW)
+                .union(OFlags::NONBLOCK)
+                .union(OFlags::CLOEXEC);
+            let placed = rfs::openat(
+                &into_dir,
+                child.file_name(),
+                create,
+                Mode::from_bits_retain(0o444),
+            )?;
+            fs::File::from(placed).write_all(&bytes)?;
         }
         self.feed = Some(into);
         Ok(())
@@ -183,6 +229,14 @@ impl Files {
             state_entries: STATE_ENTRIES_MAX,
             lock_wait: FS_CALL,
         }
+    }
+
+    /// The laws' switch: with it on, every open under a root takes the
+    /// walk one part at a time, as it does on a kernel without openat2.
+    /// Nothing else turns it, and it is read again at each open, so a
+    /// law may set it for one table of cases and let it go after.
+    pub fn force_fallback_walk(on: bool) {
+        FORCE_WALK.store(on, Ordering::Relaxed);
     }
 
     /// The cap on one written file, in bytes, lowered for a law.
@@ -291,217 +345,276 @@ impl Files {
         })
     }
 
-    /// The file or directory `path` names on the operator's disk, under
-    /// its root. None when the run holds no files under that root.
-    fn disk(&self, path: &RunPath) -> Option<PathBuf> {
-        let under = |dir: &Path, rel: &Rel| {
-            rel.parts()
-                .iter()
-                .fold(dir.to_path_buf(), |p, part| p.join(part))
+    /// The open of the root `path` stands under, and the parts of its
+    /// name below it. Ok(None) when the run holds no files under that
+    /// root; an Err when the operator's own disk refused the root. With
+    /// `make`, a root that is not there yet is made: the root itself
+    /// stands in the operator's own tree, and only a write may ask.
+    fn below(
+        &self,
+        path: &RunPath,
+        make: bool,
+    ) -> rustix::io::Result<Option<(OwnedFd, Vec<String>)>> {
+        let (dir, parts) = match path.root() {
+            Root::Product(rel) => (self.roots.product.as_deref(), rel.parts().to_vec()),
+            Root::Out(rel) => (Some(self.roots.out.as_path()), rel.parts().to_vec()),
+            Root::Work(rel) => (self.roots.work.as_deref(), rel.parts().to_vec()),
+            Root::State(rel) => (self.roots.state.as_deref(), rel.parts().to_vec()),
+            Root::Feed(Some(name)) => (
+                self.roots.feed.as_deref(),
+                vec![format!("{}.json", name.as_str())],
+            ),
+            Root::Live(Some(live)) => (
+                self.roots.live.as_deref(),
+                vec![format!("{}.json", live.word())],
+            ),
+            Root::Given(Some((issue, rel))) => {
+                let mut parts = vec![issue.to_string()];
+                parts.extend(rel.parts().iter().cloned());
+                (self.roots.given.as_deref(), parts)
+            }
+            Root::Feed(None) => (self.roots.feed.as_deref(), Vec::new()),
+            Root::Live(None) => (self.roots.live.as_deref(), Vec::new()),
+            Root::Given(None) => (self.roots.given.as_deref(), Vec::new()),
         };
-        match path.root() {
-            Root::Product(rel) => Some(under(self.roots.product.as_ref()?, rel)),
-            Root::Out(rel) => Some(under(&self.roots.out, rel)),
-            Root::Work(rel) => Some(under(self.roots.work.as_ref()?, rel)),
-            Root::State(rel) => Some(under(self.roots.state.as_ref()?, rel)),
-            Root::Feed(Some(name)) => Some(
-                self.roots
-                    .feed
-                    .as_ref()?
-                    .join(format!("{}.json", name.as_str())),
-            ),
-            Root::Live(Some(live)) => Some(
-                self.roots
-                    .live
-                    .as_ref()?
-                    .join(format!("{}.json", live.word())),
-            ),
-            Root::Given(Some((issue, rel))) => Some(under(
-                &self.roots.given.as_ref()?.join(issue.to_string()),
-                rel,
-            )),
-            Root::Feed(None) => self.roots.feed.clone(),
-            Root::Live(None) => self.roots.live.clone(),
-            Root::Given(None) => self.roots.given.clone(),
+        let Some(dir) = dir else { return Ok(None) };
+        open_root(dir, make).map(|root| Some((root, parts)))
+    }
+
+    /// The kind of `path`'s entry under an open root, its own link not
+    /// followed. None when it is not there or the disk refused the look.
+    fn kind_at(&self, root: &OwnedFd, parts: &[String]) -> Option<Kind> {
+        look(root, parts)
+            .ok()
+            .flatten()
+            .map(|stat| kind_of_stat(&stat))
+    }
+
+    /// What a read of what its open refused answers: a directory asked
+    /// as a file is `refused`, a device, fifo or socket is refused too
+    /// (it is never opened for reading), and the rest is `missing`.
+    fn read_absent(&self, root: &OwnedFd, parts: &[String], path: &RunPath) -> Error {
+        match look(root, parts).ok().flatten() {
+            Some(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory => refused(format!("{path} is a directory")),
+                FileType::RegularFile | FileType::Symlink => missing(format!("no file {path}")),
+                _ => refused(format!("{path} is no regular file")),
+            },
+            None => missing(format!("no file {path}")),
         }
     }
 
-    /// The kind of `path`, without following a link. None when it is not
-    /// there.
-    fn kind(&self, path: &RunPath) -> Option<Kind> {
-        let meta = fs::symlink_metadata(self.disk(path)?).ok()?;
-        let kind = if meta.file_type().is_symlink() {
-            Kind::Other
-        } else if meta.is_dir() {
-            Kind::Dir
-        } else {
-            Kind::File
-        };
-        Some(kind)
-    }
-
-    /// The error of a call that asked for what is not there: a directory
-    /// asked as a file is `refused`, the rest is `missing`.
-    fn absent(&self, path: &RunPath, what: &str) -> Error {
-        match self.kind(path) {
-            Some(Kind::Dir) => refused(format!("{path} is a directory")),
-            _ => missing(format!("no {what} {path}")),
-        }
-    }
-
-    /// The entries directly under the directory at `disk`, as run paths
-    /// under `prefix`: the names a listing answers. `shown` drops the
-    /// names the run's roots do not show (the feed's and the live's
-    /// `.json` files, the given issues); a link is listed and never
-    /// entered.
+    /// The entries under the directory at `parts`, as run paths under
+    /// `prefix`: the names a listing answers. `shown` drops the names
+    /// the run's roots do not show (the feed's and the live's `.json`
+    /// files, the given issues); a link is listed and never entered.
+    ///
+    /// Iterative, like the walk of `/state`: each directory is read
+    /// whole from its open handle before any of its children is
+    /// entered, so the listing holds one descriptor at a time, not one
+    /// per level. A directory kept for recursion is opened again from
+    /// the root handle and follows no link: one swapped in since the
+    /// parent was read is listed as what it is and not entered.
     fn entries(
         &self,
-        dir: &Path,
+        root: &OwnedFd,
+        base: &[String],
         prefix: &str,
         recursive: bool,
         shown: &dyn Fn(&str, Kind) -> bool,
         found: &mut BTreeMap<String, Kind>,
     ) {
-        // Iterative, like the walk of `/state`: each directory is read
-        // whole before any of its children is entered, so the listing
-        // holds one descriptor at a time, not one per level.
-        let mut stack = vec![(dir.to_path_buf(), prefix.to_string())];
-        while let Some((here, prefix)) = stack.pop() {
-            let Ok(read) = fs::read_dir(&here) else {
+        let mut stack: Vec<(Vec<String>, String)> = vec![(base.to_vec(), prefix.to_string())];
+        while let Some((chain, prefix)) = stack.pop() {
+            let Ok(dir) = open_dirs(root, &chain) else {
+                continue;
+            };
+            let Ok(read) = Dir::read_from(&dir) else {
                 continue;
             };
             for child in read.flatten() {
-                let Some(name) = child.file_name().to_str().map(str::to_string) else {
+                if is_dot(child.file_name()) {
+                    continue;
+                }
+                let Ok(name) = child.file_name().to_str() else {
                     continue;
                 };
-                let Ok(kind) = child.file_type().map(|t| {
-                    if t.is_symlink() {
-                        Kind::Other
-                    } else if t.is_dir() {
-                        Kind::Dir
-                    } else {
-                        Kind::File
-                    }
-                }) else {
-                    continue;
+                let name = name.to_string();
+                let kind = match child.file_type() {
+                    t if t.is_symlink() => Some(Kind::Other),
+                    t if t.is_dir() => Some(Kind::Dir),
+                    t if t.is_file() => Some(Kind::File),
+                    _ => look_at(&dir, OsStr::new(&name))
+                        .ok()
+                        .flatten()
+                        .map(|stat| kind_of_stat(&stat)),
                 };
+                let Some(kind) = kind else { continue };
                 if !shown(&name, kind) {
                     continue;
                 }
                 let run = format!("{prefix}/{name}");
                 found.insert(run.clone(), kind);
                 if recursive && kind == Kind::Dir {
-                    stack.push((child.path(), run));
+                    let mut deeper = chain.clone();
+                    deeper.push(name);
+                    stack.push((deeper, run));
                 }
             }
         }
     }
 
     /// The directories a removed `/state` file left empty, taken with
-    /// it: each parent strictly below `/state` goes while it is empty.
-    /// A parent that holds something, or that the operator cannot take
-    /// away, stops the walk with the file already gone; `/state` and
-    /// what is above it are never removed.
-    fn prune_empty_parents(&self, path: &RunPath, disk: &Path) -> Result<(), Error> {
+    /// it: each parent strictly below `/state` goes while it is empty,
+    /// unlinked by handle from its own opened parent. A parent that
+    /// holds something, or that the operator cannot take away, stops the
+    /// walk with the file already gone; `/state` and what is above it
+    /// are never removed.
+    fn prune_empty_parents(&self, path: &RunPath) -> Result<(), Error> {
+        let Root::State(rel) = path.root() else {
+            return Ok(());
+        };
         let Some(state) = self.roots.state.as_deref() else {
             return Ok(());
         };
-        let mut parent = disk.parent();
-        while let Some(dir) = parent {
-            if dir == state || !dir.starts_with(state) {
-                break;
-            }
+        if rel.parts().len() <= 1 {
+            return Ok(());
+        }
+        // A root or a parent not on the disk leaves nothing to prune:
+        // the walk that cannot reach the file's parents has no empty
+        // directory of this file to take.
+        let Ok(root) = open_root(state, false) else {
+            return Ok(());
+        };
+        let chain = &rel.parts()[..rel.parts().len() - 1];
+        let Ok(opened) = open_chain(&root, chain) else {
+            return Ok(());
+        };
+        for (depth, name) in chain.iter().enumerate().rev() {
             in_time(path)?;
-            if fs::remove_dir(dir).is_err() {
+            let at = depth
+                .checked_sub(1)
+                .map_or(root.as_fd(), |up| opened[up].as_fd());
+            if rfs::unlinkat(at, name.as_str(), AtFlags::REMOVEDIR).is_err() {
                 break;
             }
-            parent = dir.parent();
         }
         Ok(())
     }
 
     /// The write of [`Fs::write`] past its pure checks, with the lock of
-    /// `/state` held for a `/state` path.
+    /// `/state` held for a `/state` path. Every step is done by handle
+    /// under the root: directories are made with mkdirat in a walk that
+    /// follows no link, and the file itself is opened relative to its
+    /// opened parent, created with O_CREAT and O_EXCL where it is not
+    /// there and truncated in place where it is.
     fn write_locked(&self, path: &RunPath, data: Vec<u8>) -> Result<(), Error> {
+        let (root, parts) = match self.below(path, true) {
+            Ok(Some(placed)) => placed,
+            Ok(None) => return Err(missing(format!("no root for {path}"))),
+            Err(e) => return Err(unavailable(path)(e.into())),
+        };
+        let Some((last, parents)) = parts.split_last() else {
+            return Err(refused(format!("{path} is a directory")));
+        };
         // The `/state` quota of part 1.4, kept per plugin by the one
         // directory its runs keep files in. The write truncates its
-        // target in place (`fs::write` below), so the old copy of the
-        // target never stands on the disk beside the new bytes: only a
-        // regular file already there is taken off the used total.
+        // target in place, so the old copy of the target never stands on
+        // the disk beside the new bytes: only a regular file already
+        // there is taken off the used total, judged on its open handle.
         //
-        // A write may not build a tree the walk of `/state` would
-        // later refuse: its own path holds to [`STATE_DEPTH_MAX`], and
-        // the entries it would add (the directories it must make, plus
-        // a file that is not there yet) hold `/state` to
+        // A write may not build a tree the walk of `/state` would later
+        // refuse: the entries it would add (the directories it must
+        // make, plus a file that is not there yet) hold `/state` to
         // [`STATE_ENTRIES_MAX`]. Both answer before any directory is
         // made, so a refused write leaves nothing behind.
-        if let Root::State(rel) = path.root() {
-            if let Some(dir) = self.roots.state.as_deref() {
-                let disk = self.disk(path).expect("a state path has its place");
-                let replaces = fs::symlink_metadata(&disk)
-                    .ok()
-                    .filter(|m| m.is_file())
-                    .map_or(0, |m| m.len() as usize);
-                let mut adds = 0usize;
-                let mut part = dir.to_path_buf();
-                for name in rel.parts() {
-                    part.push(name);
-                    if fs::symlink_metadata(&part).is_err() {
-                        adds += 1;
+        if matches!(path.root(), Root::State(_)) {
+            let dir = self
+                .roots
+                .state
+                .as_deref()
+                .expect("a state path has its place");
+            let adds = missing_below(&root, parents, last).map_err(|e| match e {
+                e if e == rustix::io::Errno::LOOP => refused(format!("{path} is a link")),
+                e => unavailable(path)(e.into()),
+            })?;
+            // The file already stands: judge its size on the open
+            // handle, the same kind of look the write itself takes.
+            let mut replaces = 0usize;
+            if adds.is_none() {
+                let parent = open_dirs(&root, parents).map_err(|e| unavailable(path)(e.into()))?;
+                if let Ok((fd, fresh)) = open_write(&parent, last) {
+                    if !fresh {
+                        if let Ok(stat) = rfs::fstat(&fd) {
+                            if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
+                                replaces = stat.st_size as usize;
+                            }
+                        }
                     }
                 }
-                let (used, entries) =
-                    dir_bytes(dir, self.state_entries).map_err(|why| match why {
-                        CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
-                        CountFail::Io(why) => Error::Unavailable(format!(
-                            "{path}: the operator could not count /state: {why}"
-                        )),
-                    })?;
-                let used = used.saturating_sub(replaces);
-                if used.saturating_add(data.len()) > self.state_total {
-                    return Err(Error::TooLarge(format!(
-                        "{path}: /state holds {used} bytes of its {} total",
-                        self.state_total
-                    )));
-                }
-                if entries.saturating_add(adds) > self.state_entries {
-                    return Err(Error::TooLarge(format!(
-                        "{path}: /state holds {entries} entries of its {}",
-                        self.state_entries
-                    )));
-                }
+            }
+            let (used, entries) = dir_bytes(dir, self.state_entries).map_err(|why| match why {
+                CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
+                CountFail::Io(why) => Error::Unavailable(format!(
+                    "{path}: the operator could not count /state: {why}"
+                )),
+            })?;
+            let used = used.saturating_sub(replaces);
+            let adds = adds.unwrap_or(0);
+            if used.saturating_add(data.len()) > self.state_total {
+                return Err(Error::TooLarge(format!(
+                    "{path}: /state holds {used} bytes of its {} total",
+                    self.state_total
+                )));
+            }
+            if entries.saturating_add(adds) > self.state_entries {
+                return Err(Error::TooLarge(format!(
+                    "{path}: /state holds {entries} entries of its {}",
+                    self.state_entries
+                )));
             }
         }
-        if self.kind(path) == Some(Kind::Dir) {
-            return Err(refused(format!("{path} is a directory")));
-        }
-        let disk = self
-            .disk(path)
-            .ok_or_else(|| missing(format!("no root for {path}")))?;
+        in_time(path)?;
         // A write that fails after making directories takes them away
         // again, deepest first and each only while empty, so a failed
-        // write leaves nothing behind. A part the disk refused was never
-        // made, nor anything below it, so those are passed over. The
-        // walk stops at `/state`, as the prune does.
-        let floor = match path.root() {
-            Root::State(_) => self.roots.state.as_deref(),
-            _ => None,
+        // write leaves nothing behind. The walk never climbs out of the
+        // root, so nothing above it can go with it.
+        let (opened, first_made) = match dirs_for_write(&root, parents) {
+            Ok(opened) => opened,
+            Err(e) if e == rustix::io::Errno::LOOP => {
+                return Err(refused(format!("{path} is a link")))
+            }
+            Err(e) => return Err(unavailable(path)(e.into())),
         };
-        let made = not_made(disk.parent(), floor);
-        let wrote = in_time(path)
-            .and_then(|()| {
-                disk.parent()
-                    .map_or(Ok(()), fs::create_dir_all)
-                    .map_err(unavailable(path))
-            })
-            .and_then(|()| in_time(path))
-            .and_then(|()| fs::write(&disk, data).map_err(unavailable(path)));
-        if let Err(e) = wrote {
-            for dir in made.iter().filter(|d| fs::symlink_metadata(d).is_ok()) {
-                if in_time(path).is_err() || fs::remove_dir(dir).is_err() {
-                    break;
+        let parent = opened.last().map_or(root.as_fd(), |dir| dir.as_fd());
+        let wrote = in_time(path).and_then(|()| {
+            let (fd, fresh) = open_write(&parent, last).map_err(|e| match e {
+                e if e == rustix::io::Errno::LOOP => refused(format!("{path} is a link")),
+                e if e == rustix::io::Errno::ISDIR => refused(format!("{path} is a directory")),
+                e => unavailable(path)(e.into()),
+            })?;
+            if !fresh {
+                // The kind of what stands there is judged on this
+                // handle, never on an earlier look.
+                let kind = rfs::fstat(&fd)
+                    .map(|stat| FileType::from_raw_mode(stat.st_mode))
+                    .map_err(|e| unavailable(path)(e.into()))?;
+                if kind != FileType::RegularFile {
+                    let why = if kind == FileType::Directory {
+                        format!("{path} is a directory")
+                    } else {
+                        format!("{path} is no regular file")
+                    };
+                    return Err(refused(why));
                 }
             }
+            let mut file = fs::File::from(fd);
+            file.set_len(0)
+                .and_then(|()| file.write_all(&data))
+                .map_err(|e| unavailable(path)(e))
+        });
+        if let Err(e) = wrote {
+            undo_made(&root, parents, &opened, first_made);
             return Err(e);
         }
         Ok(())
@@ -510,41 +623,64 @@ impl Files {
 
 impl Fs for Files {
     fn read(&mut self, path: &RunPath) -> Result<Vec<u8>, Error> {
+        let Ok(Some((root, parts))) = self.below(path, false) else {
+            return Err(missing(format!("no file {path}")));
+        };
+        // The open is the judgment: it follows no link at any step, it
+        // never waits (O_NONBLOCK), and the kind is read from this very
+        // handle, so no entry swapped in after a look is opened for
+        // reading. Only a regular file reads; a device, fifo or socket
+        // is refused without being waited on, and a directory asked as
+        // a file is refused.
+        let entry_flags = OFlags::RDONLY.union(OFlags::NONBLOCK).union(OFlags::NOCTTY);
+        let Ok(handle) = open_entry(&root, &parts, entry_flags) else {
+            return Err(self.read_absent(&root, &parts, path));
+        };
+        match rfs::fstat(&handle) {
+            Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                FileType::RegularFile => {}
+                FileType::Directory => return Err(refused(format!("{path} is a directory"))),
+                _ => return Err(refused(format!("{path} is no regular file"))),
+            },
+            Err(_) => return Err(self.read_absent(&root, &parts, path)),
+        }
         // The read budget: at most what the pool holds, plus one byte to
         // learn the read is past it. Past it the call answers `budget`
         // and the bytes are not given; the run goes on.
-        let Some(disk) = self
-            .disk(path)
-            .filter(|d| !fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()))
-        else {
-            return Err(self.absent(path, "file"));
-        };
         let left = self.read.read_left();
         let mut bytes = Vec::new();
-        let read = fs::File::open(&disk)
-            .and_then(|file| file.take((left + 1) as u64).read_to_end(&mut bytes));
+        let file = fs::File::from(handle);
+        let read = file.take((left + 1) as u64).read_to_end(&mut bytes);
         match read {
             Ok(_) => {}
-            // A directory opened reads no bytes, and a file that went
-            // between the look and the open is not there: as `absent`
-            // said before the read began.
-            Err(_) => return Err(self.absent(path, "file")),
+            // The file went under the open, or the disk refused the
+            // read: as `read_absent` judges the name now.
+            Err(_) => return Err(self.read_absent(&root, &parts, path)),
         }
         self.read.charge_read(bytes.len())?;
         Ok(bytes)
     }
 
     fn list(&mut self, path: &RunPath, recursive: bool) -> Result<Vec<Entry>, Error> {
-        match self.kind(path) {
+        let Ok(Some((root, parts))) = self.below(path, false) else {
+            return Err(missing(format!("no directory {path}")));
+        };
+        match self.kind_at(&root, &parts) {
             Some(Kind::File) | Some(Kind::Other) => {
                 return Err(refused(format!("{path} is not a directory")));
             }
             None => return Err(missing(format!("no directory {path}"))),
             Some(Kind::Dir) => {}
         }
-        let dir = self.disk(path).expect("a directory has its place");
         let mut found = BTreeMap::new();
-        self.entries(&dir, path.as_str(), recursive, &shown(path), &mut found);
+        self.entries(
+            &root,
+            &parts,
+            path.as_str(),
+            recursive,
+            &shown(path),
+            &mut found,
+        );
         Ok(found
             .into_iter()
             .map(|(path, kind)| Entry { path, kind })
@@ -552,32 +688,38 @@ impl Fs for Files {
     }
 
     fn stat(&mut self, path: &RunPath) -> Result<FileStat, Error> {
-        let disk = self.disk(path);
-        let meta = disk.and_then(|d| fs::symlink_metadata(d).ok());
-        match meta {
-            Some(meta) if meta.is_dir() => Ok(FileStat {
-                kind: Kind::Dir,
-                size: 0.0,
-                mtime_ms: 0.0,
-            }),
-            Some(meta) => {
-                let mtime_ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0.0, |d| d.as_millis() as f64);
-                Ok(FileStat {
-                    kind: if meta.file_type().is_symlink() {
-                        Kind::Other
-                    } else {
-                        Kind::File
-                    },
-                    size: meta.len() as f64,
-                    mtime_ms,
-                })
-            }
-            None => Err(missing(format!("no file {path}"))),
-        }
+        let Ok(Some((root, parts))) = self.below(path, false) else {
+            return Err(missing(format!("no file {path}")));
+        };
+        // The handle where it opens: the kind and the size of what the
+        // open found, judged on the handle. Where the name is a link
+        // (or a device that will not open) the look answers, and a link
+        // is named a link, as the fakes hold it.
+        let entry_flags = OFlags::RDONLY.union(OFlags::NONBLOCK).union(OFlags::NOCTTY);
+        let stat = match open_entry(&root, &parts, entry_flags)
+            .ok()
+            .and_then(|handle| rfs::fstat(&handle).ok())
+        {
+            Some(stat) => stat,
+            None => match look(&root, &parts) {
+                Ok(Some(stat)) => stat,
+                _ => return Err(missing(format!("no file {path}"))),
+            },
+        };
+        let kind = kind_of_stat(&stat);
+        let (size, mtime_ms) = if kind == Kind::Dir {
+            (0.0, 0.0)
+        } else {
+            (
+                stat.st_size as f64,
+                stat.st_mtime as f64 * 1e3 + stat.st_mtime_nsec as f64 / 1e6,
+            )
+        };
+        Ok(FileStat {
+            kind,
+            size,
+            mtime_ms,
+        })
     }
 
     fn write(&mut self, path: &RunPath, data: Vec<u8>) -> Result<(), Error> {
@@ -631,33 +773,71 @@ impl Fs for Files {
             },
             _ => None,
         };
-        match self.kind(path) {
-            None => Err(missing(format!("no file {path}"))),
-            Some(Kind::Dir) => Err(refused(format!("{path} is a directory"))),
-            Some(_) => {
-                let disk = self.disk(path).expect("there is something to remove");
-                in_time(path)?;
-                fs::remove_file(&disk).map_err(unavailable(path))?;
+        let Ok(Some((root, parts))) = self.below(path, false) else {
+            return Err(missing(format!("no file {path}")));
+        };
+        // The parent is opened by the walk that follows no link, and
+        // the name goes with `unlinkat` in that opened parent: the
+        // remove reaches what stands in the directory, and a link at
+        // any step of the path stops it rather than leading it out.
+        let Some((last, parents)) = parts.split_last() else {
+            return Err(refused(format!("{path} is a directory")));
+        };
+        let Ok(dir) = open_dirs(&root, parents) else {
+            return Err(missing(format!("no file {path}")));
+        };
+        in_time(path)?;
+        match rfs::unlinkat(&dir, last, AtFlags::empty()) {
+            Ok(()) => {
                 // A file of `/state` goes with the directories it was
                 // the last to keep: the world has no rmdir, so the
                 // empty directories of its path would else stand and
                 // be counted against the entry bound for good. A
                 // remove of a directory by name stays refused.
                 if matches!(path.root(), Root::State(_)) {
-                    self.prune_empty_parents(path, &disk)?;
+                    self.prune_empty_parents(path)?;
                 }
                 Ok(())
             }
+            // A directory is taken away by name nowhere: the answer is
+            // the same refusal the fakes give, whatever the name held.
+            Err(rustix::io::Errno::ISDIR) => Err(refused(format!("{path} is a directory"))),
+            Err(_) => Err(missing(format!("no file {path}"))),
         }
     }
 
     fn is_link(&mut self, path: &RunPath) -> Result<bool, Error> {
-        let Some(disk) = self.disk(path) else {
+        // A root that is not there holds no link either; anything else
+        // the disk says about the root is an error to ask the question.
+        let (root, parts) = match self.below(path, false) {
+            Ok(Some(placed)) => placed,
+            Ok(None) => return Ok(false),
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(e) => {
+                return Err(Error::Unavailable(format!(
+                    "{path}: the operator could not look: {e}"
+                )))
+            }
+        };
+        let Some((last, parents)) = parts.split_last() else {
             return Ok(false);
         };
-        match fs::symlink_metadata(disk) {
-            Ok(meta) => Ok(meta.file_type().is_symlink()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        // The parents open by the walk that follows no link, so a link
+        // on the way is what this look could not answer: it is an
+        // error to ask what it is, never a quiet no. A parent that is
+        // not there holds no link: the name cannot be one either.
+        let dir = match open_dirs(&root, parents) {
+            Ok(dir) => dir,
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(e) => {
+                return Err(Error::Unavailable(format!(
+                    "{path}: the operator could not look: {e}"
+                )))
+            }
+        };
+        match look_at(&dir, OsStr::new(last)) {
+            Ok(Some(stat)) => Ok(FileType::from_raw_mode(stat.st_mode) == FileType::Symlink),
+            Ok(None) => Ok(false),
             Err(e) => Err(Error::Unavailable(format!(
                 "{path}: the operator could not look: {e}"
             ))),
@@ -681,18 +861,278 @@ fn shown(path: &RunPath) -> impl Fn(&str, Kind) -> bool + '_ {
     }
 }
 
-/// The directories from `dir` up that are not on the disk yet, deepest
-/// first: the ones a write would make. With a `floor`, none above it.
-fn not_made(dir: Option<&Path>, floor: Option<&Path>) -> Vec<PathBuf> {
-    let mut made = Vec::new();
-    let mut here = dir;
-    while let Some(dir) =
-        here.filter(|d| floor.is_none_or(|f| d.starts_with(f)) && fs::symlink_metadata(d).is_err())
+/// The laws' switch, read at every open under a root: with it on, the
+/// walk goes one part at a time even where openat2 works (see
+/// [`Files::force_fallback_walk`]).
+static FORCE_WALK: AtomicBool = AtomicBool::new(false);
+
+/// Everything openat2 is asked to refuse: nothing above the given
+/// descriptor, no link at any step, no magic link, and no crossing to
+/// another device.
+fn resolve_all() -> ResolveFlags {
+    ResolveFlags::BENEATH
+        | ResolveFlags::NO_SYMLINKS
+        | ResolveFlags::NO_MAGICLINKS
+        | ResolveFlags::NO_XDEV
+}
+
+/// How a directory is opened under a root: read only, never a link,
+/// never waiting, and the descriptor does not cross an exec.
+const DIR_FLAGS: OFlags = OFlags::empty()
+    .union(OFlags::RDONLY)
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+
+/// Opens the directory at `path` (a root of the run, a path the
+/// operator itself made) as a descriptor every later open is made from.
+/// With `make`, a root not on the disk yet is made whole first: these
+/// are the operator's own directories, made once, and the standard
+/// library's walk of them stays under a path the operator chose.
+fn open_root(path: &Path, make: bool) -> rustix::io::Result<OwnedFd> {
+    let open = || rfs::openat(rfs::CWD, path, DIR_FLAGS, Mode::empty());
+    let fd = match open() {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) if make => {
+            fs::create_dir_all(path).map_err(|e| {
+                rustix::io::Errno::from_io_error(&e).unwrap_or(rustix::io::Errno::IO)
+            })?;
+            open()?
+        }
+        Err(e) => return Err(e),
+    };
+    if rfs::fstat(&fd)
+        .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory)
     {
-        made.push(dir.to_path_buf());
-        here = dir.parent();
+        Ok(fd)
+    } else {
+        Err(rustix::io::Errno::NOTDIR)
     }
-    made
+}
+
+/// Opens the directory at `parts` under the open `root`, following no
+/// link at any step: openat2 with the whole path where the kernel has
+/// it, else the walk one `openat` at a time with `O_NOFOLLOW`. The
+/// empty chain is the root itself.
+fn open_dirs<Fd: AsFd>(root: &Fd, parts: &[String]) -> rustix::io::Result<OwnedFd> {
+    if parts.is_empty() {
+        return rfs::openat(root, ".", DIR_FLAGS, Mode::empty());
+    }
+    if !FORCE_WALK.load(Ordering::Relaxed) {
+        match rfs::openat2(
+            root,
+            parts.join("/"),
+            DIR_FLAGS,
+            Mode::empty(),
+            resolve_all(),
+        ) {
+            Ok(fd) => return Ok(fd),
+            // The kernel lacks openat2, or a policy refuses it: the
+            // walk below refuses the same things one part at a time.
+            Err(rustix::io::Errno::NOSYS) | Err(rustix::io::Errno::PERM) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut here = rfs::openat(root, ".", DIR_FLAGS, Mode::empty())?;
+    for part in parts {
+        here = rfs::openat(&here, part.as_str(), DIR_FLAGS, Mode::empty())?;
+    }
+    Ok(here)
+}
+
+/// The chain of directories from the root down to `parts`, each opened
+/// under the root: a caller that walks the chain upward (the prune of a
+/// removed file's parents) takes its descriptors from here and opens
+/// nothing by name.
+fn open_chain<Fd: AsFd>(root: &Fd, parts: &[String]) -> rustix::io::Result<Vec<OwnedFd>> {
+    let mut opened = Vec::with_capacity(parts.len());
+    for depth in 1..=parts.len() {
+        opened.push(open_dirs(root, &parts[..depth])?);
+    }
+    Ok(opened)
+}
+
+/// Opens the entry at `parts` under the open `root` with `flags`: every
+/// parent by the walk that follows no link, and the last part opened
+/// relative to its opened parent, never by a path the parent could have
+/// swapped under the caller.
+fn open_entry<Fd: AsFd>(root: &Fd, parts: &[String], flags: OFlags) -> rustix::io::Result<OwnedFd> {
+    let Some((last, parents)) = parts.split_last() else {
+        return open_dirs(root, parts);
+    };
+    let parent = open_dirs(root, parents)?;
+    let flags = flags.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+    if !FORCE_WALK.load(Ordering::Relaxed) {
+        match rfs::openat2(&parent, last.as_str(), flags, Mode::empty(), resolve_all()) {
+            Ok(fd) => return Ok(fd),
+            Err(rustix::io::Errno::NOSYS) | Err(rustix::io::Errno::PERM) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    rfs::openat(&parent, last.as_str(), flags, Mode::empty())
+}
+
+/// What stands at `parts` under the open `root`, its own link not
+/// followed, as the `stat` of it: None for what is not there. A look
+/// for a report only; no open trusts it for a kind.
+fn look<Fd: AsFd>(root: &Fd, parts: &[String]) -> rustix::io::Result<Option<rfs::Stat>> {
+    let Some((last, parents)) = parts.split_last() else {
+        let here = open_dirs(root, parts)?;
+        return rfs::fstat(&here).map(Some);
+    };
+    let parent = open_dirs(root, parents)?;
+    look_at(&parent, OsStr::new(last))
+}
+
+/// What stands at `name` in the open `dir`, its link not followed.
+fn look_at<Fd: AsFd>(dir: &Fd, name: &OsStr) -> rustix::io::Result<Option<rfs::Stat>> {
+    match rfs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The kind of an entry from a `stat` that did not follow its link, as
+/// the answers name kinds: a link is `other`, as the fakes hold it.
+fn kind_of_stat(stat: &rfs::Stat) -> Kind {
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => Kind::Dir,
+        FileType::RegularFile => Kind::File,
+        _ => Kind::Other,
+    }
+}
+
+/// Opens the file at `last` in the open `parent` for the write: the
+/// handle it writes through is the handle the write judges, created
+/// with `O_CREAT` and `O_EXCL` where nothing stands and taken as it
+/// stands where something does. The second field says whether this
+/// write made the file new.
+fn open_write<Fd: AsFd>(parent: &Fd, last: &str) -> rustix::io::Result<(OwnedFd, bool)> {
+    let plain = OFlags::WRONLY
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::NONBLOCK)
+        .union(OFlags::CLOEXEC);
+    for _ in 0..2 {
+        match rfs::openat(parent, last, plain, Mode::empty()) {
+            Ok(fd) => return Ok((fd, false)),
+            Err(rustix::io::Errno::NOENT) => {
+                let create = plain.union(OFlags::CREATE).union(OFlags::EXCL);
+                match rfs::openat(parent, last, create, Mode::from_bits_retain(0o666)) {
+                    Ok(fd) => return Ok((fd, true)),
+                    // Something stood there after all: take it as it
+                    // stands, the way the first open would have.
+                    Err(rustix::io::Errno::EXIST) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(rustix::io::Errno::EXIST)
+}
+
+/// Opens each directory of `parts` under the open `root`, making the
+/// ones that are not there with `mkdirat` in the opened parent, and
+/// returns the handles with the depth of the first directory this walk
+/// made (the chain length with none). A failure inside the walk takes
+/// the made directories away again, deepest first, so a walk that fails
+/// leaves nothing behind; none of them is ever entered through a link.
+fn dirs_for_write<Fd: AsFd>(
+    root: &Fd,
+    parts: &[String],
+) -> rustix::io::Result<(Vec<OwnedFd>, usize)> {
+    let mut opened: Vec<OwnedFd> = Vec::with_capacity(parts.len());
+    // The first of the directories this walk made; with none, the
+    // length of the chain.
+    let mut first_made = parts.len();
+    for (depth, part) in parts.iter().enumerate() {
+        let at = opened
+            .last()
+            .map_or_else(|| root.as_fd(), |dir| dir.as_fd());
+        let opened_here = match rfs::openat(at, part.as_str(), DIR_FLAGS, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => {
+                let mut made_here = false;
+                match rfs::mkdirat(at, part.as_str(), Mode::from_bits_retain(0o755)) {
+                    Ok(()) => {
+                        made_here = true;
+                        first_made = first_made.min(depth);
+                    }
+                    Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => {
+                        undo_made(root, parts, &opened, first_made);
+                        return Err(e);
+                    }
+                }
+                match rfs::openat(at, part.as_str(), DIR_FLAGS, Mode::empty()) {
+                    Ok(fd) => fd,
+                    Err(e) => {
+                        // The name this step made is not in `opened` yet.
+                        if made_here {
+                            let _ = rfs::unlinkat(at, part.as_str(), AtFlags::REMOVEDIR);
+                        }
+                        undo_made(root, parts, &opened, first_made);
+                        return Err(e);
+                    }
+                }
+            }
+            Err(e) => {
+                undo_made(root, parts, &opened, first_made);
+                return Err(e);
+            }
+        };
+        opened.push(opened_here);
+    }
+    Ok((opened, first_made))
+}
+
+/// Takes away the directories `dirs_for_write` made, deepest first,
+/// each only while empty: a directory another run is filling stays, and
+/// the walk above it stops with it.
+fn undo_made<Fd: AsFd>(root: &Fd, parts: &[String], opened: &[OwnedFd], first_made: usize) {
+    for depth in (first_made..opened.len()).rev() {
+        let at = depth
+            .checked_sub(1)
+            .map_or_else(|| root.as_fd(), |up| opened[up].as_fd());
+        let Some(name) = parts.get(depth) else { break };
+        if rfs::unlinkat(at, name.as_str(), AtFlags::REMOVEDIR).is_err() {
+            break;
+        }
+    }
+}
+
+/// How many entries below the open `root` a write of `last` in `parents`
+/// would add: the directories not there yet and the file itself, or
+/// None when the file already stands. The walk opens one part at a time
+/// with `O_NOFOLLOW`, so a link on the way answers `ELOOP` here as it
+/// does at the write itself, before anything is made.
+fn missing_below<Fd: AsFd>(
+    root: &Fd,
+    parents: &[String],
+    last: &str,
+) -> rustix::io::Result<Option<usize>> {
+    let mut here = open_dirs(root, &[])?;
+    for (depth, part) in parents.iter().enumerate() {
+        match rfs::openat(&here, part.as_str(), DIR_FLAGS, Mode::empty()) {
+            Ok(next) => here = next,
+            Err(rustix::io::Errno::NOENT) => {
+                // This directory and every one below it, plus the file.
+                return Ok(Some(parents.len() - depth + 1));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let file = OFlags::RDONLY
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::NONBLOCK)
+        .union(OFlags::CLOEXEC);
+    match rfs::openat(&here, last, file, Mode::empty()) {
+        Ok(_) => Ok(None),
+        Err(rustix::io::Errno::NOENT) => Ok(Some(1)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether `path` is `/state` itself: a directory, as the fakes hold
@@ -724,9 +1164,14 @@ enum CountFail {
 /// plugin's business. A state directory not made yet holds nothing,
 /// which is the one reading of nothing that is sure.
 fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), CountFail> {
+    let root = match open_root(dir, false) {
+        Ok(root) => root,
+        Err(rustix::io::Errno::NOENT) => return Ok((0, 0)),
+        Err(e) => return Err(CountFail::Io(format!("/state: {e}"))),
+    };
     let mut total = 0usize;
     let mut entries = 0usize;
-    let mut stack = vec![(dir.to_path_buf(), String::from("/state"), 0usize)];
+    let mut stack: Vec<(OwnedFd, String, usize)> = vec![(root, String::from("/state"), 0usize)];
     while let Some((here, run, depth)) = stack.pop() {
         if depth > STATE_DEPTH_MAX {
             return Err(CountFail::Past(format!(
@@ -734,17 +1179,12 @@ fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), CountFail
                 STATE_DEPTH_MAX
             )));
         }
-        let read = match fs::read_dir(&here) {
-            Ok(read) => read,
-            Err(e) if depth == 0 && e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
-            Err(e) => return Err(CountFail::Io(format!("{run}: {e}"))),
-        };
-        for child in read {
-            let name = child
-                .as_ref()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let child = child.map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
+        let read = Dir::read_from(&here).map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
+        for child in read.flatten() {
+            if is_dot(child.file_name()) {
+                continue;
+            }
+            let name = child.file_name().to_string_lossy();
             entries += 1;
             if entries > entries_max {
                 return Err(CountFail::Past(format!(
@@ -752,21 +1192,33 @@ fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), CountFail
                 )));
             }
             let run = format!("{run}/{name}");
-            let kind = child
-                .file_type()
+            // The kind and the size are taken by the parent's handle,
+            // the link not followed: what counts is what stands in the
+            // directory, not what a name leads to.
+            let stat = rfs::statat(&here, child.file_name(), AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
-            if kind.is_dir() {
-                stack.push((child.path(), run, depth + 1));
-            } else if kind.is_file() {
-                let len = child
-                    .metadata()
-                    .map_err(|e| CountFail::Io(format!("{run}: {e}")))?
-                    .len();
-                total = total.saturating_add(len as usize);
+            match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory => {
+                    // Entered by handle: a directory swapped for a link
+                    // since the parent was read fails the walk instead
+                    // of counting what stands beyond the root.
+                    let child = rfs::openat(&here, child.file_name(), DIR_FLAGS, Mode::empty())
+                        .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
+                    stack.push((child, run, depth + 1));
+                }
+                FileType::RegularFile => total = total.saturating_add(stat.st_size as usize),
+                _ => {}
             }
         }
     }
     Ok((total, entries))
+}
+
+/// Whether a raw directory entry is the walking name of a directory
+/// itself or its parent: the raw reader of `rustix` hands both out, the
+/// way `getdents` does, and no listing, count or clean walks them.
+fn is_dot(name: &rustix::ffi::CStr) -> bool {
+    name.to_bytes() == b"." || name.to_bytes() == b".."
 }
 
 /// The stem of a `<stem>.json` name.
@@ -805,6 +1257,8 @@ fn missing(why: impl Into<String>) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     /// A view with two files, one in a directory, and a link beside them.
@@ -882,7 +1336,6 @@ mod tests {
 
     #[test]
     fn a_link_check_the_disk_cannot_answer_is_an_error_not_a_no() {
-        use std::os::unix::fs::PermissionsExt;
         let (_keep, roots) = world();
         let shut = roots.out.join("shut");
         fs::create_dir_all(&shut).expect("a directory");
@@ -1235,7 +1688,6 @@ mod tests {
 
     #[test]
     fn a_state_tree_with_an_unreadable_directory_refuses_the_write() {
-        use std::os::unix::fs::PermissionsExt;
         let keep = tempfile::tempdir().expect("a place for the run");
         let state = keep.path().join("once/state");
         let hidden = state.join("hidden");
@@ -1381,7 +1833,10 @@ mod tests {
         let held = peak
             .load(std::sync::atomic::Ordering::Relaxed)
             .saturating_sub(base);
-        assert!(held <= 64, "the listing held {held} descriptors at once");
+        // The test threads share the process, so the count carries
+        // what the tests beside this one hold for a moment: the bound
+        // is roomy for that and far below one descriptor per level.
+        assert!(held <= 128, "the listing held {held} descriptors at once");
     }
 
     fn open_descriptors() -> usize {
@@ -1680,9 +2135,9 @@ mod tests {
         };
         let files = port(roots);
         let file = path("/state/other");
-        files.prune_empty_parents(&file, &state).expect("in time");
+        files.prune_empty_parents(&file).expect("in time");
         files
-            .prune_empty_parents(&file, &top.join("plugins/p1/other"))
+            .prune_empty_parents(&path("/state/a/b/c"))
             .expect("in time");
         assert!(
             top.join("plugins/p1").is_dir() && top.join("plugins").is_dir(),
