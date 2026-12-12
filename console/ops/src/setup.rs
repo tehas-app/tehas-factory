@@ -71,13 +71,26 @@ use Fail::{Bad, Die, Stop};
 pub(crate) mod manifest;
 mod product;
 
+/// What the run said, kept for the laws that drive it: every line of say
+/// and tell, in order. A production run prints as ever and pays one push
+/// per line.
+thread_local! {
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn record(what: &str) {
+    SAID.with(|said| said.borrow_mut().push(what.to_string()));
+}
+
 fn say(what: &str) {
     eprintln!("tehas setup: {what}");
+    record(what);
 }
 
 /// For a person reading standard output, which may be gone.
 fn tell(what: &str) {
     let _ = writeln!(io::stdout(), "tehas setup: {what}");
+    record(what);
 }
 
 pub fn main(given: &[String]) -> u8 {
@@ -2620,7 +2633,19 @@ mod tests {
     /// `is_tty` false, so no law reaches `ask` and none reads the process's
     /// environment.
     fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
+        said_reset();
         files_in(dir, args, home, false)
+    }
+
+    /// Start the record of what the run says: the laws ask for the lines
+    /// the run itself said, not what a helper returns.
+    fn said_reset() {
+        SAID.with(|said| said.borrow_mut().clear());
+    }
+
+    /// Every line say and tell printed since the reset, in order.
+    fn said_lines() -> Vec<String> {
+        SAID.with(|said| said.borrow().clone())
     }
 
     #[test]
@@ -3222,27 +3247,41 @@ mod tests {
         let d = scratch("up-app-opts-said");
         let app_key = d.join("github-app.pem");
         fs::write(&app_key, "k").unwrap();
+        let endpoint = models_endpoint();
         let mut args: Vec<&str> = vec![
             "--repo",
             "a/b",
             "--labelers",
             "alice",
             "--endpoint",
-            "http://e/v1",
+            &endpoint,
+            "--model",
+            "m1",
             "--app-id",
             "9",
             "--app-key-file",
         ];
         args.push(app_key.to_str().unwrap());
         args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        said_reset();
         match files_law(d.path(), &a(&args), d.path()) {
-            Err(Die(m)) if m.contains("models") => {}
+            Ok(_) => {}
             Err(Bad(m)) => panic!("the App step must be skipped, not asked: {m}"),
-            Err(Die(m)) => panic!("the run must reach the endpoint: {m}"),
+            Err(Die(m)) => panic!("the run must not stop with 1: {m}"),
             Err(Stop(s)) => panic!("the run must not stop at {s}"),
             Err(Fail::Usage) => panic!("the upstream run with App options is not usage"),
-            Ok(_) => panic!("the run must stop at the endpoint"),
         }
+        // What the run itself said, not what the helper returns: dropping
+        // the say at the call site fails here.
+        let said = said_lines();
+        assert!(
+            said.iter().any(|l| l.contains("--app-id")
+                && l.contains("--app-key-file")
+                && l.contains("not used")
+                && l.contains("no key is installed")
+                && l.contains("no App is made")),
+            "the run says the given App options are not used: {said:?}"
+        );
         assert!(
             !d.join(".config/tehas/github-app.pem").exists(),
             "the given key is not installed"
