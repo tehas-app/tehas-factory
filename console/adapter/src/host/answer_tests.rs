@@ -397,7 +397,9 @@ fn a_foreign_node_at_a_content_position_is_refused() {
 }
 
 /// A foreign stub carrying a title is no stub: content under the stub
-/// keys is unproven, wherever the reference sits.
+/// keys is unproven, wherever the reference sits. A coordinate carries
+/// a scalar alone, so a stub key of an object or an array of its own is
+/// content too, under its own name or under a second identity key.
 #[test]
 fn a_foreign_stub_carrying_a_title_is_refused() {
     for (key, connection) in REFERENCE_POSITIONS {
@@ -411,6 +413,30 @@ fn a_foreign_stub_carrying_a_title_is_refused() {
             "{key}: the titled stub passed"
         );
     }
+    let node = format!(
+        r#"{{"number":{{"title":"SECRET"}},{}}}"#,
+        foreign_identity()
+    );
+    let body = anchored("parent", &node);
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "a coordinate of an object passed"
+    );
+    let node = format!(
+        r#"{{"number":3,{},"baseRepository":{{"databaseId":999,"description":"SECRET"}}}}"#,
+        foreign_identity()
+    );
+    let body = anchored("parent", &node);
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "content under a second identity key passed"
+    );
+    let node = r#"{"__typename":"Issue","number":5,"state":{"nameWithOwner":"other/things"}}"#;
+    let body = anchored("parent", &node);
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "a stub coordinate of no identity carrying an object passed"
+    );
 }
 
 /// An identity of the instance's own number with another name is still
@@ -527,7 +553,9 @@ fn the_viewer_passes_alone_and_is_refused_with_more() {
 }
 
 /// An account of the instance's own content carries its login and
-/// number alone: an id of its own, or an object under it, is refused.
+/// number alone, and each of those is a scalar: an id of its own, an
+/// object beside it, or an object or an array in the place of one of
+/// its own keys, is refused.
 #[test]
 fn an_account_of_more_than_its_login_is_refused() {
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"author":{"__typename":"User","login":"someone","databaseId":901,"id":"U_9"}}}}}"#;
@@ -539,6 +567,16 @@ fn an_account_of_more_than_its_login_is_refused() {
     assert!(
         refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
         "an account of a nested object passed"
+    );
+    let body = r#"{"data":{"repository":{"databaseId":7001,"pullRequest":{"author":{"login":{"nameWithOwner":"other/private","body":"x"}}}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "an account whose login is an object passed"
+    );
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"mergedBy":{"login":"someone","date":[{"id":"R_9","nameWithOwner":"other/secret"}]}}}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "an account whose date is an array passed"
     );
 }
 

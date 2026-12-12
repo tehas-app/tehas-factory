@@ -18,8 +18,9 @@
 // says they are. A reference to another repository passes as a stub of
 // its coordinates alone, for the frozen port carries those, and the
 // adapter cannot choose them; with content under them the answer is
-// refused. An account carries its login and number alone, and proves
-// nothing, no one's. The `viewer` passes as the account of the
+// refused. An account carries its typename, login, number and date
+// alone, each of them a scalar, and proves nothing, no one's. The
+// `viewer` passes as the account of the
 // credential the host itself attaches, of its login and number alone.
 // An item of `nodes(ids:)` is refused whoever it is, for the ids come
 // from the adapter and no request anchored them. A `repository`, a
@@ -273,7 +274,8 @@ fn reference(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize 
 /// own, by the root's number or by its name where the root carries none,
 /// is read under itself. A node of no identity at all is a commit or a
 /// typename, and no node. A foreign one passes as a stub of coordinates
-/// alone; anything it carries beyond them is unproven.
+/// alone, each of them a scalar; a key beyond them, or one of them
+/// carrying an object or an array, is unproven.
 fn reference_node(item: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
     let entries = match item {
         Word::Object(entries) => entries,
@@ -285,17 +287,23 @@ fn reference_node(item: &Word, here: Option<u64>, owner: &str, name: &str) -> us
         .find(|(k, _)| k == "repository" || k == "baseRepository");
     match id {
         Some((_, v)) if identity_owns(v, here, owner, name) => own(entries, here, owner, name),
-        Some((_, v)) => {
-            if entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str())) && stub_identity(v) {
+        Some(_) => {
+            let stub = entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()))
+                && entries.iter().all(|(k, v)| match k.as_str() {
+                    "repository" | "baseRepository" => stub_identity(v),
+                    _ => scalar(v),
+                });
+            if stub {
                 0
             } else {
                 1
             }
         }
         None => {
-            if entries.iter().all(|(k, _)| COMMIT_KEYS.contains(&k.as_str()))
-                || entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()))
-            {
+            let values = entries.iter().all(|(_, v)| scalar(v));
+            let shape = entries.iter().all(|(k, _)| COMMIT_KEYS.contains(&k.as_str()))
+                || entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()));
+            if values && shape {
                 0
             } else {
                 1
@@ -304,10 +312,10 @@ fn reference_node(item: &Word, here: Option<u64>, owner: &str, name: &str) -> us
     }
 }
 
-/// The count within an account: its login and number alone, or a
-/// connection of accounts so shaped. An id, an object or a proof key
-/// under an account is unproven: an account proves nothing, whoever it
-/// is.
+/// The count within an account: its typename, login, number and date
+/// alone, each of them a scalar, or a connection of accounts so shaped.
+/// An id, an object or an array, or a proof key under an account, is
+/// unproven: an account proves nothing, whoever it is.
 fn account(value: &Word) -> usize {
     match value {
         Word::Null => 0,
@@ -317,6 +325,7 @@ fn account(value: &Word) -> usize {
             if entries
                 .iter()
                 .all(|(k, _)| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
+                && entries.iter().all(|(_, v)| scalar(v))
             {
                 0
             } else if entries.iter().all(|(k, _)| conn.iter().any(|c| c == k)) {
@@ -391,11 +400,21 @@ fn identity_owns(value: &Word, here: Option<u64>, owner: &str, name: &str) -> bo
     )
 }
 
-/// Whether `value` is an identity of the keys a stub's may carry.
+/// Whether `value` is an identity of the keys a stub's may carry, each
+/// of them a scalar: the number and name of a repository, never a whole
+/// object in their place.
 fn stub_identity(value: &Word) -> bool {
     matches!(value, Word::Object(entries) if entries
         .iter()
-        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str())))
+        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str()))
+        && entries.iter().all(|(_, v)| scalar(v)))
+}
+
+/// Whether `value` is neither an object nor an array: a stub's
+/// coordinate, an account's value and an identity's number and name are
+/// scalars, and anything else in their place is content.
+fn scalar(value: &Word) -> bool {
+    !matches!(value, Word::Object(_) | Word::Array(_))
 }
 
 /// The number `key` of `entries`, where it is one.
