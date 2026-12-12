@@ -21,6 +21,7 @@ use tehas_operator::{
 };
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::fake::Fake;
 use tehas_plugin_api::grant::{Grant, Grants, Live, Name, RunPath};
 use tehas_plugin_api::host::Host;
@@ -842,7 +843,7 @@ impl World {
     }
 
     fn files(&self) -> Files {
-        Files::new(self.roots.clone())
+        Files::new(self.roots.clone(), Budget::new(&Grants::default()))
     }
 
     /// Every file under `dir`, as relative paths: for proving nothing was

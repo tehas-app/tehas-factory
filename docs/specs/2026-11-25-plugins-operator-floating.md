@@ -466,7 +466,7 @@ rules stay in the normative file.
   | `not-granted` | the run's grants don't cover the call; nothing was done |
   | `refused` | the call is not allowed as asked: a path outside a granted root, a left-out path, a link, `..`, or a bad argument |
   | `missing` | no such file, commit, module or export |
-  | `budget` | the run's read, token or module budget is spent (H3) |
+  | `budget` | the run's read, token, module or host-call budget is spent (H3) |
   | `too-large` | an answer or a write over its cap |
   | `timeout` | the call ran past its deadline, or the run had no time left when it started (H2): a call's deadline is its own, cut to what is left of the run; the run's time answers a host call with `timeout`, never `budget`; a call past its deadline is abandoned and a call that never started is not made, and the run goes on or ends on its own limits |
   | `unavailable` | the host could not serve the call for a reason of its own, not the plugin's, such as a model service that is down; the plugin may go on without that answer |
