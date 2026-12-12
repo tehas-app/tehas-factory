@@ -1875,9 +1875,12 @@ settings `TEHAS_PLUGIN`, `TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`,
 `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and
 `TEHAS_PLUGIN_GATE_ADDR`. The five commands of `tehas plugin` and the two
 flags of `tehas setup` below are frozen in `api/surface-2.1.txt` too: names
-only, and a later release adds to them and renames none. The plugin schemas
-stay open: the open list of `console/tests/surface.rs` keeps them off the
-surface, and they are not contract until they leave it. Off by default; a release refuses
+only, and a later release adds to them and renames none.
+`api/plugin-check.schema.json` ships in 2.1: the shape is frozen at 2.1.0
+and is only added to after it, and its 8 fields are on the surface list now.
+The other plugin schemas stay open: the open list of
+`console/tests/surface.rs` keeps them off the surface, and they are not
+contract until they leave it. Off by default; a release refuses
 `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1`, stops every command with exit 78 and
 says `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A person's access to a plugin's view reads the code host's
 `Identity::standing`, and a custom role counts as `read` at most, never
@@ -2589,6 +2592,10 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | `dist_sha256` | The sha256 of `dist/`, null when the manifest could not be read |
 | `refusals` | Each rule the folder breaks, empty when it keeps them all |
 | `left` | Each check the command cannot do itself, in the words of the answer |
+
+`name` and `dist_sha256` are null only when the manifest file is there and
+cannot be read. When there is no manifest file at all, or the path is not a
+folder, the command exits 3 and prints no answer, even with `--json`.
 
 ### tehas setup
 
