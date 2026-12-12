@@ -1152,7 +1152,8 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
-        Identity, Mark, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site, TicketWrites, Tickets,
+        Identity, Mark, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site, TicketWrites,
+        Tickets,
     };
 
     /// The repository the tests write through.
@@ -1645,8 +1646,8 @@ mod tests {
                 // refusal the wire gives with none, unsent, and no
                 // handle and no site method comes of the mint port.
                 Port::Mint => {
-                    let mut conn = Connection::connect(served.dir(), Socket::Cycle)
-                        .expect("the host is up");
+                    let mut conn =
+                        Connection::connect(served.dir(), Socket::Cycle).expect("the host is up");
                     matches!(
                         conn.call(
                             Port::Mint,
