@@ -5,8 +5,9 @@
 //! is a scripted one that records every frame and answers as a law asks,
 //! or the core's own (`tehas_core::plugin::modelcall::respond`) with a
 //! curl of the law's, behind a relay that keeps every byte of the
-//! channel. One law for the call forwarded and answered, for each named
-//! error, the token budget, the prompt's bounds, the deadline, a channel
+//! channel. One law for the call forwarded and answered, one for the
+//! core's three refusals and one for the four errors that can follow a
+//! forwarding, the token budget, the prompt's bounds, the deadline, a channel
 //! the core breaks, and the credential that never rides a frame. A call
 //! the rules stop is never written to the channel and spends nothing.
 
@@ -457,31 +458,71 @@ fn the_prompts_bounds_are_the_channels() {
     assert_eq!(seen.chats()[0].messages[0].content.len(), PROMPT_MAX);
 }
 
-/// Law: each of the seven named errors the core answers comes back as
-/// that error, and a call that failed keeps its whole reservation spent.
-#[test]
-fn each_named_error_the_core_answers_comes_back_and_keeps_its_reservation() {
-    let outs = ErrorName::ALL
-        .iter()
+/// The scripted answers of the named errors, in the order of `list`.
+fn failures(list: &[ErrorName]) -> Vec<Out> {
+    list.iter()
         .map(|error| {
             Out::Reply(Reply::Failure(
                 *error,
                 format!("core said {}", error.name()),
             ))
         })
-        .collect();
-    let (channel, seen) = scripted(outs);
-    let (answers, spent) = law(channel, 100, |e| {
-        let answers: Vec<&str> = (0..ErrorName::ALL.len())
+        .collect()
+}
+
+/// The names of the errors in `list`, as the world spells them.
+fn error_names(list: &[ErrorName]) -> Vec<&'static str> {
+    list.iter().map(|error| error.name()).collect()
+}
+
+/// The core's own refusals: the answers it gives a frame before the
+/// model ever sees it.
+const CORE_REFUSALS: [ErrorName; 3] =
+    [ErrorName::NotGranted, ErrorName::Budget, ErrorName::Refused];
+
+/// The four named errors that can follow the forwarding of a chat.
+const AFTER_FORWARDING: [ErrorName; 4] = [
+    ErrorName::Missing,
+    ErrorName::TooLarge,
+    ErrorName::Timeout,
+    ErrorName::Unavailable,
+];
+
+/// Law: each of the three core refusals comes back as that error and
+/// settles with none of the run's tokens used: the model never saw the
+/// chat, so the whole reservation of each call, one token of prompt
+/// ("hi") and its ask of ten, comes back to the run.
+#[test]
+fn each_core_refusal_comes_back_and_settles_none_of_the_runs_tokens() {
+    let (channel, seen) = scripted(failures(&CORE_REFUSALS));
+    let (answers, left) = law(channel, 100, |e| {
+        let answers: Vec<&str> = (0..CORE_REFUSALS.len())
             .map(|_| named(&chat(e, request(&["hi"], 10))))
             .collect();
         Ok((answers, left(e)))
     });
-    let names: Vec<&str> = ErrorName::ALL.iter().map(|e| e.name()).collect();
-    assert_eq!(answers, names);
-    // Each call held one token of prompt ("hi") and its ask of ten.
-    assert_eq!(spent, 23, "a failed call gave its reservation back");
-    assert_eq!(seen.frames().len(), ErrorName::ALL.len());
+    assert_eq!(answers, error_names(&CORE_REFUSALS));
+    assert_eq!(left, 100, "a core refusal spent the run");
+    assert_eq!(seen.frames().len(), CORE_REFUSALS.len());
+}
+
+/// Law: each of the four named errors that can follow the forwarding
+/// comes back as that error, and a call that may have reached the model
+/// keeps its whole reservation spent: each held one token of prompt
+/// ("hi") and its ask of ten.
+#[test]
+fn each_error_past_the_forwarding_comes_back_and_keeps_its_reservation() {
+    let (channel, seen) = scripted(failures(&AFTER_FORWARDING));
+    let (answers, left) = law(channel, 100, |e| {
+        let answers: Vec<&str> = (0..AFTER_FORWARDING.len())
+            .map(|_| named(&chat(e, request(&["hi"], 10))))
+            .collect();
+        Ok((answers, left(e)))
+    });
+    assert_eq!(answers, error_names(&AFTER_FORWARDING));
+    // Four calls of eleven held tokens: prompt and ask.
+    assert_eq!(left, 56, "a failed call gave its reservation back");
+    assert_eq!(seen.frames().len(), AFTER_FORWARDING.len());
 }
 
 /// Law: an answer that breaks the channel is `unavailable`, keeps the
