@@ -629,11 +629,12 @@ fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
     .expect("an empty list");
     let grants: Vec<String> = Vec::new();
     let pins = pins_empty();
+    let answer = answer_for(&d.entries[0].entry.repo, "1473691140");
     let case = WhichCase::with_blessing(
         &list,
         &d,
         "github",
-        Some("1473691140"),
+        Some(&answer),
         &pins,
         &grants,
         &blessing,
@@ -824,6 +825,22 @@ const BLESSED_ID: &str = "987654321";
 /// Another numeric repository id, named by no list.
 const OTHER_ID: &str = "1122334455";
 
+/// The repository the fixture entries name, owner and name.
+const REVIEW_REPO: &str = "tehas-app/tehas-plugin-review";
+
+/// The code host's answer to the gate's repository read, as the code
+/// host writes it: the numeric id is `id`, beside fields the reader
+/// never takes an id from, the `node_id` among them.
+fn code_host_json(asked: &str, id: &str) -> String {
+    format!("{{\"id\":{id},\"node_id\":\"R_kgDOAbCdEf\",\"name\":\"plugin\",\"full_name\":\"{asked}\"}}")
+}
+
+/// What the gate holds after asking the code host for `asked`: the
+/// answer read through the one constructor.
+fn answer_for(asked: &str, id: &str) -> RepositoryAnswer {
+    RepositoryAnswer::from_code_host(asked, &code_host_json(asked, id)).expect("fixture answer")
+}
+
 /// The list of one plugin whose vetted entry carries the blessed mark,
 /// with the release default of the same entry: what a first-party
 /// blessed plugin looks like to the host.
@@ -860,20 +877,13 @@ fn run_at_seam(
     list: &VettedList,
     defaults: &Defaults,
     plugin: &str,
-    repository_id: Option<&str>,
+    repository: Option<&RepositoryAnswer>,
     blessing: &Blessing,
 ) -> Result<Running, HoldReason> {
     let pins = pins_empty();
     let grants = grants_view_menu();
-    let case = WhichCase::with_blessing(
-        list,
-        defaults,
-        plugin,
-        repository_id,
-        &pins,
-        &grants,
-        blessing,
-    );
+    let case =
+        WhichCase::with_blessing(list, defaults, plugin, repository, &pins, &grants, blessing);
     which_entry(
         &case,
         &no_revocations,
@@ -887,13 +897,14 @@ fn blessed_only_for_a_listed_immutable_id() {
     let (list, defaults) = blessed_fixture();
     let blessing =
         Blessing::from_list(&format!("# the release's list\n\n{BLESSED_ID}\n")).expect("fixture");
+    let answer = answer_for(REVIEW_REPO, BLESSED_ID);
     let pins = pins_empty();
     let grants = grants_view_menu();
     let case = WhichCase::with_blessing(
         &list,
         &defaults,
         "review",
-        Some(BLESSED_ID),
+        Some(&answer),
         &pins,
         &grants,
         &blessing,
@@ -901,12 +912,13 @@ fn blessed_only_for_a_listed_immutable_id() {
     assert!(case.blessed, "the seam answers from the source");
     // The named repository runs the blessed path: the release default,
     // and its list entry never replaces it on its own.
-    let run = run_at_seam(&list, &defaults, "review", Some(BLESSED_ID), &blessing)
+    let run = run_at_seam(&list, &defaults, "review", Some(&answer), &blessing)
         .expect("the default runs");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     // The id of another repository: the mark is taken for nobody, the
     // ordinary path answers and runs the list entry.
-    let run = run_at_seam(&list, &defaults, "review", Some(OTHER_ID), &blessing)
+    let other = answer_for(REVIEW_REPO, OTHER_ID);
+    let run = run_at_seam(&list, &defaults, "review", Some(&other), &blessing)
         .expect("the list entry runs");
     assert_eq!(run.source, EntrySource::List);
     // No id known is the same answer: fail closed.
@@ -918,8 +930,8 @@ fn blessed_only_for_a_listed_immutable_id() {
 #[test]
 fn a_renamed_or_moved_repository_keeps_its_id_and_stays_blessed() {
     // The file names ids, never owner and name: the entry carries
-    // another owner and name under the same id, and the answer does
-    // not move.
+    // the new owner and name, as the code host now answers them, under
+    // the same id, and the answer does not move.
     let marked = entry_json(COMMIT, &["view", "menu"], &plugin_world())
         .replace("\"blessed\":false", "\"blessed\":true")
         .replace(
@@ -944,7 +956,10 @@ fn a_renamed_or_moved_repository_keeps_its_id_and_stays_blessed() {
         }],
     };
     let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
-    let run = run_at_seam(&list, &defaults, "review", Some(BLESSED_ID), &blessing)
+    // The gate asks the code host for the name the entry carries, and
+    // the code host answers that name and the same id.
+    let answer = answer_for("someone-else/plugin-review", BLESSED_ID);
+    let run = run_at_seam(&list, &defaults, "review", Some(&answer), &blessing)
         .expect("the renamed repository still runs its default");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
 }
@@ -953,12 +968,13 @@ fn a_renamed_or_moved_repository_keeps_its_id_and_stays_blessed() {
 fn an_unmarked_entry_is_never_blessed_however_the_file_names_it() {
     let list = parse(&fixture_list(8)).expect("fixture");
     let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    let answer = answer_for(REVIEW_REPO, BLESSED_ID);
     // review-old is unmarked; the file names an id all the same.
     let run = run_at_seam(
         &list,
         &defaults_none(),
         "review-old",
-        Some(BLESSED_ID),
+        Some(&answer),
         &blessing,
     )
     .expect("the list entry runs");
@@ -970,7 +986,7 @@ fn an_unmarked_entry_is_never_blessed_however_the_file_names_it() {
         &list,
         &no_defaults,
         "review-old",
-        Some(BLESSED_ID),
+        Some(&answer),
         &pins,
         &grants,
         &blessing,
@@ -992,13 +1008,14 @@ fn entries_that_disagree_on_the_mark_bless_nothing() {
         }],
     };
     let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    let answer = answer_for(REVIEW_REPO, BLESSED_ID);
     let pins = pins_empty();
     let grants = grants_view_menu();
     let case = WhichCase::with_blessing(
         &unmarked,
         &marked_defaults,
         "review",
-        Some(BLESSED_ID),
+        Some(&answer),
         &pins,
         &grants,
         &blessing,
@@ -1008,7 +1025,7 @@ fn entries_that_disagree_on_the_mark_bless_nothing() {
         &marked_list,
         &unmarked_defaults,
         "review",
-        Some(BLESSED_ID),
+        Some(&answer),
         &pins,
         &grants,
         &blessing,
@@ -1021,14 +1038,9 @@ fn an_absent_file_blesses_nobody() {
     let (list, defaults) = blessed_fixture();
     // The host with no gate file holds none: the marked entry blesses
     // nothing on its own.
-    let run = run_at_seam(
-        &list,
-        &defaults,
-        "review",
-        Some(BLESSED_ID),
-        &Blessing::none(),
-    )
-    .expect("the list entry runs, not blessed");
+    let answer = answer_for(REVIEW_REPO, BLESSED_ID);
+    let run = run_at_seam(&list, &defaults, "review", Some(&answer), &Blessing::none())
+        .expect("the list entry runs, not blessed");
     assert_eq!(run.source, EntrySource::List);
     // An empty file says the same as an absent one, and parses.
     let empty = Blessing::from_list("").expect("an empty file parses");
@@ -1083,6 +1095,373 @@ fn the_reader_keeps_one_id_per_line_and_skips_comments_and_blanks() {
     assert!(blessing.names(BLESSED_ID));
     assert!(blessing.names(OTHER_ID));
     assert!(!blessing.names("5544332211"));
+}
+
+// ---- the code host's answer: the id of the repository the entry names ----
+
+/// Another repository, and the numeric id the code host answers for it.
+const OTHER_REPO: &str = "tehas-app/tehas-plugin-other";
+const OTHER_REPO_ID: &str = "2233445566";
+
+#[test]
+fn an_entry_naming_one_repository_with_the_id_of_another_is_not_blessed() {
+    // Every entry is marked and names the review repository; the list
+    // names the id of another repository, and the gate holds the code
+    // host's answer for that other one. The id is real and listed, but
+    // it is not the id of the repository the entries name.
+    let (list, defaults) = blessed_fixture();
+    assert!(list.plugins[0].vetted.as_ref().expect("vetted").blessed);
+    assert!(defaults.entries.iter().all(|d| d.entry.blessed));
+    let blessing = Blessing::from_list(OTHER_REPO_ID).expect("fixture");
+    let answer = answer_for(OTHER_REPO, OTHER_REPO_ID);
+    let pins = pins_empty();
+    let grants = grants_view_menu();
+    let case = WhichCase::with_blessing(
+        &list,
+        &defaults,
+        "review",
+        Some(&answer),
+        &pins,
+        &grants,
+        &blessing,
+    );
+    assert!(
+        !case.blessed,
+        "the id of another repository blesses nothing"
+    );
+    let run = run_at_seam(&list, &defaults, "review", Some(&answer), &blessing)
+        .expect("the list entry runs");
+    assert_eq!(run.source, EntrySource::List);
+}
+
+#[test]
+fn a_default_naming_another_repository_than_the_list_entry_blesses_nothing() {
+    // The list entry names the review repository and the release
+    // default names another; both carry the mark, and the list names
+    // the review repository's id.
+    let (list, mut defaults) = blessed_fixture();
+    defaults.entries[0].entry.repo = OTHER_REPO.to_string();
+    let blessing =
+        Blessing::from_list(&format!("{BLESSED_ID}\n{OTHER_REPO_ID}\n")).expect("fixture");
+    let pins = pins_empty();
+    let grants = grants_view_menu();
+    for answer in [
+        answer_for(REVIEW_REPO, BLESSED_ID),
+        answer_for(OTHER_REPO, OTHER_REPO_ID),
+    ] {
+        let case = WhichCase::with_blessing(
+            &list,
+            &defaults,
+            "review",
+            Some(&answer),
+            &pins,
+            &grants,
+            &blessing,
+        );
+        assert!(
+            !case.blessed,
+            "entries naming two repositories bless nothing, asked for {}",
+            answer.asked
+        );
+    }
+    let answer = answer_for(REVIEW_REPO, BLESSED_ID);
+    let run = run_at_seam(&list, &defaults, "review", Some(&answer), &blessing)
+        .expect("the list entry runs");
+    assert_eq!(run.source, EntrySource::List);
+}
+
+/// The refusal of an answer the code host gave for another spelling
+/// than the one asked: both spellings, so an operator can write the
+/// entry as the code host answers it.
+fn another_name(host: &str, entry: &str) -> String {
+    format!(
+        "the code host's answer names the repository {host:?}, the entry {entry:?}: \
+         an entry names its repository as the code host answers it"
+    )
+}
+
+#[test]
+fn the_matching_code_host_answer_is_taken() {
+    // The code host's own full_name is the name asked, byte for byte:
+    // the id is the number it answers as id.
+    let answer =
+        RepositoryAnswer::from_code_host(REVIEW_REPO, &code_host_json(REVIEW_REPO, BLESSED_ID))
+            .expect("a whole answer");
+    assert_eq!(answer.id, BLESSED_ID);
+    assert_eq!(answer.asked, REVIEW_REPO);
+}
+
+#[test]
+fn a_code_host_answer_for_another_repository_is_refused_naming_both() {
+    // Another repository's answer, and a renamed repository's: the code
+    // host follows the old name and answers with the new one, so an
+    // entry still written with the old name blesses nothing.
+    for host in ["someone-else/elsewhere", "tehas-app/tehas-plugin-review-2"] {
+        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &code_host_json(host, BLESSED_ID))
+            .expect_err("an answer for another repository");
+        assert_eq!(err, another_name(host, REVIEW_REPO));
+    }
+}
+
+#[test]
+fn a_code_host_answer_in_another_case_is_refused_naming_both() {
+    // The code host matches names in any case and answers its own
+    // spelling: the entry must be written as the code host answers it.
+    for host in [
+        "Tehas-App/tehas-plugin-review",
+        "tehas-app/Tehas-Plugin-Review",
+    ] {
+        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &code_host_json(host, BLESSED_ID))
+            .expect_err("an answer in another case");
+        assert_eq!(err, another_name(host, REVIEW_REPO));
+    }
+}
+
+#[test]
+fn a_code_host_answer_with_no_full_name_is_refused() {
+    let err = RepositoryAnswer::from_code_host(
+        REVIEW_REPO,
+        &format!("{{\"id\":{BLESSED_ID},\"name\":\"plugin\"}}"),
+    )
+    .expect_err("an answer with no full_name");
+    assert_eq!(err, "the code host's answer has no full_name");
+    // A full_name that is no name at all is refused the same way, naming it.
+    for (full_name, shown) in [
+        ("null", "null"),
+        ("1296269", "1296269"),
+        (
+            "[\"tehas-app/tehas-plugin-review\"]",
+            "[\"tehas-app/tehas-plugin-review\"]",
+        ),
+    ] {
+        let json = format!("{{\"id\":{BLESSED_ID},\"full_name\":{full_name}}}");
+        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json)
+            .expect_err("a full_name that is no name");
+        assert_eq!(
+            err,
+            format!("the code host's answer's full_name is no name: {shown}")
+        );
+    }
+}
+
+#[test]
+fn a_field_named_twice_in_the_code_host_answer_is_refused() {
+    // Never the last one wins: an answer naming id or full_name twice
+    // is refused, even when both say the same.
+    for (json, field) in [
+        (
+            format!(
+                "{{\"id\":1296269,\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"
+            ),
+            "id",
+        ),
+        (
+            format!(
+                "{{\"id\":{BLESSED_ID},\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"
+            ),
+            "id",
+        ),
+        (
+            format!(
+                "{{\"id\":{BLESSED_ID},\"full_name\":\"someone-else/elsewhere\",\"full_name\":\"{REVIEW_REPO}\"}}"
+            ),
+            "full_name",
+        ),
+        (
+            format!(
+                "{{\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\",\"full\\u005fname\":\"{REVIEW_REPO}\"}}"
+            ),
+            "full_name",
+        ),
+    ] {
+        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json)
+            .expect_err("a field named twice");
+        assert!(
+            err.starts_with(&format!(
+                "the code host's answer names a field twice: duplicate field `{field}`"
+            )),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn any_key_named_twice_at_any_depth_is_refused_naming_it() {
+    // Keys the reader passes over are held to it too: at the top, an
+    // object named twice, and a key twice in an object nested in the
+    // answer or in an array of it.
+    let whole = format!("\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"");
+    for (json, key) in [
+        (format!("{{\"id\":1,\"id\":2,{whole}}}"), "id"),
+        (
+            format!("{{\"owner\":{{}},{whole},\"owner\":{{}}}}"),
+            "owner",
+        ),
+        (
+            format!("{{{whole},\"owner\":{{\"login\":\"a\",\"login\":\"b\"}}}}"),
+            "login",
+        ),
+        (
+            format!("{{{whole},\"topics\":[1,{{\"k\":{{\"k\":1,\"k\":2}}}}]}}"),
+            "k",
+        ),
+    ] {
+        let err =
+            RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("a key named twice");
+        assert!(
+            err.starts_with(&format!(
+                "the code host's answer names a field twice: duplicate field `{key}`"
+            )),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn one_key_in_two_objects_is_no_key_named_twice() {
+    let json = format!(
+        "{{\"id\":{BLESSED_ID},\"node_id\":\"R_kgDOAbCdEf\",\"full_name\":\"{REVIEW_REPO}\",\
+         \"owner\":{{\"id\":2,\"node_id\":\"O_x\"}},\"parent\":{{\"owner\":{{\"id\":3}}}}}}"
+    );
+    let answer = RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect("a whole answer");
+    assert_eq!(answer.id, BLESSED_ID);
+}
+
+#[test]
+fn an_answer_nested_past_the_parse_limit_is_refused() {
+    let deep = format!(
+        "{{\"id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\",\"x\":{}{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &deep).expect_err("too deep");
+    assert!(
+        err.starts_with("the code host's answer does not parse: recursion limit exceeded"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_id_that_is_no_numeric_repository_id_is_refused_naming_it() {
+    // The id is the number the code host answers in `id`: a string, a
+    // float, a negative number and zero are no id, the refusal showing
+    // the answer's value. Zero-padded text is impossible in JSON.
+    for (id, shown) in [
+        ("\"987654321\"", "\"987654321\""),
+        ("987654321.0", "987654321.0"),
+        ("-1468331042", "-1468331042"),
+        ("0", "0"),
+        ("null", "null"),
+        ("[987654321]", "[987654321]"),
+        ("{\"id\":987654321}", "{\"id\":987654321}"),
+    ] {
+        let json = format!("{{\"id\":{id},\"full_name\":\"{REVIEW_REPO}\"}}");
+        let err =
+            RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("an id that is no id");
+        assert_eq!(
+            err,
+            format!("the code host's answer's id is no numeric repository id: {shown}")
+        );
+    }
+    // Past twenty digits there is no integer to render: refused too.
+    let json = format!(
+        "{{\"id\":{},\"full_name\":\"{REVIEW_REPO}\"}}",
+        "1".repeat(21)
+    );
+    let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("21 digits");
+    assert!(
+        err.starts_with("the code host's answer's id is no numeric repository id:"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_listed_node_id_is_never_read_as_the_id() {
+    // The answer carries the listed number in `node_id` and another
+    // number in `id`: the id is taken from `id`, so the plugin runs the
+    // ordinary path, not the blessed one.
+    let json = format!(
+        "{{\"id\":{OTHER_ID},\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{REVIEW_REPO}\"}}"
+    );
+    let answer = RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect("a whole answer");
+    assert_eq!(answer.id, OTHER_ID);
+    let (list, defaults) = blessed_fixture();
+    let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    let run = run_at_seam(&list, &defaults, "review", Some(&answer), &blessing)
+        .expect("the list entry runs, not blessed");
+    assert_eq!(run.source, EntrySource::List);
+}
+
+#[test]
+fn the_code_host_answer_is_read_whole_or_refused() {
+    // No id: a number under any other field is never taken.
+    for json in [
+        "{}".to_string(),
+        format!("{{\"node_id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"),
+        format!("{{\"repository_id\":{BLESSED_ID},\"full_name\":\"{REVIEW_REPO}\"}}"),
+    ] {
+        let err =
+            RepositoryAnswer::from_code_host(REVIEW_REPO, &json).expect_err("an answer with no id");
+        assert_eq!(err, "the code host's answer has no id");
+    }
+    // The answer not an object.
+    for json in [
+        format!("[{}]", code_host_json(REVIEW_REPO, BLESSED_ID)),
+        format!("\"{BLESSED_ID}\""),
+        "null".to_string(),
+        "1296269".to_string(),
+    ] {
+        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, &json)
+            .expect_err("an answer that is not an object");
+        assert!(err.contains("not an object"), "{err}");
+    }
+    // An answer that is no JSON at all, or is cut short. A bare id is
+    // text, not the code host's object, and is refused as not parsing.
+    let whole = code_host_json(REVIEW_REPO, BLESSED_ID);
+    for json in [
+        "",
+        "R_bare",
+        &whole[..whole.len() - 1],
+        &format!("{whole} {whole}"),
+    ] {
+        let err = RepositoryAnswer::from_code_host(REVIEW_REPO, json)
+            .expect_err("an answer that does not parse");
+        assert!(err.contains("answer does not parse"), "{err}");
+    }
+    // An asked name that is not one owner and one name.
+    for asked in [
+        "",
+        "tehas-plugin-review",
+        "/tehas-plugin-review",
+        "tehas-app/",
+        "tehas-app/tehas-plugin-review/extra",
+        "tehas-app//tehas-plugin-review",
+        "tehas app/tehas-plugin-review",
+        "tehas-app/tehas-plugin-review\n",
+        "tehas-app/tehas-plugin\u{a0}review",
+        "./tehas-plugin-review",
+        "tehas-app/..",
+    ] {
+        let err = RepositoryAnswer::from_code_host(asked, &code_host_json(REVIEW_REPO, BLESSED_ID))
+            .expect_err("an asked name that is not owner and name");
+        assert!(err.contains("repository asked"), "{err}");
+    }
+}
+
+#[test]
+fn no_code_host_answer_blesses_nobody() {
+    // A host that cannot ask the code host holds no answer: the id is
+    // listed and every entry is marked, and still nobody is blessed.
+    let (list, defaults) = blessed_fixture();
+    let blessing = Blessing::from_list(BLESSED_ID).expect("fixture");
+    let pins = pins_empty();
+    let grants = grants_view_menu();
+    let case =
+        WhichCase::with_blessing(&list, &defaults, "review", None, &pins, &grants, &blessing);
+    assert!(!case.blessed, "no answer, no blessing");
+    let run =
+        run_at_seam(&list, &defaults, "review", None, &blessing).expect("the list entry runs");
+    assert_eq!(run.source, EntrySource::List);
 }
 
 // ---- turning one of our own plugins on gives its vetted grants ----
