@@ -122,7 +122,7 @@ pub(crate) fn settings_findings(
     let dir = settings::instance_dir(&vars);
     let config = format!("{}/.config/tehas", vars.text("HOME"));
     if let Err(line) = load(&mut vars) {
-        return settings::refused(line, &dir, &config);
+        return settings::refused(line, &dir, &config, &vars);
     }
     if let Some(line) = settings::refusal(&INSTANCE_SETTINGS, &vars) {
         return vec![line];

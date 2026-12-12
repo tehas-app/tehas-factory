@@ -164,8 +164,8 @@ pub(crate) fn instance_dir(vars: &Vars) -> String {
 /// A refused load's line, `tehas: ` and all, then every other row of
 /// api/renames-1.0.tsv and every line of a feature still being built set in
 /// `<dir>/instance.env` and `<config>/env`: the load stops at the first.
-pub(crate) fn refused(line: String, dir: &str, config: &str) -> Vec<String> {
-    let mut found = renamed_lines(dir, config);
+pub(crate) fn refused(line: String, dir: &str, config: &str, loaded: &Vars) -> Vec<String> {
+    let mut found = renamed_lines(dir, config, loaded);
     for line in building_lines(dir, config) {
         if !found.contains(&line) {
             found.push(line);
@@ -179,21 +179,19 @@ pub(crate) fn refused(line: String, dir: &str, config: &str) -> Vec<String> {
 
 /// Every row of api/renames-1.0.tsv the instance and the credential file still
 /// set, as the load words each. The decision that an upstream is named is
-/// the instance's, taken from instance.env alone: with an upstream named
-/// the bot login line the manager writes is read, not refused (load.rs
-/// `renamed`), and telling the operator to take it out would break the
-/// factory it stands on. The credential file is the host's, and the load
+/// the load's own, read from what its load left: the load sourced
+/// instance.env, and the same value answered with `names_upstream` is
+/// asked here, so the list and the load cannot part on comments, quotes
+/// or repeated lines (with an upstream named the bot login line the
+/// manager writes is read, not refused (load.rs `renamed`), and telling
+/// the operator to take it out would break the factory it stands on).
+/// The credential file is the host's, and the load
 /// reads no line of it, with an upstream named or not (load.rs `renamed`
 /// reads it with false): every row set there is refused, the bot login
 /// row included.
-fn renamed_lines(dir: &str, config: &str) -> Vec<String> {
+fn renamed_lines(dir: &str, config: &str, loaded: &Vars) -> Vec<String> {
     let instance = format!("{dir}/instance.env");
-    let value = renamed::value_in(
-        &fs::read(&instance).unwrap_or_default(),
-        "TEHAS_ADAPTER_UPSTREAM",
-    )
-    .unwrap_or_default();
-    let upstream = load::names_upstream(&value);
+    let upstream = load::names_upstream(&loaded.text("TEHAS_ADAPTER_UPSTREAM"));
     let creds = format!("{config}/env");
     [(instance.as_str(), upstream), (creds.as_str(), false)]
         .into_iter()
@@ -214,11 +212,16 @@ fn building_lines(dir: &str, config: &str) -> Vec<String> {
         .collect()
 }
 
-/// [`refused`] for a load that started from `start`, the line without its
-/// `tehas: `.
-fn refused_from(start: &Vars, line: &str) -> Vec<String> {
+/// [`refused`] for a load that started from `start` and left `loaded`,
+/// the line without its `tehas: `.
+fn refused_from(start: &Vars, loaded: &Vars, line: &str) -> Vec<String> {
     let config = format!("{}/.config/tehas", start.text("HOME"));
-    refused(format!("tehas: {line}"), &instance_dir(start), &config)
+    refused(
+        format!("tehas: {line}"),
+        &instance_dir(start),
+        &config,
+        loaded,
+    )
 }
 
 /// tehas_load on `vars`, for a program that runs what follows itself. Err is
@@ -270,14 +273,14 @@ fn run_load(uid: &str, bash: &str) -> u8 {
     match got {
         Ok(()) => 0,
         Err(line) => {
-            say_refused(&start, &line);
+            say_refused(&start, &vars, &line);
             exit::SETTINGS
         }
     }
 }
 
-fn say_refused(start: &Vars, line: &str) {
-    for line in refused_from(start, line) {
+fn say_refused(start: &Vars, loaded: &Vars, line: &str) {
+    for line in refused_from(start, loaded, line) {
         eprintln!("{line}");
     }
 }
@@ -286,7 +289,7 @@ fn run_require(uid: &str, bash: &str) -> u8 {
     let start = this_environment();
     let mut vars = start.clone();
     if let Err(line) = load_into(&mut vars, uid, bash) {
-        say_refused(&start, &line);
+        say_refused(&start, &vars, &line);
         return exit::SETTINGS;
     }
     match require(&INSTANCE_SETTINGS, &vars) {
@@ -327,7 +330,7 @@ pub fn load_here(uid: &str, bash: &str) -> Result<Vars, u8> {
     match got {
         Ok(()) => Ok(vars),
         Err(line) => {
-            say_refused(&start, &line);
+            say_refused(&start, &vars, &line);
             Err(exit::SETTINGS)
         }
     }
@@ -842,12 +845,7 @@ mod tests {
              TEHAS_BOT_LOGIN=acme-gateway[bot]\n",
         )
         .unwrap();
-        let line = "tehas: TEHAS_WORKSTREAMS (2) and TEHAS_MAX_CYCLES (2) are both above 1";
-        let found = refused(
-            line.to_string(),
-            &d.path().display().to_string(),
-            &d.path().join("config").display().to_string(),
-        );
+        let found = refused_on(d.path());
         let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
         assert!(
             found
@@ -857,10 +855,41 @@ mod tests {
         );
     }
 
+    /// Whether an upstream is named is the load's one reading, not a
+    /// second text reader: the list words the bot login row exactly where
+    /// the load reads or refuses the line. A value with a trailing
+    /// comment, a quoted none word with one, and an empty value before a
+    /// comment all source to none, so the list says the renames words as
+    /// it does with no upstream line at all; the last line that sets the
+    /// name wins, as it does for the load, so a direct line followed by a
+    /// real upstream names one and the row stays out of the list.
+    #[test]
+    fn the_refused_list_reads_the_upstream_as_the_load_reads_it() {
+        let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
+        for odd in [
+            "direct # none",
+            "\"direct\" # none",
+            " # none",
+            "https://a.example\ndeclare TEHAS_ADAPTER_UPSTREAM=direct",
+        ] {
+            let found = refused_with(odd);
+            assert!(
+                found.iter().any(|l| l.starts_with(words)),
+                "TEHAS_ADAPTER_UPSTREAM={odd:?} sources to none: {found:?}"
+            );
+        }
+        let found = refused_with("direct\ndeclare TEHAS_ADAPTER_UPSTREAM=https://a.example");
+        assert!(
+            !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
+            "the last line names an upstream: {found:?}"
+        );
+    }
+
     /// `refused` on an instance.env made of the four upstream lines (with
-    /// `upstream` as TEHAS_ADAPTER_UPSTREAM), the bot login line and the
-    /// pair the load refuses for another reason. The line is what the load
-    /// stopped on.
+    /// `upstream` as TEHAS_ADAPTER_UPSTREAM, verbatim: a law may give an
+    /// odd value or a second line), the bot login line and the pair the
+    /// load refuses for another reason. The line is what the load stopped
+    /// on.
     fn refused_with(upstream: &str) -> Vec<String> {
         let d = tehas_core::testdir::TestDir::new("settings-refused-bot-login");
         fs::write(
@@ -876,11 +905,26 @@ mod tests {
             ),
         )
         .unwrap();
+        refused_on(d.path())
+    }
+
+    /// The refused list as the refused command builds it: the instance's
+    /// own load runs first, so the list is made from what that load left,
+    /// and the line said is the pair the instance refuses on.
+    fn refused_on(dir: &std::path::Path) -> Vec<String> {
+        let dir_name = dir.as_os_str().as_bytes().to_vec();
+        let mut vars = Vars::new([
+            (b"HOME".to_vec(), dir_name.clone()),
+            (b"TEHAS_INSTANCE_DIR".to_vec(), dir_name),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        let _ = load_into(&mut vars, "1000", "/bin/bash");
         let line = "tehas: TEHAS_WORKSTREAMS (2) and TEHAS_MAX_CYCLES (2) are both above 1";
         refused(
             line.to_string(),
-            &d.path().display().to_string(),
-            &d.path().join("config").display().to_string(),
+            &dir.display().to_string(),
+            &dir.join("config").display().to_string(),
+            &vars,
         )
     }
 }
