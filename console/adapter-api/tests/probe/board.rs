@@ -65,33 +65,95 @@ fn took<T: Clone>(over: Over, list: List, t: &mut tehas_ports::Took<T>) {
     }
 }
 
+/// The board lies the host holds: each item it lies on, how, and whether
+/// that item must fail to read.
+fn board_lies(lie: &Lie) -> Vec<(&Item, Option<Over>, bool)> {
+    match lie {
+        Lie::Item(item, over) => vec![(item, Some(*over), false)],
+        Lie::Broken(item, over) => vec![(item, *over, true)],
+        Lie::Two(a, b) => {
+            let mut lies = board_lies(a);
+            lies.extend(board_lies(b));
+            lies
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The digest link that breaks `WebLink`'s rule: an item carrying it does
+/// not read, and answers `unread` of `malformed` where no window cuts it.
+const BROKEN: &str = "not a link";
+
+/// Whether the lie answers this ticket of a per item read unreadably.
+fn broken_ticket(lie: &Lie, key: &TicketKey) -> bool {
+    board_lies(lie)
+        .into_iter()
+        .any(|(item, _, broken)| broken && matches!(item, Item::Ticket(k) if k == key))
+}
+
+/// The wire keys of the tickets the lie answers unreadably.
+fn broken_keys(lie: &Lie) -> Vec<w::TicketKey> {
+    board_lies(lie)
+        .into_iter()
+        .filter(|(_, _, broken)| *broken)
+        .filter_map(|(item, _, _)| match item {
+            Item::Ticket(k) => Some(to::ticket_key(k)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The numbers of the changes the lie answers unreadably.
+fn broken_changes(lie: &Lie) -> Vec<String> {
+    board_lies(lie)
+        .into_iter()
+        .filter(|(_, _, broken)| *broken)
+        .filter_map(|(item, _, _)| match item {
+            Item::Change(no) => Some(no.get().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The items of a per item read whose keys the lie breaks.
+fn break_tickets(lie: &Lie, items: &mut [(w::TicketKey, Result<w::WorkItem, w::Outcome>)]) {
+    let keys = broken_keys(lie);
+    for (k, item) in items {
+        if let Ok(i) = item {
+            if keys.iter().any(|key| key == k) {
+                i.ticket.digest.link = BROKEN.to_string();
+            }
+        }
+    }
+}
+
 /// A work item as the lie of `lie` answers the item of `key`, asked `ask`.
 fn work_item(lie: &Lie, key: &TicketKey, ask: &BoardAsk, mut i: WorkItem) -> WorkItem {
-    let Lie::Item(Item::Ticket(k), over) = lie else {
-        return i;
-    };
-    if k != key {
-        return i;
-    }
-    took(*over, List::Notes, &mut i.notes);
-    for b in &mut i.blueprints {
-        took(*over, List::Comments, &mut b.comments);
-    }
-    took(*over, List::History, &mut i.ticket.history);
-    took(*over, List::Changes, &mut i.changes);
-    if *over == Over::Stray {
-        let named = |k| ask.history_by_kind.iter().any(|(n, _)| *n == k);
-        let what = match named(HappenedKind::Retitled) {
-            false => Happened::Retitled {
-                from: "a".into(),
-                to: "b".into(),
-            },
-            true => Happened::Marked(tehas_ports::Mark::Epic),
-        };
-        if let Some(first) = i.ticket.history.items.first() {
-            let mut stray = first.clone();
-            stray.what = what;
-            i.ticket.history.items.push(stray);
+    for (item, over, _) in board_lies(lie) {
+        if !matches!(item, Item::Ticket(k) if k == key) {
+            continue;
+        }
+        let Some(over) = over else { continue };
+        took(over, List::Notes, &mut i.notes);
+        for b in &mut i.blueprints {
+            took(over, List::Comments, &mut b.comments);
+        }
+        took(over, List::History, &mut i.ticket.history);
+        took(over, List::Changes, &mut i.changes);
+        if over == Over::Stray {
+            let named = |k| ask.history_by_kind.iter().any(|(n, _)| *n == k);
+            let what = match named(HappenedKind::Retitled) {
+                false => Happened::Retitled {
+                    from: "a".into(),
+                    to: "b".into(),
+                },
+                true => Happened::Marked(tehas_ports::Mark::Epic),
+            };
+            if let Some(first) = i.ticket.history.items.first() {
+                let mut stray = first.clone();
+                stray.what = what;
+                i.ticket.history.items.push(stray);
+            }
         }
     }
     i
@@ -121,26 +183,26 @@ fn change_item(
     filled: Option<&Vec<(Blueprint, Option<TicketDigest>)>>,
     mut c: ChangeItem,
 ) -> ChangeItem {
-    let Lie::Item(Item::Change(no), over) = lie else {
-        return c;
-    };
-    if *no != c.change.no {
-        return c;
-    }
-    if let Some(a) = c.activity.as_mut() {
-        took(*over, List::Activity, a);
-    }
-    if *over == Over::Twice(List::Files) {
-        c.files = c
-            .files
-            .map(|f| tehas_ports::Whole::new(twice(&TWICE, f.into_items())));
-    }
-    if *over == Over::Twice(List::Siblings) {
-        c.siblings = twice(&TWICE, c.siblings);
-    }
-    if *over == Over::Unasked(List::Closing) && !ask.closing {
-        if let Some(closing) = filled {
-            c.closing = closing.clone();
+    for (item, over, _) in board_lies(lie) {
+        if !matches!(item, Item::Change(no) if *no == c.change.no) {
+            continue;
+        }
+        let Some(over) = over else { continue };
+        if let Some(a) = c.activity.as_mut() {
+            took(over, List::Activity, a);
+        }
+        if over == Over::Twice(List::Files) {
+            c.files = c
+                .files
+                .map(|f| tehas_ports::Whole::new(twice(&TWICE, f.into_items())));
+        }
+        if over == Over::Twice(List::Siblings) {
+            c.siblings = twice(&TWICE, c.siblings);
+        }
+        if over == Over::Unasked(List::Closing) && !ask.closing {
+            if let Some(closing) = filled {
+                c.closing = closing.clone();
+            }
         }
     }
     c
@@ -194,7 +256,11 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
                 o.items = tehas_ports::Whole::new(items);
                 o
             });
-            Ok(got(answer, |o| to::open_work(&o)))
+            Ok(got(answer, |o| {
+                let mut o = to::open_work(&o);
+                break_tickets(&lie, &mut o.items);
+                o
+            }))
         },
     )?;
     i.func_wrap(
@@ -205,7 +271,13 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let lie = s.data().lie().clone();
             let answer = board(&mut s, &h)?.work_item(&key, &ask);
             let answer = answer.map(|i| work_item(&lie, &key, &ask, i));
-            Ok(got(answer, |i| to::work_item(&i)))
+            Ok(got(answer, |i| {
+                let mut i = to::work_item(&i);
+                if broken_ticket(&lie, &key) {
+                    i.ticket.digest.link = BROKEN.to_string();
+                }
+                i
+            }))
         },
     )?;
     i.func_wrap(
@@ -216,7 +288,11 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let answer = board(&mut s, &h)?.closed_work(&ask, At::new(since), bound(n)?);
             let answer = twice_whole(&lie, answer)
                 .map(|l| tehas_ports::Whole::new(work_items(&lie, &ask, l.into_items())));
-            Ok(got(answer, |l| to::work_items(&l)))
+            Ok(got(answer, |l| {
+                let mut l = to::work_items(&l);
+                break_tickets(&lie, &mut l);
+                l
+            }))
         },
     )?;
     i.func_wrap(
@@ -227,7 +303,11 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let answer = board(&mut s, &h)?.target_work(&ask, &TargetId::new(target), bound(n)?);
             let answer = twice_whole(&lie, answer)
                 .map(|l| tehas_ports::Whole::new(work_items(&lie, &ask, l.into_items())));
-            Ok(got(answer, |l| to::work_items(&l)))
+            Ok(got(answer, |l| {
+                let mut l = to::work_items(&l);
+                break_tickets(&lie, &mut l);
+                l
+            }))
         },
     )?;
     i.func_wrap(
@@ -264,7 +344,16 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
                         .collect(),
                 )
             });
-            Ok(got(answer, |l| to::whole(&l, to::change_item)))
+            Ok(got(answer, |l| {
+                let mut l = to::whole(&l, to::change_item);
+                let nos = broken_changes(&lie);
+                for c in l.iter_mut() {
+                    if nos.contains(&c.change.no) {
+                        c.change.link = BROKEN.to_string();
+                    }
+                }
+                l
+            }))
         },
     )?;
     i.func_wrap(
