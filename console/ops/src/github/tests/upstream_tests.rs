@@ -625,8 +625,10 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
 /// The refusal line of an ask with no route names the thing asked under
 /// the shared `tehas:` prefix, never the asking command: a command
 /// other than `github-token` prints its own words beside it. Each ask
-/// is worded for what it does: a mint says the App mints it alone, and
-/// the check asks the App alone, for it mints nothing.
+/// is worded for what it does: a mint says the App mints it alone, the
+/// check asks the App alone, for it mints nothing, and the login, which
+/// reads the App's own name and mints nothing, says the App answers it
+/// alone.
 #[test]
 fn the_no_route_line_names_the_ask_not_the_command() {
     let d = law_dir("no-route-prefix");
@@ -660,6 +662,24 @@ fn the_no_route_line_names_the_ask_not_the_command() {
         assert!(
             !err.contains("mints it alone"),
             "--check mints nothing: {err}"
+        );
+    });
+    let d = law_dir("no-route-login");
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--login"]);
+        assert_eq!(rc, 78);
+        let err = String::from_utf8_lossy(&err);
+        assert!(
+            err.contains(
+                "tehas: --login has no route through an upstream: the GitHub App answers it alone"
+            ),
+            "{err}"
+        );
+        assert!(
+            !err.contains("mints it alone"),
+            "--login reads the App's login and mints nothing: {err}"
         );
     });
 }
@@ -1058,14 +1078,44 @@ fn an_answer_carrying_no_token_or_no_expiry_keeps_nothing() {
     }
 }
 
-/// The expiry an answer carries is bounded by the longest token the
-/// upstream may give ([`MAX_MINT_LIFE`]): one further ahead, the
-/// greatest of all times and a day ahead included, is an unreadable
-/// answer. The ask says its words, the command keeps nothing and the
-/// refusal cools down like any other.
+/// GitHub sets an answer's expiry at its own clock plus one hour, so a
+/// factory clock some minutes behind sees a little more than an hour
+/// left: anything within a day of this clock is kept whole and handed
+/// out with its own expiry, and the port is asked once. Only an expiry
+/// no reader could keep at all, a day and a step ahead and the greatest
+/// of all times, is refused as unreadable: the ask says its words, the
+/// command keeps nothing and the refusal cools down like any other.
 #[test]
-fn an_expiry_past_the_longest_mint_is_no_answer() {
-    for far in [i64::MAX, time::now() + 86_400] {
+fn an_expiry_no_reader_could_keep_is_no_answer() {
+    for (far, keepable) in [
+        (time::now() + 3600 + 45, true),
+        (time::now() + 3600 + 600, true),
+        (time::now() + 86_400 + 600, false),
+        (i64::MAX, false),
+    ] {
+        if keepable {
+            let d = law_dir("near-until");
+            let (rig, sock) = rig_with(vec![Reply::Yes(PLANTED.to_string(), far)]);
+            law(&[], |_| {
+                let _env = Env::upstream(&d, &sock_of(&sock));
+                assert_eq!(main(&words(&["--cycle"])), 0, "{far} was refused");
+                let kept = kept_dir(&d, TokenDir::Cycle);
+                assert_eq!(
+                    fs::read_to_string(kept.join("token")).unwrap().trim(),
+                    PLANTED,
+                    "{far}: the answer was not kept"
+                );
+                assert_eq!(
+                    fs::read_to_string(kept.join("token.expires")).unwrap().trim(),
+                    far.to_string(),
+                    "{far}: the answer was not kept with its own expiry"
+                );
+                // The kept answer is handed out: no second mint.
+                assert_eq!(main(&words(&["--cycle"])), 0, "{far}: no token handed out");
+                assert_eq!(rig.ask().len(), 1, "{far}: the port was asked twice");
+            });
+            continue;
+        }
         let d = law_dir("far-until-ask");
         let (_rig, sock) = rig_with(vec![Reply::Yes(PLANTED.to_string(), far)]);
         law(&[], |_| {
@@ -1073,7 +1123,7 @@ fn an_expiry_past_the_longest_mint_is_no_answer() {
             let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
             assert_eq!(
                 mint.ask(&sock_of(&sock), false).unwrap_err(),
-                "its answer held an expiry past the longest mint",
+                "its answer held an expiry no reader could keep",
                 "{far}"
             );
         });
@@ -1567,6 +1617,32 @@ fn a_fifo_at_the_minute_does_not_block_the_ask() {
     });
 }
 
+/// A directory standing at the minute's name loses no cooldown: the
+/// refused mint takes it down before writing its line, the minute
+/// stands as a plain file, and the next ask inside the minute asks the
+/// host nothing.
+#[test]
+fn a_directory_at_the_minute_keeps_the_cooldown() {
+    let d = law_dir("dir-failed");
+    let refuse = || Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed));
+    let (rig, sock) = rig_with(vec![refuse(), refuse()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .create(kept.join(FAILED_FILE))
+            .unwrap();
+        assert_eq!(main(&words(&["--cycle"])), 1, "the refused mint kept a token");
+        assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
+        let said = fs::read_to_string(kept.join(FAILED_FILE)).expect("the minute is kept");
+        assert!(said.trim().parse::<i64>().is_ok(), "{said}");
+        // The second ask inside the minute does not reach the host.
+        assert_eq!(main(&words(&["--cycle"])), 1);
+        assert_eq!(rig.ask().len(), 1, "asked again inside the minute");
+    });
+}
+
 /// The cause the host sends back is held to the host's fixed
 /// vocabulary: a word of it is said whole, and an unknown one prints
 /// one fixed word, so no forged line, carriage return or escape of a
@@ -1607,6 +1683,104 @@ fn a_cause_outside_the_host_vocabulary_prints_one_fixed_word() {
         assert!(
             String::from_utf8_lossy(&err).contains("mint failed"),
             "a host cause was not said whole"
+        );
+    });
+}
+
+/// Without an upstream, the direct path renews its kept token as it did
+/// before the port existed: the old token stands where the container
+/// reads it until the new one is moved over it. A renewal that cannot
+/// keep its token hands out nothing and takes nothing away: only a
+/// token of the other path, with its mark, goes before the mint.
+#[test]
+fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
+    let d = law_dir("direct-keep-fails");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::direct(&d);
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), "ghs_direct_old").unwrap();
+        fs::write(kept.join("token.expires"), (time::now() + 300).to_string()).unwrap();
+        // The renewal cannot move its first new file into place: a
+        // directory stands at the name it writes.
+        fs::create_dir(kept.join("token.new")).unwrap();
+        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        assert_eq!(
+            token(&app, &kept, &kept, &narrowing),
+            None,
+            "a token was handed out beside a failing keep"
+        );
+        assert!(
+            kept.join("token").exists(),
+            "the renewal took the still-valid token away"
+        );
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            "ghs_direct_old",
+            "the kept token is not the old one"
+        );
+        assert!(
+            kept.join("token.expires").exists(),
+            "the renewal took the expiry away"
+        );
+        assert_eq!(f.count(MINTED.0), 1, "the App did not mint the renewal");
+    });
+}
+
+/// A good renewal of the direct path's token never leaves the kept
+/// directory without a token: the old one stands until the new one is
+/// moved over it in one step. The renewal is held at its own instant
+/// between the two kept files: the second one stands as a pipe the law
+/// alone frees, so the law reads the kept token at the very point a
+/// renewal that removed it first would have none.
+#[test]
+fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
+    let d = law_dir("direct-atomic");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |_f| {
+        let _env = Env::direct(&d);
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), "ghs_direct_old").unwrap();
+        fs::write(kept.join("token.expires"), (time::now() + 300).to_string()).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(kept.join("token.expires.new"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "the pipe could not be made");
+        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let dir = kept.clone();
+        let worker = std::thread::spawn(move || token(&app, &dir, &dir, &narrowing));
+        // The renewal reaches its first new file only past the point
+        // where an old token could have been taken away: what the kept
+        // token holds at that instant is what a reader would have seen.
+        let started = Instant::now();
+        while !kept.join("token.new").exists() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            kept.join("token.new").exists(),
+            "the renewal never reached its kept files"
+        );
+        let held = fs::read_to_string(kept.join("token")).ok();
+        // Free the renewal to move both files into place.
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .open(kept.join("token.expires.new"))
+            .expect("the law frees the renewal");
+        let got = worker.join().unwrap();
+        drop(reader);
+        assert_eq!(
+            held.as_deref(),
+            Some("ghs_direct_old\n"),
+            "the kept token was absent at the instant between the two kept files"
+        );
+        assert_eq!(got.as_deref(), Some("ghs_new"), "the renewal failed");
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            "ghs_new",
+            "the good mint did not replace the kept token"
         );
     });
 }
