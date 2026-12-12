@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(until(), None);
         let slots = Slots::new(1);
         let start = Instant::now();
-        let seen = call(FS_CALL, &held(&slots), || Ok(until()))
+        let seen = call(FS_CALL, &held(&slots), || Ok(until()), || ())
             .expect("an answer")
             .expect("the call's deadline");
         assert!(seen >= start + FS_CALL && seen <= Instant::now() + FS_CALL);

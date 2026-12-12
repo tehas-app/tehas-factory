@@ -1945,7 +1945,7 @@ mod tests {
         call: impl FnOnce() -> Result<(), Error> + Send + 'static,
     ) -> Result<(), Error> {
         let limit = crate::deadline::within_run(FS_CALL, end, Instant::now());
-        crate::deadline::call(limit, slot, call)
+        crate::deadline::call(limit, slot, call, || ())
     }
 
     #[test]
@@ -2052,9 +2052,12 @@ mod tests {
             let slots = crate::slots::Slots::new(2);
             let slot = std::sync::Arc::new(slots.take().expect("a slot"));
             let mut files = port(roots("a"));
-            let a = crate::deadline::call(Duration::from_millis(50), &slot, move || {
-                files.write(&path("/state/a"), b"a".to_vec())
-            });
+            let a = crate::deadline::call(
+                Duration::from_millis(50),
+                &slot,
+                move || files.write(&path("/state/a"), b"a".to_vec()),
+                || (),
+            );
             spin.store(false, Ordering::Release);
             let Some(b) = other.join().expect("run B") else {
                 continue;
@@ -2066,9 +2069,12 @@ mod tests {
             let ours = b.metadata().expect("the /state B holds");
             let later = std::sync::Arc::new(slots.take().expect("a second slot"));
             let mut files = port(roots("c"));
-            let c = crate::deadline::call(Duration::from_millis(300), &later, move || {
-                files.write(&path("/state/c"), b"c".to_vec())
-            });
+            let c = crate::deadline::call(
+                Duration::from_millis(300),
+                &later,
+                move || files.write(&path("/state/c"), b"c".to_vec()),
+                || (),
+            );
             assert!(
                 matches!(&c, Err(Error::Timeout(_))),
                 "run C wrote while run B held /state: {c:?}"
