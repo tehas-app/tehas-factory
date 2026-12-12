@@ -409,28 +409,67 @@ mod tests {
         // The job keeps the run's output and looks, per file, for the line
         // fast_check.mjs writes when it runs the larger number: a commit
         // whose fast_check.mjs ignores the variable cannot pass under a
-        // title that names the property tests.
+        // title that names the property tests. The step is fail closed:
+        // the pipeline's status is kept, and the per file loop stops the
+        // job when a file wrote no line.
         assert!(body.contains("tehas property tests:"));
-        // The glob must miss no property test: every test file that calls
-        // check() on ./fast_check.mjs is named *_props_test.mjs. The two
-        // files that carry the mechanism itself are left out by name.
+        assert!(
+            body.contains("set -o pipefail\n"),
+            "the step keeps the pipeline's failure"
+        );
+        assert!(
+            body.contains("ran no property at its larger number\" >&2\n              exit 1\n"),
+            "the per file loop stops the job when a file wrote no line"
+        );
+        // The glob must miss no property test, and no property may run
+        // beside check(): every *.mjs file under test/ is read, test/
+        // vendor/ excluded as a folder. A file that imports fast_check.mjs
+        // in any form, default, named, aliased or namespace, is a
+        // property test: named *_props_test.mjs and directly in test/, so
+        // the job's glob runs it. The import line is read, not the call
+        // text, so an aliased import or a direct fc.assert in a plain name
+        // cannot slip through. Only test/fast_check.mjs may import the
+        // vendored fast-check or call it; every other file runs its
+        // properties through check() and its larger number. Two files
+        // import the helper and stand excepted by name, each with its
+        // reason:
+        // fast_check_test.mjs tests the laws of check() itself, so it is
+        // the helper's own test and no page model's property test.
+        // vendor_test.mjs hashes the vendored bytes and uses fc only for
+        // its version stamp, so it runs no property to name.
         let dir = repo_root().join("test");
+        const HELPER_EXCEPTIONS: [&str; 2] = ["fast_check_test.mjs", "vendor_test.mjs"];
         let mut found = 0;
-        for entry in std::fs::read_dir(&dir).expect("test/ holds the tests") {
-            let path = entry.expect("an entry").path();
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            if !name.ends_with(".mjs") || name == "fast_check.mjs" || name == "fast_check_test.mjs"
-            {
-                continue;
+        for path in test_mjs_files() {
+            let rel = path.strip_prefix(&dir).expect("under test/");
+            let name = rel.file_name().unwrap().to_string_lossy().to_string();
+            if name == "fast_check.mjs" {
+                continue; // the helper: it may read the vendored fast-check
             }
             let text = std::fs::read_to_string(&path).expect("a test file");
-            if text.contains("./fast_check.mjs") && text.contains("check(") {
-                assert!(
-                    name.ends_with("_props_test.mjs"),
-                    "{name} calls check() but the properties job's glob would miss it"
-                );
-                found += 1;
+            assert!(
+                !text.contains("vendor/fast-check")
+                    && !text.contains("fc.assert(")
+                    && !text.contains("fc.check(")
+                    && !text.contains(".assert(fc."),
+                "{rel:?} imports the vendored fast-check or calls it beside check()"
+            );
+            let imports_helper = text.lines().any(|line| {
+                let line = line.trim_start();
+                (line.starts_with("import")
+                    || line.starts_with("export")
+                    || line.contains("import("))
+                    && line.contains("fast_check.mjs")
+            });
+            if !imports_helper || HELPER_EXCEPTIONS.contains(&name.as_str()) {
+                continue;
             }
+            assert!(
+                name.ends_with("_props_test.mjs") && path.parent() == Some(dir.as_path()),
+                "{rel:?} imports fast_check.mjs, so it is a property test: named \
+                 *_props_test.mjs and directly in test/, or the properties job's glob misses it"
+            );
+            found += 1;
         }
         assert!(found > 0, "the property test files are there to be found");
         // Both sides name the same variable.
@@ -468,6 +507,31 @@ mod tests {
     /// request that carries them.
     fn repo_root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// Every *.mjs file under test/, walked recursively, test/vendor/
+    /// excluded as a folder: the files the property test naming law is
+    /// about, so none hides in a subfolder of test/.
+    fn test_mjs_files() -> Vec<std::path::PathBuf> {
+        let root = repo_root().join("test");
+        let vendor = root.join("vendor");
+        let mut files = Vec::new();
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("test/ holds the tests") {
+                let path = entry.expect("an entry").path();
+                if path == vendor {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "mjs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        files
     }
 
     /// The release ships one default entry, the GitHub adapter's, and it
