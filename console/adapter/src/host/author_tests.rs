@@ -2,8 +2,9 @@
 //! the factory's bot id and its comment id to the gate, and the gate
 //! holds the call's PATCH to the author GitHub's answer named for that
 //! comment within the same call. The laws ask the host's own `http` over
-//! the real table loader, on a wire that answers GitHub's JSON, with a
-//! gate of no credential.
+//! the real table loader, on a wire that answers GitHub's JSON, on a
+//! credentialed origin and a call of no credential: the rule records an
+//! author only from the origin that carries the factory's credential.
 
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +48,7 @@ fn edit_table() -> Table {
         route("comments.update", "PATCH", &p),
     ];
     let json = format!(
-        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{\"blueprint-writes.edit_comment\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"comments.get\", \"comments.update\"]}}}}}}",
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"factory\"}}], \"routes\": [{}], \"methods\": {{\"blueprint-writes.edit_comment\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"comments.get\", \"comments.update\"]}}}}}}",
         routes.join(", ")
     );
     Table::load(json.as_bytes(), None, None, Some(REPO)).expect("the table loads")
