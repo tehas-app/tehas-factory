@@ -112,9 +112,14 @@ impl<T: 'static> Imports<T> {
             move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
                 let run = store.data_mut();
                 // A refusal of the rules spends no host call: the counter
-                // is only reached when a call is actually made.
-                let prepared = prepare(run.data_mut(), params);
-                let answer = prepared.and_then(|(call, handed)| run.call(deadline, call, handed));
+                // is only reached when a call is actually made. A call
+                // past the cap is refused before prepare runs, so its
+                // rules reserve nothing.
+                let answer = match run.call_left() {
+                    Ok(()) => prepare(run.data_mut(), params)
+                        .and_then(|(call, handed)| run.call(deadline, call, handed)),
+                    Err(err) => Err(err),
+                };
                 Ok((answer,))
             },
         )
@@ -138,9 +143,13 @@ impl<T: 'static> Imports<T> {
             move |mut store: StoreContextMut<'_, Run<T>>, params: P| {
                 let run = store.data_mut();
                 // Nothing to answer: the world gives the plugin no error
-                // here. The call still counts against the run's cap.
-                let prepared = prepare(run.data_mut(), params);
-                let _ = prepared.and_then(|call| run.call(deadline, call, || ()));
+                // here. The call still counts against the run's cap. A
+                // call past the cap is refused before prepare runs, so it
+                // prepares and reserves nothing.
+                if run.call_left().is_ok() {
+                    let prepared = prepare(run.data_mut(), params);
+                    let _ = prepared.and_then(|call| run.call(deadline, call, || ()));
+                }
                 Ok(())
             },
         )

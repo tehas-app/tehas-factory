@@ -198,7 +198,9 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
 /// Links `model.chat`. Its rules run on the run's thread, all of
 /// `Host::chat_rules`: the grant of `model:<tokens>`, the prompt's size
 /// and the run's tokens, the token ask cut to what is left and reserved
-/// from the budget. A call they stop is never sent. The call itself asks
+/// from the budget. A call they stop is never sent. A call past the run's
+/// host call cap is refused before its rules run, so it reserves nothing.
+/// The call itself asks
 /// the run's `model` port (a real run's is its channel to core) inside the
 /// row's deadline. The run settles the reservation on its own thread,
 /// once it has received the answer inside its deadline: a call that

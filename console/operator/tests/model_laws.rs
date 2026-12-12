@@ -286,6 +286,60 @@ fn a_run_that_spent_its_tokens_is_budget_and_sends_nothing() {
     assert_eq!(seen.frames().len(), 1, "a spent run reached the core");
 }
 
+/// Law: a call past the run's host call cap is refused before its rules
+/// run: it answers `budget`, asks no one, and reserves no tokens. The
+/// tokens the run had left stand exactly as they were.
+#[test]
+fn a_model_call_the_cap_refuses_reserves_no_tokens() {
+    let (channel, seen) = scripted(vec![said("the text", 10)]);
+    let (first, after_first, second, after_second) = run(
+        channel,
+        vec![Grant::Model { tokens: 1000 }],
+        Limits {
+            host_calls: 1,
+            ..Limits::for_timeout(Duration::from_secs(30))
+        },
+        |e| {
+            let first = chat(e, request(&["hi"], 100));
+            let after_first = left(e);
+            let second = chat(e, request(&["hi"], 500));
+            Ok((first, after_first, second, left(e)))
+        },
+    )
+    .expect("the run ends well");
+    assert_eq!(named(&first), "ok");
+    assert_eq!(after_first, 990);
+    assert_eq!(named(&second), "budget");
+    assert_eq!(after_second, 990, "a call the cap refused spent tokens");
+    assert_eq!(seen.frames().len(), 1, "the refused call reached the core");
+}
+
+/// Law: a call the rules refuse spends no host call: the counter is
+/// reached only when a call is made, so a later call within the cap
+/// still answers.
+#[test]
+fn a_model_call_the_rules_refuse_spends_no_host_call() {
+    let (channel, seen) = scripted(vec![said("the text", 10)]);
+    let (refused, answer, spent) = run(
+        channel,
+        vec![Grant::Model { tokens: 100 }],
+        Limits {
+            host_calls: 1,
+            ..Limits::for_timeout(Duration::from_secs(30))
+        },
+        |e| {
+            let refused = named(&chat(e, request(&["hi"], 0))).to_string();
+            let answer = chat(e, request(&["hi"], 20));
+            Ok((refused, answer, left(e)))
+        },
+    )
+    .expect("the run ends well");
+    assert_eq!(refused, "refused");
+    assert_eq!(named(&answer), "ok", "a refused call spent the cap");
+    assert_eq!(spent, 90);
+    assert_eq!(seen.frames().len(), 1);
+}
+
 /// Law: the prompt is bounded (the #3599 note): more than `MESSAGES_MAX`
 /// messages, or more than `PROMPT_MAX` bytes of them together, is
 /// `too-large`; no message or no token asked is `refused`. Nothing is

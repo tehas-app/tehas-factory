@@ -95,15 +95,23 @@ impl<T> Run<T> {
         call: impl FnOnce() -> Result<R, Error> + Send + 'static,
         handed: impl FnOnce(),
     ) -> Result<R, Error> {
+        self.call_left()?;
+        self.calls += 1;
+        let limit = deadline::within_run(own, self.end, Instant::now());
+        deadline::call(limit, &self.slot, call, handed)
+    }
+
+    /// Whether a host call may still be made: `Ok` while the run has one
+    /// left, the `budget` error `call` refuses the past with once it has
+    /// made them all. It counts nothing; only `call` reaches the counter.
+    pub(crate) fn call_left(&self) -> Result<(), Error> {
         if self.calls >= self.host_calls {
             return Err(Error::Budget(format!(
                 "the run has made its {} host calls",
                 self.host_calls
             )));
         }
-        self.calls += 1;
-        let limit = deadline::within_run(own, self.end, Instant::now());
-        deadline::call(limit, &self.slot, call, handed)
+        Ok(())
     }
 }
 
