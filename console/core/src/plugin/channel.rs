@@ -44,6 +44,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::grammar::is_hex;
 use crate::plugin::day::DayBook;
+use crate::plugin::modelcall;
 
 /// The one version of the channel. A frame of any other is refused.
 const VERSION: u8 = 1;
@@ -1187,6 +1188,8 @@ fn answer_bytes(answer: &Answer) -> u64 {
 
 /// Settles a held chat against what the model answered, the way the
 /// operator's budget does: the difference either way, never below zero.
+/// `asked` is the figure the call held, the prompt's tokens beside the
+/// ask, the same one the day was reserved at.
 fn settle_left(left: &mut Option<u32>, asked: u32, used: u64) {
     let Some(held) = left else { return };
     let used = u32::try_from(used).unwrap_or(u32::MAX);
@@ -1197,11 +1200,12 @@ fn settle_left(left: &mut Option<u32>, asked: u32, used: u64) {
 
 /// Answers each request read from a run's socket, refusing what the run
 /// was not granted before any of it reaches `respond`, until the stream
-/// ends. A chat runs only on a model grant, and only while its
-/// `max_tokens` fits the run's grant, the core's own tally of the run's
-/// held and spent tokens, and the plugin's day in `day`; it settles
-/// against the day with what the model answered, none when the call
-/// failed before an answer. A git call runs only on a git grant, and
+/// ends. A chat runs only on a model grant, and only while the figure
+/// the call holds, the prompt's tokens beside the token ask, fits the
+/// run's grant, the core's own tally of the run's held and spent tokens,
+/// and the plugin's day in `day`; it settles against the day with what
+/// the model answered, none when the call failed before an answer. A git
+/// call runs only on a git grant, and
 /// while its answer fits the core's read pool of `limits`. A frame whose
 /// head is read but whose body is not a request of its call is answered
 /// `refused` and runs nothing. A peer that sends a frame too slowly or
@@ -1290,18 +1294,17 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
                     reply_frame(stream, &frame, reply)?;
                     continue;
                 };
-                let asked = u64::from(chat.max_tokens);
-                let why = if asked > u64::from(grant) {
+                let held = modelcall::hold(chat);
+                let asked = u32::try_from(held).unwrap_or(u32::MAX);
+                let why = if held > u64::from(grant) {
                     Some(format!(
-                        "model.chat: {} is past the run's grant of {}",
-                        chat.max_tokens, grant
+                        "model.chat: the call holds {held} tokens, past the run's grant of {grant}"
                     ))
                 } else {
                     match left {
-                        Some(held) if u64::from(held) >= asked => None,
-                        Some(held) => Some(format!(
-                            "model.chat: the run has {} tokens of its grant left",
-                            held
+                        Some(remaining) if remaining >= asked => None,
+                        Some(remaining) => Some(format!(
+                            "model.chat: the call holds {held} tokens and the run has {remaining} left of its grant"
                         )),
                         None => Some("model.chat: the run's grant is spent".to_string()),
                     }
@@ -1311,11 +1314,11 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
                     reply_frame(stream, &frame, reply)?;
                     continue;
                 }
-                left = left.map(|held| held.saturating_sub(chat.max_tokens));
+                left = left.map(|remaining| remaining.saturating_sub(asked));
                 let hold = key;
                 key = key.wrapping_add(1);
-                if let Err(refusal) = day.reserve(plugin, grant, hold, asked, SystemTime::now()) {
-                    settle_left(&mut left, chat.max_tokens, 0);
+                if let Err(refusal) = day.reserve(plugin, grant, hold, held, SystemTime::now()) {
+                    settle_left(&mut left, asked, 0);
                     let reply = Reply::Failure(ErrorName::Budget, format!("model.chat: {refusal}"));
                     reply_frame(stream, &frame, reply)?;
                     continue;
@@ -1326,7 +1329,7 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
                     _ => 0,
                 };
                 day.settle(plugin, hold, used, SystemTime::now());
-                settle_left(&mut left, chat.max_tokens, used);
+                settle_left(&mut left, asked, used);
                 reply_frame(stream, &frame, reply)?;
                 continue;
             }

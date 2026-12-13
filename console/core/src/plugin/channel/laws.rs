@@ -966,6 +966,123 @@ fn the_core_side_refuses_max_tokens_past_the_run_grant() {
     assert_eq!(replies, [chat_reply(10), chat_reply(10)]);
 }
 
+/// The chat of a law with a prompt of `bytes` plain bytes and an ask:
+/// the prompt's tokens are its bytes over three, rounded up.
+fn chat_holding(bytes: usize, max_tokens: u32) -> Chat {
+    Chat {
+        messages: vec![Message {
+            role: Role::User,
+            content: "x".repeat(bytes),
+        }],
+        max_tokens,
+    }
+}
+
+/// Law: a chat is counted as the call holds it, not by its ask alone:
+/// the prompt's tokens beside the ask. A chat whose `max_tokens` fits
+/// the run's grant but whose prompt beside the ask does not is refused
+/// `budget` before the responder sees it, and the refusal names the
+/// held figure.
+#[test]
+fn a_chat_past_the_grant_on_its_prompt_is_refused_unrun() {
+    let allowed = Allowed {
+        git: true,
+        tokens: Some(100),
+    };
+    // 90 asked fits a grant of 100; 33 bytes are 11 tokens of prompt, so
+    // the call holds 101 and does not fit.
+    let input = frame(
+        Call::Chat,
+        Request::Chat(chat_holding(33, 90)).encode().unwrap(),
+    );
+    let (_d, day) = book("grant-hold");
+    let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |_| chat_reply(1));
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert!(
+        ran.is_empty(),
+        "a chat past the grant on its prompt reached the responder"
+    );
+    assert_eq!(replies.len(), 1);
+    assert!(
+        is_failure(&replies[0], ErrorName::Budget),
+        "{:?}",
+        replies[0]
+    );
+    match &replies[0] {
+        Reply::Failure(_, why) => assert!(why.contains("101"), "the refusal hides the figure: {why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Law: a chat that fits is reserved on the plugin's day at the whole
+/// held figure, the prompt's tokens beside the ask: while the call runs,
+/// the day already holds the prompt and not the ask alone.
+#[test]
+fn a_chat_is_held_on_the_day_at_prompt_beside_ask() {
+    let allowed = Allowed {
+        git: true,
+        tokens: Some(1000),
+    };
+    // 30 asked beside a prompt of 5 bytes: 2 tokens, so the day holds 32
+    // while the call runs and would hold 30 on the ask alone.
+    let input = frame(
+        Call::Chat,
+        Request::Chat(chat_holding(5, 30)).encode().unwrap(),
+    );
+    let held_while = Cell::new(u64::MAX);
+    let (_d, day) = book("hold-day");
+    let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |_| {
+        held_while.set(day.spent_today("calc", std::time::SystemTime::now()));
+        chat_reply(5)
+    });
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(ran, [Call::Chat]);
+    assert_eq!(replies, [chat_reply(5)]);
+    assert_eq!(
+        held_while.get(),
+        32,
+        "the day held the ask alone, not the prompt beside it"
+    );
+    assert_eq!(
+        day.spent_today("calc", std::time::SystemTime::now()),
+        5,
+        "the settled hold left a charge of its own"
+    );
+}
+
+/// Law: two chats whose holds together pass what the run has left of its
+/// grant refuse the second: the tally counts the held figures, so two
+/// chats whose asks fit together but whose prompts beside the asks do
+/// not answer once and refuse the second.
+#[test]
+fn two_chats_whose_holds_pass_the_tally_refuse_the_second() {
+    let allowed = Allowed {
+        git: true,
+        tokens: Some(200),
+    };
+    // 10 asked beside a prompt of 300 bytes: 100 tokens, so each chat
+    // holds 110. The asks of 20 together fit 200; the holds of 220 do
+    // not, so the second is refused once the first has spent 110.
+    let one = frame(
+        Call::Chat,
+        Request::Chat(chat_holding(300, 10)).encode().unwrap(),
+    );
+    let mut input = Vec::new();
+    input.extend(one.clone());
+    input.extend(one);
+    let (_d, day) = book("tally-holds");
+    let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |_| chat_reply(110));
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(ran, [Call::Chat], "the second chat ran");
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0], chat_reply(110));
+    assert!(
+        is_failure(&replies[1], ErrorName::Budget),
+        "{:?}",
+        replies[1]
+    );
+}
+
 /// Law: core keeps its own read pool for the run: git answers are
 /// charged to it as they go, an answer past the pool is refused
 /// `budget` and never reaches the peer, and a pool once spent answers

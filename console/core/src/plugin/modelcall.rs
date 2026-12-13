@@ -109,9 +109,10 @@ pub fn respond(
 /// What one call holds: `prompt_tokens` of the request's messages beside
 /// the token ask, saturating. The same figure the operator reserved
 /// before it sent the call (`chat_rules` in the plugin-api's `host.rs`
-/// counts with the same `prompt_tokens`): an answer with no usage figures
-/// keeps all of it, the prompt and the ask.
-fn hold(request: &Chat) -> u64 {
+/// counts with the same `prompt_tokens`) and the same one core's served
+/// end counts a chat against: an answer with no usage figures keeps all
+/// of it, the prompt and the ask.
+pub(crate) fn hold(request: &Chat) -> u64 {
     prompt_tokens(
         request
             .messages
