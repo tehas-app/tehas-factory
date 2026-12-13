@@ -1305,10 +1305,26 @@ fi
 "$loaded_console" update notes "$root" "${slice[@]}" "${images[@]}" ||
   echo "note: the console at $loaded_console did not compare the slice file or read the sandbox image"
 
-# The one place the default branch is looked up over the network.
+# The one place the default branch is looked up over the network. With an
+# upstream named this git could reach github.com and follow a 401 to a
+# netrc, so it runs with HOME at the run's own directory under state, the
+# one the console makes for its own git (link refused, 0700). No directory,
+# or one that is a link: the call is refused too, and the person is told to
+# name TEHAS_BRANCH rather than asked through their own home.
 if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
-  git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
-    echo "WARN: could not read the default branch of $TEHAS_WORK_REPO from its remote; set TEHAS_BRANCH if the commands ask for it"
+  warn="WARN: could not read the default branch of $TEHAS_WORK_REPO from its remote; set TEHAS_BRANCH if the commands ask for it"
+  if [ -n "$(upstream_opts)" ]; then
+    own="$TEHAS_HOME/state/git-home"
+    if [ -d "$own" ] && [ ! -L "$own" ]; then
+      HOME="$own" git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
+        echo "$warn"
+    else
+      echo "WARN: the run's own git home is not at $own, so the default branch is not looked up over the network; set TEHAS_BRANCH if the commands ask for it"
+    fi
+  else
+    git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
+      echo "$warn"
+  fi
 fi
 
 # The code index, once. Called last, so its line follows the image build's.
