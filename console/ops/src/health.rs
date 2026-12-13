@@ -744,7 +744,7 @@ mod run_tests {
     /// store keeps no word, whatever systemd says of the unit.
     #[test]
     fn an_uninstalled_run_keeps_no_word_of_the_crash_loop() {
-        let mut s = Store::new("uninstalled-crash-loop");
+        let s = Store::new("uninstalled-crash-loop");
         fs::remove_file(Home::new(s.home.path()).state(State::StoreDb))
             .expect("the store's book stands");
         let instance = s.home.join("srv/a");
