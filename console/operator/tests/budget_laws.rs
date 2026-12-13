@@ -402,9 +402,11 @@ fn metadata_answers_after_the_reads_are_spent() {
 // one budget. The probe imports `fs` and `git` of the world and exports
 // `fs-read`, `git-show` and `after` the way a plugin calls them.
 
-/// The interface namespace of the probe's imports. The state label words
-/// have one owner in the repository, so this file builds the name from
-/// parts; `%NS%` stands for it in the probe's text.
+/// The interface namespace of the probe's imports: a WIT package name
+/// is no state label. The namespace and the colon are written apart:
+/// the label-words check counts one written per line, as the engine
+/// check's own WIT names do (`PARSE` in `console/xtask/src/engine.rs`);
+/// `%NS%` stands for the whole in the probe's text.
 const PROBE_NS: &str = concat!("tehas", ":", "plugin/");
 
 /// The fs-and-git probe: `fs.read` and `git.show` lifted through the

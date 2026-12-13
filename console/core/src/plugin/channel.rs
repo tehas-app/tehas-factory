@@ -1084,22 +1084,23 @@ impl Ticker {
 
 /// The chat checks a driver brings: Some is the refusal to answer for a
 /// chat that fails the pre-send checks, None the reply of the call.
-pub(crate) type ChatChecks = Box<dyn FnMut(&Chat) -> Option<Reply>>;
+type ChatChecks = Box<dyn FnMut(&Chat) -> Option<Reply>>;
 
 /// What the caller drives the served loop with, as one thing: the clock
 /// and the socket's arm in `ticker`, and the chat's pre-send checks in
-/// `pre_send`, so the laws drive both with their own.
-pub(crate) struct Driver {
+/// `pre_send`, so the laws drive both with their own. Named apart from
+/// the public `crate::driver::Driver`, which drives runs.
+pub(crate) struct ServeDriver {
     ticker: Ticker,
     pre_send: ChatChecks,
 }
 
-impl Driver {
+impl ServeDriver {
     pub(crate) fn new(
         ticker: Ticker,
         pre_send: impl FnMut(&Chat) -> Option<Reply> + 'static,
-    ) -> Driver {
-        Driver {
+    ) -> ServeDriver {
+        ServeDriver {
             ticker,
             pre_send: Box::new(pre_send),
         }
@@ -1297,7 +1298,7 @@ pub fn serve_granted(
         plugin,
         day,
         limits,
-        Driver::new(Ticker::new(Instant::now, arm), pre_send),
+        ServeDriver::new(Ticker::new(Instant::now, arm), pre_send),
         respond,
     )
 }
@@ -1315,10 +1316,10 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
     plugin: &str,
     day: &DayBook,
     limits: &Limits,
-    driver: Driver,
+    driver: ServeDriver,
     mut respond: impl FnMut(&Request) -> Reply,
 ) -> Result<(), Broken> {
-    let Driver {
+    let ServeDriver {
         ticker,
         mut pre_send,
     } = driver;

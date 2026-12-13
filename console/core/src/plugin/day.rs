@@ -5,8 +5,9 @@
 //! reads the file whole, changes it and replaces it atomically.
 //!
 //! The day of one plugin is 50 times its run's `model:`
-//! grant. A run reserves the token ask of a chat before it is forwarded
-//! and settles it with the answer's tokens after; an unsettled hold is
+//! grant. A run reserves the tokens a chat holds, its prompt's tokens
+//! beside its ask, before it is forwarded, and settles them with the
+//! answer's tokens after; an unsettled hold is
 //! charged whole once it is older than the longest model call plus a
 //! margin, when the book is next opened, and a charge is never given
 //! back. A day, a lock timeout, a missing state directory and a file

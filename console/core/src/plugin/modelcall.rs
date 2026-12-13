@@ -94,13 +94,14 @@ pub fn respond(
 }
 
 /// The checks `respond` makes before anything is sent to the model: the
-/// request's shape, and the instance's own setting of the upstream and
-/// of its answer body. Some is a refusal `respond` answers with no call
-/// at all, and the served end settles it at none; None says the request
-/// may reach the model, so every failure from there is one that may have
-/// reached it and keeps its whole hold. The served end of a run's socket
-/// calls this before it calls `respond` and answers its refusal itself:
-/// nothing sent settles none, everything past the send settles whole.
+/// request's own checks, that the upstream is serveable, and that the
+/// request body can be written. Some is a refusal `respond` answers
+/// with no call at all, and the served end settles it at none; None
+/// says the request may reach the model, so every failure from there is
+/// one that may have reached it and keeps its whole hold. The served
+/// end of a run's socket calls this before it calls `respond` and
+/// answers its refusal itself: nothing sent settles none, everything
+/// past the send settles whole.
 pub(crate) fn refused_before_send(upstream: &Upstream, request: &Chat) -> Option<Reply> {
     if let Err(bad) = request.check() {
         let error = match bad {

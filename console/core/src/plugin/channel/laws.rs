@@ -17,8 +17,8 @@ use crate::testdir::TestDir;
 
 use super::{
     next_key, read_frame, serve, serve_granted, serve_granted_on, Allowed, Answer, Bad, Broken,
-    Call, Change, ChangeKind, Chat, ChatAnswer, Commit, Driver, Entry, ErrorName, Frame, Kind,
-    Limits, Message, Reply, Request, Role, Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX,
+    Call, Change, ChangeKind, Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits,
+    Message, Reply, Request, Role, ServeDriver, Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX,
     LOG_MAX, MESSAGES_MAX, PROMPT_MAX, REASON_MAX, TEXT_MAX, VERSION,
 };
 
@@ -786,7 +786,7 @@ fn granted(
         "calc",
         day,
         limits,
-        Driver::new(Ticker::new(move || base, |_| {}), |_| None),
+        ServeDriver::new(Ticker::new(move || base, |_| {}), |_| None),
         |request| {
             ran.push(request.call());
             respond(request)
@@ -1164,7 +1164,7 @@ fn a_pre_send_refusal_spends_nothing_of_the_run() {
         "calc",
         &day,
         &roomy(),
-        Driver::new(Ticker::new(move || base, |_| {}), |_| {
+        ServeDriver::new(Ticker::new(move || base, |_| {}), |_| {
             Some(Reply::Failure(
                 ErrorName::Unavailable,
                 "model.chat: the instance's model endpoint is not its own".to_string(),
@@ -1319,11 +1319,7 @@ fn the_answer_to_a_late_frame_is_written_under_the_whole_deadline() {
     };
     let whole = frame(
         Call::Files,
-        Request::Files {
-            rev: "HEAD".into(),
-        }
-        .encode()
-        .unwrap(),
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
     );
     let paths: Vec<String> = (0..8000)
         .map(|at| format!("dir{at:05}/{}", "x".repeat(94)))
@@ -1456,11 +1452,7 @@ fn a_frame_whose_last_byte_lands_past_the_deadline_is_cut_not_answered() {
     };
     let whole = frame(
         Call::Files,
-        Request::Files {
-            rev: "HEAD".into(),
-        }
-        .encode()
-        .unwrap(),
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
     );
     let clock = Clock::stepping(Duration::from_millis(400));
     let mut stalled = Stalled {
@@ -1476,7 +1468,7 @@ fn a_frame_whose_last_byte_lands_past_the_deadline_is_cut_not_answered() {
         "calc",
         &day,
         &limits,
-        Driver::new(Ticker::new(move || clock.now(), |_| {}), |_| None),
+        ServeDriver::new(Ticker::new(move || clock.now(), |_| {}), |_| None),
         |_| {
             ran.set(ran.get() + 1);
             Reply::Answer(Answer::Paths(vec!["a.md".into()]))
@@ -1609,7 +1601,7 @@ fn a_slow_or_flooding_peer_is_cut() {
         "calc",
         &day,
         &limits,
-        Driver::new(Ticker::new(move || clock.now(), |_| {}), |_| None),
+        ServeDriver::new(Ticker::new(move || clock.now(), |_| {}), |_| None),
         |_| {
             ran.set(ran.get() + 1);
             Reply::Answer(Answer::Yes(true))
