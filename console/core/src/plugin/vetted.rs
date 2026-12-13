@@ -2614,15 +2614,26 @@ pub enum Discard {
     /// Its serial is below the accepted one: a rollback is only a
     /// revocation, and a revocation travels in a newer list.
     SerialLower { got: Serial, want: Serial },
+    /// Its serial equals the accepted one but its bytes differ from the
+    /// accepted list's: one serial signed over two lists is the double
+    /// signing the floor of 4.1 refuses, so the equal serial is refused
+    /// unless the candidate is the accepted list again. The serial and
+    /// both digests are named.
+    SerialEqualBytesDiffer {
+        serial: Serial,
+        got: String,
+        want: String,
+    },
     /// It parsed at the port but not beside the accepted state.
     Schema(String),
 }
 
 /// The one accept rule of 4.1, beside the port: a candidate is accepted
 /// only when its signature and certificate pass, its serial is at least
-/// the accepted one, and it parsed under the schema. The digest is the
-/// sha256 of the list's bytes, which the edge computed: core keeps bytes'
-/// digest, never computes one.
+/// the accepted one (and at an equal serial its digest is the accepted
+/// list's, so one serial never signs two lists), and it parsed under the
+/// schema. The digest is the sha256 of the list's bytes, which the edge
+/// computed: core keeps bytes' digest, never computes one.
 pub fn accept_candidate(
     accepted: &AcceptedRecord,
     outcome: VerifyOutcome,
@@ -2644,6 +2655,16 @@ pub fn accept_candidate(
         return Err(Discard::SerialLower {
             got: list.serial,
             want: accepted.serial(),
+        });
+    }
+    // The floor is at least over the accepted list's own bytes: at an
+    // equal serial the candidate is the accepted list again, or it is
+    // one serial signed over two lists.
+    if list.serial == accepted.serial() && digest != accepted.digest() {
+        return Err(Discard::SerialEqualBytesDiffer {
+            serial: list.serial,
+            got: digest.to_string(),
+            want: accepted.digest().to_string(),
         });
     }
     Ok(accepted.merged(list, digest, now))

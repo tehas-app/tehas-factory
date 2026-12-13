@@ -438,19 +438,12 @@ fn an_equal_serial_with_other_bytes_is_refused() {
         now(),
     );
     match out {
-        Err(d) => {
-            let said = format!("{d:?}");
-            assert!(said.contains("serial: 7"), "the equal serial is named: {said}");
-            assert!(
-                said.contains(&"c".repeat(64)),
-                "the candidate digest is named: {said}"
-            );
-            assert!(
-                said.contains(&"b".repeat(64)),
-                "the accepted digest is named: {said}"
-            );
+        Err(Discard::SerialEqualBytesDiffer { serial, got, want }) => {
+            assert_eq!(serial, 7, "the equal serial is named");
+            assert_eq!(got, "c".repeat(64), "the candidate digest is named");
+            assert_eq!(want, accepted.digest(), "the accepted digest is named");
         }
-        Ok(_) => panic!("the equal serial over other bytes was accepted"),
+        other => panic!("expected the refusal of the equal serial, got {other:?}"),
     }
 }
 
