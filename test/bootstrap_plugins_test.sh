@@ -100,7 +100,14 @@ t_contains "$(cat "$unit")" "BindReadOnlyPaths=$T/alice/tehas/libexec"
 t_eq "$(grep ^InaccessiblePaths= "$unit")" "InaccessiblePaths=-$T/alice/.config/tehas -$T/alice/tehas/state -$T/srv/a"
 t_eq "$(grep -h ^InaccessiblePaths= "$etc"/systemd/system/*.service | tr ' =' '\n' | grep -vc '^-\|^InaccessiblePaths$')" 0
 t_eq "$(grep -c '^LimitCORE=0$\|^MemorySwapMax=0$' "$unit")" 2
-t_contains "$(cat "$etc/systemd/system/tehas-op-$a.service")" "PrivateNetwork=yes"
+opu=$etc/systemd/system/tehas-op-$a.service
+t_contains "$(cat "$opu")" "PrivateNetwork=yes"
+# Part 1.2: the unit starts the door, and systemd holds the restarts with a start limit.
+t_eq "$(grep '^ExecStart=' "$opu")" "ExecStart=$T/alice/tehas/libexec/tehas-operator service"
+t_eq "$(grep '^Restart=' "$opu")" "Restart=on-failure"
+t_eq "$(grep '^RestartPreventExitStatus=' "$opu")" "RestartPreventExitStatus=78"
+t_eq "$(grep '^StartLimit' "$opu")" "StartLimitIntervalSec=300
+StartLimitBurst=5"
 t_contains "$(cat "$etc/systemd/system/tehas-af-$a.service")" "ReadOnlyPaths=$var/tehas/$a/fetch"
 for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done
 t_contains "$t_out" "alice's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
