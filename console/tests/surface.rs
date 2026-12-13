@@ -42,13 +42,11 @@ const CLOSED_LINES: usize = 1331;
 /// time, by taking its line out.
 const OPEN: &[(&str, &str)] = &[
     ("plugins", "schema plugin"),
-    ("plugins", "schema plugin-context"),
     ("plugins", "schema plugin-ctx"),
     ("plugins", "schema plugin-manifest"),
     ("plugins", "schema plugin-review"),
     ("plugins", "schema plugin-skills"),
     ("plugins", "schema plugin-test"),
-    ("plugins", "schema plugin-verdict"),
     ("plugins", "schema plugin-view-answer"),
     ("plugins", "schema plugin-view-context"),
     ("plugins", "schema plugin-view-end"),
@@ -468,6 +466,30 @@ fn surface_2_1_lists_the_plugin_commands_and_setup_flags() {
         "flag setup --app-secret-file",
     ] {
         assert!(lines.contains(&want), "api/surface-2.1.txt has no {want:?}");
+    }
+}
+
+/// The 1.x run's context and the 1.x hook's verdict are ruled out of 2.1:
+/// nothing writes the context, and the 2.1 run path has no hook and no tar
+/// reader. No line of the open baseline names them, and api/ holds no
+/// schema or sample of theirs.
+#[test]
+fn surface_2_1_holds_nothing_of_the_plugin_context_or_verdict() {
+    let text = read("api/surface-2.1.txt");
+    for line in rows(&text) {
+        for word in ["plugin-context", "plugin-verdict"] {
+            assert!(!line.contains(word), "api/surface-2.1.txt: {line}");
+        }
+    }
+    // A prefix, not a fixed list: a sample brought back under another name
+    // (api/plugin-verdict.fail.json) must fail here too.
+    for entry in fs::read_dir(repo("api")).expect("api/") {
+        let name = entry.expect("api entry").file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !name.starts_with("plugin-context.") && !name.starts_with("plugin-verdict."),
+            "api/{name} is a context or verdict file of 1.x"
+        );
     }
 }
 

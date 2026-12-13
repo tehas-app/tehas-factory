@@ -914,7 +914,7 @@ mod tests {
         }
         // Files the docs server serves or the release carries, no command's
         // output, those of plugins that no public row prints: its manifest's,
-        // its run's context, its ctx and its view's messages,
+        // its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
         // above name by its pattern; those of the runner commands, still
         // being built; and the vetted list and its signers.
@@ -925,9 +925,7 @@ mod tests {
             "host-bridge",
             "settings-rules",
             "plugin-manifest",
-            "plugin-context",
             "plugin-ctx",
-            "plugin-verdict",
             "plugin-view-answer",
             "plugin-view-context",
             "plugin-view-end",
