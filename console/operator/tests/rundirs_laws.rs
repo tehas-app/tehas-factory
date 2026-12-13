@@ -6,8 +6,10 @@
 //! set may squat on the operator's disk past the end of its invocation.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use tehas_operator::rundirs::sweep_stale_sets;
 use tehas_operator::{Files, Roots, RUN_TOTAL};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
@@ -200,5 +202,56 @@ fn a_write_builds_no_tree_the_cleaning_cannot_walk() {
             .join(format!("c{refused_at}"))
             .exists(),
         "the refused wide write made a directory anyway"
+    );
+}
+
+/// The sweep of runs/ at the door's start takes the sets a killed or
+/// crashed run left standing, the way the drop of a run takes its own.
+/// A set the sweep cannot take is reported as the cleaning reports and
+/// stands: it never stops the sweep, and a runs directory not there is
+/// no news at all.
+#[test]
+fn the_sweep_takes_stale_sets_and_reports_what_it_cannot_take() {
+    let keep = tempfile::tempdir().expect("a place for the operator's var");
+    let runs = keep.path().join("runs");
+    fs::create_dir_all(runs.join("stale_0/out")).expect("a stale set with bytes");
+    fs::write(runs.join("stale_0/out/data"), vec![0u8; 1234]).expect("stale bytes");
+    fs::create_dir_all(runs.join("stale_1/work")).expect("another stale set");
+    // A set the sweep cannot take: its own directory refuses the
+    // opening, so it stands and is reported.
+    let held = runs.join("held_0");
+    fs::create_dir_all(held.join("inside")).expect("the held set");
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o000)).expect("the shut mode");
+    let mut reports = Vec::new();
+    let swept = sweep_stale_sets(&runs, &mut |why| reports.push(why));
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o700)).expect("open the held set");
+    assert_eq!(swept, 2, "the sweep did not take the two stale sets");
+    assert!(
+        !runs.join("stale_0").exists(),
+        "a stale set still squats on the operator's disk"
+    );
+    assert!(
+        !runs.join("stale_1").exists(),
+        "a stale set still squats on the operator's disk"
+    );
+    assert!(
+        runs.join("held_0").exists(),
+        "the sweep took a set it could not open"
+    );
+    assert!(
+        reports.iter().any(|r| r.contains("held_0")),
+        "the sweep did not report the set it could not take: {reports:?}"
+    );
+    // A runs directory not there holds no set: nothing taken, nothing
+    // said, and the door starts.
+    let mut quiet = Vec::new();
+    assert_eq!(
+        sweep_stale_sets(&keep.path().join("no-runs"), &mut |why| quiet.push(why)),
+        0,
+        "a runs directory not there is no set"
+    );
+    assert!(
+        quiet.is_empty(),
+        "a runs directory not there was reported: {quiet:?}"
     );
 }
