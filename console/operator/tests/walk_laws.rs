@@ -65,14 +65,15 @@ impl World {
     }
 }
 
-/// A link at `step` of `a/b/c.txt` under `/out`: at a directory step it
-/// points at the sentinel directory, at the last step at the sentinel
-/// file. Every call of the port answers on the path; none comes through
-/// the link, and the sentinel and its directory come through untouched.
+/// One run path, parsed for the laws.
 fn ask(text: &str) -> RunPath {
     RunPath::parse(text).expect("a run path")
 }
 
+/// A link at `step` of `a/b/c.txt` under `/out`: at a directory step it
+/// points at the sentinel directory, at the last step at the sentinel
+/// file. Every call of the port answers on the path; none comes through
+/// the link, and the sentinel and its directory come through untouched.
 fn refuse_a_link_at(step: &str) {
     let deep = step != "a/b/c.txt";
     let world = World::new();

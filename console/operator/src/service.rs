@@ -80,19 +80,19 @@ const BODY_MAX: usize = 24 << 20;
 /// The largest component the door compiles. Past it the ask is refused:
 /// a dist module is held to its own bytes by the vetting, and 16 MiB
 /// leaves room past every vetted plugin.
-const COMPONENT_MAX: usize = 16 << 20;
+pub(crate) const COMPONENT_MAX: usize = 16 << 20;
 
 /// The longest plugin name and grant word.
-const NAME_MAX: usize = 64;
+pub(crate) const NAME_MAX: usize = 64;
 
 /// The most grants one ask may carry: the manifest's whole asks list.
-const GRANTS_MAX: usize = 32;
+pub(crate) const GRANTS_MAX: usize = 32;
 
 /// The longest ctx text: the schema's own room for the item's fields.
-const CTX_MAX: usize = 64 << 10;
+pub(crate) const CTX_MAX: usize = 64 << 10;
 
 /// The longest path one ask names.
-const PATH_MAX: usize = 1024;
+pub(crate) const PATH_MAX: usize = 1024;
 
 /// The most bytes of a run's returned answer. A whole gate answer is
 /// under 1 KiB (`tehas_core::plugin::gate`); past this the run failed.
@@ -102,8 +102,9 @@ const ANSWER_MAX_BYTES: usize = 64 << 10;
 const REASON_MAX: usize = 1 << 10;
 
 /// How long the door waits for a peer to write its whole ask before it
-/// drops the connection: the asker wrote it before it connected, so only
-/// a peer that stopped talking reaches this.
+/// drops the connection: the asker connects first and writes its whole
+/// ask as soon as it has connected, so only a peer that stopped talking
+/// waits this long.
 const ASK_WAIT: Duration = Duration::from_secs(30);
 
 /// The environment variable naming the instance's login user, which the
@@ -274,20 +275,20 @@ pub struct Ask {
     /// to this ask and no other, and the asker compares it likewise.
     pub id: u32,
     /// The plugin's name: the name its one run at a time is kept to.
-    plugin: String,
+    pub(crate) plugin: String,
     /// The run's grants, as the typed values core hands a run.
-    grants: Vec<Grant>,
+    pub(crate) grants: Vec<Grant>,
     /// The run's time, in milliseconds, as the manifest's `timeout`.
     timeout_ms: u64,
     /// The run's ctx, as api/plugin-ctx.schema.json gives it.
-    ctx: String,
+    pub(crate) ctx: String,
     /// The roots the asker gives: the narrow view core prepared, the
     /// feed, the live files and the given files. The run's `/out` and
     /// `/work` are built by the door and the plugin's kept files are the
     /// door's to keep: none of them rides the wire.
-    roots: Roots,
+    pub(crate) roots: Roots,
     /// The plugin's compiled component.
-    component: Vec<u8>,
+    pub(crate) component: Vec<u8>,
 }
 
 impl Ask {
@@ -318,7 +319,7 @@ impl Ask {
     }
 
     /// The bytes of this ask as one door frame.
-    fn encode(&self) -> Result<Vec<u8>, &'static str> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, &'static str> {
         let mut body = Vec::new();
         bounded(&mut body, &self.plugin, NAME_MAX)?;
         if self.grants.len() > GRANTS_MAX {
@@ -344,7 +345,7 @@ impl Ask {
 
     /// The ask of one door frame's body, every length read against its
     /// cap before a byte of it is taken.
-    fn decode(body: &[u8]) -> Result<Ask, &'static str> {
+    pub(crate) fn decode(body: &[u8]) -> Result<Ask, &'static str> {
         let mut r = Reader::new(body);
         let plugin = r.text(NAME_MAX)?;
         let count = r.count(GRANTS_MAX)?;
@@ -586,7 +587,7 @@ impl Stopped {
 /// past its deadline, or the bytes are no frame of the door. None of the
 /// three ever reads as an answer.
 #[derive(Debug)]
-enum Bad {
+pub(crate) enum Bad {
     Closed,
     Wait,
     Shape,
@@ -633,7 +634,7 @@ fn read_exact(stream: &mut UnixStream, buf: &mut [u8]) -> Result<(), Bad> {
 /// The whole ask of the next connection, head and body. Err says why
 /// there is none: the peer closed, went quiet, or wrote no ask of the
 /// door.
-fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
+pub(crate) fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
     let (kind, key, id, len) = read_head(stream)?;
     if kind != KIND_ASK {
         return Err(Bad::Shape);
@@ -716,10 +717,10 @@ fn channel_kind(fd: &OwnedFd) -> Result<(), &'static str> {
         return Err(DOOR_REFUSALS[3]);
     }
     let kind = rustix::net::sockopt::socket_type(fd).map_err(|_| DOOR_REFUSALS[3])?;
-    // The kernel keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` in the same
-    // word as the socket's kind; only the kind itself answers here.
-    let base = rustix::net::SocketType::from_raw(kind.as_raw() & !(0o2000000 | 0o400));
-    if base != rustix::net::SocketType::STREAM {
+    // `getsockopt(SO_TYPE)` answers the socket's kind alone: the kernel
+    // keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` as flags of the open file,
+    // never in that kind.
+    if kind != rustix::net::SocketType::STREAM {
         return Err(DOOR_REFUSALS[3]);
     }
     Ok(())
@@ -1372,10 +1373,10 @@ fn listener_from_stdin() -> Result<UnixListener, String> {
     }
     let kind = rustix::net::sockopt::socket_type(&given)
         .map_err(|e| format!("the door's standard input is no socket: {e}"))?;
-    // The kernel keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` in the same word
-    // as the socket's kind; only the kind itself answers here.
-    let base = rustix::net::SocketType::from_raw(kind.as_raw() & !(0o2000000 | 0o400));
-    if base != rustix::net::SocketType::STREAM {
+    // `getsockopt(SO_TYPE)` answers the socket's kind alone: the kernel
+    // keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` as flags of the open file,
+    // never in that kind.
+    if kind != rustix::net::SocketType::STREAM {
         return Err(format!(
             "the door's standard input is no stream socket: {kind:?}"
         ));
@@ -1451,7 +1452,7 @@ fn operator_dir(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
 /// bootstrap makes it: a directory owned by this door's own uid, standing
 /// at 0700, judged with the link not followed. Err names why it is not;
 /// the door starts on nothing else.
-pub fn check_operator_dir(dir: &std::path::Path) -> Result<(), String> {
+fn check_operator_dir(dir: &std::path::Path) -> Result<(), String> {
     let shown = dir.display();
     let stat = rustix::fs::statat(rustix::fs::CWD, dir, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|e| format!("the operator's directory {shown} does not read: {e}"))?;

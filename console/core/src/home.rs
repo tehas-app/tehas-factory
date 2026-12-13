@@ -81,6 +81,11 @@ pub enum State {
     /// Written once by `tehas update` beside a pause it carried from the
     /// old control issue (src/update/carry.rs).
     PauseCarried,
+    /// The day of model tokens per plugin, kept by core
+    /// (`plugin::day::DayBook`).
+    PluginDay,
+    /// Held while the day book is written.
+    PluginDayLock,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
     /// When the platform was last fetched.
@@ -157,6 +162,8 @@ impl State {
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
             State::PauseCarried => "state/pause-carried",
+            State::PluginDay => "state/plugin-day.json",
+            State::PluginDayLock => "state/plugin-day.lock",
             State::PluginFiles => "state/plugin-files",
             State::PlatformFetch => "state/platform-fetch",
             State::PlatformNewest => "state/platform-newest",
@@ -499,6 +506,8 @@ mod tests {
             (State::Limit, "/h/state/limit.json"),
             (State::McpFetchLock, "/h/state/mcp-fetch.lock"),
             (State::Pause, "/h/state/pause.json"),
+            (State::PluginDay, "/h/state/plugin-day.json"),
+            (State::PluginDayLock, "/h/state/plugin-day.lock"),
             (State::PluginFiles, "/h/state/plugin-files"),
             (State::PlatformFetch, "/h/state/platform-fetch"),
             (State::PlatformNewest, "/h/state/platform-newest"),

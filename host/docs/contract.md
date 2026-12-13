@@ -1609,10 +1609,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `readOnly.starts[].change`. The `pr` column of analytics.db's `runs`
   table keeps its name, the state store's history lines keep `pr` as the
   change's address, and the GitHub adapter keeps the word in its own
-  language, where it names GitHub's own fields. The `pr` fields of
-  `api/plugin-context.schema.json`, which the plugins build against, and
-  of `api/refresh.schema.json`, which `tehas refresh --pr` answers with,
-  keep GitHub's word on purpose through 2.x: they are not renamed. No
+  language, where it names GitHub's own fields. The `pr` field of
+  `api/refresh.schema.json`, which `tehas refresh --pr` answers with,
+  keeps GitHub's word on purpose through 2.x: it is not renamed. No
   old word is kept as an alias.
   Readers: MCP clients, the end-to-end suite, plugins.
   Adopter action: a program that read a session line's `pr` number reads
@@ -1875,8 +1874,12 @@ Shipped in 2.1, and held off in a release. `api/surface-2.1.txt` freezes the
 word `plugins` of `features`, the field `flags.plugins`, and the seven
 settings `TEHAS_PLUGIN`, `TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`,
 `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and
-`TEHAS_PLUGIN_GATE_ADDR`. The commands of `tehas plugin`, the two flags of
-`tehas setup` below and the plugin schemas stay open: the open list of
+`TEHAS_PLUGIN_GATE_ADDR`. The five commands of `tehas plugin` and the two
+flags of `tehas setup` below are frozen in `api/surface-2.1.txt` too: names
+only, and a later release adds to them and renames none.
+`api/plugin-check.schema.json` ships in 2.1: the shape is frozen at 2.1.0
+and is only added to after it, and its 8 fields are on the surface list now.
+The other plugin schemas stay open: the open list of
 `console/tests/surface.rs` keeps them off the surface, and they are not
 contract until they leave it. Off by default; a release refuses
 `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1`, stops every command with exit 78 and
@@ -1896,12 +1899,12 @@ above.
   reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`
   and `tehas plugin test` exit 78, and `tehas update` still fetches and
   builds no plugin. `tehas plugin check <dir>` runs: it reads a local
-  folder and no settings. `tehas help plugin` prints
+  folder and no settings, and its `--json` answer is
+  `api/plugin-check.schema.json`. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
-  `api/plugin-ctx.schema.json`, `api/plugin-test.schema.json` and
-  `api/plugin-verdict.schema.json` and
+  `api/plugin-manifest.schema.json`, `api/plugin-ctx.schema.json` and
+  `api/plugin-test.schema.json` and
   their samples stay open and are not contract until they leave the open
   list.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
@@ -1954,7 +1957,7 @@ above.
   a release installs neither. The edge router sends the names `plugin-*` and
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
-  feature, stay open and are not contract until they leave the open list.
+  feature and are frozen with it in `api/surface-2.1.txt`.
 - `tehasbot github-token --access`, the gate's token, belongs to the
   feature and is not contract until a release turns the feature on. Like every token the host
   makes from the app, it names one repository and only what its caller
@@ -2619,6 +2622,34 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 3 | Not yet: a cycle is running, another index run holds its lock, or a poll held the dispatcher's lock for the whole wait; nothing was done |
 | 64 | An argument it does not know |
 | 78 | The settings are invalid, the checkout is no clone of `TEHAS_REPO`, or the host cannot run it; nothing was done |
+
+### tehas plugin
+
+| Status | When |
+| --- | --- |
+| 0 | The list was answered, or `check` found the folder keeping the rules. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
+| 1 | `check` could not write its answer |
+| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read |
+| 64 | An argument it does not know |
+| 78 | The feature is held off and the verb needs it: `review`, `skills` and `test`; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
+
+`tehas plugin check <dir> --json` answers with one object,
+`api/plugin-check.schema.json`:
+
+| Field | What it holds |
+| --- | --- |
+| `api` | The version of this answer: 1 |
+| `dir` | The folder as it was given |
+| `name` | The plugin's name from its manifest, null when the manifest could not be read |
+| `asks` | The manifest's asks, empty without a manifest that can be read |
+| `manifest_sha256` | The sha256 of the manifest file |
+| `dist_sha256` | The sha256 of `dist/`, null when the manifest could not be read |
+| `refusals` | Each rule the folder breaks, empty when it keeps them all |
+| `left` | Each check the command cannot do itself, in the words of the answer |
+
+`name` and `dist_sha256` are null only when the manifest file is there and
+cannot be read. When there is no manifest file at all, or the path is not a
+folder, the command exits 3 and prints no answer, even with `--json`.
 
 ### tehas setup
 

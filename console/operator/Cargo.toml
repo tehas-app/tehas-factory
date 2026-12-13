@@ -20,6 +20,15 @@ path = "src/lib.rs"
 name = "tehas-operator"
 path = "src/main.rs"
 
+[features]
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It needs no dependency of its own: the
+# door's reader, the file opens and the run-directory cleaning are the
+# crate's own, and the scratch dirs come from `std::env::temp_dir`. A
+# production build gains no new surface.
+fuzzing = []
+
 [dependencies]
 # What a gate makes of a run that ended with no answer (part 1.2).
 tehas-core = { path = "../core", features = ["mask"] }
