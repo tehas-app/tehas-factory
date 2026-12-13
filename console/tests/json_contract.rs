@@ -666,6 +666,7 @@ const PINNED: &[(&str, &str, &str)] = &[
     ("questions", "console/tests/answer.rs", ""),
     ("plugin-ctx", "console/tests/json_contract.rs", ""),
     ("plugin-test", "console/ops/src/plugin/test.rs", ""),
+    ("plugin-check", "console/ops/src/plugin/check.rs", ""),
 ];
 
 /// Held by Rust tests of their own: console/tests/api.rs holds
