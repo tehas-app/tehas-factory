@@ -49,7 +49,10 @@ fn poll_with(home: &Path, argv: &[&str], extra: &[(&str, OsString)]) -> (i32, St
     let counter = bin.join("asked");
     tehas_core::testing::stub_gh(
         &bin,
-        format!("#!/bin/sh\necho \"$0 $@\" >> {}\nexit 0\n", counter.display()),
+        format!(
+            "#!/bin/sh\necho \"$0 $@\" >> {}\nexit 0\n",
+            counter.display()
+        ),
     )
     .expect("the counting stub is put");
     let path = format!(
