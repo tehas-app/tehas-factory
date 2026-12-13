@@ -10,8 +10,8 @@ use crate::{
     unknown, Account, AccountId, Applied, At, Body, Bound, ChangeDigest, ChangeNo, ChangeToken,
     Cites, Closed, Comment, CommentId, CommitId, Cursor, Depth, Did, Edit, Got, Item, ItemName,
     Kind, Mark, MarkId, MarkName, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, Outcome,
-    Posted, Priority, ProjectName, Ref, Reports, Revision, StableId, TargetId, TicketKey, Took,
-    WebLink, Whole, Window, Within,
+    Posted, Priority, ProjectName, Ref, Relation, Reports, Revision, StableId, TargetId, TicketKey,
+    Took, WebLink, Whole, Window, Within,
 };
 
 /// Whether a ticket is open, and why it closed.
@@ -172,6 +172,10 @@ pub struct Ticket {
     /// show.
     #[serde(default)]
     pub raw: Option<String>,
+    /// How its author stands to the project, as the site records it with
+    /// the item; None where the site does not say.
+    #[serde(default)]
+    pub author_relation: Option<Relation>,
     /// When it closed, if it is closed.
     pub closed: Option<At>,
     /// What closed it, from the newest close in its history.
@@ -202,6 +206,7 @@ new!(
     },
     text,
     raw,
+    author_relation,
     closed,
     closer,
     parts,
