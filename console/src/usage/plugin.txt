@@ -63,12 +63,14 @@ on this host, what changed since the pin, and the lines to write to grant
 it. It writes nothing else.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
-or of those for one chat with --chat. A chat is the wizard, the assistant,
-the plugin chat, or an annex by its name, on the annex name grammar of the
-plugin standard: 1 to 64 characters of lowercase letters, digits and single
+or of those for one chat with --chat. A chat is the assistant, the plugin
+chat, or an annex by its name, on the annex name grammar of the plugin
+standard: 1 to 64 characters of lowercase letters, digits and single
 hyphens, a letter first and no hyphen last; a name off it is a bad
 argument (64), and a name on it is accepted whether or not the host has
-that annex, which industry answers. Each entry gives the skill's plugin,
+that annex, which industry answers. 2.1 drops industry's ticket wizard:
+--chat wizard is a bad argument (64) that says the chat is gone, an answer
+deprecated for removal in v3.0. Each entry gives the skill's plugin,
 label, pin, id, what it is about, its chats, its text and the text's
 sha256 (api/plugin-skills.schema.json). It reads each text again from the
 plugin's repository at its pin, with git and nothing else. A plugin is left
