@@ -126,6 +126,17 @@ pub enum State {
     UpdatePending,
     /// The cleaner's record of its last upkeep.
     Upkeep,
+    /// The signed vetted list the host accepted at its last `tehas update`,
+    /// its bytes as the signing repository released them.
+    VettedList,
+    /// The Sigstore bundle that signs the accepted list.
+    VettedBundle,
+    /// A list a run fetched and has not accepted yet: it stands here until
+    /// the checks pass, and a candidate that fails one is discarded from
+    /// here.
+    VettedListStaging,
+    /// The bundle of that candidate.
+    VettedBundleStaging,
 }
 
 impl State {
@@ -184,6 +195,10 @@ impl State {
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
             State::Upkeep => "state/upkeep.json",
+            State::VettedList => "state/vetted/plugins.json",
+            State::VettedBundle => "state/vetted/plugins.json.sig",
+            State::VettedListStaging => "state/vetted/plugins.json.new",
+            State::VettedBundleStaging => "state/vetted/plugins.json.sig.new",
         }
     }
 }
@@ -528,6 +543,13 @@ mod tests {
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),
             (State::Upkeep, "/h/state/upkeep.json"),
+            (State::VettedList, "/h/state/vetted/plugins.json"),
+            (State::VettedBundle, "/h/state/vetted/plugins.json.sig"),
+            (State::VettedListStaging, "/h/state/vetted/plugins.json.new"),
+            (
+                State::VettedBundleStaging,
+                "/h/state/vetted/plugins.json.sig.new",
+            ),
         ];
         for (s, want) in cases {
             assert_eq!(at(h().state(s)), want, "{s:?}");

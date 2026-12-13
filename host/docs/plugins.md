@@ -650,14 +650,24 @@ takes them up when it is built.
 ## Our own plugins: the vetted list
 
 Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted
-through a signed list rather than a person's approval. A host will fetch
-the list, `plugins.json`, with its Sigstore signature and trust it only
-through that signature. The fetch, the stored record and what
-`tehas status` says of the list arrive in a later prerelease: nothing
-fetches, stores or applies a vetted list yet, and what follows are the
-rules of its reader. Its shape is `api/vetted-list.schema.json`, which
-ships from 2.1.0-beta.3 and is frozen at 2.1 and only added to after it.
-Every object is closed: a field the reader does not know refuses the list.
+through a signed list rather than a person's approval. A host fetches the
+list, `plugins.json`, with its Sigstore signature and trusts it only
+through that signature. `tehas update` asks each signing repository the
+release's `api/plugins-signers` names for both, at its newest release,
+and lets a candidate take the stored pair's place only when it parses,
+the signature check answers for it against the allowed identities, and
+its serial is not below the stored one. A candidate that fails one of
+these is discarded and said with its reason, the last known good stays in
+force, and nothing of the update is held by it: a host off the network
+runs on what it has. The listing and the approval question read the
+stored list, through the same reader that let it in. This release builds
+no signature verifier: until one ships with a pinned trust root nothing
+verifies and no fetched list is accepted, and the host runs on the
+release's default entries. What follows are the rules of the reader and
+of the memory a host will keep once fetched lists can be accepted. The
+list's shape is `api/vetted-list.schema.json`, which ships from 2.1.0-beta.3 and
+is frozen at 2.1 and only added to after it. Every object is closed: a
+field the reader does not know refuses the list.
 
 The list has `api`, `serial`, `expires` and `plugins`. Each plugin row has
 its `name`, `asks`, `model`, `needs`, `state` (`building`, `vetted`,
@@ -729,8 +739,9 @@ repository id (1 to 20 digits with no leading zero, as `1468331042`), the
 `workflow` (the repository's own `vet.yml` at
 `refs/heads/main`), the `source_ref` and the `triggers` that may sign, `push` or
 `workflow_dispatch`, never a pull request trigger. A file with no signers,
-or no file, accepts no list. The release's own file arrives in a later
-prerelease. The release's blessed list, `api/plugins-blessed`, names
+or no file, accepts no list. This release ships its own
+`api/plugins-signers`: one signer, tehas-app/tehas-plugins, the author of
+the core plugins, by its name and by its numeric repository id. The release's blessed list, `api/plugins-blessed`, names
 each repository by the numeric repository id too, one per line; a line
 that is no numeric repository id, a node id such as `R_kgDOV4T0Ig`
 among them, refuses the file and blesses nobody.
