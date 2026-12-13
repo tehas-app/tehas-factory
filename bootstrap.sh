@@ -487,7 +487,8 @@ do_clock() {
 #   - the system users tehas-ad-<id> and tehas-op-<id>, each with a group of
 #     its own name, no home and no shell
 #   - /var/lib/tehas/<id>, root's, with: view (the login user's, group
-#     tehas-op-<id>, 0750: the views the operator reads), sock (the adapter
+#     tehas-op-<id>, 2750: setgid, so what the login user writes there takes
+#     the operator's group; the views the operator reads), sock (the adapter
 #     host's, group tehas-<id>, 2750), fetch (root's, group tehas-<id>, 0770:
 #     the login user writes, the fetch-only run reads), staged (the adapter
 #     host's, group tehas-<id>, 0750) and op (the operator's own, 0700)
