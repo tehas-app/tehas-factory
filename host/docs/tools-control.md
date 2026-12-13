@@ -560,9 +560,9 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-A release holds plugins, so `review`, `skills` and `test` exit 78. The
+With the feature off the three verbs that need it exit 78. The
 list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
-`off`, with the reason that the release does not turn plugins on, and the
+`off`, with the reason that the feature needs `TEHAS_PLUGIN=on`, and the
 adapter's row. It reads no state, no enablement record and no runs for
 the plugins, and runs no plugin. `check` works too. [Plugins](/plugins) says how to set one up. See the
 `TEHAS_PLUGIN` rows of

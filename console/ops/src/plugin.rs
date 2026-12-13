@@ -1,6 +1,7 @@
 //! `tehas plugin`: the plugins of this factory, console/src/usage/plugin.txt.
-//! Plugins is a feature a release holds off: with it off the list still
-//! answers, and every other verb but check says so and exits 78. `tehas
+//! With the feature off the list still answers, and every other verb but
+//! check says so and exits 78; with `TEHAS_PLUGIN=on` the verbs run their
+//! real work. `tehas
 //! plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
 //! fetches a commit and reads it for a person to grant. `test` runs a
@@ -920,9 +921,9 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Skills { .. } => "tehas plugin skills",
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
-    // The list reads and answers while a release holds plugins; every other
-    // verb still needs the feature. TEHAS_PLUGIN=on never reaches here: the
-    // settings load refuses it with 78 while the release holds plugins.
+    // The list reads and answers while the feature is off; every other
+    // verb needs it on. With TEHAS_PLUGIN=on the load takes the line and
+    // every verb below runs its real work.
     let held = features::needs("plugins", what, &get);
     if let (Err(why), false) = (&held, matches!(asked, Words::List { .. })) {
         eprintln!("{what}: {why}");
@@ -1191,10 +1192,10 @@ mod tests {
         assert!(delivered(&instance, uid, gid).is_empty());
     }
 
-    /// Under the hold no plugin can run: a pin row and a delivered row that
-    /// stands are both off, with the reason, whatever they would read.
+    /// With the feature off no plugin runs: a pin row and a delivered row
+    /// that stands are both off, with the reason, whatever they would read.
     #[test]
-    fn under_the_hold_every_plugin_is_off_with_the_reason() {
+    fn with_the_feature_off_every_plugin_is_off_with_the_reason() {
         let instance = annexes_tests::world("plugin-list-held");
         let meta = std::fs::metadata(&instance).unwrap();
         let standing = delivered(&instance, Some(meta.uid()), Some(meta.gid()));
@@ -1206,10 +1207,7 @@ mod tests {
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
         ]);
         let why = features::needs("plugins", "this plugin", &get).unwrap_err();
-        assert!(
-            why.contains("this release does not turn plugins on"),
-            "{why}"
-        );
+        assert!(why.contains("set TEHAS_PLUGIN=on"), "{why}");
         let rows = listed(Some(&why), &get, &none, &never, &no_record, standing);
         let all: serde_json::Value = serde_json::from_str(&json(&rows).dump()).unwrap();
         let plugins = all["plugins"].as_array().unwrap();
@@ -1759,10 +1757,10 @@ mod tests {
         }
     }
 
-    /// The list under the hold, as `--json` prints it: the plugin off and
-    /// the adapter ready, against `api/plugin.adapter.json`.
+    /// The list with the feature off, as `--json` prints it: the plugin off
+    /// and the adapter ready, against `api/plugin.adapter.json`.
     #[test]
-    fn the_list_under_the_hold_prints_the_adapter_sample() {
+    fn the_list_with_the_feature_off_prints_the_adapter_sample() {
         let bytes = b"\0asm the component";
         let sum = tehas_core::sum::sha256_hex(bytes);
         let (home, pin) = adapter_home("adapter-sample", Some(bytes), &sum);
@@ -1845,17 +1843,17 @@ mod tests {
         None
     }
 
-    /// Under the hold the list reads nothing of the home: no state `tehas
-    /// update` left, no enablement record and no runs, so it never calls the
-    /// store. With the feature on it reads each.
+    /// With the feature off the list reads nothing of the home: no state
+    /// `tehas update` left, no enablement record and no runs, so it never
+    /// calls the store. With the feature on it reads each.
     #[test]
-    fn under_the_hold_the_list_reads_nothing_of_the_home() {
+    fn with_the_feature_off_the_list_reads_nothing_of_the_home() {
         let get = vars(&[
             ("TEHAS_PLUGINS", &floorplan()),
             ("TEHAS_PLUGINS_OFF", "floorplan"),
         ]);
         let rows = listed(
-            Some("held"),
+            Some("off with the feature"),
             &get,
             &|_| panic!("the state was read"),
             &|_| panic!("the store was called"),
