@@ -31,7 +31,9 @@ fi
 # GitHub is not run. The shim says what it would have done and exits 0, so the
 # cycle goes on. What reads is a short list; anything else counts as a write.
 # `gh api` reads with -X GET, with no method and no field, or as a graphql
-# query that names no mutation. A refused `pr create` leaves its title, branch
+# query given plain that names no mutation: a query from an input flag or an
+# at-file or bare-dash field value the shim cannot read stays a write.
+# A refused `pr create` leaves its title, branch
 # and body in the workspace's git directory, tehas-read-only-pr.md.
 if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
   write=1
@@ -41,7 +43,7 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     "auth status" | "auth token" | "auth git-credential" | "auth setup-git" | "search "* | "--version "* | "version "*) write= ;;
   "api "*)
     method='' fields='' graphql='' mutation='' speak='' take='' m='' r='' w='' v='' z=''
-    prev='' valued=''
+    prev='' valued='' input='' queryseen=''
     # A field or a method counts in every shape it arrives, as the host's
     # Rust rule (console/github/src/gh_shim.rs) reads one: joined to its flag
     # by an equals sign or not, alone or inside a short cluster. A word gives
@@ -99,6 +101,16 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       # with the flag itself, the second the cluster that carries it later.
       -[fF]* | -[!-]*[fF]*) fields=1 ;;
       esac
+      # The query text the check can read: a query field given plain, in the
+      # separate form or joined to its flag. A value that begins at an at
+      # sign or is a bare dash comes from a file or standard input, where
+      # the check cannot read it; an input flag carries its document from a
+      # file or standard input too, and no plain query beside it makes the
+      # file speak.
+      case $a in
+      --input | --input=*) input=1 ;;
+      query=[!@-]?* | -fquery=[!@-]?* | -Fquery=[!@-]?* | --field=query=[!@-]?* | --raw-field=query=[!@-]?*) queryseen=1 ;;
+      esac
       # A long word the rule cannot read is a write too: a shape the
       # classifier holds today classifies as it does, a word of the read safe
       # list the host rule holds (the six words below, byte for byte) is
@@ -140,7 +152,12 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     case $method in
     # A GET reads only while no other fact speaks.
     [Gg][Ee][Tt]) [ -z "$speak" ] && write= ;;
-    "") if [ -n "$graphql" ]; then [ -n "$mutation" ] || write=; elif [ -z "$fields" ]; then write=; fi ;;
+    # A graphql ask reads only while the check can read its query and the
+    # text names no mutation: an input flag or an unreadable query value
+    # holds the ask back as the write it may be.
+    "") if [ -n "$graphql" ]; then
+      if [ -z "$mutation" ] && [ -z "$input" ] && [ -n "$queryseen" ]; then write=; fi
+    elif [ -z "$fields" ]; then write=; fi ;;
     esac
     ;;
   esac
