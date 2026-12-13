@@ -446,12 +446,25 @@ refused api graphql -f query=@evil.graphql -X GET repos/acme/widget
 # so the ask holds no document the check can read and stays a write.
 refused api graphql -F 'query=query { viewer { login } }'
 refused api graphql -Fquery='query=query { viewer { login } }'
+# The last assignment is what gh sends: a query the check can read that a
+# later assignment takes the at sign or the bare dash in is a write, in
+# every form a field arrives, the variable flag included.
+refused api graphql -f 'query=query { viewer { login } }' -f query=@evil.graphql
+refused api graphql -f 'query=query { viewer { login } }' -f query=-
+refused api graphql -f 'query=query { viewer { login } }' --field=query=@evil.graphql
+refused api graphql -f 'query=query { viewer { login } }' -F query=@evil.graphql
+refused api graphql -f 'query=query { viewer { login } }' -Fquery=@evil.graphql
+# A long word the check cannot read blocks the read grant as well: no call
+# carries a word the check cannot account for, GET or graphql.
+refused api -X GET repos/acme/widget --hostname=evil.example
+refused api graphql -f 'query=query { viewer { login } }' --fi=query=@evil.graphql
 
 t_case "read-only: a graphql query given plain still answers as a read"
 for call in "api graphql -f query=query { viewer { login } }" \
   "api graphql --field query=query { viewer { login } }" \
   "api graphql --raw-field=query=query { viewer { login } }" \
-  "api graphql -f query=query { viewer { login } } --paginate"; do
+  "api graphql -f query=query { viewer { login } } --paginate" \
+  "api graphql -f query=@evil.graphql -f query=query { viewer { login } }"; do
   stub_reset
   answer 1 "the answer" "" 0
   ro_shim "$call"
