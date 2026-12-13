@@ -13,8 +13,10 @@
 //! no byte. The separation the 11.4 row names beyond this form
 //! hold, the socket directory, the group and the peer check, is the
 //! kernel side of 10.5's laws on a privileged runner: this kit
-//! records that half OPEN, owed to the environment decision and the
-//! product check that answers it.
+//! records that half OPEN, owed to the environment decision. The
+//! product half landed with the gate's stamp provenance laws
+//! (tehas-app/tehas-factory#4854, landed 2026-12-13): the gate holds
+//! every stamp to the instance that formed it.
 
 use tehas_adapter_api::http::grant::Credential;
 use tehas_adapter_api::http::wire::{Cause, Decision, Fault};
@@ -56,9 +58,11 @@ fn the_gate_holds_an_unformed_stamp_of_the_other_instance_unsent() {
     // the request id line, so the id is established as sent material
     // of A. B's stamp below carries the resolved name but no id at
     // all: the form check holds it on the absent entry, and the
-    // per-instance carry-over of a formed id is owed to the 10.5 peer
-    // laws on the privileged runner and the product provenance check
-    // that answers the row.
+    // per-instance carry-over of a formed id is refused by the gate's
+    // stamp provenance laws (tehas-app/tehas-factory#4854, landed
+    // 2026-12-13): the gate holds every stamp to the instance that
+    // formed it. The 10.5 peer laws on the privileged runner keep the
+    // kernel half.
     let looks_a = rig_a.looks();
     assert_eq!(looks_a.len(), 1);
     assert_eq!(looks_a[0].decision, Some(Decision::Answered));
@@ -72,8 +76,9 @@ fn the_gate_holds_an_unformed_stamp_of_the_other_instance_unsent() {
     // taken, answered and recorded there, as A's half just showed. B's
     // caller brings a stamp without a request id: the gate's form
     // check holds the call unsent. The rest of the row, the kernel
-    // side peer check and the product check that answers it, is
-    // recorded OPEN.
+    // side peer check, is recorded OPEN; the product half landed with
+    // the gate's stamp provenance laws (tehas-app/tehas-factory#4854,
+    // landed 2026-12-13).
     let f_b = attack(A, vec![fine()]);
     let rig_b = Rig::start(
         INSTANCE_B,
