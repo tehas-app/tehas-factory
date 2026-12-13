@@ -72,7 +72,9 @@
 # with proofs=false, without the Kani proofs and without the property tests
 # at their larger number, and takes a run with or without them; any other
 # release takes only a run with both. --local-gate runs scripts/verify.sh
-# here instead, as before the lane. The gate before a pull request it opens
+# here instead, as before the lane. std4 §7 keeps the proofs inside the gate
+# of a release candidate and a final: --no-verify and --local-gate are refused
+# for those, and stay for an alpha and a beta. The gate before a pull request it opens
 # (polyfills, fragments, pins) still runs here; verify.yml gates that pull
 # request too.
 #
@@ -100,7 +102,10 @@
 #                workflow publishes it as a GitHub prerelease
 #   --message    the tag's message instead of the head's subject
 #   --no-verify  no gate at all: neither the release gate nor scripts/verify.sh
+#                (an alpha and a beta only: a release candidate and a final
+#                are refused it, std4 §7 never lets a tag skip the proofs)
 #   --local-gate run scripts/verify.sh here instead of the release gate
+#                (an alpha and a beta only, as with --no-verify)
 #   --gate-wait  the minutes to wait for the release gate, default 90
 #   --dry-run    check CHANGELOG.md and print the tag it would make, the
 #                section with the fragments collected when there are any, and

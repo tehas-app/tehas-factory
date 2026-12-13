@@ -4,9 +4,10 @@
 //! the origins of 10.1's vetting and the admin `frame:` words, the reader
 //! of a gate answer, and the page and JavaScript readers of vetting. Each
 //! body holds the property of its reader, so the target, the corpus and
-//! the law have one owner. The default-off `fuzzing` feature names this
-//! module for the fuzz workspace, and `test` for the corpora: a build for
-//! shipping leaves it out.
+//! the law have one owner. The surface also covers the core's served end
+//! of a run's socket, and the core's day of model tokens. The default-off
+//! `fuzzing` feature names this module for the fuzz workspace, and `test`
+//! for the corpora: a build for shipping leaves it out.
 
 use serde_json::Value;
 
@@ -160,6 +161,202 @@ pub fn page_js(bytes: &[u8]) {
     let _ = crate::plugin::dist::js::read_view(&text);
 }
 
+/// The stream of a served door with nothing behind it: reads come from
+/// the fuzzed bytes and writes are kept for the body to read back.
+#[derive(Default)]
+struct Sink {
+    input: std::io::Cursor<Vec<u8>>,
+    output: Vec<u8>,
+}
+
+impl std::io::Read for Sink {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.input, to)
+    }
+}
+
+impl std::io::Write for Sink {
+    fn write(&mut self, from: &[u8]) -> std::io::Result<usize> {
+        self.output.extend_from_slice(from);
+        Ok(from.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A small answer of each call's own shape, for the served door to write
+/// back: the body checks what the door does with answers, not their size.
+fn answer_of(request: &crate::plugin::channel::Request) -> crate::plugin::channel::Reply {
+    use crate::plugin::channel::{Answer, ChatAnswer, Entry, Kind, Reply, Request};
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    let answer = match request {
+        Request::Head => Answer::Text(SHA.to_string()),
+        Request::Diff { .. } => Answer::Text("one line of diff".to_string()),
+        Request::Show { .. } => Answer::Bytes(vec![0u8; 3]),
+        Request::Tree { .. } => Answer::Tree(vec![Entry {
+            path: "a.md".to_string(),
+            kind: Kind::Blob,
+            sha: SHA.to_string(),
+        }]),
+        Request::Blob { .. } => Answer::Bytes(vec![1u8; 4]),
+        Request::IsAncestor { .. } => Answer::Yes(true),
+        Request::DefaultBranch => Answer::Text("main".to_string()),
+        Request::Status => Answer::Changes(Vec::new()),
+        Request::Log { .. } => Answer::Commits(Vec::new()),
+        Request::Files { .. } => Answer::Paths(vec!["a.md".to_string()]),
+        Request::Chat(chat) => Answer::Chat(ChatAnswer {
+            text: "hi".to_string(),
+            tokens: chat.max_tokens.min(5),
+        }),
+    };
+    Reply::Answer(answer)
+}
+
+/// The body of the `door_serve` target: the core's served end of a run's
+/// socket. The first byte of the fuzzed bytes chooses the run's grants,
+/// and the rest is the stream. Nothing reaches the responder that the
+/// grants do not cover, every reply that came back decodes, the day book
+/// keeps each plugin's day within its cap, and the door ends whole or
+/// with a named fault: it never panics on bytes a peer could send.
+pub fn door_serve(bytes: &[u8]) {
+    use crate::home::Home;
+    use crate::plugin::channel::{
+        read_frame, serve_granted_on, Allowed, Broken, Call, Limits, Reply, ServeDriver, Ticker,
+    };
+    use crate::testdir::TestDir;
+    let (selector, rest) = match bytes.split_first() {
+        Some((first, rest)) => (*first, rest),
+        None => (0, [].as_slice()),
+    };
+    let allowed = match selector & 3 {
+        0 => Allowed {
+            git: false,
+            tokens: None,
+        },
+        1 => Allowed {
+            git: true,
+            tokens: None,
+        },
+        2 => Allowed {
+            git: false,
+            tokens: Some(1000),
+        },
+        _ => Allowed {
+            git: true,
+            tokens: Some(1000),
+        },
+    };
+    let dir = TestDir::new("door");
+    let home = Home::new(dir.path().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).expect("a state directory for the day book");
+    let day = crate::plugin::day::DayBook::open(&home);
+    let mut sink = Sink {
+        input: std::io::Cursor::new(rest.to_vec()),
+        output: Vec::new(),
+    };
+    let mut seen: Vec<Call> = Vec::new();
+    let ended = serve_granted_on(
+        &mut sink,
+        &allowed,
+        "calc",
+        &day,
+        &Limits::RUN,
+        ServeDriver::new(Ticker::new(std::time::Instant::now, |_| {}), |_| None),
+        |request| {
+            seen.push(request.call());
+            answer_of(request)
+        },
+    );
+    for call in &seen {
+        match call {
+            Call::Chat => assert!(
+                allowed.tokens.is_some(),
+                "a chat reached the responder with no model grant"
+            ),
+            other => assert!(
+                allowed.git,
+                "{other:?} reached the responder with no git grant"
+            ),
+        }
+    }
+    let grant = allowed.tokens.unwrap_or(0) as u64;
+    assert!(
+        day.spent_today("calc", crate::moment()) <= 50 * grant,
+        "the day of calc passed its cap"
+    );
+    if let Err(broken) = &ended {
+        assert!(
+            matches!(broken, Broken::Io(_) | Broken::Bad(_)),
+            "the door ended with an unnamed fault: {broken:?}"
+        );
+    }
+    let mut out = std::io::Cursor::new(sink.output.clone());
+    while let Ok(frame) = read_frame(&mut out) {
+        Reply::decode(frame.call, &frame.body).expect("every reply the door wrote decodes");
+    }
+}
+
+/// The body of the `day_book` target: the core's day of model tokens,
+/// driven as a run's door would drive it. Two bytes make one operation:
+/// a reserve, a settle of a held call, a step of the clock, a reopen of
+/// the book. The day of a plugin never passes its cap of 50 grants, and
+/// a reopened book never reads past it.
+pub fn day_book(bytes: &[u8]) {
+    use crate::home::Home;
+    use crate::plugin::day::DayBook;
+    use crate::testdir::TestDir;
+    const GRANT: u32 = 4;
+    const CAP: u64 = 50 * GRANT as u64;
+    let dir = TestDir::new("daybook");
+    let home = Home::new(dir.path().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).expect("a state directory for the day book");
+    let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_033_600);
+    let mut now = start;
+    let mut day = DayBook::open_at(&home, now);
+    let mut held: Vec<(u64, u64)> = Vec::new();
+    let mut key: u64 = 1;
+    for pair in bytes.chunks(2) {
+        let op = pair.first().copied().unwrap_or(0);
+        let value = pair.get(1).copied().unwrap_or(0) as u64;
+        match op % 4 {
+            0 => {
+                let asked = value + 1;
+                if day.reserve("calc", GRANT, key, asked, now).is_ok() {
+                    held.push((key, asked));
+                }
+                key = key.wrapping_add(1);
+            }
+            1 => {
+                if let Some(at) = held
+                    .iter()
+                    .position(|(at, _)| at % 256 == value % 256)
+                    .or_else(|| (!held.is_empty()).then_some(0))
+                {
+                    let (held_key, asked) = held.swap_remove(at);
+                    let used = value.min(asked);
+                    day.settle("calc", held_key, used, now);
+                }
+            }
+            2 => {
+                now = start + std::time::Duration::from_secs(value * 3600);
+            }
+            _ => {
+                day = DayBook::open_at(&home, now);
+                let again = day.spent_today("calc", now);
+                assert!(
+                    again <= CAP,
+                    "a reopened book reads a day of {again} past its cap"
+                );
+            }
+        }
+        assert!(
+            day.spent_today("calc", now) <= CAP,
+            "the day of calc passed its cap"
+        );
+    }
+}
+
 #[cfg(test)]
 mod corpora {
     //! The fixed corpora of #3352, run as ordinary tests in CI: every
@@ -215,5 +412,15 @@ mod corpora {
     #[test]
     fn the_page_and_js_corpus_reads_and_never_runs_long() {
         run("page_js", super::page_js);
+    }
+
+    #[test]
+    fn the_door_serve_corpus_refuses_what_the_grants_do_not_cover() {
+        run("door_serve", super::door_serve);
+    }
+
+    #[test]
+    fn the_day_book_corpus_keeps_each_day_within_its_cap() {
+        run("day_book", super::day_book);
     }
 }

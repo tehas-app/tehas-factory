@@ -419,6 +419,13 @@ world's driver, jco's script-loader and one parse of the shape
 that changes what the engine is built from builds it, checks it, and
 publishes nothing.
 
+The provenance that exists today is only what the former tag run of
+`.github/workflows/engine.yml` made, for the tag `engine-componentize-js-0.23.0`.
+The workflow now builds and checks pull requests and publishes nothing, and no
+workflow can make new attested bytes until tehas-app/tehas-factory#4734 lands a
+publish path: moving the pin today can only name an engine release that is
+already published, and the command below verifies the bytes that run made.
+
 Whoever moves the pin checks the engine's provenance first, with the whole
 command and the build tag and commit its provenance names:
 

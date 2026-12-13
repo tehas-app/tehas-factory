@@ -88,7 +88,8 @@ impl Checked {
     }
 }
 
-/// What `tehas plugin check --json` answers.
+/// What `tehas plugin check --json` answers, held to
+/// api/plugin-check.schema.json.
 #[derive(Debug, PartialEq, Serialize)]
 struct Answer<'a> {
     api: u8,
@@ -285,6 +286,164 @@ mod tests {
         let text = c.text();
         assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");
         assert!(text.last().unwrap().starts_with("not checked here:"));
+    }
+
+    /// The ways `value` breaks a schema whose JSON text is `schema`, as
+    /// the one check of the api schemas, test/schema.jq, prints them: ""
+    /// when it fits. The same call the console's json contract makes.
+    fn schema_errors(schema: &str, value: &str) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let filter = format!("{}/../../test/schema.jq", env!("CARGO_MANIFEST_DIR"));
+        let mut child = Command::new("jq")
+            .args([
+                "-r",
+                "--argjson",
+                "schema",
+                &format!("[{schema}]"),
+                "-f",
+                &filter,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(value.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// The json answer of `tehas plugin check` fits api/plugin-check.schema.json:
+    /// the folder that keeps the rules, one whose manifest is no JSON at
+    /// all and one with a field the reader does not know.
+    #[test]
+    fn the_check_answer_fits_its_schema() {
+        let schema = fs::read_to_string(format!(
+            "{}/../../api/plugin-check.schema.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let answers = |name: &str, files: &[(&str, &str)]| {
+            let d = folder(name, files);
+            check(&d, None).unwrap().json().unwrap()
+        };
+        let kept = answers(
+            "schema-ok",
+            &[("tehas-plugin.json", &manifest(r#""product""#))],
+        );
+        assert_eq!(schema_errors(&schema, &kept), "", "{kept}");
+        let no_manifest = answers(
+            "schema-not-json",
+            &[("tehas-plugin.json", "not json at all")],
+        );
+        assert_eq!(schema_errors(&schema, &no_manifest), "", "{no_manifest}");
+        let j: Value = serde_json::from_str(&no_manifest).unwrap();
+        assert!(j["name"].is_null());
+        assert!(j["dist_sha256"].is_null());
+        let mut extra = manifest(r#""product""#);
+        extra = extra.replace("\"asks\"", "\"kit\": true, \"asks\"");
+        let refused = answers("schema-extra-field", &[("tehas-plugin.json", &extra)]);
+        assert_eq!(schema_errors(&schema, &refused), "", "{refused}");
+    }
+
+    /// The sample `name` of api/, as its text.
+    fn sample(name: &str) -> String {
+        fs::read_to_string(format!("{}/../../api/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    /// The answer's json and the sample `name` of api/, each as the JSON it
+    /// says. The dir of the sample stands in for the test folder's, which
+    /// the test tree names anew each run; the two hashes are the folder's
+    /// own, built from the bytes the sample holds their sha256 of.
+    fn same(c: &Checked, name: &str) {
+        let want: Value = serde_json::from_str(&sample(name)).unwrap();
+        let mut got: Value = serde_json::from_str(&c.json().unwrap()).unwrap();
+        got["dir"] = want["dir"].clone();
+        assert_eq!(got, want, "{name}");
+    }
+
+    /// The manifest of the ok sample, its driver file, and the manifest of
+    /// the refused sample: version 2 with a `kit` field it does not know,
+    /// so nothing reads as a manifest. The hashes of both samples are of
+    /// these bytes.
+    const SAMPLE_OK_MANIFEST: &str = concat!(
+        r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "#,
+        r#""label": "Floorplan", "timeout": 60, "#,
+        r#""driver": "dist/driver/main.js", "#,
+        r#""asks": ["view", "product", "model:1000", "action:refresh"]}"#,
+    );
+    const SAMPLE_DRIVER: &str = "export function run() { return 1; }\n";
+    const SAMPLE_REFUSED_MANIFEST: &str = concat!(
+        r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo", "#,
+        r#""kit": true, "asks": ["product"]}"#,
+    );
+
+    /// What the command prints is the samples of api/, each law its own
+    /// file keeps: the folder that keeps the rules answers as
+    /// `plugin-check.ok.json`, and the folder whose manifest reads as no
+    /// manifest answers as `plugin-check.refused.json`. The schema's
+    /// description names this file as holding the two to the answer.
+    #[test]
+    fn the_samples_of_api_are_what_the_command_prints() {
+        let d = folder(
+            "sample-ok",
+            &[
+                ("tehas-plugin.json", SAMPLE_OK_MANIFEST),
+                ("dist/driver/main.js", SAMPLE_DRIVER),
+            ],
+        );
+        same(&check(&d, None).unwrap(), "plugin-check.ok.json");
+        let d = folder(
+            "sample-refused",
+            &[("tehas-plugin.json", SAMPLE_REFUSED_MANIFEST)],
+        );
+        same(&check(&d, None).unwrap(), "plugin-check.refused.json");
+    }
+
+    /// The schema says what the code does about the three fields it sets
+    /// together: name and dist_sha256 are both null or neither, and a null
+    /// name leaves asks empty. Each break of the tie is reported.
+    #[test]
+    fn the_schema_ties_name_dist_sha256_and_asks_together() {
+        let schema = fs::read_to_string(format!(
+            "{}/../../api/plugin-check.schema.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let mut ok: Value = serde_json::from_str(&sample("plugin-check.ok.json")).unwrap();
+        ok["name"] = json!(null);
+        let e = schema_errors(&schema, &ok.to_string());
+        assert!(
+            e.contains(".dist_sha256:") && e.contains("string, not null"),
+            "{e}"
+        );
+        ok["dist_sha256"] = json!(null);
+        let e = schema_errors(&schema, &ok.to_string());
+        assert!(
+            e.contains(".asks:") && e.contains("more than 0 items"),
+            "{e}"
+        );
+        ok["asks"] = json!([]);
+        assert_eq!(schema_errors(&schema, &ok.to_string()), "");
+        let mut refused: Value =
+            serde_json::from_str(&sample("plugin-check.refused.json")).unwrap();
+        refused["name"] = json!("demo");
+        let e = schema_errors(&schema, &refused.to_string());
+        assert!(
+            e.contains(".dist_sha256:") && e.contains("null, not string"),
+            "{e}"
+        );
     }
 
     #[test]

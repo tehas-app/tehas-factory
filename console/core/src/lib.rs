@@ -90,3 +90,10 @@ pub mod units;
 #[cfg(feature = "mask")]
 pub mod verb;
 pub mod version;
+
+/// The present moment, as a `SystemTime`: what stamps the day book's
+/// asks and settles. Built from the one clock in `crate::time`, so no
+/// host code outside it reads the host's clock.
+fn moment() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_millis(time::now_ms().max(0) as u64)
+}
