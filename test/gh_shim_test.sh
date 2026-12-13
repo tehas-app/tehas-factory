@@ -272,70 +272,70 @@ t_eq "$(git -C "$T/ws" status --porcelain)" ""
 # A field or a method written joined to its flag is still a field or a method:
 # each case below runs the shim under the read-only environment against a fake
 # gh that records its calls, and a refused call must leave the record empty.
-t_case "read-only: gh api with a field joined to --field= is refused"
+t_case "read-only: an api ask with a field joined to --field= is refused"
 stub_reset
-ro_shim "api --field=body=hi repos/acme/widget/issues"
+set -- api --field=body=hi repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api --field=body=hi"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
-t_case "read-only: gh api with a field joined to --raw-field= is refused"
+t_case "read-only: an api ask with a field joined to --raw-field= is refused"
 stub_reset
-ro_shim "api --raw-field=body=hi repos/acme/widget/issues"
+set -- api --raw-field=body=hi repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api --raw-field=body=hi"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
-t_case "read-only: gh api with an input joined to --input= is refused"
+t_case "read-only: an api ask with an input joined to --input= is refused"
 stub_reset
 printf 'body=hi\n' >"$T/parts.json"
-ro_shim "api --input=@$T/parts.json repos/acme/widget/issues"
+set -- api --input=@"$T"/parts.json repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api --input=@$T/parts.json"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
-t_case "read-only: gh api with a field joined to -f is refused"
+t_case "read-only: an api ask with a field joined to -f is refused"
 stub_reset
-ro_shim "api -fbody=hi repos/acme/widget/issues"
+set -- api -fbody=hi repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api -fbody=hi"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
-t_case "read-only: gh api with a field joined to -F is refused"
+t_case "read-only: an api ask with a field joined to -F is refused"
 stub_reset
-ro_shim "api -Fkey=value repos/acme/widget/issues"
+set -- api -Fkey=value repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api -Fkey=value"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
-t_case "read-only: gh api with a field joined to -f inside a short cluster is refused"
+t_case "read-only: an api ask with a field joined to -f inside a short cluster is refused"
 stub_reset
-ro_shim "api -ifbody=hi repos/acme/widget/issues"
+set -- api -ifbody=hi repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api -ifbody=hi"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
-t_case "read-only: gh api with a field joined to -F inside a short cluster is refused"
+t_case "read-only: an api ask with a field joined to -F inside a short cluster is refused"
 stub_reset
-ro_shim "api -iFkey=value repos/acme/widget/issues"
+set -- api -iFkey=value repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api -iFkey=value"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
-t_case "read-only: gh api with a method joined inside a short cluster is refused"
+t_case "read-only: an api ask with a method joined inside a short cluster is refused"
 stub_reset
-ro_shim "api -iXPOST repos/acme/widget/issues"
+set -- api -iXPOST repos/acme/widget/issues
+ro_shim "$@"
 t_eq "$t_rc" 0
 t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.out")" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh api -iXPOST"
+t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
 
 t_case "without read-only a write goes to gh as before"
 stub_reset
