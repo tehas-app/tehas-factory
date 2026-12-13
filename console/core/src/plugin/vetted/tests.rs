@@ -3118,10 +3118,11 @@ fn a_grant_dropped_in_a_patch_comes_back_only_with_a_minor() {
 }
 
 /// R6: a version carrying a pre-release is measured against the highest
-/// taken release on its whole major.minor line, above or below its own
-/// version, so a new commit cannot arrive as a pre-release of a taken
-/// patch and widen grants through the gap below that patch. A plain
-/// version keeps the highest taken release below it.
+/// and, by the mirror, the lowest taken release on its whole major.minor
+/// line, above or below its own version, so a new commit cannot arrive
+/// as a pre-release of a taken patch and widen grants through the gap
+/// below that patch, nor through the gap above it. A plain version keeps
+/// the highest taken release below and the lowest above.
 #[test]
 fn a_pre_release_is_measured_against_the_highest_taken_on_its_line() {
     // A wide 1.2.0, then a 1.2.1 taken narrow: the rc of that patch asks
@@ -3187,6 +3188,27 @@ fn a_pre_release_is_measured_against_the_highest_taken_on_its_line() {
     assert_eq!(
         release_check(&lower, rc.plugins[0].name.as_str(), &named_vetted(&rc)),
         Ok(())
+    );
+    // The mirror side: 1.2.2 taken wide and 1.2.0 taken narrow, the rc
+    // of the middle patch asks menu. The highest taken on the line asked
+    // it, so the rule below passes; the lowest taken did not, so the
+    // mirror refuses.
+    let high = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.2", THIRD, &["view", "menu"]),
+    );
+    let line = accept(&high, &release_list(9, "1.2.0", COMMIT, &["view"]));
+    let rc = release_list(10, "1.2.1-rc.1", OTHER, &["view", "menu"]);
+    let rc_entry = rc.plugins[0].vetted.clone().expect("vetted");
+    assert_eq!(
+        release_check(&line, rc.plugins[0].name.as_str(), &rc_entry),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: rc_entry.repo.clone(),
+            version: "1.2.1-rc.1".to_string(),
+            higher: "1.2.0".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "the lowest taken release on the line measures the rc too"
     );
 }
 
@@ -3350,6 +3372,11 @@ fn which_of(
     )
 }
 
+/// R7: the order of the rows within one list changes nothing. The order
+/// of whole lists does matter since tehas-app/tehas-factory#4712: a
+/// binding is measured when it is first taken, so which list takes a
+/// release first decides what it is measured against. The law holds the
+/// row order and names the list-order contrast.
 #[test]
 fn release_memory_does_not_depend_on_row_order() {
     // The lenses' lists: a 1.2.1 that grows a grant over the 1.2.0 of the
@@ -3396,6 +3423,40 @@ fn release_memory_does_not_depend_on_row_order() {
         let grown_entry = named_entry(&grown_first, grown);
         assert_eq!(check(&a, grown, &grown_entry), Ok(()), "{grown}");
     }
+    // The contrast, by name: the order of whole lists matters. Taken
+    // wide first, the higher narrow release runs against it; taken
+    // narrow first, it bounds the line and the mirror refuses the wide
+    // lower one.
+    let empty = record_with(Vec::new(), Vec::new());
+    let wide_row = ("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None));
+    let narrow_row = ("review", release_entry("1.2.1", OTHER, &["view"], None));
+    let wide_low = rows_list(8, &[wide_row.clone()]);
+    let narrow_high = rows_list(9, &[narrow_row.clone()]);
+    let both = accept(&accept(&empty, &wide_low), &narrow_high);
+    assert!(
+        both.releases
+            .iter()
+            .any(|r| r.version == "1.2.0" && r.taken && r.grants.len() == 2)
+            && both
+                .releases
+                .iter()
+                .any(|r| r.version == "1.2.1" && r.taken),
+        "taken wide first, both run: {:?}",
+        both.releases
+    );
+    let narrow_high = rows_list(8, &[narrow_row]);
+    let wide_low = rows_list(9, &[wide_row]);
+    let tried = accept(&accept(&empty, &narrow_high), &wide_low);
+    assert_eq!(
+        check(&tried, "review", &named_entry(&wide_low, "review")),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            higher: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "taken narrow first, the mirror refuses the wide lower one"
+    );
 }
 
 #[test]
@@ -4282,10 +4343,12 @@ fn a_refused_row_is_measured_when_it_is_taken() {
     );
 }
 
-/// R6: a lower patch taken after a higher one measures the higher one too
-/// (Adversarial low).
+/// R4: a binding taken once is not measured again. The freeze keeps a
+/// taken release runnable when a lower patch is taken late after it and
+/// it is presented again, whatever the lower one asked
+/// (tehas-app/tehas-factory#4712).
 #[test]
-fn a_lower_patch_arriving_later_is_measured_too() {
+fn a_taken_release_is_not_measured_again() {
     let empty = record_with(Vec::new(), Vec::new());
     let high = rows_list(
         8,
@@ -4305,6 +4368,9 @@ fn a_lower_patch_arriving_later_is_measured_too() {
     );
     let both = accept(&first, &low);
     assert_eq!(check(&both, "review", &named_entry(&low, "review")), Ok(()));
+    // The taken 1.2.1 asked menu and the late 1.2.0 did not: without the
+    // freeze the rule against the taken releases below would measure the
+    // 1.2.1 again and refuse it here.
     let again = rows_list(
         10,
         &[(
@@ -4312,19 +4378,15 @@ fn a_lower_patch_arriving_later_is_measured_too() {
             release_entry("1.2.1", OTHER, &["view", "menu"], None),
         )],
     );
-    let out = check(&both, "review", &named_entry(&again, "review"));
     assert_eq!(
-        out,
-        Err(ReleaseRefusal::GrantNeedsMinor {
-            repo: "tehas-app/tehas-plugin-review".to_string(),
-            version: "1.2.1".to_string(),
-            prior: "1.2.0".to_string(),
-            grants: vec!["menu".to_string()],
-        })
+        check(&both, "review", &named_entry(&again, "review")),
+        Ok(()),
+        "the taken release is not measured again"
     );
     assert_eq!(
-        which_kept(&again, "review", &accept(&both, &again)),
-        Err(HoldReason::Release(out.expect_err("refused")))
+        which_kept(&again, "review", &accept(&both, &again)).map(|r| r.commit),
+        Ok(OTHER.to_string()),
+        "it keeps running"
     );
 }
 
