@@ -43,7 +43,7 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     "auth status" | "auth token" | "auth git-credential" | "auth setup-git" | "search "* | "--version "* | "version "*) write= ;;
   "api "*)
     method='' fields='' graphql='' mutation='' speak='' take='' m='' r='' w='' v='' z=''
-    prev='' valued='' input='' queryseen=''
+    prev='' valued='' input='' query='' varq='' unk='' g=''
     # A field or a method counts in every shape it arrives, as the host's
     # Rust rule (console/github/src/gh_shim.rs) reads one: joined to its flag
     # by an equals sign or not, alone or inside a short cluster. A word gives
@@ -101,19 +101,39 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       # with the flag itself, the second the cluster that carries it later.
       -[fF]* | -[!-]*[fF]*) fields=1 ;;
       esac
-      # The query text the check can read: a query given plain after the
-      # flag word that carries it, or joined to that flag. The variable
-      # flag carries no query: what stands after it names a variable, so
-      # it gives none. A value that begins at an at sign or is a bare dash
-      # comes from a file or standard input, where the check cannot read
-      # it; an input flag carries its document from a file or standard
-      # input too, and no plain query beside it makes the file speak.
+      # The final query value, kept as the words are read: gh sends the
+      # last assignment, so every assignment through a field form replaces
+      # the one before it, and the at sign, bare dash and mutation guards
+      # are tried against the value that stands at the end, never against
+      # some earlier word that merely looked plain. The variable flag folds
+      # into the same fields and carries no document on either side, so an
+      # assignment through it marks the ask a write. An input flag carries
+      # its document from a file or standard input too, and no plain query
+      # beside it makes the file speak.
       case $a in
       --input | --input=*) input=1 ;;
-      -fquery=[!@-]?* | --field=query=[!@-]?* | --raw-field=query=[!@-]?*) queryseen=1 ;;
-      query=[!@-]?*)
+      --field=query=*) query=${a#--field=query=} ;;
+      --raw-field=query=*) query=${a#--raw-field=query=} ;;
+      -[fF]query=* | -[!-]*[fF]query=*)
+        r=${a#-}
+        while [ "$r" != "${r#i}" ]; do r=${r#i}; done
+        case $r in
+        fquery=*) query=${a#*-fquery=} ;;
+        Fquery=*) varq=1 ;;
+        esac
+        ;;
+      -[fF]=query=* | -[!-]*[fF]=query=*)
+        r=${a#-}
+        while [ "$r" != "${r#i}" ]; do r=${r#i}; done
+        case $r in
+        f=*) query=${a#*-f=query=} ;;
+        F=*) varq=1 ;;
+        esac
+        ;;
+      query=*)
         case $prev in
-        -f | --field | --raw-field) queryseen=1 ;;
+        -f | --field | --raw-field) query=${a#query=} ;;
+        -F) varq=1 ;;
         esac
         ;;
       esac
@@ -135,10 +155,10 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
           v=${w#*=}
           case $v in
           1 | 0 | t | f | T | F | true | false | TRUE | FALSE | True | False) ;;
-          *) fields=1 ;;
+          *) fields=1 unk=1 ;;
           esac
           ;;
-        *) fields=1 ;;
+        *) fields=1 unk=1 ;;
         esac
         ;;
       esac
@@ -156,13 +176,20 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       prev=$a
     done
     case $method in
-    # A GET reads only while no other fact speaks.
-    [Gg][Ee][Tt]) [ -z "$speak" ] && write= ;;
-    # A graphql ask reads only while the check can read its query and the
-    # text names no mutation: an input flag or an unreadable query value
-    # holds the ask back as the write it may be.
+    # A GET reads only while no other fact speaks and no long word stands
+    # unaccounted for.
+    [Gg][Ee][Tt]) [ -z "$speak" ] && [ -z "$unk" ] && write= ;;
+    # A graphql ask reads only while the final query stands plain for the
+    # check to read, the text names no mutation, no input flag carries a
+    # document, no assignment ran through the variable flag, and no long
+    # word stands unaccounted for.
     "") if [ -n "$graphql" ]; then
-      if [ -z "$mutation" ] && [ -z "$input" ] && [ -n "$queryseen" ]; then write=; fi
+      case $query in
+      '' | @* | -) g='' ;;
+      *) g=1 ;;
+      esac
+      if [ -z "$mutation" ] && [ -z "$input" ] && [ -z "$varq" ] && [ -z "$unk" ] &&
+        [ -n "$g" ]; then write=; fi
     elif [ -z "$fields" ]; then write=; fi ;;
     esac
     ;;
