@@ -4892,7 +4892,7 @@ mod tests {
         let pins = format!("{PIN_A} {PIN_B}");
         let endpoint = models_endpoint();
         let args = a(&up_law_args(&endpoint, &pins));
-        let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new(""), &args);
+        let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new(""), None, &args);
         assert_eq!(rc, 0, "the upstream run loads and writes: {said}");
         for dir in [
             TokenDir::App,
