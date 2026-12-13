@@ -308,7 +308,11 @@ pub fn add_git<P: Git + Clone + Send + Sync + 'static>(
 /// row's deadline. The run settles the reservation on its own thread,
 /// once it has received the answer inside its deadline: a call that
 /// answers in time gives back what it reserved and did not use, and a
-/// call that failed keeps its reservation spent. A call the run stopped
+/// call that failed keeps its reservation spent. A call the core side
+/// refused before its model saw it, with `not-granted`, `budget` or
+/// `refused`, settles with none of it used: the run is not charged for a
+/// call that never reached the model, the way a call its own rules
+/// stopped is never sent. A call the run stopped
 /// waiting for is never settled and keeps its reservation spent too. A
 /// call that never starts reserves nothing in the end: its whole
 /// reservation comes back, whether the run had no time left for it, its
@@ -326,6 +330,8 @@ pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
             // What the call used rides to the hook beside the answer: a
             // call that did not answer Ok is charged its whole reservation,
             // the run paying for the call it made, not for what came back.
+            // A refusal that never reached the model is the exception: the
+            // core's served end answered it, so the call spends nothing.
             let used = Arc::new(AtomicU32::new(reserved));
             let call_used = used.clone();
             // A call that never started is settled with none of it used:
@@ -334,7 +340,11 @@ pub fn add_model<P: Model + Clone + Send + Sync + 'static>(
             Ok((
                 move || {
                     let answer = model.chat(asked);
-                    let took = answer.as_ref().map_or(reserved, |a| a.tokens);
+                    let took = match &answer {
+                        Ok(a) => a.tokens,
+                        Err(Error::NotGranted(_) | Error::Budget(_) | Error::Refused(_)) => 0,
+                        Err(_) => reserved,
+                    };
                     call_used.store(took, Ordering::Release);
                     answer
                 },

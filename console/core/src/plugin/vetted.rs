@@ -40,25 +40,37 @@
 //!   list), and passing the release rules at that list. Taken never goes
 //!   back. The grants recorded as taken are those it asked when it was
 //!   first taken: a binding first seen refused and taken later is taken
-//!   with the grants of the later list.
+//!   with the grants of the later list. A binding is measured against the
+//!   line only when it is first taken, so a taken release stays runnable
+//!   and a later list never measures it again. The freeze never outlives
+//!   a revocation or a refused row: a revoked release stops running, and
+//!   a row refused by R2, R3 or R5 does not run, whatever order the
+//!   lists came in.
 //! - R5 Same binding, no more grants. An entry whose plugin, repository,
 //!   version and commit equal a taken binding may not ask a grant beyond
 //!   that binding's taken grants (`BindingGrew`).
 //! - R6 Minor bump. An entry may not ask a grant that the highest taken
 //!   release of the same plugin below it on the same `<major>.<minor>`
-//!   did not ask; a version carrying a pre-release is measured against
-//!   the highest taken release on its whole line. With no taken release
-//!   to measure against on that line, there is no limit. `GrantNeedsMinor`
-//!   names that highest release. A grant
-//!   dropped in a patch comes back only with a minor bump. Refused and
-//!   only seen rows never count here.
+//!   did not ask; the mirror holds too: an entry being taken may not ask
+//!   a grant that the lowest taken release above it on that line did not
+//!   ask, so no release gains a grant on the line until a minor bump. A
+//!   version carrying a pre-release is measured against the highest and
+//!   the lowest taken releases on its whole line. With no taken release
+//!   to measure against on that line, there is no limit.
+//!   `GrantNeedsMinor` names the highest release below and
+//!   `GrantNeedsMinorAbove` the lowest release above. A grant dropped
+//!   in a patch comes back only with a minor bump. Refused and only
+//!   seen rows never count here.
 //! - R7 Order. The memory after a list, and every answer after it, is the
 //!   same for any order of that list's rows.
 //! - R8 Approval. [`check_auto_approval`] knows which plugin the pin is
-//!   for, and approves only when that plugin's entry at the pin passes
-//!   against the memory as it will be after the list is merged, and
-//!   [`which_entry`] would then run exactly that commit. Rows of other
-//!   plugins at the same commit never decide it.
+//!   for: an approved pin is one whose plugin's own entry at the pin
+//!   passes the release rules against the memory as it will be after the
+//!   list is merged, and is the commit [`which_entry`] would pick.
+//!   Approval does not check the grants given or the policy world, so an
+//!   approved pin whose entry asks a grant not given is held as
+//!   `GrantsBeyond`. Rows of other plugins at the same commit never
+//!   decide it.
 //! - R9 Revocation. Revocations match the repository ASCII case folded,
 //!   the same as the memory.
 //! - R10 Hold reasons. [`which_entry`] names the refusal: `AllRevoked`
@@ -83,7 +95,8 @@ pub mod verify;
 pub const STALE_AFTER: i64 = 4 * 3600;
 
 /// The serial of the signed list: increasing, and a candidate below the
-/// accepted one is discarded (4.1).
+/// accepted one is discarded (4.1). At the accepted serial the list may
+/// only be the accepted list's own bytes.
 pub type Serial = u64;
 
 /// The moment a check runs at, seconds since the epoch. The rules take it
@@ -965,6 +978,18 @@ pub enum ReleaseRefusal {
         prior: String,
         grants: Vec<String>,
     },
+    /// The entry asks grants that the lowest release the host took above
+    /// it on the same `<major>.<minor>` did not ask: the mirror of the
+    /// minor bump rule, so no release a host takes gains a grant on the
+    /// line until a minor bump (R6). A version carrying a pre-release is
+    /// measured against the lowest taken release on its whole line.
+    /// `higher` is that lowest taken release above.
+    GrantNeedsMinorAbove {
+        repo: String,
+        version: String,
+        higher: String,
+        grants: Vec<String>,
+    },
     /// The plugin was first seen from another repository: a respelled or
     /// renamed repository is no new history (R3).
     RepoDiffers {
@@ -985,9 +1010,14 @@ pub enum ReleaseRefusal {
 /// Whether `plugin`'s `entry` is a release the host takes, against every
 /// binding the record remembers (tehas-app/tehas-factory#4145). In this
 /// order: a moved tag (R2), another repository (R3), a grown binding
-/// (R5), a new grant without a minor bump (R6). A version carrying a
-/// pre-release is measured against the highest taken release on its whole
-/// major.minor line; a plain version against the highest taken below it.
+/// (R5), a new grant without a minor bump (R6), and the mirror: a grant
+/// the lowest taken release above did not ask (R6). A binding the
+/// record holds taken is not measured against the line again: a release
+/// is measured only when it is first taken (R4), so a taken release
+/// stays runnable. A version carrying a pre-release is measured against
+/// the highest and the lowest taken releases on its whole major.minor
+/// line; a plain version against the highest taken below and the lowest
+/// taken above.
 /// Pure: the record and the entry in, the answer out. An entry whose
 /// version does not read has no place among the releases and is refused,
 /// naming every grant it asks.
@@ -1130,6 +1160,15 @@ fn release_refusal<'a>(
             });
         }
     }
+    // R4: a binding the memory holds taken was measured when it was
+    // first taken, and the line never measures it again, so a taken
+    // release stays runnable whatever order the lists came in. R2, R3
+    // and R5 above still answer for it, and the freeze never outlives
+    // a revocation or a refused row: the row's own state and the
+    // revocations decide those at the merge and in `which_entry`.
+    if memory.taken.contains_key(&key) {
+        return None;
+    }
     let Some(v) = version_parts(&entry.version) else {
         return Some(ReleaseRefusal::GrantNeedsMinor {
             repo: entry.repo.clone(),
@@ -1150,19 +1189,51 @@ fn release_refusal<'a>(
     } else {
         line.range(..&v).next_back()
     };
-    let (_, (prior, asked)) = highest?;
-    let more: Vec<String> = entry
-        .grants
-        .iter()
-        .filter(|g| !asked.contains(g.as_str()))
-        .cloned()
-        .collect();
-    (!more.is_empty()).then(|| ReleaseRefusal::GrantNeedsMinor {
-        repo: entry.repo.clone(),
-        version: entry.version.clone(),
-        prior: prior.to_string(),
-        grants: more,
-    })
+    if let Some((_, (prior, asked))) = highest {
+        let more: Vec<String> = entry
+            .grants
+            .iter()
+            .filter(|g| !asked.contains(g.as_str()))
+            .cloned()
+            .collect();
+        if !more.is_empty() {
+            return Some(ReleaseRefusal::GrantNeedsMinor {
+                repo: entry.repo.clone(),
+                version: entry.version.clone(),
+                prior: prior.to_string(),
+                grants: more,
+            });
+        }
+    }
+    // R6's mirror: an entry being taken may not ask a grant that the
+    // lowest taken release above it on the same line did not ask, so no
+    // release gains a grant on the line until a minor bump. A
+    // pre-release keeps the whole-line treatment on this side too: the
+    // lowest taken release on the whole line. Refused and only seen rows
+    // are not in the line at all, and with no taken release above on the
+    // line there is no mirror limit.
+    let lowest = if v.pre.is_some() {
+        line.first_key_value()
+    } else {
+        line.range(&v..).next()
+    };
+    if let Some((_, (higher, asked))) = lowest {
+        let more: Vec<String> = entry
+            .grants
+            .iter()
+            .filter(|g| !asked.contains(g.as_str()))
+            .cloned()
+            .collect();
+        if !more.is_empty() {
+            return Some(ReleaseRefusal::GrantNeedsMinorAbove {
+                repo: entry.repo.clone(),
+                version: entry.version.clone(),
+                higher: higher.to_string(),
+                grants: more,
+            });
+        }
+    }
+    None
 }
 
 /// The releases `kept` becomes when `list` is merged, `revoked` answering
@@ -1172,7 +1243,12 @@ fn release_refusal<'a>(
 /// if it names two, neither (R2). Each plugin has one row in a list, so
 /// no row's answer depends on another's but by R2, and the order of the
 /// rows changes nothing (R7). A binding seen before joins nothing; one
-/// taken now for the first time is marked taken with its grants (R4).
+/// taken now for the first time is marked taken with its grants, and it
+/// is measured only in that first list: a binding the kept memory holds
+/// taken is not measured again, so a taken release stays runnable (R4).
+/// The order in which whole lists are taken does now matter: each row
+/// is measured against the releases taken before it, not against a
+/// later list.
 fn merged_releases(
     kept: &[Release],
     list: &VettedList,
@@ -1195,11 +1271,25 @@ fn merged_releases(
         .iter()
         .map(|&(plugin, e)| {
             let folded = e.repo.to_ascii_lowercase();
+            // R4: only an entry being taken for the first time is
+            // measured. A binding the kept memory holds taken runs on
+            // its first answer; the state and revocation guards below
+            // still decide the row, so the freeze never outlives a
+            // revocation or a refused row.
+            let already_taken = memory.taken.contains_key(&(
+                plugin,
+                folded.clone(),
+                e.version.as_str(),
+                e.commit.as_str(),
+            ));
             let (passes, binds) = match fresh.get(&(folded.clone(), e.version.as_str())) {
                 Some(commits) if commits.len() > 1 => (false, false),
-                Some(_) => (release_refusal(&memory, plugin, e).is_none(), true),
+                Some(_) => (
+                    already_taken || release_refusal(&memory, plugin, e).is_none(),
+                    true,
+                ),
                 None => (
-                    release_refusal(&memory, plugin, e).is_none(),
+                    already_taken || release_refusal(&memory, plugin, e).is_none(),
                     memory
                         .tags
                         .get(&(folded.clone(), e.version.as_str()))
@@ -1716,7 +1806,8 @@ pub enum HoldReason {
     UnsupportedWorld(String),
     /// No entry is left to run because the newest one that is not revoked
     /// is no release the host takes: its tag moved, its plugin's
-    /// repository differs, or it asks a grant it may not.
+    /// repository differs, its binding grew, or it asks a grant the
+    /// taken releases below or above it on its line did not ask.
     Release(ReleaseRefusal),
 }
 
@@ -2614,15 +2705,45 @@ pub enum Discard {
     /// Its serial is below the accepted one: a rollback is only a
     /// revocation, and a revocation travels in a newer list.
     SerialLower { got: Serial, want: Serial },
+    /// Its serial equals the accepted one but its bytes differ from the
+    /// accepted list's: one serial signed over two lists is the double
+    /// signing the floor of 4.1 refuses, so the equal serial is refused
+    /// unless the candidate is the accepted list again. The serial and
+    /// both digests are named.
+    SerialEqualBytesDiffer {
+        serial: Serial,
+        got: String,
+        want: String,
+    },
     /// It parsed at the port but not beside the accepted state.
     Schema(String),
 }
 
+/// The equal serial floor, one check shared by the accept rule and the
+/// auto-approval gate so the two gates cannot drift apart: one serial
+/// signs one list, so at the accepted serial the candidate must be the
+/// accepted list's own bytes. Some with that refusal when it is not,
+/// naming the serial and both digests.
+fn equal_serial_refusal(
+    serial: Serial,
+    accepted: &AcceptedRecord,
+    digest: &str,
+) -> Option<Discard> {
+    (serial == accepted.serial() && digest != accepted.digest()).then(|| {
+        Discard::SerialEqualBytesDiffer {
+            serial,
+            got: digest.to_string(),
+            want: accepted.digest().to_string(),
+        }
+    })
+}
+
 /// The one accept rule of 4.1, beside the port: a candidate is accepted
 /// only when its signature and certificate pass, its serial is at least
-/// the accepted one, and it parsed under the schema. The digest is the
-/// sha256 of the list's bytes, which the edge computed: core keeps bytes'
-/// digest, never computes one.
+/// the accepted one (and at an equal serial its digest is the accepted
+/// list's, so one serial never signs two lists), and it parsed under the
+/// schema. The digest is the sha256 of the list's bytes, which the edge
+/// computed: core keeps bytes' digest, never computes one.
 pub fn accept_candidate(
     accepted: &AcceptedRecord,
     outcome: VerifyOutcome,
@@ -2645,6 +2766,13 @@ pub fn accept_candidate(
             got: list.serial,
             want: accepted.serial(),
         });
+    }
+    // The floor is at least over the accepted list's own bytes: at an
+    // equal serial the candidate is the accepted list again, or it is
+    // one serial signed over two lists. The check is shared with the
+    // auto-approval gate.
+    if let Some(discard) = equal_serial_refusal(list.serial, accepted, digest) {
+        return Err(discard);
     }
     Ok(accepted.merged(list, digest, now))
 }
@@ -2674,6 +2802,15 @@ pub enum AutoApprovalRefusal {
     /// The list's serial is below the accepted one, and its bytes are
     /// not the accepted list's.
     SerialLower { got: Serial, want: Serial },
+    /// Its serial equals the accepted one but its bytes differ from the
+    /// accepted list's: one serial signed over two lists, refused by the
+    /// same shared check as the accept rule, so the two gates cannot
+    /// drift apart. The serial and both digests are named.
+    SerialEqualBytesDiffer {
+        serial: Serial,
+        got: String,
+        want: String,
+    },
     /// The list has expired: an expired list turns off auto-approval of
     /// new commits and holds nothing else (4.1).
     Expired,
@@ -2682,8 +2819,12 @@ pub enum AutoApprovalRefusal {
     /// No vetted entry of the list names the pin: the entry must be the
     /// pin's repository, commit and `dist/` hash, all three.
     NoMatchingEntry { repo: String, commit: String },
-    /// The matching entry is no release the host takes: its tag moved,
-    /// or it asks a new grant without a minor bump.
+    /// The matching entry is no release the host takes: its tag moved
+    /// (R2), its plugin's repository differs (R3), its binding asks
+    /// grants beyond those it was taken with (R5), or it asks a new
+    /// grant without a minor bump, measured against the taken releases
+    /// below it and, by the mirror, against the lowest taken release
+    /// above it on the line (R6).
     Release(ReleaseRefusal),
     /// The matching entry's version is not the manifest's at the pin:
     /// both are named, the manifest's None when it names none.
@@ -2700,12 +2841,18 @@ pub enum AutoApprovalRefusal {
 /// the law runs on fixture verifiers; the digests are the sha256 of the
 /// bytes, which the edge computed: core keeps digests, never computes
 /// them. A candidate whose bytes are the accepted list's (same digest)
-/// may re-verify at the accepted serial: the same list, again. The pin
+/// may re-verify at the accepted serial: the same list, again. At the
+/// accepted serial no other bytes pass: the gate holds the accept rule's
+/// refusal of one serial signed over two lists, through the same shared
+/// check, so the two gates cannot drift apart. The pin
 /// is the pinned plugin's, and only that plugin's row decides it (R8):
 /// rows of other plugins at the same commit never do. It is judged
-/// against the record as it will be once the list is merged, so nothing
-/// is approved that `which_entry` will not then run. The pin is refused,
-/// in this order, when the host will know its commit as revoked, when
+/// against the record as it will be once the list is merged: an approved
+/// pin passes the release rules and is the commit `which_entry` would
+/// pick. Approval does not check the grants given or the policy world,
+/// so an approved pin whose entry asks a grant not given is held as
+/// `HoldReason::GrantsBeyond`. The pin is refused, in this order, when
+/// the host will know its commit as revoked, when
 /// the list has expired, when the plugin's row does not name the pin,
 /// when its entry is no release the host takes ([`release_check`]) and
 /// when the entry's version is not the manifest's at the pin.
@@ -2750,6 +2897,19 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
         return AutoApproval::Refused(AutoApprovalRefusal::SerialLower {
             got: list.serial,
             want: accepted.serial(),
+        });
+    }
+    // The floor is at least over the accepted list's own bytes here too:
+    // the equal serial is refused over other bytes by the same shared
+    // check as the accept rule, so the gate never approves from bytes
+    // the accept rule would discard.
+    if let Some(Discard::SerialEqualBytesDiffer { serial, got, want }) =
+        equal_serial_refusal(list.serial, accepted, candidate_digest)
+    {
+        return AutoApproval::Refused(AutoApprovalRefusal::SerialEqualBytesDiffer {
+            serial,
+            got,
+            want,
         });
     }
     let after = accepted.merged(list, candidate_digest, now);

@@ -85,7 +85,7 @@ fn a_write_the_port_failed_is_not_sent_again_by_gh() {
 
 #[test]
 fn another_repository_or_a_call_not_in_the_table_goes_to_gh() {
-    let h = home("gh");
+    let h = home("elsewhere");
     for words in ["issue view 1 --json title -R x/y", "pr list -R o/r"] {
         let (out, rc) = run(&h.0, 0, words);
         assert_eq!(out, format!("{words}\n"), "{words}");
