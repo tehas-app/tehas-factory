@@ -1255,7 +1255,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tehas_core::text::has_marker;
 
@@ -1586,6 +1586,12 @@ mod tests {
 
     fn tokens() -> std::sync::MutexGuard<'static, ()> {
         TOKENS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The lock the token cases hold the process environment against,
+    /// for the law that names the one lock every case shares.
+    pub(crate) fn token_handle() -> &'static std::sync::Mutex<()> {
+        &TOKENS
     }
 
     /// A served start's refusal comment the port does not take, refused or

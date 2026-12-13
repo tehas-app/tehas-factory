@@ -1705,7 +1705,7 @@ fn run_words(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1716,6 +1716,12 @@ mod tests {
 
     fn fault_env() -> std::sync::MutexGuard<'static, ()> {
         FAULT_ENV.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The lock the fault cases hold the process environment against,
+    /// for the law that names the one lock every case shares.
+    pub(crate) fn fault_handle() -> &'static std::sync::Mutex<()> {
+        &FAULT_ENV
     }
 
     #[test]
