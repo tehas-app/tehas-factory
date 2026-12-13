@@ -161,8 +161,12 @@ impl Host for Live {
             // Served, the tool may be nowhere: a call that names it is the
             // refusal, in the words a found-and-missing lookup has always
             // said. The ports answer what the run really asks.
-            "gh" if self.gh.is_empty() => return missing("gh is not on PATH"),
-            "gh" => self.gh.as_str(),
+            "gh" => {
+                if self.gh.is_empty() {
+                    return missing("gh is not on PATH");
+                }
+                self.gh.as_str()
+            }
             "" => return missing("no program was named"),
             other => other,
         };

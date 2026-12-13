@@ -1586,10 +1586,11 @@ mod tests {
         let git = std::env::var("PATH")
             .unwrap_or_default()
             .split(':')
-            .map(|d| PathBuf::from(d).join("git"))
+            .map(|d| PathBuf::from(d).join(tehas_core::testing::GIT_BIN))
             .find(|p| p.is_file())
             .expect("git is on PATH");
-        std::os::unix::fs::symlink(&git, bin.join("git")).expect("git stands in the directory");
+        std::os::unix::fs::symlink(&git, bin.join(tehas_core::testing::GIT_BIN))
+            .expect("git stands in the directory");
         let path = bin.display().to_string();
         let home = installed();
         let w = World::new().named(REPO);

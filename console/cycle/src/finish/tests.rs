@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::accounts::Accounts;
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::write_exe;
+use tehas_core::testing::{write_exe, GIT_BIN};
 use tehas_ports::fake::{
     ChangeSpec, CodeHostOp, FakeSite, Fault, Faulty, Op, World as FakeWorld, FACTORY,
 };
@@ -603,7 +603,7 @@ fn the_work_a_stopped_cycle_left_is_pushed_and_opened_as_a_draft() {
 fn toolless_path(dir: &Path) -> String {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(git_program(), bin.join("git")).unwrap();
+    std::os::unix::fs::symlink(git_program(), bin.join(GIT_BIN)).unwrap();
     bin.display().to_string()
 }
 
