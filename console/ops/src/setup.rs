@@ -508,6 +508,23 @@ fn upstream_writes(g: &Given) -> Vec<(&'static str, String, bool)> {
     out
 }
 
+/// The upstream lines a run with `direct` takes out of instance.env: the
+/// address's three companions, which `direct` answers none of and
+/// `kept_upstream` reads no more. A kept line with no value behind it
+/// would answer for the next run, so the run that names `direct` ends
+/// with none of the three in the file. `put` replaces only the line it
+/// names, so these go out by name.
+fn upstream_removals(g: &Given) -> Vec<&'static str> {
+    if g.upstream == UPSTREAM_DIRECT {
+        return vec![
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ];
+    }
+    Vec::new()
+}
+
 /// The option an upstream setting's line came from, for the words that
 /// name it.
 fn upstream_option(name: &str) -> &'static str {
@@ -1380,6 +1397,13 @@ fn files_in(
     set(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL", &g.model, false)?;
     for (name, value, quoted) in upstream_writes(&g) {
         set(&inst, name, &value, quoted)?;
+    }
+    for name in upstream_removals(&g) {
+        let went = take_line(&inst, name)
+            .map_err(|_| Die(format!("could not write {}", inst.display())))?;
+        if went {
+            say(&format!("{name} taken out of {}", inst.display()));
+        }
     }
     let _ = fs::set_permissions(&inst, fs::Permissions::from_mode(0o600));
     // The unit's four lines are root's to write, so the run says the
@@ -2397,6 +2421,39 @@ fn put(file: &Path, k: &str, v: &str, quoted: bool) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Take the line that sets `k` out of `file`: true when a line went.
+/// `put` replaces only the line it names; this is the other half, for
+/// the lines a run ends with nothing behind.
+fn take_line(file: &Path, k: &str) -> io::Result<bool> {
+    let file = &landing(file);
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let out: String = text
+        .lines()
+        .filter(|l| !holds_line(l, k))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if out == text {
+        return Ok(false);
+    }
+    let tmp = file.with_extension("new");
+    write_file(&tmp, &out)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, file)?;
+    Ok(true)
+}
+
+/// Whether the line sets `k`: the optional `export` word and the value
+/// aside, the name before the `=` is what names a line.
+fn holds_line(line: &str, k: &str) -> bool {
+    let l = line.trim_start();
+    let l = l.strip_prefix("export ").unwrap_or(l).trim_start();
+    l.split_once('=').is_some_and(|(key, _)| key.trim() == k)
+}
+
 /// The file a write of `file` replaces: the one a link names, even when it
 /// is not there yet, so the rename leaves the link in place.
 fn landing(file: &Path) -> PathBuf {
@@ -3072,7 +3129,11 @@ mod tests {
         args: &[String],
     ) -> (i32, String) {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "setup::tests::the_files_home_child", "--nocapture"])
+            .args([
+                "--exact",
+                "setup::tests::the_files_home_child",
+                "--nocapture",
+            ])
             .env("TEHAS_FILES_HOME_CHILD", "1")
             .env("TEHAS_FILES_LAW_DIR", d.path())
             .env("TEHAS_FILES_LAW_ARGS", args.join("\u{1f}"))

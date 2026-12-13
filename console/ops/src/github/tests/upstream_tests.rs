@@ -2074,13 +2074,22 @@ impl SetupRun {
     fn new(name: &str) -> SetupRun {
         // The answering host, the socket directory known to the person's
         // commands through the file bootstrap.sh writes for them.
-        SetupRun::built(name, vec![yes()], true, true)
+        SetupRun::built(name, vec![yes()], true, true, MINTED)
     }
 
     /// A run whose instance names no socket directory anywhere, in the
     /// file or in the settings: no adapter host is known to this run.
     fn hostless(name: &str) -> SetupRun {
-        SetupRun::built(name, Vec::new(), false, true)
+        SetupRun::built(name, Vec::new(), false, true, MINTED)
+    }
+
+    /// The direct path, with the App kept: instance.env holds the four
+    /// upstream lines for the law to take down, and the App's id among
+    /// them, its key standing beside the credential file. The fake
+    /// answers the App's whole check, the mint with the write
+    /// permissions `check_app` holds it to.
+    fn direct(name: &str, mint: (&'static str, u16, &'static str)) -> SetupRun {
+        SetupRun::built(name, vec![yes()], true, true, mint)
     }
 
     /// A run with an install.sh beside libexec: the file is the law's
@@ -2091,7 +2100,7 @@ impl SetupRun {
     /// stands before the first run: the install makes it, as the first
     /// install does.
     fn install_stub(name: &str, replies: Vec<Reply>) -> SetupRun {
-        let run = SetupRun::built(name, replies, true, false);
+        let run = SetupRun::built(name, replies, true, false, MINTED);
         let exe = std::env::current_exe().unwrap().display().to_string();
         tehas_core::testing::write_exe(
             run.d.join("install.sh"),
@@ -2108,7 +2117,13 @@ impl SetupRun {
         run
     }
 
-    fn built(name: &str, replies: Vec<Reply>, has_sock: bool, plant_shim: bool) -> SetupRun {
+    fn built(
+        name: &str,
+        replies: Vec<Reply>,
+        has_sock: bool,
+        plant_shim: bool,
+        mint: (&'static str, u16, &'static str),
+    ) -> SetupRun {
         let d = law_dir(name);
         let home = d.join("tehas");
         fs::create_dir_all(d.join("libexec")).unwrap();
@@ -2162,7 +2177,7 @@ impl SetupRun {
         let fake = fake(&[
             SLUG,
             INSTALLED,
-            MINTED,
+            mint,
             (
                 "GET /installation/repositories?per_page=100&page=1",
                 200,
@@ -2224,6 +2239,12 @@ impl SetupRun {
     /// law adds to it. The whole of its standard output and error come
     /// back as lines.
     fn child(&self, extra: &[(&str, String)]) -> (i32, Vec<String>, Vec<String>) {
+        self.child_tail("", extra)
+    }
+
+    /// The run with `tail` added to the words of its command line, for a
+    /// law that names a path on it: `--upstream direct`, for one.
+    fn child_tail(&self, tail: &str, extra: &[(&str, String)]) -> (i32, Vec<String>, Vec<String>) {
         let mut run = std::process::Command::new(std::env::current_exe().unwrap());
         run.args([
             "--exact",
@@ -2233,7 +2254,7 @@ impl SetupRun {
         .env(
             "TEHAS_SETUP_RUN",
             format!(
-                "run {} 1000 /bin/bash --endpoint {} --no-build",
+                "run {} 1000 /bin/bash --endpoint {} --no-build{tail}",
                 self.d.join("libexec").display(),
                 self.endpoint
             ),
@@ -2464,6 +2485,84 @@ fn the_setup_run_stops_at_78_when_the_socket_directory_is_set_but_empty() {
             .any(|l| l.contains("recorded at the first update")),
         "a bad setting is no deferral of the pin: {all:?}"
     );
+}
+
+/// The mint answer `check_app` holds the direct path to: the token with
+/// its three write permissions, as GitHub answers an installation that
+/// may write.
+const MINTED_WRITE: (&str, u16, &str) = (
+    "POST /app/installations/77/access_tokens",
+    201,
+    r#"{"token":"ghs_new","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"write","issues":"write","pull_requests":"write"}}"#,
+);
+
+/// A setup run with `--upstream direct` takes the kept upstream lines
+/// out of instance.env: the file holds `TEHAS_ADAPTER_UPSTREAM=direct`
+/// and none of the three companions an earlier upstream run left, and
+/// every other line stands as it was. The kept values answer nothing
+/// after `direct`, as `kept_upstream` says; the lines going out is what
+/// makes that true on the next run too.
+#[test]
+fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = SetupRun::direct("setup-direct-lines", MINTED_WRITE);
+    let app = app_of(&run.d);
+    // The App stands as instance.env keeps it, its key beside the
+    // credential file: `--upstream direct` is the App path.
+    let inst = run.d.join("instance.env");
+    let before = format!(
+        "{}\nTEHAS_GITHUB_APP_ID=5\n",
+        fs::read_to_string(&inst).unwrap()
+    );
+    fs::write(&inst, &before).unwrap();
+    let conf = run.d.join(".config/tehas");
+    fs::create_dir_all(&conf).unwrap();
+    fs::copy(&app.key, conf.join("github-app.pem")).unwrap();
+    // The direct steps' commands, as install.sh leaves them: the labels
+    // and the token check stand, the product clone is there already.
+    // check_app asks gh for the bot's id: the stub answers it.
+    tehas_core::testing::write_exe(
+        run.d.join("stubs/gh"),
+        "#!/bin/sh\ncase \"$*\" in\n *users/*) echo 42 ;;\n *) exit 0 ;;\nesac\n",
+    )
+    .unwrap();
+    fs::create_dir_all(run.d.join("tehas/bin")).unwrap();
+    tehas_core::testing::write_exe(run.d.join("tehas/bin/tehas"), "#!/bin/sh\nexit 0\n").unwrap();
+    tehas_core::testing::write_exe(run.d.join("tehas/bin/tehasbot"), "#!/bin/sh\nexit 0\n")
+        .unwrap();
+    fs::create_dir_all(run.d.join("tehas/work/.git")).unwrap();
+    // The switch takes --force, as any change of a kept value does; the
+    // law of the three lines going out is this run's, force or not.
+    let (rc, all, _) = run.child_tail(" --upstream direct --force", &[]);
+    assert_eq!(rc, 0, "the direct setup run goes on: {all:?}");
+    assert!(
+        run.fake.count(SLUG.0) > 0,
+        "the direct run acted as the App: {all:?}"
+    );
+    let after = fs::read_to_string(&inst).unwrap();
+    assert!(
+        after.lines().any(|l| l == "TEHAS_ADAPTER_UPSTREAM=direct"),
+        "the file says direct: {after}"
+    );
+    for name in [
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "TEHAS_ADAPTER_UPSTREAM_CERT",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+    ] {
+        assert!(
+            !after.lines().any(|l| l.starts_with(&format!("{name}="))),
+            "direct took {name} out of instance.env: {after}"
+        );
+    }
+    for line in before
+        .lines()
+        .filter(|l| !l.starts_with("TEHAS_ADAPTER_UPSTREAM") && !l.is_empty())
+    {
+        assert!(
+            after.lines().any(|a| a == line),
+            "the line {line} stands unchanged: {after}"
+        );
+    }
 }
 
 /// The first install, on the upstream path, with an adapter host that
