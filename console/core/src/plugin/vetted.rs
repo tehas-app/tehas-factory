@@ -1275,12 +1275,18 @@ fn merged_releases(
             // its first answer; the state and revocation guards below
             // still decide the row, so the freeze never outlives a
             // revocation or a refused row.
-            let already_taken = memory
-                .taken
-                .contains_key(&(plugin, folded.clone(), e.version.as_str(), e.commit.as_str()));
+            let already_taken = memory.taken.contains_key(&(
+                plugin,
+                folded.clone(),
+                e.version.as_str(),
+                e.commit.as_str(),
+            ));
             let (passes, binds) = match fresh.get(&(folded.clone(), e.version.as_str())) {
                 Some(commits) if commits.len() > 1 => (false, false),
-                Some(_) => (already_taken || release_refusal(&memory, plugin, e).is_none(), true),
+                Some(_) => (
+                    already_taken || release_refusal(&memory, plugin, e).is_none(),
+                    true,
+                ),
                 None => (
                     already_taken || release_refusal(&memory, plugin, e).is_none(),
                     memory

@@ -3428,7 +3428,10 @@ fn release_memory_does_not_depend_on_row_order() {
     // narrow first, it bounds the line and the mirror refuses the wide
     // lower one.
     let empty = record_with(Vec::new(), Vec::new());
-    let wide_row = ("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None));
+    let wide_row = (
+        "review",
+        release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+    );
     let narrow_row = ("review", release_entry("1.2.1", OTHER, &["view"], None));
     let wide_low = rows_list(8, &[wide_row.clone()]);
     let narrow_high = rows_list(9, &[narrow_row.clone()]);
@@ -4011,19 +4014,28 @@ fn a_taken_higher_patch_keeps_running_when_a_lower_patch_arrives_late() {
         &empty,
         &rows_list(
             8,
-            &[("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None))],
+            &[(
+                "review",
+                release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+            )],
         ),
     );
     let second = accept(
         &first,
         &rows_list(
             9,
-            &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+            &[(
+                "review",
+                release_entry("1.2.2", THIRD, &["view", "menu"], None),
+            )],
         ),
     );
     let third = accept(
         &second,
-        &rows_list(10, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+        &rows_list(
+            10,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
     );
     let grants = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<String>>();
     for (version, words) in [
@@ -4044,7 +4056,10 @@ fn a_taken_higher_patch_keeps_running_when_a_lower_patch_arrives_late() {
     // lower patch taken late never measures it again.
     let high = rows_list(
         11,
-        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         check(&third, "review", &named_entry(&high, "review")),
@@ -4070,19 +4085,28 @@ fn a_refused_release_does_not_bound_the_next_patch() {
         &empty,
         &rows_list(
             8,
-            &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+            &[(
+                "review",
+                release_entry("1.2.2", THIRD, &["view", "menu"], None),
+            )],
         ),
     );
     let second = accept(
         &first,
-        &rows_list(9, &[("review", release_entry("1.2.0", COMMIT, &["view"], None))]),
+        &rows_list(
+            9,
+            &[("review", release_entry("1.2.0", COMMIT, &["view"], None))],
+        ),
     );
     // The late 1.2.0 asks no grant the taken 1.2.2 did not ask, so both
     // stand taken and 1.2.2 still runs: no refused release bounds from
     // the memory.
     let high = rows_list(
         10,
-        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         check(&second, "review", &named_entry(&high, "review")),
@@ -4099,7 +4123,10 @@ fn a_refused_release_does_not_bound_the_next_patch() {
         &second,
         &rows_list(
             11,
-            &[("review", release_entry("1.2.3", OTHER, &["view", "menu"], None))],
+            &[(
+                "review",
+                release_entry("1.2.3", OTHER, &["view", "menu"], None),
+            )],
         ),
     );
     assert!(
@@ -4120,11 +4147,17 @@ fn a_release_below_a_taken_one_gains_no_grant() {
     let empty = record_with(Vec::new(), Vec::new());
     let high = accept(
         &empty,
-        &rows_list(8, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
     );
     let low = rows_list(
         9,
-        &[("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         check(&high, "review", &named_entry(&low, "review")),
@@ -4146,7 +4179,10 @@ fn a_release_below_a_taken_one_gains_no_grant() {
         "the refused row is seen and not taken: {:?}",
         after.releases
     );
-    assert!(which_kept(&low, "review", &after).is_err(), "it does not run");
+    assert!(
+        which_kept(&low, "review", &after).is_err(),
+        "it does not run"
+    );
 }
 
 /// The freeze never outlives a revocation: a revoked release stops
@@ -4160,10 +4196,16 @@ fn a_revoked_release_stops_running_whatever_order_the_lists_came_in() {
         &empty,
         &rows_list(
             8,
-            &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+            &[(
+                "review",
+                release_entry("1.2.2", THIRD, &["view", "menu"], None),
+            )],
         ),
     );
-    let late_low = rows_list(9, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]);
+    let late_low = rows_list(
+        9,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
     // Order one: the lower patch is taken first, then the revocation.
     let with_low = accept(&taken_high, &late_low);
     let revoked_row = state_list(
@@ -4196,7 +4238,10 @@ fn a_revoked_release_stops_running_whatever_order_the_lists_came_in() {
     // the same binding is gone all the same, the revocation never drops.
     let again = rows_list(
         12,
-        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         which_kept(&again, "review", &accept(&after, &again)),
@@ -4216,9 +4261,15 @@ fn a_refused_or_only_seen_row_above_never_counts() {
     // 1.2.1 at another commit is refused by the moved tag and only seen.
     let bound = accept(
         &empty,
-        &rows_list(8, &[("aaa", release_entry("1.2.1", COMMIT, &["view"], None))]),
+        &rows_list(
+            8,
+            &[("aaa", release_entry("1.2.1", COMMIT, &["view"], None))],
+        ),
     );
-    let moved = rows_list(9, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]);
+    let moved = rows_list(
+        9,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
     let refused = accept(&bound, &moved);
     assert!(
         refused
@@ -4231,7 +4282,10 @@ fn a_refused_or_only_seen_row_above_never_counts() {
     // The entry below asks menu, which no taken row of its own asked.
     let low = rows_list(
         10,
-        &[("review", release_entry("1.2.0", THIRD, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.0", THIRD, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         check(&refused, "review", &named_entry(&low, "review")),
@@ -4259,7 +4313,10 @@ fn a_refused_or_only_seen_row_above_never_counts() {
     let seen = accept(&empty, &revoked_above);
     let low = rows_list(
         9,
-        &[("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         check(&seen, "review", &named_entry(&low, "review")),
@@ -4278,7 +4335,10 @@ fn a_refused_or_only_seen_row_above_never_counts() {
     // The control: the same row taken bounds, and the refusal names it.
     let taken_above = accept(
         &empty,
-        &rows_list(8, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
     );
     assert_eq!(
         check(&taken_above, "review", &named_entry(&low, "review")),
@@ -4300,7 +4360,10 @@ fn a_refused_row_is_measured_when_it_is_taken() {
     let empty = record_with(Vec::new(), Vec::new());
     let narrow = accept(
         &empty,
-        &rows_list(8, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
     );
     let want = Err(ReleaseRefusal::GrantNeedsMinor {
         repo: "tehas-app/tehas-plugin-review".to_string(),
@@ -4310,7 +4373,10 @@ fn a_refused_row_is_measured_when_it_is_taken() {
     });
     let wide = rows_list(
         9,
-        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         check(&narrow, "review", &named_entry(&wide, "review")),
@@ -4330,7 +4396,10 @@ fn a_refused_row_is_measured_when_it_is_taken() {
     // frozen answer.
     let again = rows_list(
         10,
-        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
     );
     assert_eq!(
         check(&refused, "review", &named_entry(&again, "review")),
@@ -5695,8 +5764,16 @@ fn the_minor_bump_rule_measures_the_highest_taken_release_below() {
     );
     let low_late = d.vetted_list(aa(m_index(&d.rows, row(1, 1, 0))), false);
     let taken_revoked_then_low = empty
-        .merged(&d.vetted_list(aa(m_index(&d.rows, wide(0, 0))), false), "d", now())
-        .merged(&d.vetted_list(aa(m_index(&d.rows, wide(2, 2))), false), "d", now())
+        .merged(
+            &d.vetted_list(aa(m_index(&d.rows, wide(0, 0))), false),
+            "d",
+            now(),
+        )
+        .merged(
+            &d.vetted_list(aa(m_index(&d.rows, wide(2, 2))), false),
+            "d",
+            now(),
+        )
         .merged(&rlist, "d", now())
         .merged(&low_late, "d", now());
     assert_eq!(
