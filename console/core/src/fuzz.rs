@@ -282,7 +282,7 @@ pub fn door_serve(bytes: &[u8]) {
     }
     let grant = allowed.tokens.unwrap_or(0) as u64;
     assert!(
-        day.spent_today("calc", std::time::SystemTime::now()) <= 50 * grant,
+        day.spent_today("calc", crate::moment()) <= 50 * grant,
         "the day of calc passed its cap"
     );
     if let Err(broken) = &ended {

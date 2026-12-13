@@ -99,7 +99,7 @@ impl DayBook {
     /// The book of `home`, its day rolled and its stale holds charged as
     /// of now.
     pub fn open(home: &Home) -> DayBook {
-        DayBook::open_at(home, SystemTime::now())
+        DayBook::open_at(home, crate::moment())
     }
 
     /// The book of `home` opened as of `now`: the same, on a caller's

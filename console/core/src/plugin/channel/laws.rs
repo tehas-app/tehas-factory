@@ -1034,7 +1034,7 @@ fn a_chat_is_held_on_the_day_at_prompt_beside_ask() {
     let held_while = Cell::new(u64::MAX);
     let (_d, day) = book("hold-day");
     let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |_| {
-        held_while.set(day.spent_today("calc", std::time::SystemTime::now()));
+        held_while.set(day.spent_today("calc", crate::moment()));
         chat_reply(5)
     });
     assert!(matches!(ended, Ok(())), "{ended:?}");
@@ -1046,7 +1046,7 @@ fn a_chat_is_held_on_the_day_at_prompt_beside_ask() {
         "the day held the ask alone, not the prompt beside it"
     );
     assert_eq!(
-        day.spent_today("calc", std::time::SystemTime::now()),
+        day.spent_today("calc", crate::moment()),
         5,
         "the settled hold left a charge of its own"
     );
@@ -1124,7 +1124,7 @@ fn a_failure_after_the_call_keeps_the_whole_hold() {
             replies[1]
         );
         assert_eq!(
-            day.spent_today("calc", std::time::SystemTime::now()),
+            day.spent_today("calc", crate::moment()),
             63,
             "{error:?}: the failed call gave its hold back"
         );
@@ -1183,7 +1183,7 @@ fn a_pre_send_refusal_spends_nothing_of_the_run() {
         assert!(is_failure(reply, ErrorName::Unavailable), "{reply:?}");
     }
     assert_eq!(
-        day.spent_today("calc", std::time::SystemTime::now()),
+        day.spent_today("calc", crate::moment()),
         0,
         "a refusal before the model spent the day"
     );
@@ -1825,7 +1825,7 @@ fn a_day_refusal_reads_as_budget() {
     let (_d, day) = book("day-full");
     // Fill the day of 50 times 200 with one whole reservation.
     assert!(day
-        .reserve("calc", 200, 1, 50 * 200, std::time::SystemTime::now())
+        .reserve("calc", 200, 1, 50 * 200, crate::moment())
         .is_ok());
     let mut input = Vec::new();
     input.extend(frame(

@@ -1393,7 +1393,7 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
                 }
                 left = left.map(|remaining| remaining.saturating_sub(asked));
                 let hold = next_key();
-                if let Err(refusal) = day.reserve(plugin, grant, hold, held, SystemTime::now()) {
+                if let Err(refusal) = day.reserve(plugin, grant, hold, held, crate::moment()) {
                     settle_left(&mut left, asked, 0);
                     let reply = Reply::Failure(ErrorName::Budget, format!("model.chat: {refusal}"));
                     reply_frame(stream, &frame, reply)?;
@@ -1411,7 +1411,7 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
                     _ if reached => held,
                     _ => 0,
                 };
-                day.settle(plugin, hold, used, SystemTime::now());
+                day.settle(plugin, hold, used, crate::moment());
                 settle_left(&mut left, asked, used);
                 reply_frame(stream, &frame, reply)?;
                 continue;
