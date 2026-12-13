@@ -1140,11 +1140,7 @@ impl<S: Read> Read for Timed<'_, S> {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => slow(),
                     _ => e,
                 })?;
-                if self
-                    .meter
-                    .ticker
-                    .stand()
-                    .saturating_duration_since(start)
+                if self.meter.ticker.stand().saturating_duration_since(start)
                     > self.meter.limits.frame_deadline
                 {
                     return Err(slow());

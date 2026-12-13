@@ -16,12 +16,10 @@ use crate::plugin::day::DayBook;
 use crate::testdir::TestDir;
 
 use super::{
-    read_frame, serve, serve_granted, serve_granted_on, Allowed, Answer, Bad, Broken, Call,
-    Change, ChangeKind,
-    Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits, Message, Reply, Request,
-    Role, next_key,
-    Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX,
-    REASON_MAX, TEXT_MAX, VERSION,
+    next_key, read_frame, serve, serve_granted, serve_granted_on, Allowed, Answer, Bad, Broken,
+    Call, Change, ChangeKind, Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits,
+    Message, Reply, Request, Role, Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX,
+    MESSAGES_MAX, PROMPT_MAX, REASON_MAX, TEXT_MAX, VERSION,
 };
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1012,7 +1010,9 @@ fn a_chat_past_the_grant_on_its_prompt_is_refused_unrun() {
         replies[0]
     );
     match &replies[0] {
-        Reply::Failure(_, why) => assert!(why.contains("101"), "the refusal hides the figure: {why}"),
+        Reply::Failure(_, why) => {
+            assert!(why.contains("101"), "the refusal hides the figure: {why}")
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -1225,11 +1225,7 @@ fn the_frame_deadline_cuts_a_frame_dribbled_past_its_last_byte() {
     };
     let whole = frame(
         Call::Files,
-        Request::Files {
-            rev: "HEAD".into(),
-        }
-        .encode()
-        .unwrap(),
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
     );
     // The dribbling peer: the first byte, a wait, the middle, a wait,
     // the last byte. Each wait stands inside the 300 ms deadline; the
