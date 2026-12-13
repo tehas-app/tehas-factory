@@ -900,3 +900,89 @@ fn a_writer_killed_mid_transaction_leaves_a_whole_store_and_none_of_its_rows() {
     let out = run(&home, &["test-write", "--batch", "3", "--rows", "1"]);
     assert!(out.status.success(), "{}", said(&out));
 }
+
+/// The text of this very file, read at the head under test, so the three
+/// laws below can say what the harness of the starved case is made of. The
+/// case it walks is the one named in the issue tehas-app/tehas-factory#4892:
+/// its release starved the retriers under a busy machine and passed on a
+/// quiet one, and a shape read from the file says one thing every time
+/// where a timing read from the runner said one thing only when the
+/// machine lent it turns.
+fn this_file() -> String {
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/concurrency.rs"))
+        .expect("the harness reads its own file")
+}
+
+/// The part of the file from one marker to the next. A marker that has
+/// moved is named, so a law that cannot find its road reads as the harness
+/// having moved and not as a silent pass.
+fn region(src: &str, from: &str, until: &str) -> String {
+    let a = src
+        .find(from)
+        .unwrap_or_else(|| panic!("the harness moved: {from} is gone from this file"));
+    let b = src[a..]
+        .find(until)
+        .unwrap_or_else(|| panic!("the harness moved: {until} is gone from this file"));
+    src[a..a + b].to_string()
+}
+
+const STARVED_CASE: &str = "fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost";
+const AFTER_STARVED_CASE: &str = "#[test]\nfn three_batches_of_rows_keep_their_own_keys_and_check_counts_them";
+
+#[test]
+fn the_release_of_the_held_lock_holds_no_sleep_and_no_fixed_window() {
+    // The sleep fault of #4892: the release of the held lock looked at the
+    // clock after a fixed sleep, with a fixed window floored under the
+    // wait, so on a machine that carried its helpers elsewhere the answer
+    // came late and the release came later. The release must be woken by
+    // what it waits for and nothing else: a sleep or a fixed window
+    // standing in the road again is the flake of the issue returning.
+    let src = this_file();
+    let road = region(&src, STARVED_CASE, AFTER_STARVED_CASE);
+    let sleeper = format!("{}::sleep", "thread");
+    assert!(
+        !road.contains(&sleeper),
+        "a fixed sleep stands in the road of the held lock release"
+    );
+    let window = format!("const {}:", "HELD");
+    assert!(
+        !src.contains(&window),
+        "a fixed window is floored under the held lock wait again"
+    );
+}
+
+#[test]
+fn the_asking_again_of_a_busy_answer_waits_until_the_held_lock_is_gone() {
+    // The gone fault of #4892: an asking again begun while the holder still
+    // kept the write lock met it to its own bound and answered busy a
+    // second time, and the law stopped there (the red of run twenty nine of
+    // forty: the asking came five seconds late and still read busy). The
+    // road of a retried asking must pass only after the case has said the
+    // held lock is gone, and the gone word must be answered as the last
+    // holder goes rather than at the next look at a clock.
+    let src = this_file();
+    let road = region(&src, "let (out, timed) = if retried {", "let waits = met_lock(&out);");
+    let gate = format!("release.{}gone", "");
+    assert!(
+        road.contains(&gate),
+        "an asking again is begun without first hearing that the held lock is gone"
+    );
+}
+
+#[test]
+fn the_writers_of_the_held_lock_case_step_off_from_one_meeting_point() {
+    // The barrier fault of #4892: the eight writers met the held lock as
+    // the runner happened to assemble them, so the wave that sits the
+    // bound to its end was a matter of luck, and the law passed only on a
+    // quiet machine. The case arranges the writers at one meeting point
+    // and lets the whole wave go together once all have come: let go when
+    // all are ready, so the law says one thing under load and unloaded
+    // alike.
+    let src = this_file();
+    let road = region(&src, STARVED_CASE, AFTER_STARVED_CASE);
+    let meeting = format!("struct {}", "Arrive");
+    assert!(
+        src.contains(&meeting) && road.contains("arrive.let_go("),
+        "the writers meet the held lock as the runner assembles them, not by arrangement"
+    );
+}
