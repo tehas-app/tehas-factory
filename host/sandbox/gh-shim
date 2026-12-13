@@ -40,20 +40,106 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     "repo view" | "repo clone" | "label list" | "run view" | "run list" | "release view" | "release list" | "release download" | \
     "auth status" | "auth token" | "auth git-credential" | "auth setup-git" | "search "* | "--version "* | "version "*) write= ;;
   "api "*)
-    method='' fields='' graphql='' mutation='' prev=''
+    method='' fields='' graphql='' mutation='' speak='' take='' m='' r='' w='' v='' z=''
+    prev='' valued=''
+    # A field or a method counts in every shape it arrives, as the host's
+    # Rust rule (console/github/src/gh_shim.rs) reads one: joined to its flag
+    # by an equals sign or not, alone or inside a short cluster. A word gives
+    # a method only when X stands at its flag position: the word begins with
+    # a single dash, then only the i's the host's short reader skips (none of
+    # them takes a value), then X. What follows the X, a leading = let go, is
+    # the method; a lone X takes the word that follows. A word that merely
+    # carries an X in its value is no method. Where the shell cannot tell a
+    # flag letter from the value it carries, the word counts as a write.
+    # A graphql word speaks only as a subcommand of its own: the word a
+    # value-taking flag carries is the flag's, so a filter asked for the
+    # word graphql stays a shaped read.
+    # A short word is read safe only while its first letter after the i's is
+    # one that takes no part in a field or a method: none (only i's), q or t.
+    # Any other letter is a flag the rule cannot read, so a write; a header
+    # flag is not on the read safe list on either side, as no host call site
+    # passes one to the api command. A long word is decided by the case below
+    # the field one.
     for a in "$@"; do
-      case $prev in -X | --method) method=$a ;; esac
+      # The word that follows a bare -X or --method is its method.
+      if [ -n "$take" ]; then method=$a take=''; fi
+      # The word after a flag that takes its value from the next word is
+      # carried by that flag and says nothing of its own. The long shaping
+      # flags that take a value are the filter, the template and the age;
+      # a short word is one of them when its first letter after the i's is
+      # q or t and the word carries nothing else.
+      valued=''
+      case $prev in
+      --jq | --template | --cache) valued=1 ;;
+      -[!-]*)
+        z=${prev#-}
+        while [ "$z" != "${z#i}" ]; do z=${z#i}; done
+        case $z in q | t) valued=1 ;; esac
+        ;;
+      esac
       case $a in
-      -X?*) method=${a#-X} ;;
+      --method) take=1 ;;
       --method=*) method=${a#--method=} ;;
-      -f | -F | --field | --raw-field | --input) fields=1 ;;
-      graphql) graphql=1 ;;
-      *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) mutation=1 ;;
+      -[!-]*)
+        r=${a#-}
+        while [ "$r" != "${r#i}" ]; do r=${r#i}; done
+        case $r in
+        X | X=) take=1 ;;
+        X=*) m=${r#X=}; [ -n "$m" ] && method=$m ;;
+        X?*) m=${r#X}; [ -n "$m" ] && method=$m ;;
+        '' | q* | t*) ;;
+        *) fields=1 ;;
+        esac
+        ;;
+      esac
+      case $a in
+      -f | -F | --field | --raw-field | --input | --field=* | --raw-field=* | --input=*) fields=1 ;;
+      # f or F anywhere in a short word: a field joined to its flag, alone
+      # or inside a cluster. The first pattern takes the word that begins
+      # with the flag itself, the second the cluster that carries it later.
+      -[fF]* | -[!-]*[fF]*) fields=1 ;;
+      esac
+      # A long word the rule cannot read is a write too: a shape the
+      # classifier holds today classifies as it does, a word of the read safe
+      # list the host rule holds (the six words below, byte for byte) is
+      # passed, and anything else counts as a field. A value flag takes any
+      # attached value; a boolean word reads only with a value a boolean
+      # parser takes, so a word after its equals sign that none takes stays
+      # unknown, so a write.
+      case $a in
+      --*)
+        w=${a#--}
+        case $w in
+        method | method=* | field | field=* | raw-field | raw-field=* | input | input=*) ;;
+        jq | jq=* | template | template=* | cache | cache=*) ;;
+        paginate | include | silent) ;;
+        paginate=* | include=* | silent=*)
+          v=${w#*=}
+          case $v in
+          1 | 0 | t | f | T | F | true | false | TRUE | FALSE | True | False) ;;
+          *) fields=1 ;;
+          esac
+          ;;
+        *) fields=1 ;;
+        esac
+        ;;
+      esac
+      case $a in
+      # A query verb or a mutation word speaks against a GET: the verb posts
+      # whatever it carries and the method never speaks for it.
+      graphql)
+        if [ -z "$valued" ]; then
+          graphql=1
+          speak=1
+        fi
+        ;;
+      *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) mutation=1; speak=1 ;;
       esac
       prev=$a
     done
     case $method in
-    [Gg][Ee][Tt]) write= ;;
+    # A GET reads only while no other fact speaks.
+    [Gg][Ee][Tt]) [ -z "$speak" ] && write= ;;
     "") if [ -n "$graphql" ]; then [ -n "$mutation" ] || write=; elif [ -z "$fields" ]; then write=; fi ;;
     esac
     ;;
