@@ -1172,7 +1172,7 @@ fn a_pre_send_refusal_spends_nothing_of_the_run() {
                 "model.chat: the instance's model endpoint is not its own".to_string(),
             ))
         },
-        |request| {
+        |_| {
             ran.set(ran.get() + 1);
             chat_reply(1)
         },

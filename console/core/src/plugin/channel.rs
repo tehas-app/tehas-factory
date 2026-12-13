@@ -1263,6 +1263,9 @@ pub fn serve_granted(
 /// instance's own upstream: its refusal answers without the call
 /// reaching `respond`, and everything `respond` itself answers failed
 /// after the send may have left.
+// One argument a knob of the served run: none of them is the other's
+// place to stand, as the same list in `serve_granted` shows.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_granted_on<S: Read + Write>(
     stream: &mut S,
     allowed: &Allowed,
