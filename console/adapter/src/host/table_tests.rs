@@ -1167,9 +1167,15 @@ fn the_located_rule_admits_the_changes_search_page() {
         .iter()
         .find(|r| r.path == "/search/issues" && r.query.len() == 5)
         .expect("the ordered search page is of the call");
-    assert_eq!((search.origin.as_str(), search.method.as_str()), ("api", "GET"));
+    assert_eq!(
+        (search.origin.as_str(), search.method.as_str()),
+        ("api", "GET")
+    );
     assert!(!search.write, "a search page is a read");
-    assert!(search.persisted.is_none(), "a search page sends no document");
+    assert!(
+        search.persisted.is_none(),
+        "a search page sends no document"
+    );
     assert_eq!(
         search.query,
         vec![
@@ -1231,9 +1237,7 @@ fn the_changes_search_rule_holds_the_words_of_the_search_and_the_order() {
     use tehas_adapter_api::bindings::tehas::adapter::http as wh;
     use tehas_ports::At;
     let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
-    let cases = all["refusedRequests"]
-        .as_array()
-        .expect("a list of cases");
+    let cases = all["refusedRequests"].as_array().expect("a list of cases");
     for c in cases {
         let what = c["case"].as_str().expect("a case");
         let port = c["port"].as_str().expect("a port");
@@ -1260,8 +1264,7 @@ fn the_changes_search_rule_holds_the_words_of_the_search_and_the_order() {
 /// repository rule as they did: their keys are the route's, held to their
 /// types, and the gate begins their calls.
 #[test]
-fn the_comments_page_and_the_positional_page_of_the_changes_stay_under_the_repository_rule()
-{
+fn the_comments_page_and_the_positional_page_of_the_changes_stay_under_the_repository_rule() {
     let t = changes_pages("none", &["comments", "position"]);
     begins(&t, "code-host.delta");
     begins(&t, "code-host.changes");
