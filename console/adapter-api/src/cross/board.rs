@@ -344,7 +344,19 @@ mod tests {
         let mut t =
             p::Site::tickets(&site, &p::Actor::Ours(p::Scope::Full), p::Caller::new("t")).unwrap();
         let ticket = t.ticket(&key(1), p::Depth::All, None).unwrap();
+        // The fake answers its tickets with the author's standing beside
+        // the text. The ticket record on the wire does not carry it yet,
+        // so a value crossing cannot bring it back: the crossings below
+        // are expected without the standing, and the fake's own fill is
+        // pinned here so the day the record carries it this test asks to
+        // be brought along.
+        assert_eq!(
+            ticket.author_relation,
+            Some(p::Relation::Outside),
+            "the fake fills its own author's standing"
+        );
         let mut item = p::WorkItem::new(ticket.clone());
+        item.ticket.author_relation = None;
         item.notes.items = vec![];
         item.notes.more = true;
         item.changes.items = vec![];

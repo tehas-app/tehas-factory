@@ -379,6 +379,22 @@ fn rich(w: World) -> World {
     w
 }
 
+/// The ticket as the crossed handle must answer it: as the fake answers
+/// it, the author's standing absent. The ticket record on the wire does
+/// not carry the standing yet, so the crossing cannot bring it back; the
+/// fake's own fill is asserted on the way out, so the day the record
+/// carries it the expectation breaks beside the law that reads it.
+fn crossed(t: Got<Ticket>) -> Got<Ticket> {
+    assert!(
+        t.as_ref().map_or(true, |t| t.author_relation.is_some()),
+        "the fake answered a ticket with no standing"
+    );
+    t.map(|mut t| {
+        t.author_relation = None;
+        t
+    })
+}
+
 #[test]
 fn every_answer_of_the_fake_crosses_as_itself() {
     for w in both() {
@@ -414,13 +430,13 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             ] {
                 assert_eq!(
                     through.ticket(key, depth, None),
-                    direct.ticket(key, depth, None),
+                    crossed(direct.ticket(key, depth, None)),
                     "{key:?} {depth:?}"
                 );
             }
             assert_eq!(
                 through.ticket(key, Depth::All, Some(Window::Last(n32(2)))),
-                direct.ticket(key, Depth::All, Some(Window::Last(n32(2))))
+                crossed(direct.ticket(key, Depth::All, Some(Window::Last(n32(2)))))
             );
             for window in [Window::Whole(b(50)), Window::Last(n32(2))] {
                 assert_eq!(
