@@ -424,6 +424,38 @@ for call in "api --jq graphql repos/acme/widget/issues" "api --template graphql 
   t_eq "$(calls)" 1
 done
 
+t_case "read-only: a graphql query from a file or standard input is a write"
+# The query text decides a graphql ask only where the check can read it. An
+# input flag, or a field carrying the at-file form or a bare dash, carries
+# the query where the check cannot see it, so such an ask is held back as
+# the write it may be; a GET does not speak for a query the check cannot
+# read, and a plain query beside an input flag does not make the file speak.
+refused api graphql --input q.json
+refused api graphql --input=q.json
+refused api graphql --input -
+refused api graphql -f query=@evil.graphql
+refused api graphql -F query=@evil.graphql
+refused api graphql --field query=@evil.graphql
+refused api graphql --field=query=@evil.graphql
+refused api graphql --raw-field query=@-
+refused api graphql -f query=-
+refused api graphql -if query=@evil.graphql
+refused api graphql --input q.json -f 'query=query { viewer { login } }'
+refused api graphql -f query=@evil.graphql -X GET repos/acme/widget
+
+t_case "read-only: a graphql query given plain still answers as a read"
+for call in "api graphql -f query=query { viewer { login } }" \
+  "api graphql --field query=query { viewer { login } }" \
+  "api graphql --raw-field=query=query { viewer { login } }" \
+  "api graphql -f query=query { viewer { login } } --paginate"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
+
 t_case "without read-only a write goes to gh as before"
 stub_reset
 answer 1 "done" "" 0
