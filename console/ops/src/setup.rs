@@ -903,12 +903,22 @@ fn check_app(
 /// are allowed when standard input is a terminal. `TEHAS_HOME` is read
 /// here, at the edge of the process, not inside `files_in`: a law gives
 /// both homes of its own, so what the test host happens to export cannot
-/// move the files a law checks out from under it.
+/// move the files a law checks out from under it. The name is taken by
+/// the load's rule, which the run itself loads by: an empty value is no
+/// name (`$HOME/tehas`), and a relative one stops the run with 78 naming
+/// the setting, before a sweep resolves anything against the current
+/// directory.
 fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let tehas_home = std::env::var_os("TEHAS_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("tehas"));
+    let tehas_home = match std::env::var_os("TEHAS_HOME") {
+        Some(v) if v.is_empty() => home.join("tehas"),
+        Some(v) if !Path::new(&v).is_absolute() => {
+            say("TEHAS_HOME is not valid: expected an absolute path (see the environment)");
+            return Err(Stop(exit::SETTINGS));
+        }
+        Some(v) => PathBuf::from(v),
+        None => home.join("tehas"),
+    };
     files_in(dir, args, &home, &tehas_home, io::stdin().is_terminal())
 }
 
@@ -3050,6 +3060,60 @@ mod tests {
         files_in(dir, args, home, &home.join("tehas"), false)
     }
 
+    /// One `files` in a child of this test binary with the law's
+    /// `TEHAS_HOME` standing in the child's environment and the child's
+    /// current directory at `cwd`: the run reads the name from the
+    /// process, as on a host, so the law can plant the empty and the
+    /// relative value no in-process law may set.
+    fn files_home_child(
+        d: &tehas_core::testdir::TestDir,
+        cwd: &tehas_core::testdir::TestDir,
+        tehas_home: &std::ffi::OsStr,
+        args: &[String],
+    ) -> (i32, String) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "setup::tests::the_files_home_child", "--nocapture"])
+            .env("TEHAS_FILES_HOME_CHILD", "1")
+            .env("TEHAS_FILES_LAW_DIR", d.path())
+            .env("TEHAS_FILES_LAW_ARGS", args.join("\u{1f}"))
+            .env("HOME", d.path())
+            .env("TEHAS_INSTANCE_DIR", d.path())
+            .env("TEHAS_HOME", tehas_home)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(cwd.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap_or(-1), said)
+    }
+
+    /// One `files` in a child of this test binary, at the environment
+    /// the driver planted. The marker holds it on; without it the child
+    /// test is nothing.
+    #[test]
+    fn the_files_home_child() {
+        if std::env::var("TEHAS_FILES_HOME_CHILD").is_err() {
+            return;
+        }
+        let dir = std::env::var("TEHAS_FILES_LAW_DIR").expect("the law's instance dir");
+        let args: Vec<String> = std::env::var("TEHAS_FILES_LAW_ARGS")
+            .expect("the law's args")
+            .split('\u{1f}')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let rc = match files(Path::new(&dir), &args) {
+            Ok(_) => 0,
+            Err(Stop(s)) => s,
+            Err(Die(_)) => 1,
+            Err(Bad(_)) => 2,
+            Err(Fail::Usage) => 64,
+        };
+        std::process::exit(rc as i32);
+    }
+
     /// Start the record of what the run says: the laws ask for the lines
     /// the run itself said, not what a helper returns.
     fn said_reset() {
@@ -4693,6 +4757,96 @@ mod tests {
         assert!(
             !said.iter().any(|l| l.contains("swept")),
             "no kept App, no sweep word: {said:?}"
+        );
+    }
+
+    /// The files run resolves its tehas home by the load's rule, not by
+    /// whatever the process holds: with `TEHAS_HOME` set to nothing the
+    /// run sweeps the cache under the home the load resolves,
+    /// `$HOME/tehas`, and nothing of the current directory is met. Red
+    /// before the rule: the empty value was taken as a path, and the
+    /// sweep emptied the run's current directory while the stale tokens
+    /// of the real home stood.
+    #[test]
+    fn the_files_run_of_an_empty_tehas_home_sweeps_the_load_s_home() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("up-sweep-empty-home");
+        let tehas = kept_app(&d);
+        let cwd = scratch("up-sweep-empty-home-cwd");
+        let decoys: Vec<std::path::PathBuf> = [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ]
+        .iter()
+        .map(|dir| {
+            let kept = Home::new(cwd.path()).token_dir(*dir);
+            fs::create_dir_all(&kept).unwrap();
+            let file = kept.join("token");
+            fs::write(&file, "of the current directory").unwrap();
+            file
+        })
+        .collect();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let args = a(&up_law_args(&endpoint, &pins));
+        let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new(""), &args);
+        assert_eq!(rc, 0, "the upstream run loads and writes: {said}");
+        for dir in [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ] {
+            let kept = Home::new(&tehas).token_dir(dir);
+            for name in ["token", "token.expires", "installation"] {
+                assert!(
+                    !kept.join(name).exists(),
+                    "the stale {name} is swept from the home the load resolves: {}",
+                    kept.display()
+                );
+            }
+        }
+        for file in &decoys {
+            assert!(
+                file.exists(),
+                "nothing outside the run's home is swept: {}",
+                file.display()
+            );
+        }
+    }
+
+    /// A `TEHAS_HOME` of a relative path stops the files run with 78,
+    /// naming the setting and what it must be, as the load refuses it:
+    /// no sweep and no write goes with a path the run would resolve
+    /// against its current directory.
+    #[test]
+    fn the_files_run_refuses_a_relative_tehas_home() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("up-rel-home");
+        let tehas = kept_app(&d);
+        let cwd = scratch("up-rel-home-cwd");
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let args = a(&up_law_args(&endpoint, &pins));
+        let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new("tehas-rel"), &args);
+        assert_eq!(rc, 78, "a relative tehas home is a settings stop: {said}");
+        assert!(
+            said.contains("TEHAS_HOME"),
+            "the stop names the setting: {said}"
+        );
+        assert!(
+            said.contains("absolute"),
+            "the stop says what the value must be: {said}"
+        );
+        let kept = Home::new(&tehas).token_dir(TokenDir::App);
+        assert!(
+            kept.join("token").exists(),
+            "the stop came before any sweep: {}",
+            kept.display()
         );
     }
 
