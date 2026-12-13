@@ -38,6 +38,15 @@ t_run "$gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  nothing left in the TMPDIR of cargo test"
 t_contains "$t_out" "tehas-cargo-4242/leaky-7/f"
+t_case "after failing tests a leftover is a skip that says why, and the gate fails on the tests"
+fresh
+touch "$T/leak" "$T/fail"
+t_run "$gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "FAIL  the workspace's tests"
+t_contains "$t_out" "skip  nothing left in the TMPDIR of cargo test (the tests failed"
+t_eq "$(grep -c '^FAIL  nothing left' <<<"$t_out")" 0
+
 t_case "a pass says how many tests passed, were ignored and in how many binaries"
 fresh
 t_run "$gate"
