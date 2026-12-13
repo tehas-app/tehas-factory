@@ -9,7 +9,9 @@
 //! A shipped feature may be held: its word is in `features` and its settings
 //! are public, but a release refuses its switch set to on, with 78 and a
 //! reason that says the release does not turn it on, and holds it off. Its
-//! own settings are checked by their rules and do nothing. Plugins is held.
+//! own settings are checked by their rules and do nothing. No feature is
+//! held: the release that shipped plugins held them off, and the release
+//! now lifting that hold turns them on with their switch.
 //!
 //! A test turns a building feature on by naming it in [`TEST_VAR`], in the
 //! environment it starts a program with. A build with debug assertions, the
@@ -137,8 +139,9 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
-    // docs/specs/2026-11-21-plugins.md: the gate's program and unit. Held
-    // off on a release (HELD).
+    // docs/specs/2026-11-21-plugins.md: the gate's program and unit. A
+    // release held it off; the release that lifted it turns it on with
+    // TEHAS_PLUGIN.
     Feature {
         name: "plugins",
         stage: Stage::Shipped,
@@ -332,8 +335,9 @@ fn reads(debug: bool, marker: Option<&str>) -> bool {
 }
 
 /// The shipped features a release holds off: only a test that names one
-/// in [`TEST_VAR`] turns it on.
-const HELD: &[&str] = &["plugins"];
+/// in [`TEST_VAR`] turns it on. The release that lifted plugins emptied
+/// this; a later release may hold another feature by naming it here.
+const HELD: &[&str] = &[];
 
 fn find(name: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.name == name)
@@ -703,9 +707,11 @@ mod tests {
             test_features_in(&vars(&[(TEST_VAR, " ")]), true, false),
             None
         );
+        // Plugins has lifted: naming it names no feature a release holds
+        // off, so only the building feature is listed.
         assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "plugins nothing lean")]), true, false),
-            tested(true, false, true, &["lean", "plugins"])
+            tested(true, false, true, &["lean"])
         );
         // A release does not read it, and says what it names all the same.
         assert_eq!(
@@ -725,8 +731,13 @@ mod tests {
             tested(true, true, false, &[])
         );
         assert_eq!(
+            test_features_in(&vars(&[(TEST_VAR, "work-orders")]), true, true),
+            tested(true, true, true, &["work-orders"])
+        );
+        // Naming lifted plugins alone asks for nothing a release holds off.
+        assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "plugins")]), true, true),
-            tested(true, true, true, &["plugins"])
+            tested(true, true, true, &[])
         );
     }
 
@@ -759,12 +770,15 @@ mod tests {
 
     #[test]
     fn a_lab_build_reads_the_test_variable_and_a_release_does_not() {
-        let get = vars(&[(TEST_VAR, "plugins")]);
+        let get = vars(&[(TEST_VAR, "lean")]);
+        let lean = find("lean").unwrap();
+        assert!(usable_in(lean, &get, reads(false, Some("on"))));
+        assert!(usable_in(lean, &get, reads(true, None)));
+        assert!(!usable_in(lean, &get, reads(false, Some("off"))));
+        assert!(!usable_in(lean, &get, reads(false, None)));
+        // Plugins has lifted: a release turns it on without the variable.
         let plugins = find("plugins").unwrap();
-        assert!(usable_in(plugins, &get, reads(false, Some("on"))));
-        assert!(usable_in(plugins, &get, reads(true, None)));
-        assert!(!usable_in(plugins, &get, reads(false, Some("off"))));
-        assert!(!usable_in(plugins, &get, reads(false, None)));
+        assert!(usable_in(plugins, &vars(&[]), false));
     }
 
     #[test]
@@ -838,7 +852,10 @@ mod tests {
         );
     }
 
-    /// The held reason of TEHAS_PLUGIN on a release, without the file.
+    /// The reason a held shipped feature's switch is refused, without the
+    /// file: what [`asked`] says of a shipped switch, which is what a
+    /// release gives a feature it names in HELD. Plugins lifted in this
+    /// release, so the words wait for the next held feature.
     const HELD: &str = "TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out";
 
     /// The plugins row as it was while plugins was building, so the rules
@@ -867,43 +884,55 @@ mod tests {
     }
 
     #[test]
-    fn a_release_holds_plugins_off_and_refuses_its_switch_on_by_name() {
+    fn the_held_words_wait_for_the_next_shipped_feature_a_release_holds() {
+        // HELD is empty: no feature is held in this release. The held
+        // words are what asked says of a shipped switch, so the next
+        // feature named in HELD is refused with them.
+        assert!(super::HELD.is_empty());
+        assert_eq!(asked(find("plugins").unwrap()), HELD.to_string());
+        let reason = asked(find("plugins").unwrap());
+        assert!(reason.contains("TEHAS_PLUGIN") && reason.contains("plugins"));
+        assert!(!reason.contains("still being built"));
+    }
+
+    #[test]
+    fn a_release_turns_plugins_on_with_its_switch() {
         let plugins = find("plugins").unwrap();
         for value in ["on", "1"] {
             let get = vars(&[("TEHAS_PLUGIN", value)]);
-            assert_eq!(refuse_building(&get), Err(HELD.to_string()), "{value}");
-            assert!(!on_with("plugins", &get, false), "{value}");
-            assert!(!usable_in(plugins, &get, false));
-            // A release reads no test variable, whatever it names.
+            // The hold is lifted: the load refuses nothing and the switch
+            // rules in a release as it does in a test.
+            assert_eq!(refuse_building(&get), Ok(()), "{value}");
+            assert!(on_with("plugins", &get, false), "{value}");
+            assert!(usable_in(plugins, &get, false));
+            assert_eq!(needs("plugins", "tehas plugin", &get), Ok(()));
+            // Naming the lifted feature in the test variable changes nothing.
             let named = vars(&[("TEHAS_PLUGIN", value), (TEST_VAR, "plugins")]);
-            assert!(!on_with("plugins", &named, false), "{value}");
             assert!(on_with("plugins", &named, true), "{value}");
             assert_eq!(refuse_building(&named), Ok(()));
         }
-        assert!(HELD.contains("TEHAS_PLUGIN") && HELD.contains("plugins"));
-        assert!(!HELD.contains("still being built"));
         for value in ["off", "0", ""] {
             let get = vars(&[("TEHAS_PLUGIN", value)]);
             assert_eq!(refuse_building(&get), Ok(()), "{value}");
             assert!(!on_with("plugins", &get, false), "{value}");
+            assert!(!on_with("plugins", &get, true), "{value}");
+            assert_eq!(
+                needs("plugins", "tehas plugin", &get),
+                Err("tehas plugin needs the feature plugins: set TEHAS_PLUGIN=on".to_string())
+            );
         }
         assert_eq!(refuse_building(&vars(&[])), Ok(()));
         assert!(flags().contains(&("plugins", false)));
-        assert_eq!(
-            needs("plugins", "tehas plugin", &vars(&[("TEHAS_PLUGIN", "on")])),
-            Err(
-                "tehas plugin needs the feature plugins, and this release does not turn plugins on"
-                    .to_string()
-            )
-        );
-        // Nothing of it is installed while a release holds it.
-        assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).1.len(), 0);
-        let tested = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
-        assert_eq!(installs_in(&tested).1, ["tehas-plugin-gate.service"]);
+        // The gate is a program and a unit of the feature: the switch alone
+        // installs both, and off installs neither.
+        let on = installs_in(&vars(&[("TEHAS_PLUGIN", "on")]));
+        assert_eq!(on.0, ["tehas-plugin-gate", "tehas-adapter"]);
+        assert_eq!(on.1, ["tehas-plugin-gate.service"]);
+        assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "off")])).1.len(), 0);
     }
 
     #[test]
-    fn the_own_settings_of_plugins_are_not_refused_while_a_release_holds_it() {
+    fn the_own_settings_of_plugins_are_checked_by_their_rules_not_the_registry() {
         for setting in find("plugins").unwrap().settings {
             let real = if setting.ends_with(crate::settings::rules::FAMILY) {
                 "TEHAS_PLUGIN_GRANTS_FLOORPLAN"
@@ -917,12 +946,10 @@ mod tests {
                 "{setting}"
             );
         }
-        // The update names the held switch and none of its settings.
+        // The update names nothing of plugins, the switch lifted and the
+        // settings checked by their own rules.
         let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_PLUGIN=on\nTEHAS_PLUGINS='floorplan'\nTEHAS_PLUGIN_GRANTS_FLOORPLAN='0123 view'\n";
-        assert_eq!(
-            found_in_with(text, "/i/instance.env", &vars(&[])),
-            [format!("{HELD} (see /i/instance.env)")]
-        );
+        assert!(found_in_with(text, "/i/instance.env", &vars(&[])).is_empty());
         assert!(found_in_with(text, "f", &vars(&[(TEST_VAR, "plugins")])).is_empty());
     }
 
@@ -1494,19 +1521,23 @@ mod tests {
     #[test]
     fn the_test_variable_lets_a_building_feature_follow_its_switch() {
         for (value, want) in [("on", true), ("1", true), ("off", false), ("0", false)] {
-            let get = vars(&[("TEHAS_PLUGIN", value), (TEST_VAR, "other plugins")]);
-            assert_eq!(on_in("plugins", &get), want, "{value}");
+            let get = vars(&[("TEHAS_LEAN", value), (TEST_VAR, "other lean")]);
+            assert_eq!(on_in("lean", &get), want, "{value}");
         }
-        let get = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "pluginsx")]);
-        assert!(!on_in("plugins", &get));
+        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "leanx")]);
+        assert!(!on_in("lean", &get));
     }
 
     #[test]
     fn a_release_build_ignores_the_test_variable() {
+        let lean = find("lean").unwrap();
+        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "lean")]);
+        assert!(!usable_in(lean, &get, false));
+        assert!(usable_in(lean, &get, true));
+        // Plugins has lifted: it follows its switch in a release whatever
+        // the variable names.
         let plugins = find("plugins").unwrap();
-        let get = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
-        assert!(!usable_in(plugins, &get, false));
-        assert!(usable_in(plugins, &get, true));
+        assert!(usable_in(plugins, &vars(&[(TEST_VAR, "nothing")]), false));
     }
 
     #[test]
@@ -1587,8 +1618,8 @@ mod tests {
         // The adapter is on wherever its selector is unset.
         let adapter: (Vec<&str>, Vec<&str>) = (vec!["tehas-adapter"], vec![]);
         assert_eq!(installs_in(&vars(&[])), adapter);
-        // Plugins set on without the test variable is off.
-        assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])), adapter);
+        // Plugins off is off in a test build too: naming it in the variable
+        // turns nothing on while its switch is off.
         let off = vars(&[("TEHAS_PLUGIN", "off"), (TEST_VAR, "plugins")]);
         assert_eq!(installs_in(&off), adapter);
         let other = vars(&[("TEHAS_ADAPTER", "builtin")]);
@@ -1598,15 +1629,16 @@ mod tests {
 
     #[test]
     fn plugins_install_their_gate_only_while_on() {
-        let on = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
-        let (programs, units) = installs_in(&on);
+        // The switch alone turns the feature on in a release: no test
+        // variable is read for it.
+        let (programs, units) = installs_in(&vars(&[("TEHAS_PLUGIN", "on")]));
         assert_eq!(programs, ["tehas-plugin-gate", "tehas-adapter"]);
         assert_eq!(units, ["tehas-plugin-gate.service"]);
         // The gate is a service of its own: neither a timer's nor a template.
         assert!(!timed("tehas-plugin-gate.service", &units));
         assert!(!template("tehas-plugin-gate.service"));
         assert_eq!(
-            installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).0,
+            installs_in(&vars(&[("TEHAS_PLUGIN", "off")])).0,
             ["tehas-adapter"]
         );
     }
