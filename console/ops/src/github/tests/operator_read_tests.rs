@@ -641,17 +641,19 @@ fn the_settle_answers_no_site_where_the_caller_reads_directly() {
     );
     // No adapter host's program in the home: the drop in alone is no
     // evidence, and the caller reads GitHub directly.
+    let none_home = not_installed();
     let pairs = vec![
         pair(tehas_core::features::TEST_VAR, "adapter"),
         home_pair(&person),
     ];
     assert!(
         matches!(
-            operator_site_in(&lookup(&pairs), Some(&not_installed()), Ok(None)),
+            operator_site_in(&lookup(&pairs), Some(&none_home), Ok(None)),
             Ok(None)
         ),
         "a host with no adapter program has no operator to ask"
     );
+    let _ = std::fs::remove_dir_all(&none_home);
     // The adapter host stands in the home, but neither the environment nor
     // a drop in names a directory: there is no operator to ask there.
     let bare = person_home("nobadir");
