@@ -260,7 +260,10 @@ fn a_link_view_root_is_refused() {
     let root = t.join("views");
     symlink(&real, &root).unwrap();
     assert!(prepare(&clone, &head, &no_rules(), &root).is_err());
-    assert!(listing(&real).is_empty(), "a view was written through the link root");
+    assert!(
+        listing(&real).is_empty(),
+        "a view was written through the link root"
+    );
 }
 
 #[test]
