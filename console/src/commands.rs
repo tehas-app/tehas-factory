@@ -976,6 +976,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&person);
     }
 
+    /// A directory named with spaces about it names the same directory:
+    /// ` <dir> ` answers as `<dir>` does, in the environment's value and
+    /// in the drop in's alike. The value is trimmed before it joins the
+    /// socket path, so the refusal a silent host gives names
+    /// `<dir>/console.sock`, not a path with spaces in it, and no runner
+    /// of gh is made behind it.
+    #[test]
+    fn a_padded_socket_directory_answers_as_the_trimmed_one_does() {
+        // The environment's value, padded on both sides.
+        let dir = temp_home("padsock");
+        std::fs::create_dir_all(&dir).expect("the directory is made");
+        let padded = format!(" {} ", dir.display());
+        let home = adapter_home("padded");
+        let pairs = vec![
+            pair(tehas_core::features::TEST_VAR, "adapter"),
+            pair(tehas_core::features::ADAPTER_SOCK_VAR, &padded),
+        ];
+        let (answer, handed) = start_opener(
+            &fixed(&pairs),
+            || (Some(home.clone()), Ok(None)),
+            "gh-under-law",
+        )("acme/widget", crate::start::READ_BOUND);
+        let Err(why) = answer else {
+            panic!("a padded socket directory answered a handle");
+        };
+        assert!(
+            why.contains(&format!("{}/console.sock", dir.display())),
+            "the refusal names the trimmed path, as the trimmed value does: {why}"
+        );
+        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
+
+        // The drop in's value, quoted and padded inside the quotes.
+        let person2 = temp_home("person-padplug");
+        plant_drop_in(
+            &person2,
+            &format!(
+                "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\" {} \"\n",
+                dir.display()
+            ),
+        );
+        let pairs = vec![
+            pair(tehas_core::features::TEST_VAR, "adapter"),
+            pair("HOME", person2.to_str().unwrap()),
+        ];
+        let (answer, handed) = start_opener(
+            &fixed(&pairs),
+            || (Some(home.clone()), Ok(None)),
+            "gh-under-law",
+        )("acme/widget", crate::start::READ_BOUND);
+        let Err(why) = answer else {
+            panic!("a padded drop in value answered a handle");
+        };
+        assert!(
+            why.contains(&format!("{}/console.sock", dir.display())),
+            "the refusal names the trimmed path, as the trimmed value does: {why}"
+        );
+        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&person2);
+    }
+
     #[test]
     fn the_analytics_program_s_own_statuses_are_a_failure() {
         for (code, want) in [

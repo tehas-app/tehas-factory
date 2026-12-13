@@ -1637,8 +1637,9 @@ fn lender_with(
 pub(crate) fn adapter_sock_dir(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
-    if let Some(dir) =
-        lookup(tehas_core::features::ADAPTER_SOCK_VAR).filter(|dir| !dir.trim().is_empty())
+    if let Some(dir) = lookup(tehas_core::features::ADAPTER_SOCK_VAR)
+        .map(|dir| dir.trim().to_string())
+        .filter(|dir| !dir.is_empty())
     {
         return Ok(Some(dir));
     }
@@ -1670,7 +1671,7 @@ pub(crate) fn adapter_sock_dir(
     let named = text.lines().rev().find_map(|line| {
         line.trim()
             .strip_prefix("Environment=TEHAS_ADAPTER_SOCK_DIR=")
-            .map(|value| value.trim().trim_matches('"').to_string())
+            .map(|value| value.trim().trim_matches('"').trim().to_string())
     });
     match named {
         None => Err(refuse_the_drop_in(
