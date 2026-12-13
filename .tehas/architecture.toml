@@ -216,7 +216,7 @@ files = ["test/**/*.sh", "console/**/tests/**", "console/**/tests.rs", "console/
 allowed = [
   # the GitHub adapter's own tests, on its recordings (T4.2)
   "console/github/**",
-  # only the actions rows of a store made by tehas v0.30 to v0.32, '{"gh":[...]}', which schema_tests.rs gives to the migrate to prove the refusal of a store that old; the old shape is what it tests, and nothing runs gh
+  # only the actions rows of a store made by tehas v0.30 to v0.32, '{\"gh\":[...]}', which schema_tests.rs gives to the migrate to prove the refusal of a store that old; the old shape is what it tests, and nothing runs gh
   "console/store/tests/fixtures/store-v0.30.0.sql",
   "console/store/tests/fixtures/store-v0.30.1.sql",
   "console/store/tests/fixtures/store-v0.30.2.sql",
@@ -227,7 +227,7 @@ allowed = [
   "console/core/tests/drafts/tehas-1015.person.md",
   # only a gh error line in the sample dispatch.log the MCP log tools read and mask; nothing runs gh
   "console/mcp/tests/fixtures/logs/dispatch.log",
-  # only the words of a 1.x journal row in the poll's adapter read laws: '{"gh":[...]}', the shape the settle reads to know what the old write intended. Nothing runs gh there; the shape is what the laws test.
+  # only the words of a 1.x journal row in the poll's adapter read laws: '{\"gh\":[...]}', the shape the settle reads to know what the old write intended. Nothing runs gh there; the shape is what the laws test.
   "console/dispatch/tests/dispatch_adapter_reads.rs",
 ]
 comment = "#"
