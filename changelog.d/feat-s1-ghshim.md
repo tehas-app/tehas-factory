@@ -14,3 +14,8 @@
   standard input or from a field value beginning with an at sign is held
   back as a write, as the check cannot read it; only a query given plain
   that names no mutation answers as a read.
+- A query that is assigned twice is read by the check only as the
+  assignment that stands last: a final assignment that begins with an at
+  sign, that is a bare dash, or that arrived through the variable flag,
+  holds the ask back as a write. A long word the check could not account
+  for holds back every grant, the GET and the graphql reads included.
