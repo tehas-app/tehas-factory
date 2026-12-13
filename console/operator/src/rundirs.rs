@@ -48,11 +48,15 @@ const VIEW: &str = "view";
 
 /// How deep the cleaning walks below the run's directory: the same 64
 /// levels `/state` may hold. Past it the cleaning reports what it could
-/// not take and stops descending; it never loops.
-const CLEAN_DEPTH_MAX: usize = 64;
+/// not take and stops descending; it never loops. The `fs` port writes
+/// by this bound too, so no write builds a tree the cleaning would
+/// refuse to take.
+pub const CLEAN_DEPTH_MAX: usize = 64;
 
 /// How many entries the cleaning walks in all. Past it it reports too.
-const CLEAN_ENTRIES_MAX: usize = 10_000;
+/// The `fs` port writes by this bound too, so no write builds a set the
+/// cleaning would refuse to walk.
+pub const CLEAN_ENTRIES_MAX: usize = 10_000;
 
 /// How the operator opens its own directories: read only, never a
 /// link, never waiting, and the descriptor does not cross an exec.
@@ -75,8 +79,9 @@ pub struct RunDirs {
     roots: Roots,
 }
 
-/// Whether `plugin` may name a plugin's directories: letters, digits and
-/// dashes, the shape a directory name takes without needing an escape.
+/// Whether `plugin` may name a plugin's directories: lowercase letters,
+/// digits and dashes, the shape a directory name takes without needing an
+/// escape.
 fn name_ok(plugin: &str) -> io::Result<()> {
     if plugin.is_empty()
         || !plugin
@@ -85,7 +90,7 @@ fn name_ok(plugin: &str) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a run directory name is letters, digits and dashes only",
+            "a run directory name is lowercase letters, digits and dashes only",
         ));
     }
     Ok(())
@@ -221,13 +226,70 @@ impl Drop for RunDirs {
     }
 }
 
+/// Takes away the run sets left standing under the operator's runs
+/// directory `runs` by a run that was killed or crashed before its own
+/// cleaning: each set goes by the same walk the drop of a run takes its
+/// own with. A set the walk cannot take is handed to `report` where it
+/// stands, as the cleaning reports what it could not take: one set
+/// never stops the sweep, and a door starts over sets it cannot take.
+/// The names the sets stood under are free again for the runs of that
+/// plugin, whose counter starts again with the door. Returns how many
+/// sets went away; a `runs` directory not there holds no set and says
+/// nothing.
+pub fn sweep_stale_sets(runs: &Path, report: &mut dyn FnMut(String)) -> usize {
+    let dir = match rfs::openat(rfs::CWD, runs, DIR_FLAGS, Mode::empty()) {
+        Ok(dir) => dir,
+        // No runs directory: no run has ever stood there, and there is
+        // nothing to sweep or to say.
+        Err(rustix::io::Errno::NOENT) => return 0,
+        Err(e) => {
+            report(format!(
+                "the operator's sweep could not open the runs directory: {e}"
+            ));
+            return 0;
+        }
+    };
+    let read = match Dir::read_from(&dir) {
+        Ok(read) => read,
+        Err(e) => {
+            report(format!(
+                "the operator's sweep could not read the runs directory: {e}"
+            ));
+            return 0;
+        }
+    };
+    let mut names: Vec<std::ffi::OsString> = Vec::new();
+    for child in read.flatten() {
+        let name = child.file_name();
+        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+            continue;
+        }
+        names.push(
+            <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+                name.to_bytes().to_vec(),
+            ),
+        );
+    }
+    // Oldest name first, so the sets of a long crash go in the order a
+    // person would read them in the report.
+    names.sort();
+    let mut taken = 0usize;
+    for name in &names {
+        match clean(&runs.join(name)) {
+            Ok(()) => taken += 1,
+            Err(e) => report(format!("the operator's sweep could not take {name:?}: {e}")),
+        }
+    }
+    taken
+}
+
 /// Takes the set at `base` away: every entry of the run's directory and
 /// its subdirectories, walked by handle from the directory itself. A
 /// link is unlinked as the link it is and never entered; a directory
 /// the owner cannot enter or write is opened, made writable for its
 /// owner and then taken with its contents. Past a bound the walk reports
 /// what stopped it, never looping.
-fn clean(base: &Path) -> io::Result<()> {
+pub(crate) fn clean(base: &Path) -> io::Result<()> {
     let runs = rfs::openat(
         rfs::CWD,
         base.parent().ok_or(rustix::io::Errno::INVAL)?,
