@@ -322,8 +322,10 @@ jobs:
     # The harnesses are dealt over SHARDS jobs, one runner each when there
     # are enough runners; `xtask kani-shard` gives every harness to exactly
     # one of them. KANI_JOBS harnesses run at once on a runner.
-    # The proofs wait for the property tests (tehas-app/tehas-factory#4358 widens this list to every job).
-    needs: [properties]
+    # std4 §7 runs the proofs last: they need every other job of the run, so
+    # a quicker failure is reported first and no proof minute is spent on a
+    # commit that fails anyway.
+    needs: [gate, build, names, properties]
     if: inputs.proofs
     runs-on: [self-hosted, kani]
     timeout-minutes: 60
