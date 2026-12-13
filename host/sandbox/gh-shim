@@ -101,15 +101,21 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       # with the flag itself, the second the cluster that carries it later.
       -[fF]* | -[!-]*[fF]*) fields=1 ;;
       esac
-      # The query text the check can read: a query field given plain, in the
-      # separate form or joined to its flag. A value that begins at an at
-      # sign or is a bare dash comes from a file or standard input, where
-      # the check cannot read it; an input flag carries its document from a
-      # file or standard input too, and no plain query beside it makes the
-      # file speak.
+      # The query text the check can read: a query given plain after the
+      # flag word that carries it, or joined to that flag. The variable
+      # flag carries no query: what stands after it names a variable, so
+      # it gives none. A value that begins at an at sign or is a bare dash
+      # comes from a file or standard input, where the check cannot read
+      # it; an input flag carries its document from a file or standard
+      # input too, and no plain query beside it makes the file speak.
       case $a in
       --input | --input=*) input=1 ;;
-      query=[!@-]?* | -fquery=[!@-]?* | -Fquery=[!@-]?* | --field=query=[!@-]?* | --raw-field=query=[!@-]?*) queryseen=1 ;;
+      -fquery=[!@-]?* | --field=query=[!@-]?* | --raw-field=query=[!@-]?*) queryseen=1 ;;
+      query=[!@-]?*)
+        case $prev in
+        -f | --field | --raw-field) queryseen=1 ;;
+        esac
+        ;;
       esac
       # A long word the rule cannot read is a write too: a shape the
       # classifier holds today classifies as it does, a word of the read safe
