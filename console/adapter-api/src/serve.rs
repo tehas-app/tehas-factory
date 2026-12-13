@@ -36,7 +36,7 @@ use tehas_ports as p;
 use crate::caller::{end_of, CALL_WAIT};
 use crate::frame::{Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
-use crate::http::wire::{self, Cause, Stamp};
+use crate::http::wire::{self, Cause, Keys, Stamp};
 use crate::lend::{handle_of, links_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
@@ -64,9 +64,11 @@ const MAX_HANDLES: usize = 32;
 const BOUND_ENTRIES: usize = 16;
 
 /// The most names a call's addresses are given for, and the most
-/// addresses of one name.
+/// addresses of one name. The stamp's own resolver step caps its answer
+/// to the same number, so an answer is capped and never refused as
+/// unreadable.
 const RESOLVED_NAMES: usize = 8;
-const NAME_ADDRESSES: usize = 16;
+pub(crate) const NAME_ADDRESSES: usize = 16;
 
 /// The factory's own account id a call carries (`bot`): a number, 0 being
 /// none, as the in tree bot drops it. Any other item is `Refused(Invalid)`.
@@ -163,8 +165,7 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
             // Judged and kept in its canonical form: an address of four
             // written in six is the address of four.
             let a: IpAddr = a.text()?.parse::<IpAddr>().ok()?.to_canonical();
-            let broadcast = matches!(a, IpAddr::V4(v4) if v4.is_broadcast());
-            if a.is_unspecified() || a.is_multicast() || broadcast {
+            if wire::unservable(a) {
                 return None;
             }
             addresses.push(a);
@@ -825,6 +826,14 @@ struct Peer<'a> {
     desk: &'a Desk,
     socket: Socket,
     site: &'a dyn p::Site,
+    /// The host's minter for the mint port: some where the host has an
+    /// upstream to mint through, none on the direct path, where the port
+    /// answers the refusal the wire gives with no upstream (#4421 G2a).
+    minter: Option<&'a dyn crate::mint::Minter>,
+    /// The stamp of the call in flight, kept beside the peer so the mint
+    /// branch can name the request and the resolved addresses on the
+    /// call's upstream request.
+    stamp: Option<Stamp>,
     open: HashMap<u64, Open>,
     next: u64,
 }
@@ -866,6 +875,7 @@ impl Peer<'_> {
             Ok(carried) => carried,
             Err(outcome) => return (Err(outcome), None),
         };
+        self.stamp = Some(stamp.clone());
         self.desk.open(call, lent, links, bot, stamp);
         let answer = self.answer(body);
         let cause = self.desk.close();
@@ -902,6 +912,11 @@ impl Peer<'_> {
         if port == Port::Site {
             return self.site_call(&method, &args);
         }
+        if port == Port::Mint {
+            // The mint is no handle's port: it has no open and no
+            // handle, and its method is the cycle mint alone (#4421 G2a).
+            return self.mint(&method, &args, at);
+        }
         if method == "open" {
             return self.open(port, body, at);
         }
@@ -926,6 +941,41 @@ impl Peer<'_> {
             Open::CodeHostWrites(h) => code_host_writes(h.as_mut(), &method, &args, blobs.as_ref()),
             Open::Identity(h) => identity(h.as_mut(), &method, &args),
             Open::Board(h) => board(h.as_mut(), &method, &args),
+        }
+    }
+
+    /// The cycle mint (#4421 G2a): the host makes the one request of its
+    /// upstream and hands the token back over the socket. On the direct
+    /// path the host has no upstream and answers the port with the
+    /// refusal its wire gives with none: nothing else on the connection
+    /// changes, and the minted lender answers its ports as before.
+    fn mint(&self, method: &str, args: &Item, at: Option<p::At>) -> Answer {
+        if method != "cycle" {
+            return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        }
+        let Some(minter) = self.minter else {
+            // The direct path's named refusal: the same unsent end the
+            // host's own minter gives with no upstream, made by the one
+            // function that owns the mint's ends (#4421 G2a).
+            return Err(crate::mint::outcome(wire::Fault::Unavailable(p::Sent::No)));
+        };
+        let (read_only,): (bool,) = arg(args)?;
+        let stamp = self
+            .stamp
+            .as_ref()
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        match minter.cycle(read_only, stamp, at.map(|a| a.secs())) {
+            Ok(token) => Ok((crate::mint::item(&token), Vec::new())),
+            Err(fault) => {
+                if let wire::Fault::Upstream(_, cause) = &fault {
+                    // The named cause rides the unavailable end, as it
+                    // does for any request of the call that failed on
+                    // the upstream path (10.7).
+                    let mut keys = self.desk.clone();
+                    keys.failed(*cause);
+                }
+                Err(crate::mint::outcome(fault))
+            }
         }
     }
 
@@ -992,7 +1042,7 @@ impl Peer<'_> {
             Port::CodeHostWrites => Open::CodeHostWrites(site.code_host_writes(&by, caller)?),
             Port::Identity => Open::Identity(site.identity(&by, caller)?),
             Port::Board => Open::Board(site.board(&by, caller)?),
-            Port::Site => return Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+            Port::Site | Port::Mint => return Err(p::Outcome::Refused(p::Refusal::Unsupported)),
         };
         let handle = self.next;
         self.next += 1;
@@ -1004,11 +1054,28 @@ impl Peer<'_> {
 /// Answer one caller's connection on `socket` from `site` until the caller
 /// closes it or breaks the profile, which closes it from this end.
 pub fn answer(stream: UnixStream, socket: Socket, site: &dyn p::Site, desk: &Desk) {
+    answer_with(stream, socket, site, desk, None);
+}
+
+/// As [`answer`], with the host's `mint` for the cycle mint port: `Some`
+/// where the host has an upstream to mint through, `None` on the direct
+/// path, where the port answers the refusal the wire gives with no
+/// upstream and every other frame is byte equal to what `answer` gives
+/// (#4421 G2a).
+pub fn answer_with(
+    stream: UnixStream,
+    socket: Socket,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::mint::Minter>,
+) {
     desk.attach(stream);
     let mut peer = Peer {
         desk,
         socket,
         site,
+        minter: mint,
+        stamp: None,
         open: HashMap::new(),
         next: 0,
     };

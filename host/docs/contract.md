@@ -79,7 +79,7 @@ Public:
 - [analytics.db at schema 8](#analyticsdb);
 - [the commands of other parts](#the-commands-of-other-parts): the rule by
   which `tehas <part>` runs `tehas-<part>`, the words kept for the parts,
-  and the front asset of a release.
+  and the front a release carries in its tarball.
 
 Internal:
 
@@ -488,15 +488,17 @@ save what [Amended for 2.1](#amended-for-21) changes for 2.1.
   part's contract, not tehas's;
 - a word that is no command and no part is exit 64; a part that is found but
   cannot be run is exit 1;
-- each release carries the front, `tehas-front-vX.Y.Z-linux-x86_64`, with
-  `.sha256` and `.minisig` beside it, signed with the release key. It exits
-  with a part's status, 0 for its usage, 64 for a word no part has, 1 for a
-  part that cannot be run and 141 when standard output closes;
-- each release carries `plugins-default` and `plugins-blessed`, its default
-  vetted entries (`api/plugins-default`) and its blessed list
-  (`api/plugins-blessed`), each with a `.minisig` signed with the release
-  key, so a chain run reads the adapter's default entry and the blessed
-  list from a release alone.
+- each release carries, inside its signed tarball, the front at
+  `libexec/front/tehas-front`. It exits with a part's status, 0 for its
+  usage, 64 for a word no part has, 1 for a part that cannot be run and 141
+  when standard output closes;
+- each release carries, inside its signed tarball, its default vetted
+  entries and its blessed list at `api/plugins-default` and
+  `api/plugins-blessed`, so a chain run reads the adapter's default entry
+  and the blessed list from a release alone;
+- a release publishes three files per architecture: the tarball, its
+  `.sha256` and its `.minisig`. Amended for 2.1: from v2.1.0-beta.3 the
+  front and the lists are no longer files of their own beside it.
 
 A command tehas adds in 2.x may take a word that is not kept for the parts,
 and then wins over a part of that word. A part that wants its word for good
@@ -1641,6 +1643,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   writes an instance's settings.
   Adopter action: none; a 1.4.x instance sets no such line. The lines
   become usable in the release that ships the adapter.
+  In 2.1 the upstream lines became usable under
+  [adapter-upstream](#adapter-upstream), and the deny and origins lines
+  stay refused under [adapter-egress](#adapter-egress).
 - **An unknown `TEHAS_` name warns once and loads.** #3386.
   A name of `instance.env` that starts `TEHAS_` and names no setting
   this release reads, and that it never read under an older name either,
@@ -2041,8 +2046,10 @@ and no `building` mark.
 
 - `tehas api --json` has `"adapter": true` in `flags`, and the word
   `adapter` in `features`.
-- The adapter's upstream, its egress refusals and each plugin's origin are
-  a feature of their own, still being built: [adapter-upstream](#adapter-upstream).
+- The adapter's upstream is a feature of its own, shipped in 2.1:
+  [adapter-upstream](#adapter-upstream). The hosts its egress refuses and
+  each plugin's origin are another feature, still being built:
+  [adapter-egress](#adapter-egress).
 - The worlds `tehas:adapter` and `tehas:plugin`, and
   `api/adapter/shapes-2.0.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
   number of the plugin specification, 2.0.0, through 2.x: it is the
@@ -2070,22 +2077,31 @@ and no `building` mark.
 
 ### adapter-upstream
 
-Building. The upstream the adapter speaks to, its pinning and its
-certificate, the hosts its egress refuses, and each plugin's origin:
-reserved under `adapter` since 2.0, and still being built when the adapter
-ships. `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset, empty or
-`direct`, the adapter speaks to GitHub directly.
+Shipped in 2.1. The upstream the adapter speaks to, its pinning and the
+client certificate the adapter host presents to it, reserved under
+`adapter` since 2.0. `api/surface-2.1.txt` freezes the word
+`adapter-upstream`, the field `flags.adapter-upstream` and the settings
+`TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+`TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, whose
+rows in `api/settings-rules.json` carry no `building` mark. It also freezes
+the flags `--upstream`, `--upstream-spki`, `--upstream-cert` and
+`--upstream-cert-key` of `tehas setup`.
+`TEHAS_ADAPTER_UPSTREAM` names the upstream; unset, empty or `direct`
+names none.
 
-- `tehas api --json` has `"adapter-upstream": false` in `flags`, and no
-  word `adapter-upstream` in `features`.
-- The settings `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
-  `TEHAS_ADAPTER_UPSTREAM_CERT`, `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
-  `TEHAS_PLUGIN_ORIGINS_<NAME>` and `TEHAS_ADAPTER_EGRESS_DENY` are in
-  `api/settings-rules.json`, marked `"building": true`, but they are not
-  contract: a line that gives one a value stops every command with exit 78
-  and names `adapter-upstream`. A value of a shape the row refuses is
-  refused as malformed first. Empty lines, and
-  `TEHAS_ADAPTER_UPSTREAM=direct`, load as if left out.
+`flags.adapter-upstream` is `true` while `TEHAS_ADAPTER_UPSTREAM` is unset,
+empty, `direct` or a well formed upstream: naming an upstream never turns
+the feature off.
+
+In this release no part of tehas speaks to an upstream yet. The adapter
+host's unit carries the four when `bootstrap.sh` writes them on it; the
+host then loads them when it starts, the certificate and its key as
+systemd credentials, stops with exit 78 when one is missing or
+malformed, and sends nothing to an upstream.
+
+- `tehas api --json` has the word `adapter-upstream` in `features`.
+- A value of a shape its row refuses stops every command with exit 78 and
+  names the setting.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
   a host name in lower case of 1 to 253 bytes, labels of 1 to 63, its last
   label neither all digits nor `0x` with only hex digits after it, so no IP
@@ -2094,11 +2110,64 @@ ships. `TEHAS_ADAPTER_UPSTREAM` names the upstream; unset, empty or
 - `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
   upstream's server key, 64 lower case hex characters each, one space
   apart and never the same twice.
-- Once `adapter-upstream` is no longer being built, an upstream named
-  without its pins stops every command with exit 78, naming both settings.
+- `TEHAS_ADAPTER_UPSTREAM_CERT` is the absolute path of the client
+  certificate the adapter host presents to the upstream; an empty value
+  is the same as unset, and any other value stops every command with exit
+  78, naming the setting.
+- `TEHAS_ADAPTER_UPSTREAM_CERT_KEY` is the absolute path of that
+  certificate's key; an empty value is the same as unset, and any other
+  value stops every command with exit 78, naming the setting.
+- An upstream named without its pins stops every command with exit 78,
+  naming both settings.
+- An upstream named without `TEHAS_ADAPTER_UPSTREAM_CERT` or
+  `TEHAS_ADAPTER_UPSTREAM_CERT_KEY` stops every command with exit 78,
+  naming the upstream and the missing setting. With no upstream named,
+  either of the two without the other stops every command with exit 78,
+  naming both.
+- This release still needs `TEHAS_GITHUB_APP_ID` with an upstream named.
+- The hosts the adapter's egress refuses and each plugin's origin are
+  [adapter-egress](#adapter-egress), still being built.
+- `bootstrap.sh root` and `plugins`, and the release installer, take
+  `--upstream`, `--upstream-spki`, `--upstream-cert` and
+  `--upstream-cert-key`, each at most once, all four together and held
+  to the rows' shapes (64 otherwise), or `--upstream direct` alone for
+  none, and the adapter host's unit
+  `tehas-ad-<id>.service` then carries
+  `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
+  `Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
+  `LoadCredential=upstream-cert:<path>` and
+  `LoadCredential=upstream-key:<path>`. `bootstrap.sh` exits 78, before
+  any change, for a certificate or key source that does not end at a
+  regular file root can read, when a link met on the way, a directory the
+  path passes through or the file is not root's, when such a directory or
+  the file is writable by its group or others, or when the key's file has
+  a bit for its group or others. `install.sh` exits 78, before it changes
+  anything, when it cannot read that unit or when the unit and
+  instance.env differ on any of the four (`direct` and no line are the
+  same). Like the two scripts and their statuses, the options, the
+  unit's lines and these exits are not contract.
 - No command, no label, no `--json` field of another command, no MCP tool,
-  no unit, no program. Its settings become public by an addition in the
-  release that publishes them.
+  no unit of its own, no program.
+
+### adapter-egress
+
+Building. The hosts the adapter's egress refuses and each plugin's origin:
+reserved under `adapter` since 2.0, and part of `adapter-upstream` until it
+shipped. Its switch `TEHAS_ADAPTER_EGRESS` is off by default;
+`TEHAS_ADAPTER_EGRESS` set to `on` or `1` stops every command with exit 78
+and says `adapter-egress` is still being built, and `off` or `0` loads.
+
+- `tehas api --json` has `"adapter-egress": false` in `flags`, and no word
+  `adapter-egress` in `features`.
+- The switch's row in `api/settings-rules.json` is marked
+  `"building": true` too, and is not contract.
+- The settings `TEHAS_ADAPTER_EGRESS_DENY` and `TEHAS_PLUGIN_ORIGINS_<NAME>`
+  are in `api/settings-rules.json`, marked `"building": true`, but they are
+  not contract: a line that gives one a value stops every command with exit
+  78 and names `adapter-egress`. A malformed `TEHAS_ADAPTER_EGRESS_DENY` is
+  refused as malformed first.
+- No command, no label, no `--json` field of another command, no MCP tool,
+  no unit, no program.
 
 ### work-orders
 
@@ -2499,7 +2568,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | --- | --- |
 | 0 | Done |
 | 1 | A check or a step failed, a product check among them |
-| 64 | An unknown option, or app options that do not go together |
+| 64 | An unknown option, or app or upstream options that do not go together, or an upstream option given twice or with an empty value |
 | 78 | A setting is missing, malformed or differs without `--force`, a step stopped on its settings (78 from `install.sh`), or there is no console and no checkout to build one |
 
 ### tehas update

@@ -760,10 +760,10 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         say!("tag-release: the {name} section of CHANGELOG.md lists no changes: it needs a \"### Changes\" heading with a line under it; nothing was tagged");
         return 1;
     }
-    // The release publishes its plugin lists as assets of their own, and a
-    // chain run of another repository reads the adapter's default entries
-    // and the blessed list from a release alone, so a head that cannot carry
-    // both is not tagged; a dry run checks them the same way.
+    // The release carries its plugin lists inside its tarball, and a chain
+    // run of another repository reads the adapter's default entries and the
+    // blessed list from a release alone, so a head that cannot carry both is
+    // not tagged; a dry run checks them the same way.
     let defaults = head_file(root, &head, "api/plugins-default");
     let blessed = match head_file(root, &head, "api/plugins-blessed") {
         Some(b) => {

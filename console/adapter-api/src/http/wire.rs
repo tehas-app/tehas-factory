@@ -82,6 +82,17 @@ pub fn dns_name(name: &str) -> bool {
         && name.rsplit('.').next().is_some_and(|last| !number(last))
 }
 
+/// The addresses no upstream answers at: the unspecified, a multicast
+/// one and the broadcast, in their canonical form, where an address of
+/// four written in six is the address of four. The host's reader of a
+/// call's addresses holds a name carrying one as unreadable; the
+/// factory's lender drops them from an answer before it sends one, and
+/// the client dials none.
+pub fn unservable(a: IpAddr) -> bool {
+    let a = a.to_canonical();
+    a.is_unspecified() || a.is_multicast() || matches!(a, IpAddr::V4(v4) if v4.is_broadcast())
+}
+
 /// Whether the URL host parser reads `label` as a number: all digits, or
 /// `0x` followed by lower case hex digits only, none included.
 fn number(label: &str) -> bool {
@@ -163,7 +174,8 @@ impl Cause {
     /// The cause an answer names in its upstream error header, found by
     /// name in any case; None where it names none. The word is read
     /// trimmed and in lower case, and a word the host does not know is
-    /// `Other`.
+    /// `Other`. The words of the mint's own route name the mint's own
+    /// cause there alone, and are read by the mint, not here.
     pub fn named(headers: &[(String, String)]) -> Option<Cause> {
         let (_, word) = headers
             .iter()

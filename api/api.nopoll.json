@@ -40,15 +40,17 @@
     "config-set",
     "plugins",
     "adapter",
+    "adapter-upstream",
     "lean"
   ],
   "flags": {
     "plugins": false,
     "adapter": true,
+    "adapter-upstream": true,
     "lean": true,
-    "adapter-upstream": false,
     "work-orders": false,
-    "remote-runner": false
+    "remote-runner": false,
+    "adapter-egress": false
   },
   "millwright": null,
   "poll": null,

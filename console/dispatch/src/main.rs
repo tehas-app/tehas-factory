@@ -206,14 +206,25 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
         // The bot id on record, as the in tree site reads it: the host
         // reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
-        // The dispatcher cannot reach the app's mint, which is ops': it
-        // lends nothing yet.
-        None,
+        dispatch_lender(lookup),
     )
     .map(|site| std::sync::Arc::new(site) as std::sync::Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)?;
     let _ = OPERATOR.set(site);
     Ok(())
+}
+
+/// The dispatcher's lender (10.4): on the upstream path the stamping
+/// lender, which stamps the Dispatch socket's bound and the addresses
+/// the factory resolved for the upstream's host, and lends no token; on
+/// the direct path it lends nothing: the dispatcher cannot reach the
+/// app's mint, which is ops'. The law in the tests below reads the
+/// bound this one function gives, so a wrong socket at the connect site
+/// goes red.
+fn dispatch_lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Dispatch, lookup)
 }
 
 /// The site the poll's handles open on: the operator's site the preflight
@@ -415,22 +426,43 @@ fn handles_of(
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_on, assignee_of, board_of, handles_of, marks_of, poll_site, preflight, site,
-        OPERATOR,
+        adapter_on, assignee_of, board_of, dispatch_lender, handles_of, marks_of, poll_site,
+        preflight, site, OPERATOR,
     };
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
+    use tehas_adapter_api::caller::{Connection, End};
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{serves, Port, Socket};
+    use tehas_adapter_api::typed::encode;
     use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::{AccountKind, Actor, Caller, Filter, Mark, Scope, Site, Standing};
+    use tehas_ports::{AccountKind, Actor, Caller, Filter, Mark, Outcome, Scope, Site, Standing};
 
     /// The repository the tests poll.
     const REPO: &str = "acme/widget";
+
+    /// G1: the connect site's lender gives the Dispatch socket the
+    /// writer's bound on a real setting, and lends no token: a wrong
+    /// socket at the site reads a different bound here.
+    #[test]
+    fn the_connect_site_lender_stamps_the_dispatch_bound() {
+        let lookup = |name: &str| {
+            (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
+        };
+        let keys = dispatch_lender(&lookup).expect("an upstream named makes the lender");
+        assert!(keys.lend().is_none(), "the upstream path lends no token");
+        let bound = keys.bound().expect("the dispatcher stamps its bound");
+        assert!(
+            bound
+                .iter()
+                .any(|(name, level)| name == "issues" && level == "write"),
+            "the writer's bound, not the reader's: {bound:?}"
+        );
+    }
 
     /// The seconds the poll bounds one call by, as the wiring gives it.
     const BOUND: std::time::Duration = std::time::Duration::from_secs(30);
@@ -755,6 +787,7 @@ mod tests {
             "code-host-writes",
             "identity",
             "board",
+            "mint",
         ] {
             let port = Port::parse(word).expect(word);
             let opened = match port {
@@ -767,6 +800,32 @@ mod tests {
                 Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
                 Port::Identity => site.identity(&by, caller).is_ok(),
                 Port::Board => site.board(&by, caller).is_ok(),
+                // The mint is the host's own port, asked by a cycle of
+                // its host alone: this socket does not serve it, and
+                // the caller is refused before anything is asked of
+                // the upstream. Opened reads that refusal, not the
+                // absence of an answer: only the Forbidden end is not
+                // opened, so a socket that served the mint, or ended
+                // it any other way, reads as opened here and fails
+                // against the table below.
+                Port::Mint => {
+                    let mut conn = Connection::connect(served.dir(), Socket::Dispatch)
+                        .expect("the host is up");
+                    !matches!(
+                        conn.call(
+                            Port::Mint,
+                            "cycle",
+                            vec![(
+                                "args".to_string(),
+                                encode(&(false,)).expect("a bool encodes")
+                            )],
+                            None,
+                            None,
+                            &mut |_| None,
+                        ),
+                        Ok(End::Outcome(Outcome::Forbidden, None))
+                    )
+                }
             };
             assert_eq!(opened, serves(Socket::Dispatch, port), "{word}");
         }

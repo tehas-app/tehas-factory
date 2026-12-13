@@ -38,4 +38,5 @@ events
 config-set
 plugins
 adapter
+adapter-upstream
 lean

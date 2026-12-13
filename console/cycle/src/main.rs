@@ -566,12 +566,23 @@ fn adapter_site(
         // The bot id on record, as the in tree site reads it: the host
         // reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
-        // The supervisor cannot reach the app's mint, which is ops': it
-        // lends nothing yet.
-        None,
+        cycle_lender(lookup),
     )
     .map(|site| Arc::new(site) as Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)
+}
+
+/// The cycle supervisor's lender (10.4): on the upstream path the
+/// stamping lender, which stamps the Cycle socket's bound and the
+/// addresses the factory resolved for the upstream's host, and lends no
+/// token; on the direct path it lends nothing: the supervisor cannot
+/// reach the app's mint, which is ops'. The law in the tests below
+/// reads the bound this one function gives, so a wrong socket at the
+/// connect site goes red.
+fn cycle_lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Cycle, lookup)
 }
 
 /// The operator's adapter, asked before the verb's work: the realm question
@@ -1143,18 +1154,44 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
+    use tehas_adapter_api::caller::{Connection, End};
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{serves, Port, Socket};
+    use tehas_adapter_api::typed::encode;
     use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
-        Identity, Mark, MeterRow, Realm, Scope, Site, TicketWrites, Tickets,
+        Identity, Mark, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site, TicketWrites,
+        Tickets,
     };
 
     /// The repository the tests write through.
     const REPO: &str = "acme/widget";
+
+    /// G1: the connect site's lender gives the Cycle socket the writer's
+    /// bound on a real setting, and lends no token: a wrong socket at
+    /// the site reads a different bound here.
+    #[test]
+    fn the_connect_site_lender_stamps_the_cycle_bound() {
+        let lookup = |name: &str| {
+            (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
+        };
+        let keys = super::cycle_lender(&lookup).expect("an upstream named makes the lender");
+        assert!(keys.lend().is_none(), "the upstream path lends no token");
+        let bound = keys.bound().expect("the cycle stamps its bound");
+        assert!(
+            bound.iter().any(|(_, level)| level == "write"),
+            "the cycle writes: {bound:?}"
+        );
+        assert!(
+            bound
+                .iter()
+                .any(|(name, level)| name == "issues" && level == "write"),
+            "the writer's bound, not the reader's: {bound:?}"
+        );
+    }
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
     /// the environment for a test.
@@ -1601,6 +1638,7 @@ mod tests {
             "code-host-writes",
             "identity",
             "board",
+            "mint",
         ] {
             let port = Port::parse(word).expect(word);
             let opened = match port {
@@ -1613,6 +1651,35 @@ mod tests {
                 Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
                 Port::Identity => site.identity(&by, caller).is_ok(),
                 Port::Board => site.board(&by, caller).is_ok(),
+                // The mint is the host's own port, asked by a cycle of
+                // its host alone: this socket serves it, and the frame
+                // is answered on it: with no upstream the end is the
+                // refusal the wire gives with none, unsent, and no
+                // handle and no site method comes of the mint port.
+                Port::Mint => {
+                    let mut conn =
+                        Connection::connect(served.dir(), Socket::Cycle).expect("the host is up");
+                    matches!(
+                        conn.call(
+                            Port::Mint,
+                            "cycle",
+                            vec![(
+                                "args".to_string(),
+                                encode(&(false,)).expect("a bool encodes")
+                            )],
+                            None,
+                            None,
+                            &mut |_| None,
+                        ),
+                        Ok(End::Outcome(
+                            Outcome::Unavailable {
+                                why: Passing::Unreachable,
+                                sent: Sent::No,
+                            },
+                            None
+                        ))
+                    )
+                }
             };
             assert_eq!(opened, serves(Socket::Cycle, port), "{word}");
         }

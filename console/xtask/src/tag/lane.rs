@@ -374,17 +374,100 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    /// The release ships one default entry, the GitHub adapter's, and it
+    /// agrees with `api/adapter/component.pin` and the blessed list.
     #[test]
-    fn the_release_carries_an_empty_default_entries_file_in_its_format() {
+    fn the_release_ships_one_default_entry_for_the_github_adapter() {
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
             .expect("the release carries api/plugins-default");
         let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
             .expect("the release's default entries parse");
         assert_eq!(d.api, 1);
-        assert!(
-            d.entries.is_empty(),
-            "the shipped file names no default entry"
+        assert_eq!(d.entries.len(), 1, "the release ships one entry");
+        let d = &d.entries[0];
+        assert_eq!(d.plugin, "github");
+        assert_eq!(d.list_serial, 1);
+        let e = &d.entry;
+        assert_eq!(e.repo, "tehas-app/tehas-plugin-github");
+        let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
+            .expect("the release carries api/adapter/component.pin");
+        let pin =
+            tehas_core::features::AdapterPin::parse(&pin_text).expect("the adapter pin parses");
+        assert_eq!(e.commit, pin.commit, "the entry names the pin's commit");
+        assert_eq!(
+            e.version,
+            pin.tag
+                .strip_prefix('v')
+                .expect("the pin's tag carries its v"),
+            "the entry's version is the pin's tag without the v"
         );
+        assert_eq!(e.wasm.len(), 1, "the adapter carries one module");
+        assert_eq!(
+            e.wasm["dist/wasm/adapter.wasm"].sha256, pin.component,
+            "the module hash is the pin's component-sha256"
+        );
+        assert!(e.blessed, "the adapter entry is blessed");
+        let text = std::fs::read_to_string(repo_root().join("api/plugins-blessed"))
+            .expect("the release carries api/plugins-blessed");
+        let blessing = tehas_core::plugin::vetted::Blessing::from_list(&text)
+            .expect("the blessed list parses");
+        assert!(
+            blessing.names("1473691140"),
+            "the blessed list names the adapter's repository"
+        );
+    }
+
+    /// The release binds the default entry's repository: the release
+    /// fetches its plugin package, every URL that fetches one names the
+    /// repository the entry names, and no line fetches a release the other
+    /// way, with gh release download, unless it names the same repository
+    /// with -R. Comment lines carry no fetch, and every URL of a line it
+    /// reads counts, not the first of it: a good URL beside a second one
+    /// fails, as does a good URL written only in a comment.
+    #[test]
+    fn the_release_fetches_the_default_entry_from_the_repository_it_names() {
+        let bytes = std::fs::read(repo_root().join("api/plugins-default"))
+            .expect("the release carries api/plugins-default");
+        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+            .expect("the release's default entries parse");
+        assert!(!d.entries.is_empty(), "the release ships a default entry");
+        let repo = &d.entries[0].entry.repo;
+        const DOWNLOAD: &str = "/releases/download/";
+        let mut fetched: Vec<&str> = Vec::new();
+        for line in RELEASE.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            if line.contains("gh release download") {
+                let names_it = ["-R ", "-R", "--repo ", "--repo="]
+                    .into_iter()
+                    .any(|flag| line.contains(&format!("{flag}{repo}")));
+                assert!(
+                    names_it,
+                    "a line fetches a release with gh release download and does not name {repo}: {line}"
+                );
+            }
+            if !line.contains(".plugin.tgz") {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(at) = rest.find("https://github.com/") {
+                rest = &rest[at + "https://github.com/".len()..];
+                if let Some((owner_repo, _)) = rest.split_once(DOWNLOAD) {
+                    fetched.push(owner_repo);
+                }
+            }
+        }
+        assert!(
+            !fetched.is_empty(),
+            "the release fetches the plugin package of the entry"
+        );
+        for owner_repo in &fetched {
+            assert_eq!(
+                repo, owner_repo,
+                "the entry names the repository the release fetches the plugin package from"
+            );
+        }
     }
 
     #[test]
@@ -395,47 +478,33 @@ mod tests {
     }
 
     #[test]
-    fn the_release_workflow_publishes_and_signs_the_plugin_lists() {
-        // The header's asset list names both files and their signatures.
+    fn the_release_packs_the_plugin_lists_and_publishes_no_copy_of_its_own() {
+        // The lists are packed with api/, the tarball's signature covers them.
+        let list = std::fs::read_to_string(repo_root().join("lib/release.list"))
+            .expect("lib/release.list");
+        let extra = crate::pack::release_list(&list, "extra");
+        assert!(extra.iter().any(|e| e == "api"), "api/ is not packed");
+        // The header says where they are, and names no loose copy.
         let (header, _) = RELEASE
             .split_once("\nname: release\n")
             .expect("the workflow's name");
-        for f in ["plugins-default", "plugins-blessed"] {
+        for f in ["api/plugins-default", "api/plugins-blessed"] {
             assert!(header.contains(f), "the header does not name {f}");
+        }
+        for f in ["plugins-default", "plugins-blessed"] {
             assert!(
-                header.contains(&format!("{f}.minisig")),
-                "the header does not name {f}.minisig"
+                !header.contains(&format!("{f}.minisig")),
+                "the header names {f}.minisig"
+            );
+            assert!(
+                !RELEASE.contains(&format!("$DIST/{f}")),
+                "the release publishes {f} beside the tarball"
             );
         }
-        // After the front and before the signing, each list is copied into
-        // $DIST, and a release without one says so and stops.
-        let front = RELEASE
-            .find("- name: the front, an asset of its own")
-            .expect("the front step");
-        let lists = RELEASE
-            .find("- name: the plugin lists")
-            .expect("no step publishes the plugin lists");
-        let sign = RELEASE.find("- name: sign").expect("the sign step");
-        assert!(front < lists && lists < sign, "the lists step sits wrongly");
-        let copy = &RELEASE[lists..sign];
-        for f in ["plugins-default", "plugins-blessed"] {
-            assert!(copy.contains(f), "{f} is not published");
-        }
         assert!(
-            copy.contains("\"api/$f\"") && copy.contains("\"$DIST/$f\""),
-            "the lists are not installed into $DIST"
+            !RELEASE.contains("- name: the plugin lists"),
+            "a step publishes the plugin lists"
         );
-        assert!(
-            copy.contains("exit 1"),
-            "a release without a list does not stop"
-        );
-        // The sign loop names both, so each gets the signature the key in
-        // the tree checks, beside the archives.
-        let publish = RELEASE.find("- name: publish").expect("the publish step");
-        let signed = &RELEASE[sign..publish];
-        for f in ["$DIST/plugins-default", "$DIST/plugins-blessed"] {
-            assert!(signed.contains(f), "{f} is not signed");
-        }
     }
 
     /// The jobs of a workflow: each one's name and text.

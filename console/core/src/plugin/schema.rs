@@ -96,6 +96,12 @@ fn the_adapter_row_fits_the_schema_of_tehas_plugin() {
         f(&mut d);
         fits(&d, &s)
     };
+    // The row carries the serial it is shown under, when a list or the
+    // release's default entry covers the adapter and the pinned commit.
+    assert!(
+        with(&|d| d["plugins"][1]["vetted_serial"] = json!(9)),
+        "an adapter row under a serial"
+    );
     // A pin that could not be read: refused, the pin's values null.
     assert!(with(&|d| {
         let a = &mut d["plugins"][1];

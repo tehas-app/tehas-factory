@@ -356,9 +356,8 @@ impl Remote {
         r.git(&["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
         r.git(&["init", "--quiet", "-b", "main", "up"]);
         r.git(&["-C", "up", "remote", "add", "origin", "../origin.git"]);
-        // A releasable head carries both plugin lists: the release
-        // publishes them as assets of their own, and the tag step reads
-        // them at the head.
+        // A releasable head carries both plugin lists: the release packs
+        // them into its tarball, and the tag step reads them at the head.
         r.write("up/api/plugins-default", "{\"api\":1,\"entries\":[]}\n");
         r.write(
             "up/api/plugins-blessed",

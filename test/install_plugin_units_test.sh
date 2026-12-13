@@ -68,4 +68,64 @@ t_eq "$t_rc" 0
 t_eq "$(t_calls sudo)" ""
 t_contains "$t_out" "later: the plugin units run the programs in $home/tehas/libexec, not $other/libexec"
 
+# The adapter host's upstream, in instance.env and on the unit bootstrap.sh wrote.
+u=https://adapter.example.org:8443 p=$(printf 'a%.0s' {1..64}) uc=/etc/tehas/upstream/alice/cert.pem uk=/etc/tehas/upstream/alice/key.pem
+up=("TEHAS_ADAPTER_UPSTREAM=$u" "TEHAS_ADAPTER_UPSTREAM_SPKI=$p" "TEHAS_ADAPTER_UPSTREAM_CERT=$uc" "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=$uk")
+fix="sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --upstream $u --upstream-spki \"$p\" --upstream-cert $uc --upstream-cert-key $uk"
+none="78::./tehas/libexec/tehas-adapter" # refused: the home holds only what plugin_host put there
+up_unit() { printf '%s\n' "Environment=TEHAS_ADAPTER_UPSTREAM=$1" "Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$2\"" "LoadCredential=upstream-cert:$3" "LoadCredential=upstream-key:$4" >"$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service"; }
+t_case "a unit that carries the instance's upstream, or none for direct, is restarted"
+fresh
+instance "${up[@]}"
+plugin_host tehas-adapter yes
+up_unit "$u" "$p" "$uc" "$uk"
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo)" "0:-n /usr/bin/systemctl restart tehas-ad-0a1b2c3d.service"
+fresh
+instance TEHAS_ADAPTER_UPSTREAM=direct
+plugin_host tehas-adapter yes
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo)" "0:-n /usr/bin/systemctl restart tehas-ad-0a1b2c3d.service"
+
+t_case "a unit that differs from instance.env on one upstream line stops the run with 78 before any change"
+for n in 0 1 2 3; do
+  v=("$u" "$p" "$uc" "$uk")
+  v[n]=${v[n]/a/b}
+  fresh
+  instance "${up[@]}"
+  plugin_host tehas-adapter yes
+  up_unit "${v[@]}"
+  t_run "$install"
+  t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "$none"
+  t_contains "$t_out" "${up[n]%%=*} is ${v[n]} on $dev_etc/systemd/system/tehas-ad-0a1b2c3d.service and ${up[n]#*=} in instance.env: run $fix; nothing was installed"
+done
+
+t_case "an upstream in instance.env and none on the unit, or the reverse, stops the run with 78 before any change"
+fresh
+instance "${up[@]}"
+plugin_host tehas-adapter yes
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "$none"
+t_contains "$t_out" "TEHAS_ADAPTER_UPSTREAM is none on"
+fresh
+instance
+plugin_host tehas-adapter yes
+up_unit "$u" "$p" "$uc" "$uk"
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "$none"
+t_contains "$t_out" "and none in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --upstream direct; nothing was installed"
+
+t_case "with no plugin unit or no record there is no upstream check, and the later line carries the upstream"
+fresh
+instance "${up[@]}"
+plugin_host tehas-adapter no
+t_run "$install"
+t_eq "$t_rc" 0
+t_contains "$t_out" "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo acme/widget --upstream $u --upstream-spki \"$p\" --upstream-cert $uc --upstream-cert-key $uk   ("
+fresh
+plugin_host tehas-adapter yes
+rm "$dev_etc/tehas/instances/0a1b2c3d"
+t_run "$install"
+t_eq "$t_rc" 0
+
 t_done

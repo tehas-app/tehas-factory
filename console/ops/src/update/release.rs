@@ -1696,6 +1696,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_release_that_carries_the_engine_and_the_front_unpacks_whole() {
+        // From v2.1.0-beta.3 the tarball holds them under libexec/; the
+        // update takes them as it takes any member of the release.
+        let d = dir("unpack-carried");
+        let carried = [
+            "libexec/engine/engine.wasm",
+            "libexec/engine/engine.wasm.wit",
+            "libexec/front/tehas-front",
+        ];
+        d.file("src/tehas-v1.2.0/VERSION", "v1.2.0\n");
+        for f in carried {
+            d.file(format!("src/tehas-v1.2.0/{f}"), f);
+        }
+        d.file("dl/.keep", "");
+        let (rc, said) = output(
+            Command::new("tar")
+                .args(["-czf", "../dl/t.tar.gz", "tehas-v1.2.0"])
+                .current_dir(d.0.join("src")),
+        );
+        assert_eq!(rc, 0, "{said}");
+        let home = d.0.join("home");
+        assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), "t.tar.gz"));
+        for f in carried {
+            let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
+            assert_eq!(got.ok().as_deref(), Some(f));
+        }
+    }
+
     // A download as a release gives it, a key on the host that is not the
     // release key, and a minisign that answers `rc` when it is handed the key
     // built into tehas and 1 for any other.

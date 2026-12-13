@@ -62,18 +62,19 @@ no command.
 **The front, for a machine with no factory.** The machine that runs
 industry has no tehas: each factory has its own machine. `console/front`
 builds `tehas-front`, a small static program that holds only the usage and
-the rule. Every release carries it as its own signed asset:
+the rule. Every release carries it inside its signed tarball:
 
 ```
-tehas-front-vX.Y.Z-linux-x86_64            the program
-tehas-front-vX.Y.Z-linux-x86_64.sha256     its hash
-tehas-front-vX.Y.Z-linux-x86_64.minisig    its signature, by the release key
+tehas-vX.Y.Z/libexec/front/tehas-front     the program, mode 0755
 ```
 
-A part's install puts it in place as `/usr/local/bin/tehas` on a machine
-with no factory, after checking the signature with
-`host/release/minisign.pub`. On that machine `tehas status` is exit 64 with
-the usage, which says this machine runs no factory.
+A part's install takes it from the tarball and puts it in place as
+`/usr/local/bin/tehas` on a machine with no factory, after checking the
+tarball's signature with `host/release/minisign.pub`. Releases up to
+v2.1.0-beta.2 published it as an asset of its own,
+`tehas-front-vX.Y.Z-linux-x86_64`, with its `.sha256` and `.minisig`. On a
+machine with no factory, `tehas status` is exit 64 with the usage, which
+says this machine runs no factory.
 
 The front searches every absolute directory of `PATH`: it has no libexec of
 its own.
