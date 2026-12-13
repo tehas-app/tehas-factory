@@ -9,9 +9,11 @@
 # it was started on, which can be another commit, so tag-release reads the
 # title, not the head.
 #
-# proofs=false skips the Kani proofs job: tag-release asks for that for an
-# alpha or a beta, and such a run gates no other release. Its title ends
-# "without proofs", so tag-release can tell the two runs apart.
+# proofs=false skips the Kani proofs and the property tests at their larger
+# number: tag-release asks for that for an alpha or a beta, and such a run
+# gates no other release. Its title ends "without proofs", so tag-release
+# can tell the two runs apart. A run with them is titled "with proofs and
+# property tests", and only such a run gates a release candidate or a final.
 #
 # It runs on [self-hosted, speedlane]: a runner registered with that label and
 # not `tehas`, one job at a time, so no ordinary verify job takes it and a
@@ -24,7 +26,7 @@
 # script on the same kind of hosted runner, so a green run is a tree the
 # release can build.
 name: release-gate
-run-name: release-gate ${{ inputs.commit }}${{ !inputs.proofs && ' without proofs' || '' }}
+run-name: release-gate ${{ inputs.commit }}${{ inputs.proofs && ' with proofs and property tests' || ' without proofs' }}
 on:
   workflow_dispatch:
     inputs:
@@ -33,7 +35,7 @@ on:
         required: true
         type: string
       proofs:
-        description: Run the Kani proofs; off only for an alpha or a beta
+        description: Run the Kani proofs and the property tests at their larger number; off only for an alpha or a beta
         type: boolean
         default: true
 permissions:
@@ -251,6 +253,62 @@ jobs:
           rm -f scripts/check-generic.names
           printf '%s\n' "$GENERIC_NAMES" > scripts/check-generic.names
           bash scripts/check-generic.sh --names-only
+  properties:
+    # The property tests of the page models (test/*_props_test.mjs) at the
+    # larger number each writes beside its check (std4 section 7, R13),
+    # before the proofs. scripts/verify.sh runs 100 cases from a fixed
+    # seed; here TEHAS_PROPERTY_RUNS=larger makes each run its own larger
+    # number, and test/fast_check.mjs writes a line naming the file and
+    # the number for every check() that runs it. What holds a file's
+    # properties to check(): the helper keeps the raw fast-check private
+    # and its exported view refuses that module's own runners, and the
+    # release's law names every file that imports the helper. The step
+    # keeps the run's output and the grep holds one line per property
+    # test file, and the step fails unless every file wrote its line, so
+    # a gated commit whose fast_check.mjs ignores the variable cannot
+    # pass under a title that names the property tests.
+    # Skipped with the proofs, for an alpha or a beta. Pure node: no
+    # cargo, no secret, so a hosted runner.
+    if: inputs.proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: the commit is a full commit id
+        run: |
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id: $COMMIT" >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: the checkout is the commit
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
+      - name: the pinned node, for the property tests
+        run: |
+          . host/versions.env
+          rm -rf "$RUNNER_TEMP/node"
+          mkdir -p "$RUNNER_TEMP/node"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/node.tar.xz" \
+            "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
+          echo "$NODE_SHA256  $RUNNER_TEMP/node.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
+          test "$("$RUNNER_TEMP/node/bin/node" --version)" = "v$NODE_VERSION"
+      - name: the property tests at their larger number
+        env:
+          TEHAS_PROPERTY_RUNS: larger
+        run: |
+          # node --test keeps a test file's stderr lines in its stdout
+          # output, so both streams are kept for the look below.
+          set -o pipefail
+          node --test test/*_props_test.mjs 2>&1 | tee property-runs.log
+          for f in test/*_props_test.mjs; do
+            grep -Fq "tehas property tests: ${f##*/} at the larger number" property-runs.log || {
+              echo "${f##*/} ran no property at its larger number" >&2
+              exit 1
+            }
+          done
   proofs:
     # The Kani proofs beside the code (#[cfg(kani)] modules). Kani installs
     # from the network and builds with its own pinned nightly, so
@@ -264,6 +322,8 @@ jobs:
     # The harnesses are dealt over SHARDS jobs, one runner each when there
     # are enough runners; `xtask kani-shard` gives every harness to exactly
     # one of them. KANI_JOBS harnesses run at once on a runner.
+    # The proofs wait for the property tests (tehas-app/tehas-factory#4358 widens this list to every job).
+    needs: [properties]
     if: inputs.proofs
     runs-on: [self-hosted, kani]
     timeout-minutes: 60

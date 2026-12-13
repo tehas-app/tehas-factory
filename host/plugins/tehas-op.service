@@ -10,17 +10,8 @@ ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-operator
 Type=simple
 User=tehas-op-@ID@
 Group=tehas-op-@ID@
-# The door: it listens on the descriptor tehas-op-@ID@.socket hands it, so
-# the service opens no port of its own. 64 is the door's own "no listening
-# descriptor" and 78 a setting it cannot read: restarting neither would
-# only start a door that cannot listen, so the unit stops instead.
-ExecStart=@HOME@/tehas/libexec/tehas-operator service
+ExecStart=@HOME@/tehas/libexec/tehas-operator
 Restart=on-failure
-RestartPreventExitStatus=64 78
-# systemd hands the door's one listening socket as its standard input.
-StandardInput=socket
-# The door admits only the instance's login user, by this uid and the passwd.
-Environment=TEHAS_OPERATOR_LOGIN_UID=@UID@
 UMask=0077
 ProtectHome=tmpfs
 @HOMETMPFS@

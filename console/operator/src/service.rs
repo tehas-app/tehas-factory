@@ -1,9 +1,13 @@
 //! The service door: every ask of a plugin run passes through it (plugin
 //! spec 10.5 and 10.10, floating part 1.2). The door listens on the
-//! socket systemd hands it on its standard input (`StandardInput=socket`),
+//! socket it is given on its standard input, the way a systemd
+//! `StandardInput=socket` unit hands one; no unit starts the door yet,
+//! and no host program asks it. It
 //! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
-//! links the run's five ports and the standing-in rows of `wasm` and `run`,
+//! links the run's four ports `fs`, `log`, `git` and `model`, and the
+//! standing-in rows of the other two of the six the world imports,
+//! `wasm` and `run`,
 //! runs the plugin through the operator's own path, and answers keyed: the
 //! reply carries the `key` and the call id of its ask, so a reply left over
 //! from an earlier ask can never be read as this ask's answer (#4219).
@@ -21,20 +25,18 @@
 //! end. The group is held to the way the adapter host's audited check
 //! holds it, copied here in shape: the peer's gid is the instance's, or
 //! `/etc/group` gives the login user that group, which is what the
-//! instance's bootstrap does for it. The socket file itself is 0660 with
-//! the instance's group, so `connect` already refused an account outside
-//! it; the check says so in code and catches the peer that reached the
-//! file another way. The door reads `/etc/passwd` and `/etc/group` once,
-//! when its unit starts it: the peer the unit admits is fixed for the
-//! life of the process, and a restart is what lets a changed account
-//! file in.
+//! instance's bootstrap does for it. The door reads `/etc/passwd` and
+//! `/etc/group` once, when it starts: the peer it admits is fixed for
+//! the life of the process, and a restart is what lets a changed
+//! account file in.
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -57,6 +59,7 @@ use crate::imports::Imports;
 use crate::limits::{Cause, Limits};
 use crate::lines::Lines;
 use crate::run::{Ended, Exports, Operator, RUNS};
+use crate::rundirs::RunDirs;
 
 /// The one version of the door's own frame. A frame of any other is
 /// refused.
@@ -104,8 +107,8 @@ const REASON_MAX: usize = 1 << 10;
 const ASK_WAIT: Duration = Duration::from_secs(30);
 
 /// The environment variable naming the instance's login user, which the
-/// unit gives the door. Without it the door cannot check a peer's uid
-/// against anything, so it does not start.
+/// program that starts the door gives it. Without it the door cannot
+/// check a peer's uid against anything, so it does not start.
 const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
 
 /// The reasons the peer check answers, each with its index on the wire.
@@ -120,16 +123,18 @@ pub const REFUSALS: [&str; 4] = [
 
 /// The reasons the door answers an ask it never took, each with its index
 /// on the wire.
-pub const DOOR_REFUSALS: [&str; 3] = [
+pub const DOOR_REFUSALS: [&str; 4] = [
     "the ask is not one the door carries",
     "the door could not read the ask",
     "the ask carried no channel for its calls",
+    "the ask's channel gift is no unix stream socket",
 ];
 
 /// Who the peer of an ask's connection must be: the instance's login
-/// user, holding the instance's group. The uid and the group's gid are
-/// what the unit and the socket give the check; the names are what the
-/// account files call them, read once when the unit starts the door.
+/// user, holding the instance's group. The uid is what the door's
+/// environment names it and the group's gid is the group of the socket
+/// the door listens on; the names are what the account files call them,
+/// read once when the door starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     /// The instance's login user, by uid.
@@ -139,8 +144,8 @@ pub struct Peer {
     /// The instance's group, by the name its one row in `/etc/group`
     /// carries.
     group: String,
-    /// The instance's group, by gid: the group of the listening socket,
-    /// which the unit gives it.
+    /// The instance's group, by gid: the group of the socket the door
+    /// listens on.
     group_gid: u32,
 }
 
@@ -193,10 +198,11 @@ fn holds(group_text: &str, group: &str, gid: u32, user: &str) -> bool {
 /// Whether `cred` is the peer `want` names: the login user, with the
 /// instance's group as its gid or as one the group file gives the login
 /// user. This is the same rule as the adapter host's peer check
-/// (`tehas-adapter`, its peer module), copied in shape: the socket file,
-/// 0660 with the instance's group, stays the primary gate, and this says
-/// so in code. Err names why the peer is not the instance's; it refuses
-/// on every other answer, and nothing refused reads as an answer.
+/// (`tehas-adapter`, its peer module), copied in shape: it says in code
+/// what the socket file's own mode keeps, and catches the peer that
+/// reached the file another way. Err names why the peer is not the
+/// instance's; it refuses on every other answer, and nothing refused
+/// reads as an answer.
 pub fn accepts(cred: &Cred, want: &Peer, group_text: &str) -> Result<(), &'static str> {
     if cred.pid == 0 {
         return Err(REFUSALS[0]);
@@ -275,17 +281,22 @@ pub struct Ask {
     timeout_ms: u64,
     /// The run's ctx, as api/plugin-ctx.schema.json gives it.
     pub(crate) ctx: String,
-    /// The run's directories: the narrow view core prepared and the
-    /// run's own places.
+    /// The roots the asker gives: the narrow view core prepared, the
+    /// feed, the live files and the given files. The run's `/out` and
+    /// `/work` are built by the door and the plugin's kept files are the
+    /// door's to keep: none of them rides the wire.
     pub(crate) roots: Roots,
     /// The plugin's compiled component.
     pub(crate) component: Vec<u8>,
 }
 
 impl Ask {
-    /// One ask whole: the plugin's name, the run's grants, time and ctx,
-    /// the run's directories, and the component bytes to run. The asker
-    /// sets `key` and `id` on the ask itself: they tie its answer.
+    /// One ask whole: the plugin's name, the run's grants, time and
+    /// ctx, the asker's roots, and the component bytes to run. The
+    /// run's `out`, `work` and `state` are the door's own and are not
+    /// sent: the fields of the asker's roots that the wire drops are
+    /// ignored. The asker sets `key` and `id` on the ask itself: they
+    /// tie its answer.
     pub fn new(
         plugin: String,
         grants: Vec<Grant>,
@@ -319,9 +330,11 @@ impl Ask {
         }
         body.extend_from_slice(&self.timeout_ms.to_le_bytes());
         bounded32(&mut body, self.ctx.as_bytes(), CTX_MAX)?;
-        bounded(&mut body, &self.roots.out.to_string_lossy(), PATH_MAX)?;
+        // The asker's roots give only product, feed, live and given: the
+        // run's /out and /work are built by the door and the plugin's
+        // kept files are the door's to keep, so those three leave the
+        // wire and no ask can name them.
         opt_path(&mut body, self.roots.product.as_deref())?;
-        opt_path(&mut body, self.roots.state.as_deref())?;
         opt_path(&mut body, self.roots.feed.as_deref())?;
         opt_path(&mut body, self.roots.live.as_deref())?;
         opt_path(&mut body, self.roots.given.as_deref())?;
@@ -341,14 +354,14 @@ impl Ask {
         }
         let timeout_ms = r.u64()?;
         let ctx = String::from_utf8(r.bytes(CTX_MAX)?).map_err(|_| DOOR_REFUSALS[0])?;
-        let out = std::path::PathBuf::from(r.text(PATH_MAX)?);
+        // The wire carries only the asker's four roots: the door builds
+        // the run's /out and /work and keeps the plugin's /state, so an
+        // ask names none of them and none of them reads back.
         let roots = Roots {
             product: r.path()?,
-            out,
-            // The door never hands a run the scratch directory: the run
-            // gets its /out and what core places.
+            out: std::path::PathBuf::new(),
             work: None,
-            state: r.path()?,
+            state: None,
             feed: r.path()?,
             live: r.path()?,
             given: r.path()?,
@@ -370,7 +383,7 @@ impl Ask {
     }
 }
 
-/// The six ways a run's typed grants ride the wire.
+/// The eight ways a run's typed grants ride the wire.
 const G_PRODUCT: u8 = 0;
 const G_HISTORY: u8 = 1;
 const G_KEEP: u8 = 2;
@@ -572,6 +585,7 @@ impl Stopped {
 /// Why reading a door frame ended: the peer is gone, the peer is quiet
 /// past its deadline, or the bytes are no frame of the door. None of the
 /// three ever reads as an answer.
+#[derive(Debug)]
 pub(crate) enum Bad {
     Closed,
     Wait,
@@ -633,10 +647,11 @@ pub(crate) fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
 }
 
 /// The whole answer of the next frame: its ask's key and id, and the
-/// answer. Ok(None) says the stream ended before one came; Err(Wait)
-/// says nothing came in time; Err(Shape) says what came is no answer of
-/// the door.
-fn read_answer_at(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>, Bad> {
+/// answer. Err(Wait) says nothing came in time; Err(Shape) says what came
+/// is no answer of the door, and Err(Closed) that the stream ended before
+/// one came. An answer always carries its key and id: there is no answer
+/// without them, so nothing here reads as `None`.
+fn read_answer_at(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Bad> {
     let (kind, key, id, len) = read_head(stream)?;
     if kind != KIND_ANSWER {
         return Err(Bad::Shape);
@@ -644,13 +659,13 @@ fn read_answer_at(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>,
     let mut body = vec![0u8; len];
     read_exact(stream, &mut body)?;
     let answer = Answer::decode(&body).map_err(|_| Bad::Shape)?;
-    Ok(Some((key, id, answer)))
+    Ok((key, id, answer))
 }
 
 /// The whole answer of the next frame, told as the asker's endings: what
 /// ended, went quiet or came unreadable is no answer, and none of the
 /// three ever reads as one.
-pub fn read_answer(stream: &mut UnixStream) -> Result<Option<(u64, u32, Answer)>, Stopped> {
+pub fn read_answer(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Stopped> {
     read_answer_at(stream).map_err(stopped_of)
 }
 
@@ -668,14 +683,16 @@ pub(crate) fn write_ask(stream: &mut UnixStream, ask: &Ask) -> io::Result<()> {
 
 /// The channel an ask gifted: the descriptor that rode with the byte.
 /// Ok(None) says the peer closed before the gift, or sent the byte and
-/// no descriptor; neither is a channel, and neither is ever a run.
+/// no descriptor; neither is a channel, and neither is ever a run. The
+/// kernel is asked to hand the descriptor close-on-exec, so a gift can
+/// never survive an exec of anything the door starts.
 fn recv_channel(stream: &UnixStream) -> io::Result<Option<OwnedFd>> {
     use rustix::net::{RecvAncillaryBuffer, RecvFlags};
     let mut data = [0u8; 1];
     let mut iov = [std::io::IoSliceMut::new(&mut data)];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
-    let msg = rustix::net::recvmsg(stream, &mut iov, &mut control, RecvFlags::empty())?;
+    let msg = rustix::net::recvmsg(stream, &mut iov, &mut control, RecvFlags::CMSG_CLOEXEC)?;
     if msg.bytes == 0 {
         return Ok(None);
     }
@@ -687,6 +704,25 @@ fn recv_channel(stream: &UnixStream) -> io::Result<Option<OwnedFd>> {
         }
     }
     Ok(None)
+}
+
+/// The gift's kind, judged as `listener_from_stdin` judges the door's own
+/// listener: a unix stream socket, nothing else. The door runs the ask's
+/// calls over it, and a pipe or a datagram answers none, so the door
+/// refuses the ask by name.
+fn channel_kind(fd: &OwnedFd) -> Result<(), &'static str> {
+    let family = rustix::net::sockopt::socket_domain(fd).map_err(|_| DOOR_REFUSALS[3])?;
+    if family != rustix::net::AddressFamily::UNIX {
+        return Err(DOOR_REFUSALS[3]);
+    }
+    let kind = rustix::net::sockopt::socket_type(fd).map_err(|_| DOOR_REFUSALS[3])?;
+    // The kernel keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` in the same
+    // word as the socket's kind; only the kind itself answers here.
+    let base = rustix::net::SocketType::from_raw(kind.as_raw() & !(0o2000000 | 0o400));
+    if base != rustix::net::SocketType::STREAM {
+        return Err(DOOR_REFUSALS[3]);
+    }
+    Ok(())
 }
 
 /// The door's whole answer out, echoing its ask's key and id.
@@ -819,16 +855,42 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A fresh set of run directories under the operator's directory `op`,
+/// named by the door's own run count. A name that stands was left by an
+/// earlier door that died mid-run: it is tried again with the next
+/// number, a bounded few times, and never entered.
+fn made_dirs(made: &AtomicU64, op: &Path, plugin: &str) -> Result<RunDirs, Ended> {
+    for _ in 0..8 {
+        let run = made.fetch_add(1, Ordering::Relaxed);
+        match RunDirs::fresh(op, plugin, run, false) {
+            Ok(dirs) => return Ok(dirs),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Ended::Failed(e.into())),
+        }
+    }
+    Err(Ended::Failed(wasmtime::Error::msg(
+        "the operator's runs directory holds no free name for a run",
+    )))
+}
+
 /// The run's ports, made whole for one run once: the `fs` of
 /// `crate::files` over the run's roots, the `log` of `crate::lines`, and
 /// the `git` and `model` of the run's one channel to its asker. The
 /// `wasm` and `run` rows are not ports of the door: they link as stand
-/// ins that refuse, naming the engines they wait on.
+/// ins that refuse, naming the engines they wait on. The set of
+/// directories the run stands in rides with the ports on one handle:
+/// that handle's drop, after the bundle's last clone ends, is what
+/// cleans them, which is when the invocation returns on every path it
+/// ends by.
 #[derive(Clone)]
 struct Bundle {
     files: Files,
     chan: CoreChannel,
     lines: Lines,
+    // The run's set of directories, held by handle. No code reads it:
+    // the cleaning is this handle's own drop once every clone of the
+    // bundle has ended, and nothing else ends the set.
+    _dirs: Arc<RunDirs>,
 }
 
 impl Fs for Bundle {
@@ -989,25 +1051,40 @@ fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()>
 }
 
 /// The door: the operator behind it, the peer every connection must
-/// show, the `/etc/group` text that check reads, and the plugins running
-/// right now, one at most each.
+/// show, the `/etc/group` text that check reads, the operator's own
+/// directory that run directories are built and cleaned under, and the
+/// plugins running right now, one at most each.
 pub struct Service {
     operator: Operator,
     peer: Peer,
     group_text: String,
+    /// The operator's own directory, as the door's socket names it and
+    /// [`check_operator_dir`] judges it.
+    op: std::path::PathBuf,
+    /// The number the next run's directories are named by.
+    made: AtomicU64,
     started: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
 }
 
 impl Service {
     /// A door for one instance: the operator that runs the runs, the
-    /// peer every ask's connection must show, and the `/etc/group` text
-    /// read once at the door's start for that check.
-    pub fn new(operator: Operator, peer: Peer, group_text: String) -> Service {
+    /// peer every ask's connection must show, the `/etc/group` text read
+    /// once at the door's start for that check, and the operator's own
+    /// directory `op`, where each run's directories are built and its
+    /// kept files stand.
+    pub fn new(
+        operator: Operator,
+        peer: Peer,
+        group_text: String,
+        op: std::path::PathBuf,
+    ) -> Service {
         Service {
             operator,
             peer,
             group_text,
+            op,
+            made: AtomicU64::new(0),
             started: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
         }
@@ -1052,10 +1129,18 @@ impl Service {
     }
 
     /// One plugin run, from this ask to the body's answer: the plugin's
-    /// one place, the component compiled, the five ports linked once and
-    /// the standing-in rows with them, and the run through the
-    /// operator's own path. The run's channel goes whole to the run's
-    /// `git` and `model` ports; its asker keeps its own end.
+    /// one place, the component compiled, the four ports linked once and
+    /// the standing-in rows with them, and the run through the operator's
+    /// own path. The run's channel goes whole to the run's `git` and
+    /// `model` ports; its asker keeps its own end.
+    ///
+    /// The run's `/out` and `/work` are built fresh under the operator's
+    /// own directory, and only once the cap gives a place: the
+    /// directories are made inside the run's own data, so a run refused
+    /// `Full` makes none, and they go with the data on every end path.
+    /// The asker's roots give only product, given, feed and live; the
+    /// feed is copied into the run's set, and the run keeps its files in
+    /// the plugin's own directory, which no run's cleaning takes.
     fn run_with<R>(
         &self,
         ask: &Ask,
@@ -1074,11 +1159,6 @@ impl Service {
         let component = Component::new(self.engine(), &ask.component)
             .map_err(|e| Stopped::Ended(Ended::Failed(e)))?;
         let budget = Budget::new(&grants);
-        let bundle = Bundle {
-            files: Files::new(ask.roots.clone(), budget.clone()),
-            chan: CoreChannel::new(channel),
-            lines: Lines::new(),
-        };
         let mut imports = Imports::new(&self.operator);
         add_fs(&mut imports).map_err(failed)?;
         add_log(&mut imports).map_err(failed)?;
@@ -1088,12 +1168,39 @@ impl Service {
         add_run_standin(&mut imports).map_err(failed)?;
         let limits = Limits::for_timeout(Duration::from_millis(ask.timeout_ms));
         self.started.fetch_add(1, Ordering::Relaxed);
+        let op = self.op.clone();
+        let plugin = ask.plugin.clone();
+        let feed = ask.roots.feed.clone();
+        let product = ask.roots.product.clone();
+        let live = ask.roots.live.clone();
+        let given = ask.roots.given.clone();
+        let made = &self.made;
         self.operator
-            .run(
+            .run_made(
                 &component,
                 &imports,
                 limits,
-                Host::with_budget(grants, bundle, budget),
+                || -> Result<Host<Bundle>, Ended> {
+                    let mut dirs = made_dirs(made, &op, &plugin)?;
+                    if let Some(source) = feed.as_deref() {
+                        dirs.place_feeds(source, &grants)
+                            .map_err(|e| Ended::Failed(e.into()))?;
+                    }
+                    let mut roots = dirs.roots();
+                    roots.product = product;
+                    roots.live = live;
+                    roots.given = given;
+                    roots.state = Some(
+                        RunDirs::plugin_state(&op, &plugin).map_err(|e| Ended::Failed(e.into()))?,
+                    );
+                    let bundle = Bundle {
+                        files: Files::new(roots, budget.clone()),
+                        chan: CoreChannel::new(channel),
+                        lines: Lines::new(),
+                        _dirs: Arc::new(dirs),
+                    };
+                    Ok(Host::with_budget(grants.clone(), bundle, budget.clone()))
+                },
                 body,
             )
             .map_err(Stopped::Ended)
@@ -1138,7 +1245,14 @@ impl Service {
         };
         let (key, id) = (ask.key, ask.id);
         let channel = match recv_channel(stream) {
-            Ok(Some(fd)) => UnixStream::from(fd),
+            Ok(Some(fd)) => match channel_kind(&fd) {
+                Ok(()) => UnixStream::from(fd),
+                Err(why) => {
+                    drop(fd);
+                    let _ = write_answer(stream, key, id, &Answer::Refused(why));
+                    return;
+                }
+            },
             Ok(None) | Err(_) => {
                 let _ = write_answer(stream, key, id, &Answer::Refused(DOOR_REFUSALS[2]));
                 return;
@@ -1155,18 +1269,66 @@ impl Service {
     /// nothing of one connection passes to another. The cap holds the
     /// runs; the threads only wait.
     pub fn serve(&self, listener: &UnixListener) -> io::Result<()> {
+        let mut accept = || listener.accept().map(|(stream, _)| stream);
+        self.serve_accepts(&mut accept)
+    }
+
+    /// The accept loop apart from the listener it accepts on: `serve`
+    /// hands it the listener's own accepts, and a law hands it its own,
+    /// so a failed accept can be made to answer what a busy host answers.
+    fn serve_accepts(&self, accept: &mut dyn FnMut() -> io::Result<UnixStream>) -> io::Result<()> {
         thread::scope(|scope| -> io::Result<()> {
-            for stream in listener.incoming() {
-                let stream = stream?;
-                let service = self;
-                scope.spawn(move || {
-                    let mut stream = stream;
-                    service.handle(&mut stream);
-                });
+            loop {
+                match accept() {
+                    Ok(stream) => {
+                        let service = self;
+                        scope.spawn(move || {
+                            let mut stream = stream;
+                            service.handle(&mut stream);
+                        });
+                    }
+                    Err(e) => {
+                        let Some((name, pauses)) = accept_pass(&e) else {
+                            return Err(e);
+                        };
+                        eprintln!("the door's accept answered {name}: the door goes on listening");
+                        if pauses {
+                            thread::sleep(ACCEPT_BACKOFF);
+                        }
+                    }
+                }
             }
-            Ok(())
         })
     }
+}
+
+/// The accept errors the door passes with a word and goes on listening:
+/// a connection gone before it was taken, a wait a signal took, and the
+/// shortages of descriptors and buffers a busy host answers with. The
+/// two shortages of descriptors get a short pause, since their supply
+/// frees when other processes close, and a hot loop would only shout.
+/// Any other accept error ends the loop as it always did.
+const ACCEPT_PASSES: [(rustix::io::Errno, &str, bool); 6] = [
+    (rustix::io::Errno::CONNABORTED, "ECONNABORTED", false),
+    (rustix::io::Errno::INTR, "EINTR", false),
+    (rustix::io::Errno::MFILE, "EMFILE", true),
+    (rustix::io::Errno::NFILE, "ENFILE", true),
+    (rustix::io::Errno::NOBUFS, "ENOBUFS", false),
+    (rustix::io::Errno::NOMEM, "ENOMEM", false),
+];
+
+/// The pause after a shortage of descriptors, before the door accepts
+/// again.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// The named pass of one accept error: its name on the host's list, and
+/// whether the loop pauses before it goes on. None ends the loop.
+fn accept_pass(e: &io::Error) -> Option<(&'static str, bool)> {
+    let code = e.raw_os_error()?;
+    ACCEPT_PASSES
+        .iter()
+        .find(|(errno, _, _)| errno.raw_os_error() == code)
+        .map(|(_, name, pauses)| (*name, *pauses))
 }
 
 /// A plugin's place at the door, held while its run lasts.
@@ -1190,12 +1352,12 @@ fn failed(e: wasmtime::Error) -> Stopped {
     Stopped::Ended(Ended::Failed(e))
 }
 
-/// The door's listener: the socket systemd opened for the unit and hands
-/// as this process's standard input (`StandardInput=socket`). The door
-/// clones it so it owns the descriptor it accepts on, and keeps it only
-/// if the kernel says standard input is what a door listens on: a unix
-/// stream socket someone is listening on. Err names why it is not, and
-/// the door starts on nothing else.
+/// The door's listener: the socket opened for it and handed as this
+/// process's standard input, the way a systemd `StandardInput=socket`
+/// unit hands one. The door clones it so it owns the descriptor it
+/// accepts on, and keeps it only if the kernel says standard input is
+/// what a door listens on: a unix stream socket someone is listening
+/// on. Err names why it is not, and the door starts on nothing else.
 fn listener_from_stdin() -> Result<UnixListener, String> {
     let given = std::io::stdin()
         .as_fd()
@@ -1226,14 +1388,106 @@ fn listener_from_stdin() -> Result<UnixListener, String> {
     Ok(UnixListener::from(given))
 }
 
-/// The door as the unit starts it: the socket it is given on standard
-/// input, its own group as the instance's group, and the login user the
-/// unit names. Err is the door's settings failing, each word a reason the
-/// person can act on, and the first words are always standard input's.
+/// The path the door's listener is bound to, as the kernel gives it. An
+/// abstract or unnamed address answers none: a door stands on a path.
+fn bound_path(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
+    let any = rustix::net::getsockname(listener)
+        .map_err(|e| format!("the door's socket does not name itself: {e}"))?;
+    let addr = rustix::net::SocketAddrUnix::try_from(any)
+        .map_err(|_| "the door's socket is no unix socket".to_string())?;
+    let Some(path) = addr.path() else {
+        return Err(
+            "the door's socket answers no path: an abstract or unnamed address is no socket file"
+                .to_string(),
+        );
+    };
+    // The kernel's bytes name the path: what `path` gave is a C string
+    // of them, and the trailing NUL is the C in it.
+    Ok(std::path::PathBuf::from(
+        <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path.to_bytes()),
+    ))
+}
+
+/// The instance's group: the group of the socket FILE the door listens
+/// on. On a socket descriptor `fstat` answers the creating process's
+/// group, not the one the host's socket settings gave the file, so the
+/// door reads its own bound path and judges that file with the link not
+/// followed: it must be a socket, and its group is the instance's. An
+/// abstract or unnamed address is a refusal: a door stands on a path.
+pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
+    let path = bound_path(listener)?;
+    let shown = path.display();
+    let stat = rustix::fs::statat(
+        rustix::fs::CWD,
+        &path,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(|e| format!("the door's socket file {shown} does not read: {e}"))?;
+    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Socket {
+        return Err(format!("the door's socket path {shown} is no socket file"));
+    }
+    Ok(stat.st_gid)
+}
+
+/// The operator's own directory, read from the door's socket: the socket
+/// stands at `<var>/sock/op.sock`, so the operator's place is the `op`
+/// directory beside `sock`. No environment name is needed: the socket
+/// says where the instance's var is.
+fn operator_dir(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
+    let path = bound_path(listener)?;
+    let var = path
+        .parent()
+        .and_then(|sock_dir| sock_dir.parent())
+        .ok_or_else(|| {
+            format!(
+                "the door's socket path {} stands too shallow",
+                path.display()
+            )
+        })?;
+    Ok(var.join("op"))
+}
+
+/// Whether `dir` is the operator's own directory as the instance's
+/// bootstrap makes it: a directory owned by this door's own uid, standing
+/// at 0700, judged with the link not followed. Err names why it is not;
+/// the door starts on nothing else.
+pub fn check_operator_dir(dir: &std::path::Path) -> Result<(), String> {
+    let shown = dir.display();
+    let stat = rustix::fs::statat(rustix::fs::CWD, dir, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|e| format!("the operator's directory {shown} does not read: {e}"))?;
+    let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+    if kind != rustix::fs::FileType::Directory {
+        return Err(format!(
+            "the operator's directory {shown} is no directory: {kind:?}"
+        ));
+    }
+    if stat.st_uid != rustix::process::getuid().as_raw() {
+        return Err(format!(
+            "the operator's directory {shown} is not this door's own"
+        ));
+    }
+    let mode = stat.st_mode & 0o7777;
+    if mode != 0o700 {
+        return Err(format!(
+            "the operator's directory {shown} stands at {mode:o}, not 0700"
+        ));
+    }
+    Ok(())
+}
+
+/// The door as its command starts it: the socket it is given on standard
+/// input, the group of that socket's file as the instance's group, and
+/// the login user named to it. Err is the door's settings failing, each
+/// word a reason the person can act on, and the first words are always
+/// standard input's.
 pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     let listener = listener_from_stdin()?;
-    let stat =
-        rustix::fs::fstat(&listener).map_err(|e| format!("the door socket does not read: {e}"))?;
+    let group_gid = instance_group(&listener)?;
+    // The operator's own directory comes from the socket: the door builds
+    // and cleans each run's directories under it, so it must stand as the
+    // instance's bootstrap made it before the door takes its first ask.
+    let op = operator_dir(&listener)?;
+    check_operator_dir(&op)?;
     let var = |key: &str| std::env::var(key).ok();
     let login = var(LOGIN_UID_ENV).ok_or(format!("{LOGIN_UID_ENV} is not set"))?;
     let login_uid = login
@@ -1248,18 +1502,19 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
         std::fs::read_to_string("/etc/group").map_err(|e| format!("the group file: {e}"))?;
     let login_name = user_of(&passwd, login_uid)
         .ok_or_else(|| format!("{LOGIN_UID_ENV} names no account in the passwd"))?;
-    let group = group_of(&group_text, stat.st_gid).ok_or_else(|| {
+    let group = group_of(&group_text, group_gid).ok_or_else(|| {
         format!(
             "the door socket's group {} is no one row in the group file",
-            stat.st_gid
+            group_gid
         )
     })?;
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
     Ok((
         Service::new(
             operator,
-            Peer::new(login_uid, login_name, group, stat.st_gid),
+            Peer::new(login_uid, login_name, group, group_gid),
             group_text,
+            op,
         ),
         listener,
     ))
@@ -1271,5 +1526,387 @@ fn stopped_of(bad: Bad) -> Stopped {
     match bad {
         Bad::Closed | Bad::Shape => Stopped::Crashed,
         Bad::Wait => Stopped::Late,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::fd::{AsFd, BorrowedFd};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    /// A door of one's own, with its operator's directory standing under
+    /// a kept temporary place at 0700 as the instance's bootstrap makes
+    /// it, and its peer this process itself.
+    fn law_service() -> (Service, tempfile::TempDir) {
+        let keep = tempfile::tempdir().expect("the door's place");
+        let op = keep.path().join("op");
+        fs::create_dir_all(&op).expect("the operator's directory");
+        fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("the door's own 0700");
+        let uid = rustix::process::getuid().as_raw();
+        let gid = rustix::process::getgid().as_raw();
+        let service = Service::new(
+            Operator::new(4).expect("an operator"),
+            Peer::new(uid, "law".to_string(), "lawgrp".to_string(), gid),
+            String::new(),
+            op,
+        );
+        (service, keep)
+    }
+
+    /// The byte and the descriptor of a gift out, the way an asker sends
+    /// its channel: one data byte with the descriptor as `SCM_RIGHTS`.
+    fn gift(stream: &UnixStream, fd: BorrowedFd<'_>) {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+        let data = [1u8];
+        let iov = [std::io::IoSlice::new(&data)];
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut cmsg = SendAncillaryBuffer::new(&mut space);
+        let fds = [fd];
+        assert!(
+            cmsg.push(SendAncillaryMessage::ScmRights(&fds)),
+            "the gift of one descriptor does not fit"
+        );
+        rustix::net::sendmsg(stream, &iov, &mut cmsg, SendFlags::empty())
+            .expect("the gift goes out");
+    }
+
+    #[test]
+    fn the_accept_pass_list_names_its_errors_and_no_other() {
+        for (errno, name, pauses) in ACCEPT_PASSES {
+            let got = accept_pass(&io::Error::from_raw_os_error(errno.raw_os_error()));
+            assert_eq!(
+                got.map(|(n, _)| n),
+                Some(name),
+                "the accept error {} is not named {name}",
+                errno.raw_os_error()
+            );
+            let (_, listed) = got.expect("the pass is on the list");
+            assert_eq!(listed, pauses, "the pause of {name} reads wrong");
+        }
+        assert!(
+            accept_pass(&io::Error::from_raw_os_error(
+                rustix::io::Errno::ACCESS.raw_os_error()
+            ))
+            .is_none(),
+            "an accept error off the list passed"
+        );
+        assert!(
+            accept_pass(&io::Error::other("no errno at all")).is_none(),
+            "an error of no errno passed"
+        );
+    }
+
+    #[test]
+    fn the_accept_loop_passes_its_named_errors_and_ends_on_no_other() {
+        let (service, _keep) = law_service();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let queue = [
+            (rustix::io::Errno::INTR, "EINTR"),
+            (rustix::io::Errno::MFILE, "EMFILE"),
+            (rustix::io::Errno::CONNABORTED, "ECONNABORTED"),
+        ];
+        let mut at = 0usize;
+        let mut took = false;
+        let mut accept = || -> io::Result<UnixStream> {
+            if at < queue.len() {
+                let (errno, name) = queue[at];
+                events.lock().unwrap().push(name.to_string());
+                at += 1;
+                return Err(io::Error::from_raw_os_error(errno.raw_os_error()));
+            }
+            if !took {
+                took = true;
+                events.lock().unwrap().push("took a connection".to_string());
+                let (asker, door_end) = UnixStream::pair().expect("a connection");
+                drop(asker);
+                return Ok(door_end);
+            }
+            events
+                .lock()
+                .unwrap()
+                .push("EACCES ends the loop".to_string());
+            Err(io::Error::from_raw_os_error(
+                rustix::io::Errno::ACCESS.raw_os_error(),
+            ))
+        };
+        let start = Instant::now();
+        let err = service
+            .serve_accepts(&mut accept)
+            .expect_err("the loop ends on the error off the list");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::ACCESS.raw_os_error()),
+            "the loop ended on something else: {err}"
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "EINTR",
+                "EMFILE",
+                "ECONNABORTED",
+                "took a connection",
+                "EACCES ends the loop"
+            ],
+            "the accept loop did not pass its named errors and take its connection"
+        );
+        let waited = start.elapsed();
+        assert!(
+            waited >= ACCEPT_BACKOFF,
+            "the shortage of descriptors took no pause: {waited:?}"
+        );
+        assert!(
+            waited < ACCEPT_BACKOFF * 20,
+            "the pause of a shortage is no short one: {waited:?}"
+        );
+    }
+
+    #[test]
+    fn an_accept_error_off_the_pass_list_ends_the_loop_at_once() {
+        let (service, _keep) = law_service();
+        let calls = Arc::new(Mutex::new(0usize));
+        let counter = calls.clone();
+        let mut accept = || -> io::Result<UnixStream> {
+            *counter.lock().unwrap() += 1;
+            Err(io::Error::from_raw_os_error(
+                rustix::io::Errno::ACCESS.raw_os_error(),
+            ))
+        };
+        let start = Instant::now();
+        let err = service
+            .serve_accepts(&mut accept)
+            .expect_err("an accept error off the list ends the loop");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::ACCESS.raw_os_error()),
+            "the loop ended on something else: {err}"
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            1,
+            "the loop asked again after an accept error off the list"
+        );
+        assert!(
+            start.elapsed() < ACCEPT_BACKOFF,
+            "an accept error that asks no pause was paused on"
+        );
+    }
+
+    #[test]
+    fn a_channel_gift_arrives_close_on_exec() {
+        let (asker, door_end) = UnixStream::pair().expect("the ask's connection");
+        let (_ours, theirs) = UnixStream::pair().expect("the run's channel");
+        gift(&asker, theirs.as_fd());
+        drop(theirs);
+        let fd = recv_channel(&door_end)
+            .expect("the gift reads")
+            .expect("a descriptor rides with the byte");
+        let flags = rustix::io::fcntl_getfd(&fd).expect("the descriptor's flags");
+        assert!(
+            flags.contains(rustix::io::FdFlags::CLOEXEC),
+            "the gifted channel is not close-on-exec"
+        );
+        assert!(
+            channel_kind(&fd).is_ok(),
+            "a unix stream gift answered as no channel"
+        );
+    }
+
+    #[test]
+    fn a_pipe_gift_is_refused_by_name() {
+        let (asker, door_end) = UnixStream::pair().expect("the ask's connection");
+        let (reader, writer) = rustix::pipe::pipe().expect("a pipe");
+        gift(&asker, reader.as_fd());
+        drop((reader, writer));
+        let fd = recv_channel(&door_end)
+            .expect("the gift reads")
+            .expect("a descriptor rides with the byte");
+        assert_eq!(
+            channel_kind(&fd),
+            Err(DOOR_REFUSALS[3]),
+            "a pipe answered as the run's channel"
+        );
+    }
+
+    #[test]
+    fn a_datagram_gift_is_refused_by_name() {
+        let (asker, door_end) = UnixStream::pair().expect("the ask's connection");
+        let (_kept, gift_end) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::DGRAM,
+            rustix::net::SocketFlags::empty(),
+            None,
+        )
+        .expect("a datagram pair");
+        gift(&asker, gift_end.as_fd());
+        drop((_kept, gift_end));
+        let fd = recv_channel(&door_end)
+            .expect("the gift reads")
+            .expect("a descriptor rides with the byte");
+        assert_eq!(
+            channel_kind(&fd),
+            Err(DOOR_REFUSALS[3]),
+            "a datagram answered as the run's channel"
+        );
+    }
+
+    /// The operator's directory the door starts on: this uid's own,
+    /// standing at 0700, judged with the link not followed. Each law
+    /// names the refusal it expects, not only that there is one.
+    #[test]
+    fn a_missing_operators_directory_is_refused_by_name() {
+        let keep = tempfile::tempdir().expect("a place beside the directory");
+        let gone = keep.path().join("op");
+        let why = check_operator_dir(&gone).expect_err("a directory that is not there is refused");
+        assert!(
+            why.contains("does not read"),
+            "the refusal of a missing directory does not name it: {why}"
+        );
+    }
+
+    #[test]
+    fn a_link_for_the_operators_directory_is_refused_without_follow() {
+        let keep = tempfile::tempdir().expect("a place for the directory and its link");
+        let good = keep.path().join("op");
+        fs::create_dir_all(&good).expect("the good directory");
+        fs::set_permissions(&good, fs::Permissions::from_mode(0o700)).expect("the good mode");
+        let link = keep.path().join("op-link");
+        std::os::unix::fs::symlink(&good, &link).expect("the link to the good directory");
+        let why = check_operator_dir(&link).expect_err("a link is no operator's directory");
+        assert!(
+            why.contains("is no directory"),
+            "the refusal of a link does not name it: {why}"
+        );
+        assert!(
+            good.exists(),
+            "the check read through the link to the directory behind it"
+        );
+    }
+
+    #[test]
+    fn an_operators_directory_of_the_wrong_mode_is_refused_by_name() {
+        for mode in [0o755u32, 0o770] {
+            let keep = tempfile::tempdir().expect("a place for the directory");
+            let dir = keep.path().join("op");
+            fs::create_dir_all(&dir).expect("the directory");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode))
+                .expect("the wrong mode stands");
+            let why = check_operator_dir(&dir).expect_err(
+                "a directory of the wrong mode is refused: the mode must be exactly 0700",
+            );
+            assert!(
+                why.contains("not 0700"),
+                "the refusal of mode {mode:o} does not name the mode: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operators_directory_of_another_uid_is_refused_by_name() {
+        if rustix::process::getuid().as_raw() == 0 {
+            eprintln!(
+                "skipped: the law runs as root, where no directory is another uid's own; \
+                 the refusal stands for every other door"
+            );
+            return;
+        }
+        // A directory that exists and belongs to root, the one such
+        // place every host has.
+        let why = check_operator_dir(Path::new("/"))
+            .expect_err("the door may not start on another uid's directory");
+        assert!(
+            why.contains("not this door's own"),
+            "the refusal of another uid does not name it: {why}"
+        );
+    }
+
+    #[test]
+    fn the_door_starts_on_its_own_0700_operators_directory() {
+        let keep = tempfile::tempdir().expect("a place for the directory");
+        let dir = keep.path().join("op");
+        fs::create_dir_all(&dir).expect("the directory");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("the door's own mode");
+        check_operator_dir(&dir).expect("the door's own 0700 directory is accepted");
+    }
+
+    /// One ask of the door through its own path, with a gift that is
+    /// no stream socket: the whole ask frame goes out first, then the
+    /// gift as `SCM_RIGHTS`, and the door's keyed answer comes back.
+    fn answer_to_gift(fd: BorrowedFd<'_>) -> Answer {
+        let (service, _keep) = law_service();
+        let (mut asker, mut door_end) = UnixStream::pair().expect("the ask's connection");
+        let mut ask = Ask::new(
+            "law".to_string(),
+            Vec::new(),
+            30_000,
+            r#"{"trigger":"gate"}"#.to_string(),
+            Roots::new(""),
+            Vec::new(),
+        );
+        ask.key = 7;
+        ask.id = 3;
+        write_ask(&mut asker, &ask).expect("the ask goes out");
+        gift(&asker, fd);
+        service.handle(&mut door_end);
+        // The door answers on the connection it read the ask from: the
+        // answer arrives on the asker's end, which stays open for it.
+        let (key, id, answer) = read_answer_at(&mut asker).expect("an answer comes back");
+        assert_eq!((key, id), (7, 3), "the answer does not echo its ask");
+        answer
+    }
+
+    /// The door judges the gift on its own ask path, not only at the
+    /// read: a pipe and a datagram are each refused by name before the
+    /// run is attempted.
+    #[test]
+    fn the_ask_path_refuses_a_pipe_gift_by_name() {
+        let (reader, writer) = rustix::pipe::pipe().expect("a pipe");
+        let answer = answer_to_gift(reader.as_fd());
+        match answer {
+            Answer::Refused(why) => assert_eq!(
+                why, DOOR_REFUSALS[3],
+                "the door refused the pipe gift for another reason"
+            ),
+            other => panic!("the door took a pipe gift as the run's channel: {other:?}"),
+        }
+        drop((reader, writer));
+    }
+
+    #[test]
+    fn the_ask_path_refuses_a_datagram_gift_by_name() {
+        let (_kept, gift_end) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::DGRAM,
+            rustix::net::SocketFlags::empty(),
+            None,
+        )
+        .expect("a datagram pair");
+        let answer = answer_to_gift(gift_end.as_fd());
+        match answer {
+            Answer::Refused(why) => assert_eq!(
+                why, DOOR_REFUSALS[3],
+                "the door refused the datagram gift for another reason"
+            ),
+            other => panic!("the door took a datagram gift as the run's channel: {other:?}"),
+        }
+        drop((_kept, gift_end));
+    }
+
+    /// The socket at `<var>/sock/op.sock` names the operator's place
+    /// `<var>/op`, read from the listener's own bound path.
+    #[test]
+    fn the_socket_names_the_operators_directory_beside_the_sock() {
+        let keep = tempfile::tempdir().expect("a place for the socket");
+        let sock_dir = keep.path().join("sock");
+        fs::create_dir_all(&sock_dir).expect("the sock directory");
+        let listener = UnixListener::bind(sock_dir.join("op.sock")).expect("the door's socket");
+        let op = operator_dir(&listener).expect("the socket names the operator's place");
+        assert_eq!(
+            op,
+            keep.path().join("op"),
+            "the socket at <var>/sock/op.sock must name <var>/op"
+        );
     }
 }
