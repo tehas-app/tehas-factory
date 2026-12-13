@@ -1000,7 +1000,7 @@ plugin_rule_user() { # <id>
 # The directories of the instance: "<path> <owner> <group> <mode>".
 plugin_dirs() { # <id> <login>
   local d=$plugin_var/$1
-  printf '%s\n' "$d/view $2 tehas-op-$1 750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
+  printf '%s\n' "$d/view $2 tehas-op-$1 2750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
     "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700"
 }
 
