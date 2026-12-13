@@ -70,9 +70,20 @@ use crate::{mount_of, stays_on_root};
 
 /// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
 /// It is one file's cap only; the total of `/state` is its own bound,
-/// and `/out` and `/work` hold no total (part 1.4 names no number for
-/// them, and none is guessed here).
+/// and the run's `/out` and `/work` share the one total of
+/// [`RUN_TOTAL`].
 pub const WRITE_CAP: usize = 256 << 20;
+
+/// The bytes one run's `/out` and `/work` hold in all, together: 1 GiB.
+/// The spec's Disk section caps each file a run writes at 256 MiB
+/// within a host-call budget of 10 000, which leaves a run free to ask
+/// for terabytes; one GiB sits an order of magnitude over a single
+/// full file, where a deliberate plugin stays and a runaway one is
+/// refused with room left on the operator's disk for its own state and
+/// the other runs. A write that would cross it is refused with
+/// `too-large` before anything is made; the bytes written before it
+/// stand and the run goes on.
+pub const RUN_TOTAL: usize = 1 << 30;
 
 /// What one plugin's `/state` holds in all (part 1.4): 256 MiB. A write
 /// past it answers `too-large` before the disk is touched, which fails
@@ -217,6 +228,9 @@ pub struct Files {
     read: Budget,
     /// What `/state` holds in all: [`STATE_TOTAL`], lowered for a law.
     state_total: usize,
+    /// What the run's `/out` and `/work` hold in all, together:
+    /// [`RUN_TOTAL`].
+    run_total: usize,
     /// The entries `/state` holds in all: [`STATE_ENTRIES_MAX`],
     /// lowered for a law.
     state_entries: usize,
@@ -238,6 +252,7 @@ impl Files {
             roots,
             write_cap: WRITE_CAP,
             read,
+            run_total: RUN_TOTAL,
             state_total: STATE_TOTAL,
             state_entries: STATE_ENTRIES_MAX,
             lock_wait: FS_CALL,
@@ -356,6 +371,26 @@ impl Files {
             Some(_) => in_time(path).map(|()| taken),
             None => Ok(None),
         })
+    }
+
+    /// What the run's `/out` and `/work` hold in all: the bytes of the
+    /// files under them, and the entries they hold, files and
+    /// directories counted together. The walk is the one that counts
+    /// `/state`, and it fails closed the same way: past a bound or past
+    /// the operator's own read the total is unknown, and the answer is
+    /// the [`CountFail`] of what could not be counted.
+    fn run_dirs_used(&self) -> Result<(usize, usize), CountFail> {
+        let mut bytes = 0usize;
+        let mut entries = 0usize;
+        for dir in [Some(self.roots.out.as_path()), self.roots.work.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            let (b, e) = dir_bytes(dir, usize::MAX)?;
+            bytes = bytes.saturating_add(b);
+            entries = entries.saturating_add(e);
+        }
+        Ok((bytes, entries))
     }
 
     /// The open of the root `path` stands under, and the parts of its
@@ -791,6 +826,37 @@ impl Fs for Files {
                     "{path}: the write is {} levels below /state, past the {} levels /state may hold",
                     rel.parts().len(),
                     STATE_DEPTH_MAX
+                )));
+            }
+        }
+        // The run's own directories share one total (spec part 1.2,
+        // Disk): the walk of `/out` and `/work` says what the run holds
+        // now, and the write goes only if its bytes fit. The write
+        // truncates its target in place, so the bytes of a file already
+        // there are taken off the used total first, judged on a look
+        // that follows no link. Past the total the write is refused
+        // with `too-large` before anything is made; the bytes written
+        // before it stand and the run goes on.
+        if matches!(path.root(), Root::Out(_) | Root::Work(_)) {
+            let (used, _entries) = self.run_dirs_used().map_err(|why| match why {
+                CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
+                CountFail::Io(why) => Error::Unavailable(format!(
+                    "{path}: the operator could not count the run's directories: {why}"
+                )),
+            })?;
+            let mut replaces = 0usize;
+            if let Ok(Some((root, parts))) = self.below(path, false) {
+                if let Ok(Some(stat)) = look(&root, &parts) {
+                    if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
+                        replaces = stat.st_size as usize;
+                    }
+                }
+            }
+            let used = used.saturating_sub(replaces);
+            if used.saturating_add(data.len()) > self.run_total {
+                return Err(Error::TooLarge(format!(
+                    "{path}: the run's /out and /work hold {used} bytes of the run's total of {} bytes",
+                    self.run_total
                 )));
             }
         }
