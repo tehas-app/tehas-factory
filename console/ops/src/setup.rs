@@ -2431,10 +2431,12 @@ fn take_line(file: &Path, k: &str) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
+    // Each line keeps its own bytes and its line end: the filter, not a
+    // rebuild, decides what goes, and a file that holds no line of `k`
+    // comes back byte for byte as it went in.
     let out: String = text
-        .lines()
+        .split_inclusive('\n')
         .filter(|l| !holds_line(l, k))
-        .map(|l| format!("{l}\n"))
         .collect();
     if out == text {
         return Ok(false);
@@ -2447,10 +2449,15 @@ fn take_line(file: &Path, k: &str) -> io::Result<bool> {
 }
 
 /// Whether the line sets `k`: the optional `export` word and the value
-/// aside, the name before the `=` is what names a line.
+/// aside, the name before the `=` is what names a line. A shell that
+/// sources the file reads `export` followed by a blank, a space or a
+/// tab, so a tab counts as much as a space.
 fn holds_line(line: &str, k: &str) -> bool {
-    let l = line.trim_start();
-    let l = l.strip_prefix("export ").unwrap_or(l).trim_start();
+    let l = line.trim();
+    let l = match l.strip_prefix("export") {
+        Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start_matches([' ', '\t']),
+        _ => l,
+    };
     l.split_once('=').is_some_and(|(key, _)| key.trim() == k)
 }
 
@@ -2690,6 +2697,34 @@ mod tests {
         assert_eq!(
             fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
+        );
+    }
+
+    /// take_line decides from what matched and keeps every other line's
+    /// bytes and line end: a file with CRLF ends, no final newline and
+    /// no line of the name comes back byte for byte and says no line
+    /// went, and `export` followed by a tab is an assignment a sourcing
+    /// shell reads, so that line goes and the others keep their bytes.
+    #[test]
+    fn take_line_keeps_the_bytes_of_the_lines_that_stay() {
+        let d = scratch("take-bytes");
+        let f = d.join("env");
+        let quiet = "TEHAS_REPO=acme/widget\r\nTEHAS_ADAPTER_UPSTREAM=direct";
+        fs::write(&f, quiet).unwrap();
+        assert!(
+            !take_line(&f, "TEHAS_ADAPTER_UPSTREAM_SPKI").unwrap(),
+            "no line of the name went"
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap(), quiet, "every byte stands");
+        fs::write(&f, "export\tTEHAS_ADAPTER_UPSTREAM_CERT_KEY=/k\r\nkeep=me\r\n").unwrap();
+        assert!(
+            take_line(&f, "TEHAS_ADAPTER_UPSTREAM_CERT_KEY").unwrap(),
+            "export followed by a tab is an assignment"
+        );
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "keep=me\r\n",
+            "the line that stays keeps its bytes and its line end"
         );
     }
 
