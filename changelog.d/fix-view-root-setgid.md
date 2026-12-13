@@ -12,4 +12,4 @@
 ### Adopter action
 
 A host set up before this release has its view at 0750: run
-`sudo bootstrap.sh plugins <user>` once and the view becomes 2750.
+`sudo ./bootstrap.sh plugins <user>` once and the view becomes 2750.
