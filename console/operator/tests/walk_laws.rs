@@ -181,11 +181,11 @@ fn the_fallback_walk_refuses_what_openat2_refuses() {
     });
 }
 
-/// A mount between the parts crosses to another device: openat2 refuses
-/// it with `NO_XDEV` and the fallback walk must refuse it too. Making a
-/// mount without privilege is what the host may refuse: when it does,
-/// the law says so and the walk's own device check stands its unit law
-/// in `src`.
+/// A mount between the parts crosses onto another mount: openat2
+/// refuses it with `NO_XDEV` and the fallback walk must refuse it too,
+/// judged by the mount id check. Making a mount without privilege is
+/// what the host may refuse: when it does, the law says so and the
+/// walk's own mount id check stands its unit law in `src`.
 #[test]
 fn a_mount_between_the_parts_is_refused_by_the_walk_too() {
     let world = World::new();
@@ -246,9 +246,9 @@ fn a_bind_mount_over_a_written_last_part_is_refused_by_the_write_too() {
     let _ = rustix::mount::unmount(at.as_os_str(), rustix::mount::UnmountFlags::DETACH);
     for (mode, answer) in [("openat2", plain), ("the walk", forced)] {
         match answer {
-            Ok(()) => panic!(
-                "the write crossed a mount under {mode} and overwrote the file outside"
-            ),
+            Ok(()) => {
+                panic!("the write crossed a mount under {mode} and overwrote the file outside")
+            }
             Err(Error::Missing(_)) => {}
             Err(why) => {
                 panic!("the write answered the mount crossing under {mode} otherwise: {why:?}")
@@ -284,7 +284,9 @@ fn a_bind_mount_behind_a_written_middle_part_is_refused_by_the_write_too() {
         );
         return;
     }
-    let plain = world.files().write(&ask("/out/a/m/new.txt"), b"probe".to_vec());
+    let plain = world
+        .files()
+        .write(&ask("/out/a/m/new.txt"), b"probe".to_vec());
     let forced = walk_on(|| {
         let mut files = world.files();
         files.write(&ask("/out/a/m/new.txt"), b"probe".to_vec())
@@ -352,11 +354,11 @@ fn a_bind_mounted_entry_is_refused_by_stat_too() {
     let _ = rustix::mount::unmount(at_dir.as_os_str(), rustix::mount::UnmountFlags::DETACH);
     let _ = rustix::mount::unmount(at_file.as_os_str(), rustix::mount::UnmountFlags::DETACH);
     for (mode, answers) in [("openat2", plain), ("the walk", forced)] {
-        for (name, answer) in
-            [("/out/a/b/mnt", answers.0), ("/out/a/b/s", answers.1)]
-        {
+        for (name, answer) in [("/out/a/b/mnt", answers.0), ("/out/a/b/s", answers.1)] {
             match answer {
-                Ok(stat) => panic!("a stat answered the mounted entry {name} under {mode}: {stat:?}"),
+                Ok(stat) => {
+                    panic!("a stat answered the mounted entry {name} under {mode}: {stat:?}")
+                }
                 Err(Error::Missing(_)) | Err(Error::Refused(_)) => {}
                 Err(why) => {
                     panic!("the stat of {name} answered the mount otherwise under {mode}: {why:?}")

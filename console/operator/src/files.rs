@@ -24,14 +24,20 @@
 //! under any root. A step already started may still finish after the
 //! answer.
 //!
-//! No open under a root follows a link, at any step or in any race:
-//! every open is made by handle from the root's own descriptor, with
-//! openat2 refusing anything the root does not hold beneath it, and a
-//! per part walk with O_NOFOLLOW where the kernel lacks it. Every open
-//! adds O_NONBLOCK and O_CLOEXEC, and the kind of an entry is judged on
-//! the open handle, never on an earlier look: only a regular file is
-//! read, only a directory is listed, and a device, fifo or socket is
-//! refused, never opened for reading and never waited on.
+//! No open under a root follows a link or crosses a mount, at any step
+//! or in any race, whether it serves a read, a write, a listing, a
+//! stat or the walks that count and clean: every open is made by
+//! handle from the root's own descriptor, with openat2 refusing
+//! anything the root does not hold beneath it, no link at any step,
+//! no magic link and no mount crossing, and a per part walk with
+//! O_NOFOLLOW where the kernel lacks it, every step and the last part
+//! judged by mount identity. Every open adds O_NONBLOCK and
+//! O_CLOEXEC, and the kind of an entry is judged on the open handle,
+//! never on an earlier look: only a regular file is read, only a
+//! directory is listed and entered, a write judges what its own open
+//! found, a stat judges on an O_PATH handle that attaches to nothing,
+//! and a device, fifo or socket is refused, never opened for reading
+//! and never waited on.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
