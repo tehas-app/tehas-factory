@@ -387,14 +387,19 @@ fn asks(feature: &Feature, value: &str) -> bool {
     }
 }
 
-/// Whether a selector's `value` names nothing: unset, empty, or the word
-/// its setting's rule holds for none, as `direct` of the upstream.
+/// Whether a selector's `value` names nothing: the feature's setting
+/// holds the rule that names a word for none, and the load's one
+/// decision on the value, [`crate::settings::load::names_upstream`],
+/// says the value is empty or that word. The check of the row and the
+/// decision on the value together are the registry's half of the one
+/// decision: the load, the setup run and the update's list answer the
+/// same question at the same function, so no reader can part from
+/// another on what an upstream is.
 fn names_nothing(feature: &Feature, value: &str) -> bool {
     value.is_empty()
-        || crate::settings::rules::TABLE.iter().any(|s| {
-            s.name == feature.setting
-                && matches!(s.rule, crate::settings::rules::Rule::Upstream(none) if none == value)
-        })
+        || (crate::settings::rules::TABLE.iter().any(|s| {
+            s.name == feature.setting && matches!(s.rule, crate::settings::rules::Rule::Upstream(_))
+        }) && !crate::settings::load::names_upstream(value))
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -1266,6 +1271,81 @@ mod tests {
             );
         }
         assert!(on_with("adapter", &vars(&[]), false));
+    }
+
+    /// The one reading of the upstream feature, for every reader the
+    /// table can hand: at each value the rule table hands the registry,
+    /// what `flags` reports, what the feature adds to the install list,
+    /// what `needs` says and whether the feature reads as on all agree
+    /// with each other and with the contract's flag sentence: the
+    /// release has the feature with every value its rule takes, named
+    /// or not. A malformed value is the load's to stop on before any
+    /// reader sees it, so the registry never reads the feature as asked
+    /// for: the needs wording a building selector would get, the line
+    /// taken out, is pinned all the same.
+    #[test]
+    fn the_upstream_reads_on_in_every_reader_at_every_value_the_table_hands_it() {
+        let name = "adapter-upstream";
+        let contract = include_str!("../../../host/docs/contract.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            contract.contains("`flags.adapter-upstream` reports that this release has the feature, and `TEHAS_ADAPTER_UPSTREAM` says which upstream the adapter host speaks to."),
+            "contract.md does not say what the flag reports"
+        );
+        let base = installs_in(&vars(&[]));
+        // The release's own reading, with no line: flags and on agree.
+        assert!(flags().contains(&(name, true)));
+        assert!(on_in(name, &vars(&[])));
+        for value in ["", "direct", "https://a.example"] {
+            let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", value)]);
+            assert!(on_in(name, &get), "{value:?}");
+            assert_eq!(
+                needs(name, "the upstream", &get),
+                Ok(()),
+                "{value:?} reads on, so it needs nothing"
+            );
+            assert_eq!(installs_in(&get), base, "{value:?}");
+        }
+        // The rule refuses a malformed value, so the load stops before
+        // any reader of the registry sees it. The registry's own answer
+        // on such a value is the building wording, the line out.
+        let malformed = "https://192.0.2.4";
+        assert!(crate::settings::rules::check("TEHAS_ADAPTER_UPSTREAM", malformed).is_err());
+        let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", malformed)]);
+        assert!(!on_in(name, &get), "{malformed:?}");
+        assert_eq!(
+            needs(name, "the upstream", &get),
+            Err(format!(
+                "the upstream needs the feature {name}: take the TEHAS_ADAPTER_UPSTREAM line out"
+            ))
+        );
+        assert_eq!(installs_in(&get), base);
+    }
+
+    /// The registry's names-none reading and the load's `names_upstream`
+    /// answer alike on every kind of value: one decision, asked in two
+    /// places, can never part.
+    #[test]
+    fn the_registry_and_the_load_answer_the_upstream_naming_none_alike() {
+        let feature = find("adapter-upstream").unwrap();
+        for value in [
+            "",
+            "direct",
+            "https://a.example",
+            "https://localhost",
+            "https://gw.localhost",
+            "DIRECT",
+            " https://a.example",
+            "https://192.0.2.4",
+        ] {
+            assert_eq!(
+                names_nothing(feature, value),
+                !crate::settings::load::names_upstream(value),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

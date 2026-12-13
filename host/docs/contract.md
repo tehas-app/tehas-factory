@@ -2095,7 +2095,9 @@ names none.
 
 `flags.adapter-upstream` is `true` while `TEHAS_ADAPTER_UPSTREAM` is unset,
 empty, `direct` or a well formed upstream: naming an upstream never turns
-the feature off.
+the feature off. `flags.adapter-upstream` reports that this release has the
+feature, and `TEHAS_ADAPTER_UPSTREAM` says which upstream the adapter host
+speaks to.
 
 The mint port exists and the factory's own calls use it: with an
 upstream named, the token of a cycle, a planning turn or a session, the
