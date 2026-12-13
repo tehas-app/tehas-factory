@@ -161,6 +161,13 @@ From then on the record counts, not the hash. For each instance it makes:
   a regular file, stops the run before any change. The write looks again:
   one that bootstrap did not write and that came after that check is left
   as it is, and the run stops there.
+- the person's socket file `~/.config/tehas/adapter-sock.env`, whose first
+  line is the mark and whose second is
+  `TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/<id>/sock`: the same check rule and
+  the same owner `<user>` as the drop ins, the mark naming the file as one
+  bootstrap wrote. `host/env.sh` exports its lines into every login shell,
+  so the person's commands find the adapter host's socket without the
+  units' environment. Clearing the drop ins removes this file too.
 
 `--repo` names the instance's repository, the `TEHAS_REPO` of its
 settings, which root does not read. The adapter host's unit carries it as

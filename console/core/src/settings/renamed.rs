@@ -106,11 +106,23 @@ pub fn value_in(text: &[u8], name: &str) -> Option<String> {
         })
 }
 
+/// Whether the row of `old` is read rather than refused when an upstream
+/// is named: the bot's login, which the factory's manager writes and the
+/// load reads in place of `state/github/login` (load.rs `app_login`). No
+/// other row is read with an upstream named.
+pub fn read_when_upstream(old: &str) -> bool {
+    old == "TEHAS_BOT_LOGIN"
+}
+
 /// Every row that `text`, a file named `file`, still sets with a value that
-/// does not load quietly: one line each, in the file's order of rows.
-pub fn found_in(text: &[u8], file: &str) -> Vec<String> {
+/// does not load quietly: one line each, in the file's order of rows. With
+/// `upstream` the file names one (the same decision as the load,
+/// [`super::load::names_upstream`]), the row of the bot login is not
+/// listed: the line the factory's manager writes is read, not refused.
+pub fn found_in(text: &[u8], file: &str, upstream: bool) -> Vec<String> {
     rows()
         .into_iter()
+        .filter(|row| !(upstream && read_when_upstream(row.old)))
         .filter(|row| value_in(text, row.old).is_some_and(|v| !quiet(row.old, &v)))
         .map(|row| format!("{} (see {file})", row.why()))
         .collect()
@@ -171,7 +183,7 @@ mod tests {
     #[test]
     fn every_row_a_file_sets_is_listed_and_a_quiet_value_is_not() {
         let text = b"TEHAS_EASY_MERGE=0\nTEHAS_IMPROVE_REPO=acme/backlog\nTEHAS_BOT_LOGIN=x[bot]\n";
-        let found = found_in(text, "/i/instance.env");
+        let found = found_in(text, "/i/instance.env", false);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].starts_with("TEHAS_IMPROVE_REPO is no longer read: "));
         assert!(found[1].starts_with("TEHAS_BOT_LOGIN is no longer read: "));

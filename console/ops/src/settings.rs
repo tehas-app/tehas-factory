@@ -164,8 +164,15 @@ pub(crate) fn instance_dir(vars: &Vars) -> String {
 /// A refused load's line, `tehas: ` and all, then every other row of
 /// api/renames-1.0.tsv and every line of a feature still being built set in
 /// `<dir>/instance.env` and `<config>/env`: the load stops at the first.
-pub(crate) fn refused(line: String, dir: &str, config: &str) -> Vec<String> {
-    let mut found = renamed_lines(dir, config);
+/// `bash` is the shell the load ran instance.env through.
+pub(crate) fn refused(
+    line: String,
+    dir: &str,
+    config: &str,
+    loaded: &Vars,
+    bash: &str,
+) -> Vec<String> {
+    let mut found = renamed_lines(dir, config, loaded, bash);
     for line in building_lines(dir, config) {
         if !found.contains(&line) {
             found.push(line);
@@ -178,11 +185,44 @@ pub(crate) fn refused(line: String, dir: &str, config: &str) -> Vec<String> {
 }
 
 /// Every row of api/renames-1.0.tsv the instance and the credential file still
-/// set, as the load words each.
-fn renamed_lines(dir: &str, config: &str) -> Vec<String> {
-    [format!("{dir}/instance.env"), format!("{config}/env")]
-        .iter()
-        .flat_map(|file| renamed::found_in(&fs::read(file).unwrap_or_default(), file))
+/// set, as the load words each. The decision that an upstream is named is
+/// the load's own, read from what its load left: the load sourced
+/// instance.env, and the same value answered with `names_upstream` is
+/// asked here, so the list and the load cannot part on comments, quotes
+/// or repeated lines (with an upstream named the bot login line the
+/// manager writes is read, not refused (load.rs `renamed`), and telling
+/// the operator to take it out would break the factory it stands on).
+/// A load that stopped before it sourced instance.env left no upstream
+/// behind at all: the file is then sourced once through the same host
+/// the load reads it with, and the same `names_upstream` answers, so the
+/// list keeps the one reading even when the stop came early. The
+/// credential file is the host's, and the load
+/// reads no line of it, with an upstream named or not (load.rs `renamed`
+/// reads it with false): every row set there is refused, the bot login
+/// row included.
+fn renamed_lines(dir: &str, config: &str, loaded: &Vars, bash: &str) -> Vec<String> {
+    let instance = format!("{dir}/instance.env");
+    let upstream = if loaded.is_set("TEHAS_ADAPTER_UPSTREAM") {
+        load::names_upstream(&loaded.text("TEHAS_ADAPTER_UPSTREAM"))
+    } else {
+        let mut host = Real {
+            bash: bash.to_string(),
+            warned: None,
+        };
+        let sourced = host.source(&instance, loaded);
+        let value = sourced
+            .vars
+            .iter()
+            .find(|(name, _)| name == b"TEHAS_ADAPTER_UPSTREAM")
+            .map_or_else(Vec::new, |(_, value)| value.clone());
+        load::names_upstream(&String::from_utf8_lossy(&value))
+    };
+    let creds = format!("{config}/env");
+    [(instance.as_str(), upstream), (creds.as_str(), false)]
+        .into_iter()
+        .flat_map(|(file, upstream)| {
+            renamed::found_in(&fs::read(file).unwrap_or_default(), file, upstream)
+        })
         .map(|line| format!("tehas: {line}"))
         .collect()
 }
@@ -197,11 +237,17 @@ fn building_lines(dir: &str, config: &str) -> Vec<String> {
         .collect()
 }
 
-/// [`refused`] for a load that started from `start`, the line without its
-/// `tehas: `.
-fn refused_from(start: &Vars, line: &str) -> Vec<String> {
+/// [`refused`] for a load that started from `start` and left `loaded`,
+/// the line without its `tehas: `.
+fn refused_from(start: &Vars, loaded: &Vars, line: &str, bash: &str) -> Vec<String> {
     let config = format!("{}/.config/tehas", start.text("HOME"));
-    refused(format!("tehas: {line}"), &instance_dir(start), &config)
+    refused(
+        format!("tehas: {line}"),
+        &instance_dir(start),
+        &config,
+        loaded,
+        bash,
+    )
 }
 
 /// tehas_load on `vars`, for a program that runs what follows itself. Err is
@@ -253,14 +299,14 @@ fn run_load(uid: &str, bash: &str) -> u8 {
     match got {
         Ok(()) => 0,
         Err(line) => {
-            say_refused(&start, &line);
+            say_refused(&start, &vars, &line, bash);
             exit::SETTINGS
         }
     }
 }
 
-fn say_refused(start: &Vars, line: &str) {
-    for line in refused_from(start, line) {
+fn say_refused(start: &Vars, loaded: &Vars, line: &str, bash: &str) {
+    for line in refused_from(start, loaded, line, bash) {
         eprintln!("{line}");
     }
 }
@@ -269,7 +315,7 @@ fn run_require(uid: &str, bash: &str) -> u8 {
     let start = this_environment();
     let mut vars = start.clone();
     if let Err(line) = load_into(&mut vars, uid, bash) {
-        say_refused(&start, &line);
+        say_refused(&start, &vars, &line, bash);
         return exit::SETTINGS;
     }
     match require(&INSTANCE_SETTINGS, &vars) {
@@ -310,7 +356,7 @@ pub fn load_here(uid: &str, bash: &str) -> Result<Vars, u8> {
     match got {
         Ok(()) => Ok(vars),
         Err(line) => {
-            say_refused(&start, &line);
+            say_refused(&start, &vars, &line, bash);
             Err(exit::SETTINGS)
         }
     }
@@ -391,7 +437,7 @@ pub fn config_check(dir: &str, env: Option<&str>, bash: &str) -> (Vec<String>, b
     let uid = sandbox::user();
     let uid = uid.split(':').next().unwrap_or_default().to_string();
     let mut warned = Vec::new();
-    let found = crate::update::findings::settings_findings(vars, |vars| {
+    let found = crate::update::findings::settings_findings(vars, bash, |vars| {
         load_keeping_warnings(vars, &uid, bash, &mut warned)
             .map_err(|line| format!("tehas: {line}"))?;
         // After the load, which would check the marker as a value.
@@ -760,5 +806,200 @@ mod tests {
     #[test]
     fn a_line_with_two_lines_in_it_stays_one_value() {
         assert_eq!(pairs(b"A=1\n2\0"), [(b"A".to_vec(), b"1\n2".to_vec())]);
+    }
+
+    const PIN_A: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const PIN_B: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+    /// The refused lines of an instance that holds the four upstream lines,
+    /// the bot login line the factory's manager writes, and a refusal of
+    /// its own (the workarounds pair). The same reading that lets the load
+    /// read the line keeps it out of the refused list: with an upstream
+    /// named the bot login is not listed as no longer read.
+    #[test]
+    fn refused_does_not_list_the_bot_login_when_an_upstream_is_named() {
+        let bot = "TEHAS_BOT_LOGIN is no longer read:";
+        let found = refused_with("https://adapter.example.org");
+        assert!(
+            !found.iter().any(|l| l.contains(bot)),
+            "the line the manager writes must not be listed: {found:?}"
+        );
+        assert!(
+            found.iter().any(|l| l.contains("both above 1")),
+            "the refusal the load stopped on is still said: {found:?}"
+        );
+    }
+
+    /// `direct` and an empty line name no upstream: the refused list says
+    /// the renames words for the bot login line exactly as it does when no
+    /// upstream line is there at all. The values the rule refuses are
+    /// listed as they read: the file's reader trims, so a value of a
+    /// leading space is the none word, and `DIRECT` names an upstream.
+    #[test]
+    fn refused_says_the_renames_words_for_direct_and_empty_as_today() {
+        let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
+        for none in ["direct", "", " direct"] {
+            let found = refused_with(none);
+            assert!(
+                found.iter().any(|l| l.starts_with(words)),
+                "TEHAS_ADAPTER_UPSTREAM={none:?} must give the renames words: {found:?}"
+            );
+        }
+        let found = refused_with("DIRECT");
+        assert!(
+            !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
+            "DIRECT names an upstream: {found:?}"
+        );
+    }
+
+    /// The credential file is the host's, not the manager's: the load
+    /// reads no line of it, with an upstream named or not (load.rs
+    /// `renamed`), so the refused list says the renames words for a bot
+    /// login line there even when that file itself names an upstream.
+    #[test]
+    fn the_credential_file_keeps_the_bot_login_row_refused_as_the_load_does() {
+        let d = tehas_core::testdir::TestDir::new("settings-refused-creds-bot-login");
+        fs::create_dir_all(d.path().join("config")).unwrap();
+        fs::write(
+            d.path().join("instance.env"),
+            "TEHAS_WORKSTREAMS=2\nTEHAS_MAX_CYCLES=2\n",
+        )
+        .unwrap();
+        fs::write(
+            d.path().join("config/env"),
+            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n\
+             TEHAS_BOT_LOGIN=acme-gateway[bot]\n",
+        )
+        .unwrap();
+        let found = refused_on(d.path());
+        let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
+        assert!(
+            found
+                .iter()
+                .any(|l| l.starts_with(words) && l.contains("config/env")),
+            "the load stops on that row for the credential file: {found:?}"
+        );
+    }
+
+    /// Whether an upstream is named is the load's one reading, not a
+    /// second text reader: the list words the bot login row exactly where
+    /// the load reads or refuses the line. A value with a trailing
+    /// comment, a quoted none word with one, and an empty value before a
+    /// comment all source to none, so the list says the renames words as
+    /// it does with no upstream line at all; the last line that sets the
+    /// name wins, as it does for the load, so a direct line followed by a
+    /// real upstream names one and the row stays out of the list.
+    #[test]
+    fn the_refused_list_reads_the_upstream_as_the_load_reads_it() {
+        let words = "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out";
+        for odd in [
+            "direct # none",
+            "\"direct\" # none",
+            " # none",
+            "https://a.example\ndeclare TEHAS_ADAPTER_UPSTREAM=direct",
+        ] {
+            let found = refused_with(odd);
+            assert!(
+                found.iter().any(|l| l.starts_with(words)),
+                "TEHAS_ADAPTER_UPSTREAM={odd:?} sources to none: {found:?}"
+            );
+        }
+        let found = refused_with("direct\ndeclare TEHAS_ADAPTER_UPSTREAM=https://a.example");
+        assert!(
+            !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
+            "the last line names an upstream: {found:?}"
+        );
+    }
+
+    /// A load that stopped before it sourced instance.env still gets the
+    /// list from the file's own lines: the list sources the file once
+    /// through the load's own host and asks `names_upstream` on that
+    /// value, so an upstream factory whose load stopped at the token scan
+    /// is never told to take out the manager's `TEHAS_BOT_LOGIN` line.
+    #[test]
+    fn the_refused_list_asks_the_file_when_the_load_stopped_before_sourcing() {
+        let d = tehas_core::testdir::TestDir::new("settings-refused-before-source");
+        fs::write(
+            d.path().join("instance.env"),
+            format!(
+                "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n\
+                 TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_A} {PIN_B}\"\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key\n\
+                 TEHAS_BOT_LOGIN=acme-gateway[bot]\n\
+                 TEHAS_MODEL_KEY_MAIN=sk-x\n"
+            ),
+        )
+        .unwrap();
+        let dir_name = d.path().as_os_str().as_bytes().to_vec();
+        let mut vars = Vars::new([
+            (b"HOME".to_vec(), dir_name.clone()),
+            (b"TEHAS_INSTANCE_DIR".to_vec(), dir_name),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        let got = load_into(&mut vars, "1000", "/bin/bash");
+        assert!(
+            got.is_err_and(|line| line.contains("TEHAS_MODEL_KEY_")),
+            "the token line stops the load before it sources the file"
+        );
+        assert!(
+            !vars.is_set("TEHAS_ADAPTER_UPSTREAM"),
+            "the stopped load left no upstream behind"
+        );
+        let found = refused(
+            "tehas: the stop's own line".to_string(),
+            &d.path().display().to_string(),
+            &d.path().join("config").display().to_string(),
+            &vars,
+            "/bin/bash",
+        );
+        assert!(
+            !found.iter().any(|l| l.contains("TEHAS_BOT_LOGIN")),
+            "the file names an upstream, so the line the load reads is not listed: {found:?}"
+        );
+    }
+
+    /// `refused` on an instance.env made of the four upstream lines (with
+    /// `upstream` as TEHAS_ADAPTER_UPSTREAM, verbatim: a law may give an
+    /// odd value or a second line), the bot login line and the pair the
+    /// load refuses for another reason. The line is what the load stopped
+    /// on.
+    fn refused_with(upstream: &str) -> Vec<String> {
+        let d = tehas_core::testdir::TestDir::new("settings-refused-bot-login");
+        fs::write(
+            d.path().join("instance.env"),
+            format!(
+                "TEHAS_ADAPTER_UPSTREAM={upstream}\n\
+                 TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_A} {PIN_B}\"\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key\n\
+                 TEHAS_BOT_LOGIN=acme-gateway[bot]\n\
+                 TEHAS_WORKSTREAMS=2\n\
+                 TEHAS_MAX_CYCLES=2\n"
+            ),
+        )
+        .unwrap();
+        refused_on(d.path())
+    }
+
+    /// The refused list as the refused command builds it: the instance's
+    /// own load runs first, so the list is made from what that load left,
+    /// and the line said is the pair the instance refuses on.
+    fn refused_on(dir: &std::path::Path) -> Vec<String> {
+        let dir_name = dir.as_os_str().as_bytes().to_vec();
+        let mut vars = Vars::new([
+            (b"HOME".to_vec(), dir_name.clone()),
+            (b"TEHAS_INSTANCE_DIR".to_vec(), dir_name),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        let _ = load_into(&mut vars, "1000", "/bin/bash");
+        let line = "tehas: TEHAS_WORKSTREAMS (2) and TEHAS_MAX_CYCLES (2) are both above 1";
+        refused(
+            line.to_string(),
+            &dir.display().to_string(),
+            &dir.join("config").display().to_string(),
+            &vars,
+            "/bin/bash",
+        )
     }
 }
