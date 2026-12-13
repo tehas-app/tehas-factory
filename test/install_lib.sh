@@ -126,6 +126,8 @@ files="./.bashrc
 ./tehas/libexec/tehas-cycle.stamp
 ./tehas/libexec/tehas-dispatch
 ./tehas/libexec/tehas-dispatch.stamp
+./tehas/libexec/tehas-gh
+./tehas/libexec/tehas-gh.stamp
 ./tehas/libexec/tehas-mcp
 ./tehas/libexec/tehas-mcp.stamp
 ./tehas/libexec/update

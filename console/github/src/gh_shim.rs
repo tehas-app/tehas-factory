@@ -936,51 +936,11 @@ mod tests {
         );
     }
 
-    /// The container's read-only rule (host/sandbox/gh-shim, run as sh with a
-    /// gh that only says it ran) answers each call as [`reads`] does: one rule,
-    /// until the container runs this module (tehas-app/tehas-factory#4860).
+    /// The image's gh (host/sandbox/gh-shim) holds no rule of its own: with no
+    /// tehas-gh where it looks, it runs no call at all, not even a read
+    /// (tehas-app/tehas-factory#4860).
     #[test]
-    fn the_container_shim_reads_as_this_module_does() {
-        let calls: &[&[&str]] = &[
-            &["issue", "view", "12"],
-            &["issue", "list", "-R", "o/r"],
-            &["pr", "checks", "3"],
-            &["pr", "diff", "3"],
-            &["repo", "view", "o/r"],
-            &["repo", "clone", "o/r", "/tmp/r"],
-            &["label", "list"],
-            &["run", "view", "1"],
-            &["release", "download", "v1", "-R", "o/r"],
-            &["auth", "git-credential"],
-            &["auth", "setup-git"],
-            &["search", "issues", "x"],
-            &["api", "repos/o/r"],
-            &["api", "-X", "GET", "repos/o/r/issues"],
-            &[
-                "api",
-                "--method=GET",
-                "repos/o/r/issues",
-                "-f",
-                "state=open",
-            ],
-            &["api", "graphql", "-f", "query=query { viewer { login } }"],
-            &["issue", "comment", "7", "-b", "x"],
-            &["issue", "edit", "7", "--add-label", "x"],
-            &["pr", "create", "-t", "x", "-b", "y"],
-            &["pr", "merge", "3"],
-            &["label", "create", "x"],
-            &["release", "create", "v1"],
-            &["secret", "set", "X"],
-            &["workflow", "run", "x"],
-            &["api", "-X", "POST", "repos/o/r/issues"],
-            &["api", "-XPATCH", "repos/o/r/issues/1"],
-            &["api", "--method=DELETE", "repos/o/r/issues/1/labels/x"],
-            &["api", "repos/o/r/issues", "-f", "title=x"],
-            &["api", "repos/o/r/issues", "-F", "title=x"],
-            &["api", "repos/o/r/issues", "--field", "title=x"],
-            &["api", "repos/o/r/issues", "--input", "body.json"],
-            &["api", "graphql", "-f", "query=mutation { x }"],
-        ];
+    fn the_container_shim_with_no_tehas_gh_runs_nothing() {
         let dir = tehas_core::testdir::TestDir::new("github-gh-shim-container");
         let gh = dir.path().join("gh");
         fs::write(&gh, "#!/bin/sh\necho ran\n").unwrap();
@@ -988,25 +948,24 @@ mod tests {
         std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
         fs::set_permissions(&gh, perm).unwrap();
         let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/sandbox/gh-shim");
-        let mut wrong = Vec::new();
-        for words in calls {
+        for words in [
+            &["issue", "view", "12"][..],
+            &["issue", "comment", "7", "-b", "x"],
+        ] {
             let out = Command::new("sh")
                 .arg(&shim)
-                .args(*words)
-                .env("TEHAS_READ_ONLY", "1")
+                .args(words)
+                .env("TEHAS_GH_WRAPPER", dir.path().join("none"))
                 .env("TEHAS_GH_BIN", &gh)
-                .env("TEHAS_RELAY_DIR", dir.path().join("no-relay"))
-                .env("TMPDIR", dir.path())
-                .env_remove("PI_ENSEMBLE_WORKSPACE_ROOT")
                 .stdin(Stdio::null())
                 .output()
                 .unwrap();
-            let ran = String::from_utf8_lossy(&out.stdout).trim() == "ran";
-            let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            if ran != reads(&args) {
-                wrong.push(format!("{words:?}: the shim ran it: {ran}"));
-            }
+            assert_eq!(out.status.code(), Some(1), "{words:?}");
+            assert!(out.stdout.is_empty(), "{words:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("no tehas-gh"),
+                "{words:?}"
+            );
         }
-        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

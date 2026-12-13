@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for host/sandbox/gh-shim: the gh of a cycle's container, which reads the
-# GitHub App's token and tries a rate-limited call once more. The real gh is a
+# Tests for host/sandbox/gh-shim: the gh of a cycle's container, which execs the
+# host's tehas-gh, which reads the GitHub App's token and tries a rate-limited
+# call once more. The real gh is a
 # stub named by TEHAS_GH_BIN, and TEHAS_GH_RETRY_WAIT=0 keeps a case from
 # waiting. The stub keeps no state but a counter file: a case writes the answer
 # of each of its calls to a file of its own, and the stub runs the file of its
@@ -15,6 +16,16 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 shim="$T_ROOT/host/sandbox/gh-shim"
+# The shim execs the host's tehas-gh (console/github/src/gh_sandbox.rs), which
+# the host mounts in a container: built here once, and run from a copy, as
+# lib.sh runs the console's (tehas-app/tehas-factory#4860).
+if ! cargo build --locked --offline --quiet --manifest-path "$T_ROOT/console/Cargo.toml" \
+  --target-dir "$T_TARGET" -p tehas-gh >"$T/gh-build.log" 2>&1 ||
+  ! cp "$T_TARGET/debug/tehas-gh" "$T/tehas-gh"; then
+  echo "gh_shim_test: tehas-gh did not build: $(tail -5 "$T/gh-build.log")" >&2
+  exit 1
+fi
+T_ENV_ALWAYS=(TEHAS_GH_WRAPPER="$T/tehas-gh")
 token=/run/tehas/github/token
 
 # The answer of the nth call, as a script the stub reads: what gh printed on
