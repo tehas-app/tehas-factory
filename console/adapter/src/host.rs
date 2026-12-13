@@ -1064,6 +1064,9 @@ mod table_tests;
 mod loaded_tests;
 
 #[cfg(test)]
+mod naming_tests;
+
+#[cfg(test)]
 mod author_tests;
 
 #[cfg(test)]
