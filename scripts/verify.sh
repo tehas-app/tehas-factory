@@ -74,13 +74,17 @@ esac
 tmp=$(mktemp -d) || exit 1
 # The tests' scratch: on the file system of the cargo build when /tmp is
 # another (a tmpfs runner), so the tests link the built programs and never
-# copy them. Under $HOME, short, for the 108 bytes of a socket's path.
+# copy them: under $HOME, or beside the build, whichever is on its file
+# system with a path short enough for the 108 bytes of a socket's path.
 work=$tmp
 built=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/console/target}
-if mkdir -p "$built" 2>/dev/null && [ -n "${HOME:-}" ] &&
-  [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ] &&
-  [ "$(stat -c %d "$HOME")" = "$(stat -c %d "$built")" ]; then
-  work=$(mktemp -d "$HOME/.tv.XXXXXX") || work=$tmp
+if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
+  for base in "${HOME:-}" "$(dirname "$built")"; do
+    [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] &&
+      [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
+    work=$(mktemp -d "$base/.tv.XXXXXX") || work=$tmp
+    break
+  done
 fi
 trap 'rm -rf "$tmp"; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
 mode=${1:-}
