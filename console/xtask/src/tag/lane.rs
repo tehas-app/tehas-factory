@@ -6,9 +6,10 @@
 //! tag-release trusts a green run on the exact commit it tags. With none, it
 //! starts one with `gh workflow run` and waits for it, up to a bound.
 //!
-//! An alpha or a beta needs no Kani proofs: its run is started with
-//! `proofs=false` and titled `release-gate <commit> without proofs`. Such a
-//! run gates only an alpha or a beta; any other release needs a run with them.
+//! An alpha or a beta needs no Kani proofs and no property tests at their
+//! larger number: its run is started with `proofs=false` and titled
+//! `release-gate <commit> without proofs`. Such a run gates only an alpha
+//! or a beta; any other release needs a run with both.
 
 use serde_json::Value;
 
@@ -24,10 +25,13 @@ pub struct Run {
     pub url: String,
 }
 
-/// The title of a run that gates `commit`, with the proofs or without.
+/// The title of a run that gates `commit`, with the proofs and the property
+/// tests at their larger number or without them. A release candidate or a
+/// final takes only the first, so a run started before the property tests
+/// joined the gate never gates one.
 pub fn title(commit: &str, proofs: bool) -> String {
     if proofs {
-        format!("release-gate {commit}")
+        format!("release-gate {commit} with proofs and property tests")
     } else {
         format!("release-gate {commit} without proofs")
     }
@@ -183,7 +187,8 @@ mod tests {
     #[test]
     fn runs_are_read_from_gh_json() {
         let json = format!(
-            r#"[{{"databaseId":7,"displayTitle":"release-gate {C}","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#
+            r#"[{{"databaseId":7,"displayTitle":"{}","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#,
+            title(C, true)
         );
         assert_eq!(
             parse(&json),
@@ -240,6 +245,12 @@ mod tests {
         let mut running = run(6, C, "in_progress", "");
         running.title = title(C, false);
         assert_eq!(judge(&[bare, running], C, 0, true), Verdict::Missing);
+        // A green run titled the old way (the bare commit, before the
+        // property tests joined the title) ran no property test at its
+        // larger number, so it gates no release that needs them.
+        let mut old = run(7, C, "completed", "success");
+        old.title = format!("release-gate {C}");
+        assert_eq!(judge(&[old], C, 0, true), Verdict::Missing);
     }
 
     /// The lane over a list of answers to `list`, one per look; `wait` says
@@ -328,11 +339,21 @@ mod tests {
 
     #[test]
     fn the_release_gate_workflow_is_the_one_this_reads() {
+        // The title of each kind of run is read from `title`, so the name
+        // the workflow writes and the name `judge` accepts cannot drift.
+        let suffix = |proofs: bool| {
+            title("c", proofs)
+                .strip_prefix("release-gate c")
+                .expect("a title names the commit")
+                .to_string()
+        };
         assert!(GATE.contains(&format!(
-            "\nrun-name: {}${{{{ !inputs.proofs && ' without proofs' || '' }}}}\n",
-            title("${{ inputs.commit }}", true)
+            "\nrun-name: release-gate ${{{{ inputs.commit }}}}${{{{ inputs.proofs && '{}' || '{}' }}}}\n",
+            suffix(true),
+            suffix(false)
         )));
-        // A run without the proofs skips the proofs job and nothing else.
+        // A run without the proofs skips the proofs and the property tests
+        // at their larger number, and nothing else.
         assert!(GATE.contains("\n      proofs:\n        description:"));
         assert!(GATE.contains("        type: boolean\n        default: true\n"));
         let gated: Vec<String> = jobs(GATE)
@@ -340,7 +361,7 @@ mod tests {
             .filter(|(_, b)| b.contains("    if: inputs.proofs\n"))
             .map(|(j, _)| j.to_string())
             .collect();
-        assert_eq!(gated, ["proofs"]);
+        assert_eq!(gated, ["properties", "proofs"]);
         assert!(GATE.contains("\n  workflow_dispatch:\n"));
         assert!(GATE.contains("runs-on: [self-hosted, speedlane]\n"));
         assert!(!GATE.contains("tehas]"));
@@ -355,6 +376,149 @@ mod tests {
         }
         // The tag is still pushed by tag-release: the gate pushes nothing.
         assert!(GATE.contains("permissions:\n  contents: read\n"));
+    }
+
+    /// The text of one named job of a workflow.
+    fn job(text: &str, name: &str) -> String {
+        jobs(text)
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("the workflow has no {name} job"))
+            .1
+    }
+
+    #[test]
+    fn the_property_tests_run_at_their_larger_number_in_the_release_gate() {
+        let body = job(GATE, "properties");
+        assert!(
+            body.contains("    if: inputs.proofs\n"),
+            "skipped as the proofs are, for an alpha or a beta"
+        );
+        assert!(body.contains("ref: ${{ inputs.commit }}\n"));
+        // The job checks that the checkout is the gated commit (the line is
+        // quoted without its program word: a named git here would be one
+        // more counted place of the git-argv check).
+        assert!(body.contains("rev-parse HEAD)\" = \"$COMMIT\"\n"));
+        assert!(body.contains("runs-on: ubuntu-24.04\n"), "a hosted runner");
+        assert!(!body.contains("self-hosted"));
+        assert!(
+            body.contains("TEHAS_PROPERTY_RUNS: larger\n"),
+            "the job asks for the larger number"
+        );
+        assert!(body.contains("node --test test/*_props_test.mjs"));
+        // The job keeps the run's output and looks, per file, for the line
+        // fast_check.mjs writes when it runs the larger number: a commit
+        // whose fast_check.mjs ignores the variable cannot pass under a
+        // title that names the property tests. The step is fail closed:
+        // the pipeline's status is kept, and the per file loop stops the
+        // job when a file wrote no line.
+        assert!(body.contains("tehas property tests:"));
+        assert!(
+            body.contains("set -o pipefail\n"),
+            "the step keeps the pipeline's failure"
+        );
+        assert!(
+            body.contains("ran no property at its larger number\" >&2\n              exit 1\n"),
+            "the per file loop stops the job when a file wrote no line"
+        );
+        // The glob must miss no property test, and no property may run
+        // beside check(). The guard is check() of fast_check.mjs itself:
+        // it names every field the raw runner reads from the global
+        // settings, so none of them reaches a run, and it counts the run
+        // back and refuses one that ran less than asked. The view is the
+        // early message: the helper keeps the raw fast-check module
+        // private and exports a frozen view in which its own assert,
+        // check, configureGlobal, resetConfigureGlobal,
+        // readConfigureGlobal and installGlobalPlugin throw, so a test
+        // file that reaches for a raw runner or the global state gets a
+        // message at once. This law is the other half: it names every
+        // importer. A file imports the helper
+        // when its WHOLE TEXT holds a quoted specifier ending in
+        // fast_check.mjs, whatever the line layout, so a multi line
+        // import or dynamic import() cannot hide. The text ban on the
+        // runner call forms stays as a cheap early message too.
+        // Exceptions and skips compare the path RELATIVE to test/,
+        // exactly, so a file in a subfolder can never take one, and they
+        // name exactly what the ban skips. What the ban matches is a
+        // bare substring held in the file's WHOLE TEXT, its comments
+        // included: the text vendor/fast-check anywhere, quoted or not,
+        // and the runner call forms. It is a text match, not a parse of
+        // the file's imports:
+        // "fast_check.mjs" (skipped): the helper, the one file that owns
+        // the raw module and calls it, inside check().
+        // "fast_check_test.mjs" (excepted): the helper's own test. It
+        // imports the raw vendored module to tamper with the module's
+        // global settings and to prove the view passes every other member
+        // through identical. The vendored-import ban skips it, and the
+        // walk skips the folder "vendor/" (the vendored sources
+        // themselves). So the ban reaches every file outside these three.
+        // "vendor_test.mjs" (excepted): it hashes the vendored bytes and
+        // reads fc only for the version stamp, so it runs no property to
+        // name. It keeps the vendored-import ban, and the law adds that
+        // its helper import is the default import only, so it cannot
+        // reach check() through a named import.
+        let dir = repo_root().join("test");
+        let mut found = 0;
+        for path in test_mjs_files() {
+            let rel = path
+                .strip_prefix(&dir)
+                .expect("under test/")
+                .to_string_lossy()
+                .to_string();
+            if rel == "fast_check.mjs" {
+                continue; // the helper: it owns the raw module
+            }
+            let text = std::fs::read_to_string(&path).expect("a test file");
+            if rel != "fast_check_test.mjs" {
+                assert!(
+                    !text.contains("vendor/fast-check")
+                        && !text.contains("fc.assert(")
+                        && !text.contains("fc.check(")
+                        && !text.contains(".assert(fc."),
+                    "{rel:?} imports the vendored fast-check or calls it beside check()"
+                );
+            }
+            if rel == "vendor_test.mjs" {
+                assert!(
+                    !text
+                        .replace("import fc from \"./fast_check.mjs\"", "")
+                        .contains("fast_check.mjs"),
+                    "vendor_test.mjs must hold only the default import of the helper: \
+                     a named or namespace import could reach check()"
+                );
+            }
+            let imports_helper = text.contains("fast_check.mjs\"")
+                || text.contains("fast_check.mjs'")
+                || text.contains("fast_check.mjs`");
+            if !imports_helper || rel == "fast_check_test.mjs" || rel == "vendor_test.mjs" {
+                continue;
+            }
+            assert!(
+                rel.ends_with("_props_test.mjs") && path.parent() == Some(dir.as_path()),
+                "{rel:?} imports fast_check.mjs, so it is a property test: named \
+                 *_props_test.mjs and directly in test/, or the properties job's glob misses it"
+            );
+            found += 1;
+        }
+        assert!(found > 0, "the property test files are there to be found");
+        // Both sides name the same variable.
+        let fast =
+            std::fs::read_to_string(dir.join("fast_check.mjs")).expect("test/fast_check.mjs");
+        assert!(
+            fast.contains("TEHAS_PROPERTY_RUNS"),
+            "the workflow's variable is the one check() reads"
+        );
+    }
+
+    #[test]
+    fn the_proofs_need_the_property_tests() {
+        // Contains, not equals: the list of jobs the proofs wait for widens
+        // later to every job (tehas-app/tehas-factory#4358).
+        let body = job(GATE, "proofs");
+        assert!(
+            body.contains("needs: [properties]"),
+            "the proofs wait for the property tests"
+        );
     }
 
     #[test]
@@ -372,6 +536,31 @@ mod tests {
     /// request that carries them.
     fn repo_root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// Every *.mjs file under test/, walked recursively, test/vendor/
+    /// excluded as a folder: the files the property test naming law is
+    /// about, so none hides in a subfolder of test/.
+    fn test_mjs_files() -> Vec<std::path::PathBuf> {
+        let root = repo_root().join("test");
+        let vendor = root.join("vendor");
+        let mut files = Vec::new();
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("test/ holds the tests") {
+                let path = entry.expect("an entry").path();
+                if path == vendor {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "mjs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        files
     }
 
     /// The release ships one default entry, the GitHub adapter's, and it
