@@ -318,6 +318,62 @@ fn cleaning_never_follows_a_link_out_of_the_run_dir() {
     );
 }
 
+/// A bind mounted directory inside a run's `/out` survives the cleaning
+/// with its contents: the walk enters its own mount only, takes the
+/// run's own files, and leaves the mount and what stands on it where
+/// they are. Making the mount without privilege is what the host may
+/// refuse: when it does, the law says so.
+#[test]
+fn cleaning_leaves_a_bind_mounted_directory_and_its_contents() {
+    let (_keep, op) = var();
+    let outside = Path::new(&op)
+        .parent()
+        .expect("the var folder")
+        .join("mount-side");
+    fs::create_dir_all(&outside).expect("the other side");
+    fs::write(outside.join("keep.txt"), OUTSIDE).expect("a file on the other side");
+    let dirs = RunDirs::fresh(&op, "p1", 11, true).expect("the run directories");
+    let out = dirs.roots().out.clone();
+    fs::write(out.join("mine"), b"x").expect("a file of the run");
+    let mnt = out.join("mnt");
+    fs::create_dir_all(&mnt).expect("the mount point");
+    if let Err(e) = rustix::mount::mount_bind(outside.as_os_str(), mnt.as_os_str()) {
+        eprintln!(
+            "skipped: the host refused an unprivileged mount ({e}); \
+             the cleaning's mount check stands its unit law in src"
+        );
+        return;
+    }
+    let base = dirs.path().to_path_buf();
+    drop(dirs);
+    // The mount is still up: what stands on it is what the walk must
+    // not have entered, and the set stands under it.
+    assert_eq!(
+        fs::read(mnt.join("keep.txt")).expect("the file on the mount stands"),
+        OUTSIDE,
+        "the cleaning entered another mount"
+    );
+    assert!(
+        !out.join("mine").exists(),
+        "the cleaning stopped at the mount and left the run's own file"
+    );
+    assert!(
+        base.exists(),
+        "the cleaning took the set out from under a mount it had not entered"
+    );
+    let _ = rustix::mount::unmount(mnt.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+    // With the mount down, nothing of the run's own is left of the set
+    // but the empty mount point the walk refused to enter.
+    assert_eq!(
+        fs::read_dir(&out)
+            .expect("the out dir stands")
+            .count(),
+        1,
+        "the cleaning left more than the mount point"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
 fn run_dirs_are_0700_and_made_new() {
     let (_keep, op) = var();

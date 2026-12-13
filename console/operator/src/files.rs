@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, StatxFlags};
+use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags};
 
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
@@ -54,6 +54,7 @@ use tehas_plugin_api::port::Fs;
 use tehas_core::lock::Held;
 
 use crate::deadline::{self, FS_CALL};
+use crate::{mount_of, stays_on_root};
 
 /// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
 /// It is one file's cap only; the total of `/state` is its own bound,
@@ -999,56 +1000,6 @@ fn open_part<Fd: AsFd>(
     Ok(opened)
 }
 
-/// What mount an opened descriptor stands on, as the fallback walk
-/// tells a step that stays under the root from one that crosses: the
-/// mount id from `statx` where the kernel sets `STATX_MNT_ID`, and the
-/// device number where it does not. The walk is the path for kernels
-/// and sandboxes without openat2; on a kernel that gives no mount id,
-/// only another device is seen.
-#[derive(PartialEq, Eq)]
-struct Mount {
-    /// The kernel's mount id, when it answers one.
-    mnt: Option<u64>,
-    /// The device the entry stands on.
-    dev: u64,
-}
-
-/// The mount identity of an open descriptor: `statx` asks for the
-/// mount id by handle, and a kernel that sets no `STATX_MNT_ID` in its
-/// mask leaves the device number as the only answer.
-fn mount_of<Fd: AsFd>(fd: &Fd) -> rustix::io::Result<Mount> {
-    let stat = rfs::fstat(fd)?;
-    let mnt = match rfs::statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID) {
-        Ok(shown) if shown.stx_mask & StatxFlags::MNT_ID.bits() != 0 => Some(shown.stx_mnt_id),
-        _ => None,
-    };
-    Ok(Mount {
-        mnt,
-        dev: stat.st_dev,
-    })
-}
-
-/// The walk's own `NO_XDEV`: a step answering on another mount than
-/// the root's is a mount the open would cross, which openat2 refuses
-/// and the walk must refuse too. With a mount id for both sides it is
-/// the id that answers, so a bind mount from the same filesystem is
-/// seen; where the kernel gives none, only another device is.
-fn stays_on_root(root: &Mount, step: &Mount) -> rustix::io::Result<()> {
-    match (root.mnt, step.mnt) {
-        (Some(root_mnt), Some(step_mnt)) => {
-            if root_mnt != step_mnt {
-                return Err(rustix::io::Errno::XDEV);
-            }
-        }
-        _ => {
-            if root.dev != step.dev {
-                return Err(rustix::io::Errno::XDEV);
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The chain of directories from the root down to `parts`, each opened
 /// under the root: a caller that walks the chain upward (the prune of a
 /// removed file's parents) takes its descriptors from here and opens
@@ -1309,10 +1260,13 @@ fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), CountFail
                 .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
             match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Directory => {
-                    // Entered by handle: a directory swapped for a link
-                    // since the parent was read fails the walk instead
-                    // of counting what stands beyond the root.
-                    let child = rfs::openat(&here, child.file_name(), DIR_FLAGS, Mode::empty())
+                    // Entered by the open that follows no link and
+                    // crosses no mount: a directory swapped for a link
+                    // since the parent was read fails the walk, and a
+                    // directory mounted under `/state` fails it too,
+                    // rather than counting or entering what stands on
+                    // another mount.
+                    let child = open_part(&here, &name, DIR_FLAGS, Mode::empty())
                         .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
                     stack.push((child, run, depth + 1));
                 }
@@ -1370,75 +1324,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-
-    /// The walk's own mount check, on the numbers stubbed: one device
-    /// is walked, another is refused by the errno that names a
-    /// crossing. (A mount made without privilege is what the host will
-    /// not give; the law of the whole walk with a mount stands in
-    /// `walk_laws.rs`, where it says so when the host refuses to
-    /// mount, and it runs where a user namespace lets it be made.)
-    #[test]
-    fn the_walk_refuses_a_step_on_another_device() {
-        let root = Mount { mnt: None, dev: 7 };
-        assert!(
-            stays_on_root(&root, &Mount { mnt: None, dev: 7 }).is_ok(),
-            "one device must be walked"
-        );
-        let err = stays_on_root(&root, &Mount { mnt: None, dev: 9 })
-            .expect_err("a mount must not be walked into");
-        assert_eq!(
-            err,
-            rustix::io::Errno::XDEV,
-            "the refusal must name the crossing"
-        );
-    }
-
-    /// Where the kernel answers `STATX_MNT_ID`, the mount id is what
-    /// answers: a bind mount from the same filesystem is refused, and
-    /// a deeper directory of one mount is walked. Without an id on one
-    /// side the device number stands alone again.
-    #[test]
-    fn the_walk_refuses_a_bind_mount_of_the_same_device() {
-        let root = Mount {
-            mnt: Some(3),
-            dev: 7,
-        };
-        assert!(
-            stays_on_root(
-                &root,
-                &Mount {
-                    mnt: Some(3),
-                    dev: 7
-                }
-            )
-            .is_ok(),
-            "one mount must be walked"
-        );
-        let err = stays_on_root(
-            &root,
-            &Mount {
-                mnt: Some(9),
-                dev: 7,
-            },
-        )
-        .expect_err("a bind mount of the same device must not be walked into");
-        assert_eq!(
-            err,
-            rustix::io::Errno::XDEV,
-            "the refusal must name the crossing"
-        );
-        // A step whose kernel gives no id is held to the device only.
-        assert!(
-            stays_on_root(&root, &Mount { mnt: None, dev: 7 }).is_ok(),
-            "a step of no mount id on the same device must be walked"
-        );
-        assert_eq!(
-            stays_on_root(&root, &Mount { mnt: None, dev: 9 })
-                .expect_err("a step of no mount id on another device must not be walked"),
-            rustix::io::Errno::XDEV,
-            "the refusal must name the crossing"
-        );
-    }
 
     /// A view with two files, one in a directory, and a link beside them.
     fn world() -> (tempfile::TempDir, Roots) {

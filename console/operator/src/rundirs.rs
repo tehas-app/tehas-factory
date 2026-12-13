@@ -3,7 +3,10 @@
 //! operator's own var directory, made new and standing at 0700, and they
 //! are gone when the invocation returns, on every path it ends by. The
 //! cleaning walks the tree by handle from the run's own directory: it
-//! follows no link out of it, enters no device, fifo or socket, and
+//! follows no link out of it, enters no directory that stands on
+//! another mount (a mount point and what it holds stay where they
+//! are, and the refusal is an error of the cleaning), enters no
+//! device, fifo or socket, and
 //! stops with a report past its bounds rather than looping. A plugin's
 //! kept files stand apart, in their own directory under the operator's
 //! var directory, between the runs of that plugin.
@@ -20,6 +23,7 @@ use tehas_plugin_api::grant::Grants;
 
 use crate::deadline;
 use crate::files::Roots;
+use crate::{mount_of, stays_on_root};
 
 /// The directory of run directories, under the operator's var directory.
 const RUNS: &str = "runs";
@@ -255,24 +259,20 @@ fn clean(base: &Path) -> io::Result<()> {
 
 /// The step of the cleaning that runs after the look said directory:
 /// the entry is opened beneath the parent's handle with the link not
-/// followed, and made writable for its owner by `fchmod` on that
-/// opened descriptor, so the walk enters what stands in the directory
-/// and reaches it by handle alone. A run that left a directory
-/// unreadable or shut still means to have it gone, and the owner may
-/// always make it writable under its own directory. An entry swapped
-/// for a link between the look and here is met at the open, which
-/// follows nothing: it answers `ELOOP` or `ENOTDIR`, and the caller
-/// takes the entry as the non directory it is.
+/// followed and judged by mount identity, so the walk enters its own
+/// mount only: a directory mounted under the run stands where it was
+/// made, contents and mode untouched, and the refusal is reported as
+/// an error of the cleaning. The opened descriptor is made writable
+/// for its owner by `fchmod`, so the walk reaches it by handle alone.
+/// A run that left a directory unreadable or shut still means to have
+/// it gone, and the owner may always make it writable under its own
+/// directory. An entry swapped for a link between the look and here is
+/// met at the open, which follows nothing: it answers `ELOOP` or
+/// `ENOTDIR`, and the caller takes the entry as the non directory it
+/// is.
 fn open_writable_dir<Fd: AsFd>(dir: &Fd, name: &CStr) -> io::Result<OwnedFd> {
-    match rfs::openat(dir, name, DIR_FLAGS, Mode::empty()) {
-        Ok(opened) => {
-            // The chmod rides the opened descriptor: it can reach no
-            // target a name leads to. A failure here leaves the entry
-            // as it stands; the walk goes on and the removal reports
-            // what it could not take.
-            let _ = rfs::fchmod(&opened, Mode::from_bits_retain(0o700));
-            Ok(opened)
-        }
+    let opened = match rfs::openat(dir, name, DIR_FLAGS, Mode::empty()) {
+        Ok(opened) => opened,
         Err(rustix::io::Errno::ACCESS) => {
             // A directory the owner cannot read at all answers only to
             // a chmod by name. The look again, with the link not
@@ -284,14 +284,23 @@ fn open_writable_dir<Fd: AsFd>(dir: &Fd, name: &CStr) -> io::Result<OwnedFd> {
                 Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
                     let _ =
                         rfs::chmodat(dir, name, Mode::from_bits_retain(0o700), AtFlags::empty());
-                    rfs::openat(dir, name, DIR_FLAGS, Mode::empty()).map_err(io::Error::from)
+                    rfs::openat(dir, name, DIR_FLAGS, Mode::empty()).map_err(io::Error::from)?
                 }
-                Ok(_) => Err(io::Error::from(rustix::io::Errno::NOTDIR)),
-                Err(e) => Err(e.into()),
+                Ok(_) => return Err(io::Error::from(rustix::io::Errno::NOTDIR)),
+                Err(e) => return Err(e.into()),
             }
         }
-        Err(e) => Err(e.into()),
-    }
+        Err(e) => return Err(e.into()),
+    };
+    // The walk enters its own mount only, judged by the same rule the
+    // opens of the `fs` port hold to. The check runs before the chmod,
+    // so a mount the walk will not enter keeps its mode too.
+    stays_on_root(&mount_of(dir)?, &mount_of(&opened)?).map_err(io::Error::from)?;
+    // The chmod rides the opened descriptor: it can reach no target a
+    // name leads to. A failure here leaves the entry as it stands; the
+    // walk goes on and the removal reports what it could not take.
+    let _ = rfs::fchmod(&opened, Mode::from_bits_retain(0o700));
+    Ok(opened)
 }
 
 /// One directory of the walk: each entry judged by the opened parent,
@@ -439,6 +448,55 @@ mod tests {
             fs::read(outside.join("keep.txt")).expect("the outside file reads"),
             b"OUTSIDE_SENTINEL".to_vec(),
             "the writable open touched what the link leads to"
+        );
+    }
+
+    /// A directory mounted from elsewhere is no directory of the run:
+    /// the writable open refuses the crossing before it enters or
+    /// chmods anything, and the walk reports it as an error of the
+    /// cleaning. (Making a mount without privilege is what the host
+    /// will not give; the law of the whole cleaning with a mount
+    /// stands in `rundir_laws.rs`, and both say so when the host
+    /// refuses to mount.)
+    #[test]
+    fn the_cleaning_refuses_a_directory_on_another_mount() {
+        let keep = tempfile::tempdir().expect("a place for the parent and the outside");
+        let outside = keep.path().join("outside");
+        fs::create_dir_all(&outside).expect("the outside directory");
+        fs::write(outside.join("keep.txt"), b"OUTSIDE_SENTINEL").expect("a file outside");
+        let parent = keep.path().join("parent");
+        let mnt = parent.join("mnt");
+        fs::create_dir_all(&mnt).expect("the mount point");
+        if let Err(e) = rustix::mount::mount_bind(outside.as_os_str(), mnt.as_os_str()) {
+            eprintln!(
+                "skipped: the host refused an unprivileged mount ({e}); \
+                 the cleaning's mount check stands with the walk's laws in src"
+            );
+            return;
+        }
+        fs::write(parent.join("mine"), b"mine").expect("a file of the walk");
+        let parent_fd =
+            rfs::openat(rfs::CWD, &parent, DIR_FLAGS, Mode::empty()).expect("the parent opens");
+        let mut entries = 0usize;
+        let cleaned = clean_below(&parent_fd, 0, &mut entries, None);
+        // The mount is still up while these are asked: what stands on
+        // it is what the walk must not have touched.
+        let stood = fs::read(outside.join("keep.txt"));
+        let _ = rustix::mount::unmount(mnt.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+        assert_eq!(
+            stood.expect("the file on the mount stands"),
+            b"OUTSIDE_SENTINEL".to_vec(),
+            "the cleaning entered another mount"
+        );
+        let err = cleaned.expect_err("a mounted directory is no directory of the walk");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::XDEV.raw_os_error()),
+            "the cleaning did not report the crossing it refused: {err}"
+        );
+        assert!(
+            !parent.join("mine").exists(),
+            "the cleaning stopped at the mount and left the run's own file"
         );
     }
 
