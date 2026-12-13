@@ -1073,6 +1073,71 @@ mod tests {
     }
 
     #[test]
+    fn a_graphql_word_a_flag_carries_as_its_value_says_nothing_of_its_own() {
+        // The word after a flag that takes its value from the next word is
+        // carried by that flag and says nothing of its own: a filter, a
+        // template or an age asked for the word graphql is a shaped read,
+        // and the field and method words beside it decide the call.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (words, repo) in [
+            (
+                &["api", "repos/o/r", "--jq", "graphql", "-f", "body=x"][..],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "--template", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "--cache", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "-q", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "-t", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "-iq", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "--jq", "graphql", "--method", "POST"],
+                "o/r",
+            ),
+        ] {
+            assert_eq!(c(words), w("api POST", repo, ""), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+        // The same shaped asks keep answering, and a method word beside
+        // them names the kind as it does without the value word.
+        assert_eq!(c(&["api", "repos/o/r", "--jq", "graphql"]), None);
+        assert_eq!(c(&["api", "repos/o/r", "--template", "graphql"]), None);
+        assert_eq!(c(&["api", "repos/o/r", "--cache", "graphql"]), None);
+        assert_eq!(c(&["api", "repos/o/r", "-q", "graphql"]), None);
+        assert_eq!(
+            c(&["api", "repos/o/r", "--jq", "graphql", "--method", "GET"]),
+            w("api GET", "o/r", "")
+        );
+        assert_eq!(
+            c(&["api", "repos/o/r", "-q", "graphql", "-X", "GET"]),
+            w("api GET", "o/r", "")
+        );
+        assert!(r(&["api", "repos/o/r", "--jq", "graphql"]));
+        assert!(r(&[
+            "api",
+            "repos/o/r",
+            "--jq",
+            "graphql",
+            "--method",
+            "GET"
+        ]));
+    }
+
+    #[test]
     fn the_known_shapes_keep_answering() {
         // The reads the rule keeps answer as they do today, the exact field,
         // method and input forms classify as they do today, and the read safe
