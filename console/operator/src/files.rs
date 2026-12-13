@@ -373,29 +373,102 @@ impl Files {
         })
     }
 
-    /// What the run's `/out` and `/work` hold in all: the bytes of the
-    /// files under them, and the entries they hold, files and
-    /// directories counted together. The walk is the one that counts
-    /// `/state`, and it fails closed the same way: past a bound or past
-    /// the operator's own read the total is unknown, and the answer is
-    /// the [`CountFail`] of what could not be counted.
+    /// What the run's set will hold when the cleaning comes for it:
+    /// every entry of the set, files and directories counted together,
+    /// judged the way the cleaning judges them. The cleaning enters at
+    /// the set's own directory (`/out`'s parent), so its single counter
+    /// runs over the set's top level and everything below it; the walk
+    /// here starts at that same directory with one counter of its own,
+    /// so no write can build a set that stands past the number the
+    /// walk admits. The bytes are the run's own: the files under the
+    /// writable roots `/out` and `/work`, which share the one total;
+    /// what the host placed (feed, given, view) costs entries the
+    /// cleaning must walk but no bytes of the run's total. The walk
+    /// fails closed like the one that counts `/state`: past a bound or
+    /// past the operator's own read the total is unknown, and the
+    /// answer is the [`CountFail`] of what could not be counted.
     fn run_dirs_used(&self) -> Result<(usize, usize), CountFail> {
+        // The set is the directory `/out` stands in: where the
+        // cleaning enters, not `/out` itself.
+        let base = self.roots.out.parent().ok_or_else(|| {
+            CountFail::Io("the run's /out stands without a set directory".to_string())
+        })?;
+        let root = match open_root(base, false) {
+            Ok(root) => root,
+            // A set not made yet holds nothing: the one reading of
+            // nothing that is sure.
+            Err(rustix::io::Errno::NOENT) => return Ok((0, 0)),
+            Err(e) => return Err(CountFail::Io(format!("the run's set: {e}"))),
+        };
+        // The writable roots by the names they bear under the set: a
+        // top-level directory of either name is the run's own to spend
+        // bytes in; every other entry of the set only costs the
+        // cleaning a step.
+        let out_name = self
+            .roots
+            .out
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let work_name = self
+            .roots
+            .work
+            .as_deref()
+            .and_then(|w| w.file_name().map(|n| n.to_string_lossy().into_owned()));
         let mut bytes = 0usize;
         let mut entries = 0usize;
-        for (dir, label) in [
-            Some((self.roots.out.as_path(), "/out")),
-            self.roots.work.as_deref().map(|w| (w, "/work")),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            // The bound of one walk is the cleaning's own, so a set
-            // that already stands past it fails closed instead of
-            // costing the walk unbounded time; the sum of the two
-            // roots is kept to the same number by the write itself.
-            let (b, e) = dir_bytes(dir, crate::rundirs::CLEAN_ENTRIES_MAX, label)?;
-            bytes = bytes.saturating_add(b);
-            entries = entries.saturating_add(e);
+        // Each item: the opened directory, its label, how many levels
+        // below the set it stands, and whether the files beneath it
+        // are the run's. The depth is judged at the same step the
+        // cleaning judges it: entering a directory one level past the
+        // cleaning's bound fails the walk, so a set already past it
+        // fails closed instead of costing the walk unbounded time.
+        let mut stack: Vec<(OwnedFd, String, usize, bool)> =
+            vec![(root, String::new(), 0usize, false)];
+        while let Some((here, label, depth, run_writes)) = stack.pop() {
+            if depth > crate::rundirs::CLEAN_DEPTH_MAX {
+                return Err(CountFail::Past(format!(
+                    "the run's set stands deeper than the {} levels the cleaning enters",
+                    crate::rundirs::CLEAN_DEPTH_MAX
+                )));
+            }
+            let read = Dir::read_from(&here).map_err(|e| CountFail::Io(format!("{label}: {e}")))?;
+            for child in read.flatten() {
+                if is_dot(child.file_name()) {
+                    continue;
+                }
+                entries += 1;
+                if entries > crate::rundirs::CLEAN_ENTRIES_MAX {
+                    return Err(CountFail::Past(format!(
+                        "the run's set holds over the {} entries the cleaning walks",
+                        crate::rundirs::CLEAN_ENTRIES_MAX
+                    )));
+                }
+                let name = child.file_name().to_string_lossy().into_owned();
+                let run = if label.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{label}/{name}")
+                };
+                // The kind and the size are taken by the parent's
+                // handle, the link not followed: what counts is what
+                // stands in the directory, not what a name leads to.
+                let stat = rfs::statat(&here, child.file_name(), AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
+                match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::Directory => {
+                        let is_writes = depth == 0
+                            && (Some(name.as_str()) == out_name.as_deref()
+                                || Some(name.as_str()) == work_name.as_deref());
+                        let child = open_part(&here, &name, DIR_FLAGS, Mode::empty())
+                            .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
+                        stack.push((child, run, depth + 1, run_writes || is_writes));
+                    }
+                    FileType::RegularFile if run_writes => {
+                        bytes = bytes.saturating_add(stat.st_size as usize);
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok((bytes, entries))
     }
@@ -840,9 +913,11 @@ impl Fs for Files {
         // The bounds of the run's own directories, the cleaning's own
         // numbers (src/rundirs.rs, so no write builds a tree the
         // cleaning would refuse to take): the depth below the root, the
-        // entries `/out` and `/work` would hold together, and the bytes
-        // they hold together (spec part 1.2, Disk). The walk of `/state`
-        // counts the last two and fails closed the same way. The write
+        // entries the set would hold when the cleaning walks it from
+        // its own directory (one counter, top level included), and the
+        // bytes `/out` and `/work` hold together (spec part 1.2, Disk).
+        // The walk of `/state` counts its own pair and fails closed the
+        // same way. The write
         // truncates its target in place, so the bytes of a file already
         // there are taken off the used total first, judged on a look
         // that follows no link. Past a bound the write is refused with
@@ -890,7 +965,7 @@ impl Fs for Files {
             })?;
             if entries.saturating_add(adds) > crate::rundirs::CLEAN_ENTRIES_MAX {
                 return Err(Error::TooLarge(format!(
-                    "{path}: the run's /out and /work hold {entries} entries of the {} the cleaning walks",
+                    "{path}: the run's set holds {entries} entries of the {} the cleaning walks from the set's own directory",
                     crate::rundirs::CLEAN_ENTRIES_MAX
                 )));
             }

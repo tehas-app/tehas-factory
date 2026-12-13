@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicU64;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tehas_operator::rundirs::sweep_stale_sets;
+use tehas_operator::rundirs::{sweep_stale_sets, RunDirs};
 // made_dirs is the door's own name maker, driven here as the next ask
 // of a plugin would reach it after the door's start sweep.
 use tehas_operator::service::cred_of;
@@ -219,6 +219,57 @@ fn a_write_builds_no_tree_the_cleaning_cannot_walk() {
     );
 }
 
+/// The port's entry bound and the cleaning's bound are one number
+/// judged on one basis: the fullest set a run may build through the
+/// port is a set the cleaning takes. The cleaning counts every entry
+/// of the set from the set's own directory, its top level included;
+/// a write judged on what `/out` and `/work` hold alone could stand a
+/// set past the number the walk admits, and such a set never comes
+/// away: the walk reports it, the removal that follows finds the
+/// directory not empty, and the set blocks its name under the runs
+/// directory for good. The control cleans what it fills: the run is
+/// driven to the entry refusal and the set that stands goes under the
+/// cleaning of the run's end.
+#[test]
+fn a_run_written_to_the_entry_bound_still_cleans() {
+    let keep = tempfile::tempdir().expect("a place for the operator's var");
+    let set = RunDirs::fresh(keep.path(), "bound", 0, false).expect("a fresh set");
+    let mut files = port(set.roots());
+    // Chains of fifty-one entries each, the way the wide fill builds
+    // them: one hundred ninety-five chains fill `/out` with nine
+    // thousand nine hundred forty-five entries.
+    for j in 0..195 {
+        let chain: Vec<String> = (0..50).map(|p| format!("b{p}")).collect();
+        let p = format!("/out/k{j}/{}", chain.join("/"));
+        files
+            .write(&path(&p), b"x".to_vec())
+            .unwrap_or_else(|e| panic!("the fill hit {e:?} at chain {j}"));
+    }
+    // The write at the bound: fifty-four directories and the file,
+    // fifty-five entries, taking the contents of `/out` and `/work` to
+    // exactly the number the cleaning walks while the set itself, top
+    // level included, stands past it. Either answer is honest only if
+    // the set that stands afterwards goes under the cleaning: refused,
+    // nothing of it stands; admitted, the walk must still take it.
+    let fat: Vec<String> = (0..54).map(|p| format!("f{p}")).collect();
+    match files.write(
+        &path(&format!("/out/last/{}", fat.join("/"))),
+        b"x".to_vec(),
+    ) {
+        Ok(()) => {}
+        Err(Error::TooLarge(ref why)) if why.contains("entries") => {}
+        Err(e) => panic!("the write at the bound answered {e:?}, not the entry bound"),
+    }
+    // The set the run leaves is the fullest a run may build, and the
+    // cleaning takes it: nothing stands under the runs directory.
+    let base = set.path().to_path_buf();
+    drop(set);
+    assert!(
+        !base.exists(),
+        "a set built to the entry bound stands under the operator's runs directory for good"
+    );
+}
+
 /// The sweep of runs/ at the door's start takes the sets a killed or
 /// crashed run left standing, the way the drop of a run takes its own.
 /// A set the sweep cannot take is reported as the cleaning reports and
@@ -304,15 +355,12 @@ fn start_door(keep: &Path) -> Child {
     // possible once its serve loop runs, past the sweep of its start.
     let start = Instant::now();
     loop {
-        match UnixStream::connect(&sock) {
-            Ok(mut asker) => {
-                let _ = asker.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = asker.write_all(b"these are no door frame at all");
-                if tehas_operator::service::read_answer(&mut asker).is_ok() {
-                    break;
-                }
+        if let Ok(mut asker) = UnixStream::connect(&sock) {
+            let _ = asker.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = asker.write_all(b"these are no door frame at all");
+            if tehas_operator::service::read_answer(&mut asker).is_ok() {
+                break;
             }
-            Err(_) => {}
         }
         assert!(
             start.elapsed() < Duration::from_secs(60),
@@ -368,6 +416,7 @@ fn the_door_start_sweeps_stale_sets_and_the_next_ask_finds_a_name() {
     );
     drop(dirs);
     let _ = door.kill();
+    let _ = door.wait();
 }
 
 /// A set the sweep cannot take never stops the door from starting: the
