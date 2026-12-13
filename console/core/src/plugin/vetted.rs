@@ -51,12 +51,16 @@
 //!   that binding's taken grants (`BindingGrew`).
 //! - R6 Minor bump. An entry may not ask a grant that the highest taken
 //!   release of the same plugin below it on the same `<major>.<minor>`
-//!   did not ask; a version carrying a pre-release is measured against
-//!   the highest taken release on its whole line. With no taken release
-//!   to measure against on that line, there is no limit. `GrantNeedsMinor`
-//!   names that highest release. A grant
-//!   dropped in a patch comes back only with a minor bump. Refused and
-//!   only seen rows never count here.
+//!   did not ask; the mirror holds too: an entry being taken may not ask
+//!   a grant that the lowest taken release above it on that line did not
+//!   ask, so no release gains a grant on the line until a minor bump. A
+//!   version carrying a pre-release is measured against the highest and
+//!   the lowest taken releases on its whole line. With no taken release
+//!   to measure against on that line, there is no limit.
+//!   `GrantNeedsMinor` names the highest release below and
+//!   `GrantNeedsMinorAbove` the lowest release above. A grant dropped
+//!   in a patch comes back only with a minor bump. Refused and only
+//!   seen rows never count here.
 //! - R7 Order. The memory after a list, and every answer after it, is the
 //!   same for any order of that list's rows.
 //! - R8 Approval. [`check_auto_approval`] knows which plugin the pin is
@@ -973,6 +977,18 @@ pub enum ReleaseRefusal {
         prior: String,
         grants: Vec<String>,
     },
+    /// The entry asks grants that the lowest release the host took above
+    /// it on the same `<major>.<minor>` did not ask: the mirror of the
+    /// minor bump rule, so no release a host takes gains a grant on the
+    /// line until a minor bump (R6). A version carrying a pre-release is
+    /// measured against the lowest taken release on its whole line.
+    /// `higher` is that lowest taken release above.
+    GrantNeedsMinorAbove {
+        repo: String,
+        version: String,
+        higher: String,
+        grants: Vec<String>,
+    },
     /// The plugin was first seen from another repository: a respelled or
     /// renamed repository is no new history (R3).
     RepoDiffers {
@@ -993,12 +1009,14 @@ pub enum ReleaseRefusal {
 /// Whether `plugin`'s `entry` is a release the host takes, against every
 /// binding the record remembers (tehas-app/tehas-factory#4145). In this
 /// order: a moved tag (R2), another repository (R3), a grown binding
-/// (R5), a new grant without a minor bump (R6). A binding the record
-/// holds taken is not measured against the line again: a release is
-/// measured only when it is first taken (R4), so a taken release stays
-/// runnable. A version carrying a pre-release is measured against the
-/// highest taken release on its whole major.minor line; a plain version
-/// against the highest taken below it.
+/// (R5), a new grant without a minor bump (R6), and the mirror: a grant
+/// the lowest taken release above did not ask (R6). A binding the
+/// record holds taken is not measured against the line again: a release
+/// is measured only when it is first taken (R4), so a taken release
+/// stays runnable. A version carrying a pre-release is measured against
+/// the highest and the lowest taken releases on its whole major.minor
+/// line; a plain version against the highest taken below and the lowest
+/// taken above.
 /// Pure: the record and the entry in, the answer out. An entry whose
 /// version does not read has no place among the releases and is refused,
 /// naming every grant it asks.
@@ -1170,19 +1188,51 @@ fn release_refusal<'a>(
     } else {
         line.range(..&v).next_back()
     };
-    let (_, (prior, asked)) = highest?;
-    let more: Vec<String> = entry
-        .grants
-        .iter()
-        .filter(|g| !asked.contains(g.as_str()))
-        .cloned()
-        .collect();
-    (!more.is_empty()).then(|| ReleaseRefusal::GrantNeedsMinor {
-        repo: entry.repo.clone(),
-        version: entry.version.clone(),
-        prior: prior.to_string(),
-        grants: more,
-    })
+    if let Some((_, (prior, asked))) = highest {
+        let more: Vec<String> = entry
+            .grants
+            .iter()
+            .filter(|g| !asked.contains(g.as_str()))
+            .cloned()
+            .collect();
+        if !more.is_empty() {
+            return Some(ReleaseRefusal::GrantNeedsMinor {
+                repo: entry.repo.clone(),
+                version: entry.version.clone(),
+                prior: prior.to_string(),
+                grants: more,
+            });
+        }
+    }
+    // R6's mirror: an entry being taken may not ask a grant that the
+    // lowest taken release above it on the same line did not ask, so no
+    // release gains a grant on the line until a minor bump. A
+    // pre-release keeps the whole-line treatment on this side too: the
+    // lowest taken release on the whole line. Refused and only seen rows
+    // are not in the line at all, and with no taken release above on the
+    // line there is no mirror limit.
+    let lowest = if v.pre.is_some() {
+        line.first_key_value()
+    } else {
+        line.range(&v..).next()
+    };
+    if let Some((_, (higher, asked))) = lowest {
+        let more: Vec<String> = entry
+            .grants
+            .iter()
+            .filter(|g| !asked.contains(g.as_str()))
+            .cloned()
+            .collect();
+        if !more.is_empty() {
+            return Some(ReleaseRefusal::GrantNeedsMinorAbove {
+                repo: entry.repo.clone(),
+                version: entry.version.clone(),
+                higher: higher.to_string(),
+                grants: more,
+            });
+        }
+    }
+    None
 }
 
 /// The releases `kept` becomes when `list` is merged, `revoked` answering
@@ -1749,7 +1799,8 @@ pub enum HoldReason {
     UnsupportedWorld(String),
     /// No entry is left to run because the newest one that is not revoked
     /// is no release the host takes: its tag moved, its plugin's
-    /// repository differs, or it asks a grant it may not.
+    /// repository differs, its binding grew, or it asks a grant the
+    /// taken releases below or above it on its line did not ask.
     Release(ReleaseRefusal),
 }
 
@@ -2718,7 +2769,9 @@ pub enum AutoApprovalRefusal {
     /// The matching entry is no release the host takes: its tag moved
     /// (R2), its plugin's repository differs (R3), its binding asks
     /// grants beyond those it was taken with (R5), or it asks a new
-    /// grant without a minor bump (R6).
+    /// grant without a minor bump, measured against the taken releases
+    /// below it and, by the mirror, against the lowest taken release
+    /// above it on the line (R6).
     Release(ReleaseRefusal),
     /// The matching entry's version is not the manifest's at the pin:
     /// both are named, the manifest's None when it names none.
