@@ -2061,7 +2061,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     give_the_bot_an_identity(vars, &done.bot)?;
 
     shell.load(vars)?;
-    if let Some(line) = missing_setting(vars).or_else(|| unassignable_owner(vars)) {
+    if let Some(line) = missing_setting(vars) {
         eprintln!("tehas: {line}");
         return Err(Stop(78));
     }
@@ -2095,6 +2095,10 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // valid TEHAS_ASSIGNEE no longer stops a fresh upstream run before
     // the install. It still runs before the clone, as the shell's law
     // holds it.
+    if let Some(line) = unassignable_owner(vars) {
+        eprintln!("tehas: {line}");
+        return Err(Stop(78));
+    }
     say_the_mint_is_owed(upstream);
     clone_the_product(vars)?;
     if has_install {

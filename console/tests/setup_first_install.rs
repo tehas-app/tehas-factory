@@ -432,3 +432,48 @@ fn the_fresh_upstream_clone_mints_with_the_socket_the_host_wrote() {
     );
 }
 
+/// A fresh upstream setup with a valid TEHAS_ASSIGNEE goes on to the
+/// install rather than blaming the setting: the assignee's ask runs after
+/// the shim stands, so it asks through the shim on a minted token, not
+/// through a gh with the person's credentials taken away.
+#[test]
+fn a_fresh_upstream_setup_with_a_valid_assignee_reaches_the_install() {
+    let mut h = Host::new("setup-assignee-shim");
+    let mut lines = upstream_lines(&h);
+    lines.push("TEHAS_ASSIGNEE=alice".to_string());
+    let given: Vec<&str> = lines.iter().map(String::as_str).collect();
+    h.instance_with(&given);
+    h.real_platform();
+    sock_file(&h, "/run/tehas-ad");
+    record_mint_tehasbot(&h);
+    record_gh(&h);
+    // The gh of the person's PATH, first on it before the shim stands: a
+    // call of the assignee's ask that reaches it carries no token and is
+    // refused, which is the shape of the run's fault.
+    h.stub(
+        "gh",
+        "case \"$1 $2\" in \"api repos\"*) [ -n \"${GH_TOKEN:-}\" ] || exit 1 ;; esac\nexit 0",
+    );
+    // The install builds its programs through the cargo stub: name the real
+    // console, so the run's shim execs a console that answers.
+    let cbin = h.console().display().to_string();
+    h.env("CONSOLE_BIN", &cbin);
+    h.stub(
+        "curl",
+        "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
+    );
+    let r = setup(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "TEHAS_ASSIGNEE is not valid");
+    let ghs = fs::read_to_string(h.join("gh-calls")).unwrap_or_default();
+    let lines: Vec<&str> = ghs.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "GH api repos/acme/widget/assignees/alice --silent")
+        .unwrap_or_else(|| panic!("the run asked the assignee check of the factory's gh: {ghs}"));
+    assert_eq!(
+        lines[at + 1],
+        "TOKEN=ghs_minted",
+        "the assignee's ask went through the shim on a minted token: {ghs}"
+    );
+}
