@@ -747,8 +747,7 @@ among them, refuses the file and blesses nobody.
 - [Features](/features): how far plugins are built and proven.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
-  `plugin-context.schema.json`, `plugin-ctx.schema.json`,
-  `plugin-test.schema.json`, `plugin-verdict.schema.json`,
+  `plugin-ctx.schema.json`, `plugin-test.schema.json`,
   `adapter-routes.schema.json`, an adapter's route table,
   `adapter-operations.schema.json`, its persisted GraphQL operations,
   `vetted-list.schema.json`, the vetted list, and

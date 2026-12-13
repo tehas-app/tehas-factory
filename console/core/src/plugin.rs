@@ -9,6 +9,7 @@
 //! `exec`, and ask the model only through the curl their caller hands in.
 
 pub mod channel;
+pub mod day;
 #[cfg(feature = "mask")]
 pub mod dist;
 pub mod draft;

@@ -33,27 +33,20 @@ const BASELINES: [&str; 2] = ["api/surface-2.0.txt", "api/surface-2.1.txt"];
 const CLOSED_LINES: usize = 1331;
 
 /// The names of a shipped feature that are not frozen yet, with the feature.
-/// They stay off the surface as a building feature's do, and a row of
-/// api/commands.txt keeps its `building=` mark for them. 2.1 freezes the
-/// word, the flag and the settings of plugins; its commands, the setup flags
-/// it marks and its schemas stay open on this list until a later change
-/// freezes them, a name at a time, by taking its line out.
+/// A command or a flag named here keeps its `building=` mark in
+/// api/commands.txt, and a schema named here stays off the surface as a
+/// building feature's does. The list holds the plugin schemas alone now: 2.1
+/// froze the word, the flag, the settings, the five commands and the two
+/// setup flags of plugins, and froze `api/plugin-check.schema.json` beside
+/// them, its line out of here. A later change freezes the rest, a name at a
+/// time, by taking its line out.
 const OPEN: &[(&str, &str)] = &[
-    ("plugins", "command plugin"),
-    ("plugins", "command plugin check"),
-    ("plugins", "command plugin review"),
-    ("plugins", "command plugin skills"),
-    ("plugins", "command plugin test"),
-    ("plugins", "flag setup --app-client-id"),
-    ("plugins", "flag setup --app-secret-file"),
     ("plugins", "schema plugin"),
-    ("plugins", "schema plugin-context"),
     ("plugins", "schema plugin-ctx"),
     ("plugins", "schema plugin-manifest"),
     ("plugins", "schema plugin-review"),
     ("plugins", "schema plugin-skills"),
     ("plugins", "schema plugin-test"),
-    ("plugins", "schema plugin-verdict"),
     ("plugins", "schema plugin-view-answer"),
     ("plugins", "schema plugin-view-context"),
     ("plugins", "schema plugin-view-end"),
@@ -454,6 +447,52 @@ fn surface_2_1_lists_the_adapter_upstream_and_nothing_of_adapter_egress() {
     }
 }
 
+/// 2.1 freezes the five commands of `tehas plugin` and the two flags of
+/// `tehas setup` that keep the App's client id and secret for the gate's
+/// sign-in. The names froze at the first rc: a later release may only add.
+#[test]
+fn surface_2_1_lists_the_plugin_commands_and_setup_flags() {
+    let text = read("api/surface-2.1.txt");
+    let lines: Vec<&str> = rows(&text).collect();
+    for want in [
+        "command plugin",
+        "command plugin check",
+        "command plugin review",
+        "command plugin skills",
+        "command plugin test",
+        "flag plugin skills --chat",
+        "flag plugin test --filter",
+        "flag setup --app-client-id",
+        "flag setup --app-secret-file",
+    ] {
+        assert!(lines.contains(&want), "api/surface-2.1.txt has no {want:?}");
+    }
+}
+
+/// The 1.x run's context and the 1.x hook's verdict are ruled out of 2.1:
+/// nothing writes the context, and the 2.1 run path has no hook and no tar
+/// reader. No line of the open baseline names them, and api/ holds no
+/// schema or sample of theirs.
+#[test]
+fn surface_2_1_holds_nothing_of_the_plugin_context_or_verdict() {
+    let text = read("api/surface-2.1.txt");
+    for line in rows(&text) {
+        for word in ["plugin-context", "plugin-verdict"] {
+            assert!(!line.contains(word), "api/surface-2.1.txt: {line}");
+        }
+    }
+    // A prefix, not a fixed list: a sample brought back under another name
+    // (api/plugin-verdict.fail.json) must fail here too.
+    for entry in fs::read_dir(repo("api")).expect("api/") {
+        let name = entry.expect("api entry").file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !name.starts_with("plugin-context.") && !name.starts_with("plugin-verdict."),
+            "api/{name} is a context or verdict file of 1.x"
+        );
+    }
+}
+
 /// What the gate says of public names no baseline lists.
 fn append_message(new: &[String]) -> String {
     format!(
@@ -813,7 +852,7 @@ fn the_read_refuses_a_flag_of_no_feature() {
 fn the_reads_leave_out_what_is_not_public() {
     let mut out = BTreeSet::new();
     commands(
-        "# c\nplan --kind --out internal=--kind\nplugin --json building=plugins\nremote offers --json building=remote-runner\nsetup --repo --app-client-id:building=plugins\n",
+        "# c\nplan --kind --out internal=--kind\nremote check-in --json building=remote-runner\nremote offers --json building=remote-runner\nsetup --repo --app-client-id:building=remote-runner\n",
         &mut out,
     );
     let got: Vec<&str> = out.iter().map(String::as_str).collect();
