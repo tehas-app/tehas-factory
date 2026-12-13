@@ -1,6 +1,8 @@
 //! The 4.1 law list against fixture signed lists (plugin spec 2.0.0 part
 //! 4.1; tehas-app/tehas-factory#3302): a badly signed list changes nothing
-//! and warns; a list with a lower serial is discarded; a revoked commit
+//! and warns; a list with a lower serial is discarded; the law list
+//! carries the refusal of an equal serial over other bytes, in the accept
+//! rule and the auto-approval gate alike; a revoked commit
 //! stops receiving new port calls within the tick; a list not refreshed
 //! for 4 hours warns and holds nothing, even when its signing time is
 //! weeks old; a revoked adapter commit falls back to the newest
@@ -373,14 +375,150 @@ fn a_lower_serial_is_discarded() {
     );
     assert_eq!(out, Err(Discard::SerialLower { got: 6, want: 7 }));
     // The same serial is allowed: a candidate is accepted when its serial
-    // is at least the accepted one.
+    // is at least the accepted one. Its bytes are the accepted list's:
+    // the digest the edge computed for them is what the equal serial
+    // answers with.
     let same = accept_candidate(
         &accepted,
         accepted_outcome(&list_bytes_of(7)),
-        &"c".repeat(64),
+        accepted.digest(),
         now(),
     );
     assert!(same.is_ok());
+}
+
+/// The companion of the lower serial law: the floor of 4.1 is "at
+/// least", not "greater than". A candidate at exactly the accepted
+/// serial, over the accepted list's own bytes, is accepted, and the
+/// merged record keeps that serial. A candidate above the floor keeps
+/// its own serial: the equal case alone cannot tell which serial is
+/// kept, both answers are 7 there. The serial of the release's default
+/// file rises with every change to the file by the discipline of the
+/// file's maker: the reader alone sees one file at a time and cannot
+/// hold a rise across two of them.
+#[test]
+fn an_equal_serial_at_the_same_bytes_is_accepted_at_least_not_greater() {
+    let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
+    // The accepted list's own digest: the same list, again, at its own
+    // serial.
+    let next = accept_candidate(
+        &accepted,
+        accepted_outcome(&list_bytes_of(7)),
+        accepted.digest(),
+        now(),
+    )
+    .expect("a candidate at the accepted serial is at least it");
+    assert_eq!(next.serial, 7, "the accept keeps the serial it was given");
+    // Above the floor the answer is not in doubt: the merge keeps the
+    // candidate's serial, not the accepted one.
+    let above = accept_candidate(
+        &accepted,
+        accepted_outcome(&list_bytes_of(9)),
+        &"c".repeat(64),
+        now(),
+    )
+    .expect("9 is above the floor of 7");
+    assert_eq!(above.serial, 9, "the merge keeps the candidate serial");
+}
+
+/// The floor is "at least" over the accepted list's own bytes, not over
+/// any bytes: a validly signed candidate at the accepted serial whose
+/// bytes differ is one serial signed over two lists, and is refused.
+/// The refusal names the equal serial and both digests. Bytes to digest
+/// is the edge's contract, and core keys on the supplied digest: the law
+/// supplies one the edge would compute for other bytes.
+#[test]
+fn an_equal_serial_with_other_bytes_is_refused() {
+    let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
+    // One plugin row renamed: different bytes at the same serial, the
+    // port still signing it.
+    let changed = String::from_utf8(fixture_list(7))
+        .expect("utf8")
+        .replace("review-old", "review-new");
+    let out = accept_candidate(
+        &accepted,
+        accepted_outcome(changed.as_bytes()),
+        &"c".repeat(64),
+        now(),
+    );
+    match out {
+        Err(Discard::SerialEqualBytesDiffer { serial, got, want }) => {
+            assert_eq!(serial, 7, "the equal serial is named");
+            assert_eq!(got, "c".repeat(64), "the candidate digest is named");
+            assert_eq!(want, accepted.digest(), "the accepted digest is named");
+        }
+        other => panic!("expected the refusal of the equal serial, got {other:?}"),
+    }
+}
+
+/// The twin of the accept law in the auto-approval gate: a validly
+/// signed candidate at the accepted serial whose bytes differ is one
+/// serial signed over two lists, and the gate must refuse it too. It
+/// can never auto-approve a pin from bytes the accept rule would
+/// discard.
+#[test]
+fn auto_approval_refuses_an_equal_serial_with_other_bytes() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    // One plugin row renamed: different bytes at the same serial, the
+    // port still signing them, and a digest the edge would compute for
+    // bytes other than the accepted list's.
+    let changed = String::from_utf8(fixture_list(7))
+        .expect("utf8")
+        .replace("review-old", "review-new");
+    let fake = Fake(accepted_outcome(changed.as_bytes()));
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: changed.as_bytes(),
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin_ok(),
+            accepted: &accepted,
+            candidate_digest: &"c".repeat(64),
+            now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
+        },
+    );
+    assert_eq!(
+        out,
+        AutoApproval::Refused(AutoApprovalRefusal::SerialEqualBytesDiffer {
+            serial: 7,
+            got: "c".repeat(64),
+            want: accepted.digest().to_string(),
+        })
+    );
+}
+
+/// The equal case with the identical list keeps answering as it does
+/// today: the accepted list, again, at its own serial re-verifies and
+/// approves its pin.
+#[test]
+fn auto_approval_re_verifies_the_accepted_list_at_its_own_serial() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    let fake = Fake(accepted_outcome(&list_bytes_of(7)));
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: &list_bytes_of(7),
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin_ok(),
+            accepted: &accepted,
+            candidate_digest: &accepted.digest,
+            now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
+        },
+    );
+    assert_eq!(
+        out,
+        AutoApproval::Approved {
+            serial: 7,
+            commit: COMMIT.to_string(),
+            dist_sha256: HASH.to_string(),
+        }
+    );
 }
 
 #[test]
@@ -423,14 +561,15 @@ fn an_accept_keeps_what_runs_and_merges_revocations() {
         "1111111111111111111111111111111111111111"
     ));
     // A restore of an older state that dropped the row keeps it revoked:
-    // revocations merge, never drop.
+    // revocations merge, never drop. The restored list sits above the
+    // floor: an equal serial over other bytes is the refusal's own case.
     let again = accept_candidate(
         &next,
-        accepted_outcome(&list_bytes_of(8)),
+        accepted_outcome(&list_bytes_of(9)),
         &"d".repeat(64),
         now(),
     )
-    .expect("same serial again");
+    .expect("9 is above the floor of 8");
     assert_eq!(again.revocations.len(), 1, "the revocation stays");
     assert_eq!(again.revocations[0].reason.as_deref(), Some("withdrawn"));
 }

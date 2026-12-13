@@ -1711,6 +1711,56 @@ mod tests {
         assert_eq!(row.vetted_serial, None);
     }
 
+    /// The adapter's row on the fake signed list, both arms of
+    /// `shown_serial` at the row: the accepted list's own serial when its
+    /// entry covers the pinned commit, and the release entry's
+    /// `list_serial` when the list covers no commit, carries no serial,
+    /// or there is no list at all.
+    #[test]
+    fn the_adapter_row_shows_the_accepted_serial_or_the_release_entry_one() {
+        let home = TestDir::new("adapter-serial-arms");
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(12, "github", &pin.commit)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(12),
+            "the accepted list's serial, when its entry covers the commit"
+        );
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(12, "github", PIN)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "a list covering no commit falls to the release entry's serial"
+        );
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(0, "github", &pin.commit)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "a list carrying no serial covers nothing and falls too"
+        );
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, None);
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "no accepted list stands on the release entry alone"
+        );
+    }
+
     /// The release's own pin is the source of the row: it parses, and the
     /// row's commit and asset digest are the pin's. The top level names the
     /// release's default with the selector unset or empty.
