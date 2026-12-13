@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn express_batches_go_to_the_lane_and_the_rest_stay() {
         assert!(VERIFY.contains(
-            "runs-on: ${{ startsWith(github.event.pull_request.title, 'Express Lane') && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"tehas\"]') }}\n"
+            "runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"tehas\"]') }}\n"
         ));
         // The release job runs on a clean hosted runner, never in the lane.
         assert!(RELEASE.contains("runs-on: ubuntu-24.04\n"));
