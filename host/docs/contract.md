@@ -2124,8 +2124,10 @@ setting does, naming the name: the setting is wrong, and no host is
 missing. The adapter host's unit carries the four when `bootstrap.sh`
 writes them on it; the host then loads them when it starts, the
 certificate and its key as systemd credentials, stops with exit 78 when
-one is missing or malformed, and sends nothing to an upstream until the
-factory asks.
+one is missing or malformed. With an upstream named the host sends
+through it, over the pinned mutual TLS those files hold, the requests
+its adapters make and the token mint the factory asks for; with
+`direct` it sends nothing to an upstream.
 
 - `tehas api --json` has the words `adapter-upstream` and
   `adapter-upstream-login` in `features`.
