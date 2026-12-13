@@ -227,21 +227,24 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     // own call, in the environment above, with no hygiene of setup's
     // behind it.
     let r = h.sh(&format!("'{}'", h.checkout.join("install.sh").display()));
-    assert_eq!(r.rc, 0, "install.sh went through in the update's environment: {}", r.out);
-    has(
-        &r.out,
-        "the ids of the accounts come with the first update",
+    assert_eq!(
+        r.rc, 0,
+        "install.sh went through in the update's environment: {}",
+        r.out
     );
-    lacks(
-        &r.out,
-        "the run's own git home is not at",
-    );
+    has(&r.out, "the ids of the accounts come with the first update");
+    lacks(&r.out, "the run's own git home is not at");
     let log = fs::read_to_string(h.join("git-calls")).unwrap_or_default();
     let lines: Vec<&str> = log.lines().collect();
     let at = lines
         .iter()
         .rposition(|l| l.ends_with("remote set-head origin -a"))
-        .unwrap_or_else(|| panic!("install.sh made its network git call: {log}\nrun said: {}", r.out));
+        .unwrap_or_else(|| {
+            panic!(
+                "install.sh made its network git call: {log}\nrun said: {}",
+                r.out
+            )
+        });
     let want = |name: &str, value: &str, why: &str| {
         assert_eq!(
             lines[at + lines_of(name)],
@@ -257,7 +260,11 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
         ),
         "the network git runs with the home of the run's own: {log}"
     );
-    want("NETRC", "/dev/null", "the person's netrc goes before this git");
+    want(
+        "NETRC",
+        "/dev/null",
+        "the person's netrc goes before this git",
+    );
     want(
         "GIT_CONFIG_GLOBAL",
         "/dev/null",
@@ -285,7 +292,11 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
         "GIT_SSH",
         "GIT_SSH_COMMAND",
     ] {
-        want(name, "<unset>", &format!("no {name} of the person's reaches this git"));
+        want(
+            name,
+            "<unset>",
+            &format!("no {name} of the person's reaches this git"),
+        );
     }
 }
 

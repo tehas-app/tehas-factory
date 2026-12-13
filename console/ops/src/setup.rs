@@ -943,7 +943,9 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
         None => Some("expected an absolute path".to_string()),
     };
     if let Some(why) = why {
-        say(&format!("TEHAS_HOME is not valid: {why} (see the environment)"));
+        say(&format!(
+            "TEHAS_HOME is not valid: {why} (see the environment)"
+        ));
         return Err(Stop(exit::SETTINGS));
     }
     files_in(dir, args, &home, &tehas_home, io::stdin().is_terminal())
@@ -2726,7 +2728,11 @@ mod tests {
             "no line of the name went"
         );
         assert_eq!(fs::read_to_string(&f).unwrap(), quiet, "every byte stands");
-        fs::write(&f, "export\tTEHAS_ADAPTER_UPSTREAM_CERT_KEY=/k\r\nkeep=me\r\n").unwrap();
+        fs::write(
+            &f,
+            "export\tTEHAS_ADAPTER_UPSTREAM_CERT_KEY=/k\r\nkeep=me\r\n",
+        )
+        .unwrap();
         assert!(
             take_line(&f, "TEHAS_ADAPTER_UPSTREAM_CERT_KEY").unwrap(),
             "export followed by a tab is an assignment"
@@ -4938,7 +4944,10 @@ mod tests {
             Some(std::ffi::OsStr::new("")),
             &args,
         );
-        assert_eq!(rc, 78, "an empty home leaves no absolute tehas home: {said}");
+        assert_eq!(
+            rc, 78,
+            "an empty home leaves no absolute tehas home: {said}"
+        );
         assert!(
             said.contains("TEHAS_HOME"),
             "the stop names the setting: {said}"
@@ -4967,10 +4976,7 @@ mod tests {
         let endpoint = models_endpoint();
         let args = a(&up_law_args(&endpoint, &pins));
         for (bad, made) in [
-            (
-                "tehas-rel".to_string(),
-                cwd.path().join("tehas-rel"),
-            ),
+            ("tehas-rel".to_string(), cwd.path().join("tehas-rel")),
             (
                 format!("{}/tehas/../other", d.path().display()),
                 d.path().join("other"),
@@ -4981,7 +4987,10 @@ mod tests {
             ),
         ] {
             let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new(&bad), None, &args);
-            assert_eq!(rc, 78, "the load refuses {bad}, so the files run does too: {said}");
+            assert_eq!(
+                rc, 78,
+                "the load refuses {bad}, so the files run does too: {said}"
+            );
             assert!(
                 said.contains("TEHAS_HOME"),
                 "the stop names the setting: {said}"

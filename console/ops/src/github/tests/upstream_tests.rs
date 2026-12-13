@@ -2576,7 +2576,10 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
         .to_string();
     fs::write(&inst, &quiet).unwrap();
     let (rc, all, _) = run.child_tail(" --upstream direct --force", &[]);
-    assert_eq!(rc, 0, "the direct run goes on over other line ends: {all:?}");
+    assert_eq!(
+        rc, 0,
+        "the direct run goes on over other line ends: {all:?}"
+    );
     assert_eq!(
         fs::read_to_string(&inst).unwrap(),
         quiet,
@@ -2588,7 +2591,8 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
     ] {
         assert!(
-            !all.iter().any(|l| l.contains(name) && l.contains("taken out")),
+            !all.iter()
+                .any(|l| l.contains(name) && l.contains("taken out")),
             "no line of {name} went, so none is said: {all:?}"
         );
     }
@@ -2599,13 +2603,20 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
     if !tabbed.ends_with('\n') {
         tabbed.push('\n');
     }
-    tabbed.push_str(&format!("export\tTEHAS_ADAPTER_UPSTREAM_SPKI=\"{SETUP_PINS}\"\n"));
+    tabbed.push_str(&format!(
+        "export\tTEHAS_ADAPTER_UPSTREAM_SPKI=\"{SETUP_PINS}\"\n"
+    ));
     fs::write(&inst, &tabbed).unwrap();
     let (rc, all, _) = run.child_tail(" --upstream direct --force", &[]);
-    assert_eq!(rc, 0, "the direct run goes on over a tabbed export: {all:?}");
+    assert_eq!(
+        rc, 0,
+        "the direct run goes on over a tabbed export: {all:?}"
+    );
     let after = fs::read_to_string(&inst).unwrap();
     assert!(
-        !after.lines().any(|l| l.contains("TEHAS_ADAPTER_UPSTREAM_SPKI")),
+        !after
+            .lines()
+            .any(|l| l.contains("TEHAS_ADAPTER_UPSTREAM_SPKI")),
         "the run took the tabbed export of the companion out: {after}"
     );
     assert!(
