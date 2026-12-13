@@ -3,6 +3,10 @@
 # the shell tests and the console's tests. A release/vX.Y.Z branch is where the
 # next minor release is made while main takes patch releases
 # (host/docs/tools-releases.md, Branches), so it is gated as main is.
+# An ordinary pull request into a gated branch runs scripts/verify.sh --changed
+# against its base, and a pull request whose head branch starts with a release
+# batch prefix, choo-choore- or epic-express-, runs the full gate, as every
+# push does.
 # refactor/coding-standard-v2 is where 2.0 is made
 # (docs/plans/2026-11-21-coding-standard-v2.md), gated the same way, and v2.1
 # is where 2.1 is made beside the 2.0 line. A pull request onto any other branch, such as a release
@@ -37,12 +41,12 @@ jobs:
     # the job no sudo. A passing run took 7 to 15 minutes on a hosted runner.
     # A pull request from a fork does not run here: the repository is public,
     # and the runner is a machine of ours.
-    # A batch pull request whose title starts with "Express Lane" runs on the
-    # speed lane, [self-hosted, speedlane], the reserved runner the release
-    # gate uses (host/docs/operating.md, The speed lane). The title, not a
-    # label: the backlog run's merge train adds no labels.
+    # A pull request whose head branch starts with a release batch prefix,
+    # choo-choore- or epic-express-, runs on the release gate's reserved fast
+    # runners [self-hosted, speedlane] (host/docs/operating.md). The branch,
+    # not the title and not a label: the batches' pull requests carry neither.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ startsWith(github.event.pull_request.title, 'Express Lane') && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
+    runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
     timeout-minutes: 45
     # The runners keep their checkout between jobs, and a pull request's code
     # runs on them: a pass kept there by one run is not trusted by another.
@@ -176,7 +180,32 @@ jobs:
           cargo --version
           rustc --version
       - name: scripts/verify.sh
-        run: scripts/verify.sh
+        # The release batches' branches and main get the full gate on the fast
+        # runners, an ordinary pull request gets the changed one on the tehas
+        # runners, and the check keeps the name verify so nothing about
+        # required checks changes.
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          # --changed reads its base as a ref, and the checkout has
+          # fetch-depth 0, so origin/<base> is here, as the names job reads.
+          TEHAS_VERIFY_BASE: origin/${{ github.base_ref }}
+        run: |
+          case "$EVENT" in
+            push)
+              scripts/verify.sh
+              ;;
+            pull_request)
+              case "$HEAD_REF" in
+                choo-choore-* | epic-express-*)
+                  scripts/verify.sh
+                  ;;
+                *)
+                  scripts/verify.sh --changed
+                  ;;
+              esac
+              ;;
+          esac
   names:
     # The private list of names, on a hosted runner that is gone after the job.
     # It is never written on our runners, which run a pull request's code. On a
