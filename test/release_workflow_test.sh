@@ -6,6 +6,7 @@
 # notes its publish step takes. The steps' own scripts run here against
 # scratch repositories and trees, with curl stubbed. Nothing here reaches the network.
 # shellcheck source=test/lib.sh
+# shellcheck disable=SC2016  # the engine pins quote the steps' own text, expansions and all
 . "$(dirname "$0")/lib.sh" || exit 1
 
 workflow=$T_ROOT/.github/workflows/release.yml
