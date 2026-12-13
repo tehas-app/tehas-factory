@@ -123,10 +123,11 @@
 # when it was not. The first exception is the earlier layout: its commands are
 # removed only after systemd has reloaded, because the units it still holds
 # name them. The second is a first install, into a home with no env.sh: it
-# makes the labels (tehas labels) and enables the dispatch timer and path, and
-# the optional units whose setting is on. Until both are done
+# enables the dispatch timer and path and the optional units whose setting is
+# on, then makes the labels (tehas labels). Until the units are enabled
 # state/first-install says they are owed, --check reports it, and the next run
-# tries again.
+# tries again. A first install whose labels are refused is done with the units
+# and owes the labels through the labels step instead, which tehas update runs.
 #
 # A real run also puts the line that reads env.sh at the top of ~/.bashrc when
 # the file does not read it already, and --check says whether it does.
@@ -857,8 +858,9 @@ bashrc_ok() {
   [ "$TEHAS_HOME" = "$HOME/tehas" ] && grep -q '^[^#]*~/tehas/env\.sh' "$bashrc"
 }
 
-# A first install owes the labels and the core units, recorded in this file
-# until both are done, so a run that stops partway still owes them.
+# A first install owes the core units, recorded in this file until they are
+# enabled, so a run that stops partway still owes them. A first install whose
+# labels are refused owes the labels through the labels step instead.
 first_owed=$TEHAS_HOME/state/first-install
 
 # The step this source calls for, added to the record of steps owed. One call per
@@ -1363,14 +1365,15 @@ first_index() {
   echo "later: $TEHAS_HOME/bin/tehas index   (needs the sandbox image and the product checkout)"
 }
 
-# The labels and the core units, once, on a first install. The optional units
-# only when their setting is on. Every later change to a unit file is the units
-# step's, which `tehas update` runs. With an upstream named no labels are made
-# here, and none need be: this release leaves the labels out, and industry
+# The core units and the labels, once, on a first install. The core units go
+# first: the dispatch timer and path, and the optional units only when their
+# setting is on. The owed file clears with them, so a host whose labels refuse
+# still gets its dispatcher. Refused labels stay owed through the labels step,
+# which `tehas update` runs: every later change to a unit file is the units
+# step's, which that update also runs. With an upstream named no labels are
+# made here, and none need be: this release leaves the labels out, and industry
 # create and upgrade make them (the same reason the setup run says its skip
-# with). The units are enabled and the owed file
-# cleared on both paths: an upstream factory that lost its units would get no
-# dispatcher at all.
+# with).
 first_install() {
   [ -f "$first_owed" ] || return 0
   local units=() why="" line no_labels=""
@@ -1382,21 +1385,26 @@ first_install() {
     # The upstream skip stands on its own: the labels are skipped when it
     # is set, and the units are enabled on both paths.
     [ -z "$(upstream_opts)" ] || no_labels=1
-    if [ -z "$no_labels" ] && ! "$TEHAS_HOME/bin/tehas" labels >/dev/null; then
-      why="tehas labels failed"
-    elif ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
+    if ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
       why="systemctl --user enable failed"
     fi
   fi
   if [ -n "$why" ]; then
-    echo "later: ./install.sh again   (the first install's labels or units are not done: $why)"
+    echo "later: ./install.sh again   (the first install's core units are not enabled: $why)"
     return 0
   fi
   rm -f "$first_owed"
   if [ -n "$no_labels" ]; then
     echo "first install: enabled ${units[*]}, no labels made here: with an upstream named this release leaves the labels out; industry create and upgrade make the labels"
-  else
+  elif "$TEHAS_HOME/bin/tehas" labels >/dev/null; then
     echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
+  else
+    # Recording keeps each step once, so this is harmless when the copies
+    # already recorded the step; it covers a later run whose record the
+    # update cleared, where the copies record nothing more.
+    (export "${!TEHAS_@}"; "$steps_console" update steps record labels.tsv) ||
+      echo "later: $TEHAS_HOME/bin/tehas labels   (the labels step could not be recorded)"
+    echo "first install: enabled ${units[*]}; the labels are not made (tehas labels failed): the labels step is owed, and tehas update makes them"
   fi
 }
 

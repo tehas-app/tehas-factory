@@ -238,6 +238,8 @@ label. Run again, it puts their colours and descriptions back. The labels are
 the rows of `host/labels.tsv`, compiled into the console: the copy that
 `install.sh` puts in `~/tehas/lib/labels.tsv` is not read. A change to that
 file comes with a new console, and owes the `labels` step of the same update.
+On a first install, a `tehas labels` that fails leaves the core units enabled
+and only the `labels` step owed: `tehas update` makes the labels then.
 It says `made the tehas labels`, or names the first label it could not make
 and why, and a label that cannot be made stops none of the others. Its words
 are not contract; its exit status is. It needs `TEHAS_REPO` and no other

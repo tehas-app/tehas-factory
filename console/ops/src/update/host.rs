@@ -393,6 +393,17 @@ mod tests {
             "tehas-dispatch.timer tehas-dispatch.path \
              tehas-preview.timer tehas-preview-sweep.timer"
         );
+        // The shell case's own values, with previews spelled "1": the old
+        // energy setting still enables nothing.
+        assert_eq!(
+            units(&[
+                ("TEHAS_DOMAIN", "widget.test"),
+                ("TEHAS_PREVIEWS", "1"),
+                ("TEHAS_ENERGY", "on"),
+            ],),
+            "tehas-dispatch.timer tehas-dispatch.path \
+             tehas-preview.timer tehas-preview-sweep.timer"
+        );
     }
 
     #[test]
