@@ -322,3 +322,113 @@ fn lines_of(name: &str) -> usize {
     ];
     NAMES.iter().position(|n| *n == name).unwrap() + 1
 }
+
+/// The upstream instance lines the fresh-host laws share.
+fn upstream_lines(h: &Host) -> Vec<String> {
+    let th = s(&h.home);
+    vec![
+        "TEHAS_REPO=acme/widget".to_string(),
+        "TEHAS_ALLOWED_LABELERS=alice".to_string(),
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model".to_string(),
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider".to_string(),
+        format!("TEHAS_WORK_REPO={th}/work"),
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org".to_string(),
+        format!("TEHAS_ADAPTER_UPSTREAM_SPKI=\"{SPKI}\""),
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt".to_string(),
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key".to_string(),
+    ]
+}
+
+/// The `bin/tehasbot` of these laws: it records the mint ask with the
+/// socket directory it stands in and answers a token, and gives every
+/// other verb to the console as the real command does. The install copies
+/// it into the home, so the run's shim asks this one.
+fn record_mint_tehasbot(h: &Host) {
+    tehas_core::testing::write_exe(
+        h.checkout.join("bin/tehasbot"),
+        r#"#!/usr/bin/env bash
+set -uo pipefail
+if [ "${1-}" = github-token ]; then
+  { echo "TOKEN $*"; echo "SOCK=${TEHAS_ADAPTER_SOCK_DIR-<unset>}"; } >>"$T/token-calls"
+  echo ghs_minted
+  exit 0
+fi
+libexec=$(cd "$(dirname "${BASH_SOURCE[0]}")/../libexec" && pwd) || exit 1
+exec "${TEHAS_CONSOLE:-$libexec/console}" front "$libexec" "$EUID" "$BASH" tehasbot "$@"
+"#,
+    )
+    .unwrap();
+}
+
+/// The real gh of the host, at `$home/bin/gh`: it records its calls with
+/// the token it stands in, leaves a clone standing, and answers an
+/// assignee ask only when a token came with it, as GitHub answers 401
+/// without one.
+fn record_gh(h: &Host) {
+    let bin = h.home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    tehas_core::testing::write_exe(
+        bin.join("gh"),
+        r#"#!/bin/sh
+{ echo "GH $*"; echo "TOKEN=${GH_TOKEN-<unset>}"; } >>"$T/gh-calls"
+case "$1 $2" in
+  "repo clone") mkdir -p "$5/.git" ;;
+  "api repos"*) [ -n "${GH_TOKEN:-}" ] || exit 1 ;;
+esac
+exit 0
+"#,
+    )
+    .unwrap();
+}
+
+/// The person's socket file, as bootstrap.sh writes it.
+fn sock_file(h: &Host, dir: &str) {
+    let conf = h.join("home/.config/tehas");
+    fs::create_dir_all(&conf).unwrap();
+    fs::write(conf.join("adapter-sock.env"), format!("TEHAS_ADAPTER_SOCK_DIR=\"{dir}\"\n")).unwrap();
+}
+
+/// On a fresh upstream host the clone is the run's first gh: its mint ask
+/// sees the adapter host's socket directory that bootstrap.sh wrote beside
+/// the credential file, carried down by setup the way the other setup
+/// environment facts travel. The second install law pre-creates the clone
+/// and so asks no clone; this one runs it.
+#[test]
+fn the_fresh_upstream_clone_mints_with_the_socket_the_host_wrote() {
+    let mut h = Host::new("setup-clone-sock");
+    let lines = upstream_lines(&h);
+    let given: Vec<&str> = lines.iter().map(String::as_str).collect();
+    h.instance_with(&given);
+    h.real_platform();
+    sock_file(&h, "/run/tehas-ad");
+    record_mint_tehasbot(&h);
+    record_gh(&h);
+    // The install builds its programs through the cargo stub: name the real
+    // console, so the run's shim execs a console that answers.
+    let cbin = h.console().display().to_string();
+    h.env("CONSOLE_BIN", &cbin);
+    h.stub(
+        "curl",
+        "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
+    );
+    let r = setup(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "cloned acme/widget to");
+    let mints = fs::read_to_string(h.join("token-calls")).unwrap_or_default();
+    let lines: Vec<&str> = mints.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "TOKEN github-token")
+        .unwrap_or_else(|| panic!("the clone's gh asked the mint for a token: {mints}"));
+    assert_eq!(
+        lines[at + 1],
+        "SOCK=/run/tehas-ad",
+        "the mint ask of the fresh clone carries the socket directory the host wrote: {mints}"
+    );
+    let ghs = fs::read_to_string(h.join("gh-calls")).unwrap_or_default();
+    assert!(
+        ghs.lines().any(|l| l.starts_with("GH repo clone acme/widget ")),
+        "the run asked gh for the clone: {ghs}"
+    );
+}
+
