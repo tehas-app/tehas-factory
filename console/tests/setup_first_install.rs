@@ -104,7 +104,7 @@ fn the_upstream_install_runs_its_network_git_with_the_run_own_home() {
     assert!(!real_git.is_empty(), "a real git stands beside the stub");
     tehas_core::testing::write_exe(
         h.join("bin/git"),
-        &format!(
+        format!(
             "#!/bin/sh\ncase \"$*\" in\n  *rev-parse*) exec {real_git} \"$@\" ;;\nesac\n{{\n  echo \"GIT $*\"\n  echo \"HOME=$HOME\"\n  echo \"NETRC=${{NETRC:-}}\"\n}} >>\"$T/git-calls\"\nexit 0\n"
         ),
     )

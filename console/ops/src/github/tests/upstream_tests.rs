@@ -3036,8 +3036,8 @@ fn the_update_gate_home_child() {
         "TEHAS_GH_TOKEN",
     ] {
         match std::env::var_os(name) {
-            Some(v) => println!("{name}={}", v.to_string_lossy()),
-            None => println!("{name}=<unset>"),
+            Some(v) => tehas_core::outln!("{name}={}", v.to_string_lossy()),
+            None => tehas_core::outln!("{name}=<unset>"),
         }
     }
     std::process::exit(rc as i32);

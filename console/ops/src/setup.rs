@@ -4508,9 +4508,8 @@ mod tests {
         assert!(!marker.exists(), "the upstream run never ran the labels");
         let said = said_lines();
         assert!(
-            said.iter().any(|l| {
-                l.contains("no labels") && l.contains(crate::setup::LABELS_LEFT_OUT)
-            }),
+            said.iter()
+                .any(|l| { l.contains("no labels") && l.contains(crate::setup::LABELS_LEFT_OUT) }),
             "the skip and its reason are said in one plain line: {said:?}"
         );
         // The direct path runs the command as ever.
