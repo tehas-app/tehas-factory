@@ -26,11 +26,12 @@ use std::time::Duration;
 use serde_json::json;
 
 use tehas_core::features;
+use tehas_core::hold::{Held as ReportHeld, HELD_GATE};
 use tehas_core::plugin::channel::{serve, ErrorName, Reply};
 use tehas_core::plugin::door::{self, Ask, Grant, GRANTS_MAX, NAME_MAX};
 use tehas_core::plugin::exec::{self, Cmd, Done, Exec, Git};
 use tehas_core::plugin::fetch;
-use tehas_core::plugin::gate::{Gated, NoAnswer};
+use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::{pins_of, Pin, MAX_DEFAULT};
 
@@ -334,6 +335,49 @@ fn wire_grants(asks: &[String]) -> Vec<Grant> {
         }
     }
     out
+}
+
+/// The `clear` a gate hold gives its issue: the person's lift word, which
+/// takes the issue out of the kept book (commit D's `tehas phase lift`).
+pub fn clear(issue: u64) -> String {
+    format!("`tehas phase lift {issue}`")
+}
+
+/// Write the gate's holds into the report's held book, beside the parked
+/// holds: the same `held[]` the status and the health page read, each with
+/// the gate's why and the person's lift word as its clear. A held issue
+/// already in the book stands where it stands.
+pub fn book_report(d: &mut Decision, step: &GateStep) {
+    let Some(report) = d.report.as_mut() else {
+        return;
+    };
+    for h in &step.held {
+        if report
+            .held
+            .iter()
+            .any(|e| e.issue == h.issue && e.why == HELD_GATE)
+        {
+            continue;
+        }
+        report.held.push(ReportHeld {
+            issue: h.issue,
+            why: HELD_GATE,
+            text: h.text.clone(),
+            clear: clear(h.issue),
+        });
+    }
+}
+
+/// Book the gate's holds in the kept book beside the gate code: the poll
+/// keeps what it holds for want of an answer, once, in the order first
+/// held, and the health step reads them from there. A tick that holds the
+/// issue again books nothing new.
+pub fn keep(home: &Path, step: &GateStep) {
+    let (mut held, mut entries) = gate::read_book_file(home);
+    for h in &step.held {
+        gate::keep(&mut held, &mut entries, h.issue, &h.plugin, &h.text);
+    }
+    let _ = gate::write_book(home, &entries);
 }
 
 /// The words the gate says of its own step, for the poll's log.
