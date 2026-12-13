@@ -84,7 +84,7 @@ pub(super) fn operations_file(ops: &[Op]) -> String {
             )
         })
         .collect();
-    format!("{{\"corpus\": 1, \"operations\": [{}]}}", each.join(", "))
+    format!("{{\"corpus\": 2, \"operations\": [{}]}}", each.join(", "))
 }
 
 /// A persisted read route of operation `op` with `vars`, each `(name, ty,
