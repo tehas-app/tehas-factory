@@ -2012,34 +2012,38 @@ fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
     )
 }
 
-/// A tickets handle for a read a person waits on, on the branch the
-/// instance holds: where an adapter host exists for `home`
-/// (`tehas_core::features::adapter_installed_in`, the half the poll's
-/// callers check too) and `adapter_sock_dir` names its socket directory
-/// from the environment or the plugin part's drop in, the operator's site
-/// over the console's own caller socket, asked as the factory by `caller`;
-/// `Err` with the reason when there is no handle: a drop in that names no
-/// usable directory, a host that is down or silent, an unreadable project
-/// pin, or a site that serves no tickets port. The caller refuses on an
-/// `Err` and asks GitHub no other way. Where no adapter host is installed
-/// and on for the home, or neither name gives a directory, `direct` is the
-/// handle, as on a host before the plugin part and as the poll reads; on
-/// the adapter branch it never runs, so no runner of gh is made there.
+/// The operator's site of the instance the settings `lookup` and `home`
+/// name, the three answers a caller of the adapter host acts on:
+/// `Ok(Some(site))` names the operator's site, over the console's own
+/// caller socket, at the socket directory this instance's operator is
+/// asked at, `Ok(None)` means this instance has no adapter host to ask and
+/// the caller reads GitHub directly, as the poll's callers do, and `Err`
+/// is the line naming what stands in the way, so a person can act on it.
 /// `pin` is the project's id on record as the caller read it, which the
-/// site holds its writes to.
-pub fn operator_tickets(
+/// site holds its writes to. The rule is the one the reads follow: the gh
+/// stub of the suites and a lab build keeps its callers on the gh of their
+/// own PATH, whatever the host holds, as every other caller of the adapter
+/// host does there; the adapter host is taken only where it is installed
+/// and on for this home (`tehas_core::features::adapter_installed_in`, the
+/// half the poll's callers check through `adapter_host_in` before them),
+/// so a host with no adapter program reads GitHub directly whatever a
+/// drop in names; and the socket directory is the one `adapter_sock_dir`
+/// settles, from the environment or the plugin part's drop in, its
+/// refusals passing through in the drop in's own words. A caller refuses
+/// on an `Err` and asks GitHub no other way; on `Ok(None)` its own handle
+/// of the direct path answers, and on the adapter branch no runner of gh
+/// is made.
+pub fn operator_site_in(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
-    caller: &'static str,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
-    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
-) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
     // The suites and a lab build keep their callers on the gh of their own
-    // PATH: under the gh stub the direct handle answers, whatever the host
+    // PATH: under the gh stub the direct path answers, whatever the host
     // holds, as every other caller of the adapter host does there.
     let get = |name: &str| lookup(name).unwrap_or_default();
     if tehas_core::features::gh_stub_in(&get) {
-        return Ok(direct());
+        return Ok(None);
     }
     // The branch is the poll's rule with the directory settled the
     // helper's way: the adapter host is taken only where it is installed
@@ -2047,20 +2051,43 @@ pub fn operator_tickets(
     // adapter_host_in before them. Where no host is installed, the caller
     // reads GitHub directly whatever a drop in names, as the poll does.
     if !tehas_core::features::adapter_installed_in(lookup, home) {
-        return Ok(direct());
+        return Ok(None);
     }
     match adapter_sock_dir(lookup)? {
-        // The instance has an adapter host: the read asks its operator,
-        // and the caller's maker of a gh handle never runs.
-        Some(dir) => {
+        // The instance has an adapter host: the caller asks its operator,
+        // and no runner of the direct path is made behind this answer.
+        Some(dir) => operator_site(lookup, home, &dir, pin).map(Some),
+        // The plugin part never ran for this instance: the caller reads
+        // GitHub directly, as the poll's callers do.
+        None => Ok(None),
+    }
+}
+
+/// A tickets handle for a read a person waits on, on the branch the
+/// instance holds: the operator's site where `operator_site_in` settles
+/// one, asked as the factory by `caller`; `Err` with the reason when there
+/// is no handle, the refusal in the words `operator_site_in` gives, or the
+/// answer of a site that serves no tickets port. The caller refuses on an
+/// `Err` and asks GitHub no other way. Where `operator_site_in` answers no
+/// site, `direct` is the handle, as on a host before the plugin part and
+/// as the poll reads; on the adapter branch it never runs, so no runner of
+/// gh is made there.
+pub fn operator_tickets(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    caller: &'static str,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
+) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+    match operator_site_in(lookup, home, pin)? {
+        // The read asks the operator's site, and the caller's maker of a
+        // gh handle never runs.
+        Some(site) => {
             use tehas_ports::{Actor, Caller, Scope};
-            let site = operator_site(lookup, home, &dir, pin)?;
             site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
                 .map_err(|_| "no site serves the tickets port".to_string())
         }
-        // The plugin part never ran for this instance: the caller reads
-        // GitHub directly, as the poll's callers do.
         None => Ok(direct()),
     }
 }
@@ -2156,15 +2183,201 @@ pub fn give_gh_the_app() -> Result<(), u8> {
     Ok(())
 }
 
+/// The operator's site a law holds for the served session ask, as the
+/// cycle's and the dispatcher's verbs hold theirs: a law of the tests
+/// beside this module puts its own site here and the served branch asks it
+/// instead of connecting, so no socket is opened. Production holds nothing
+/// here and connects on the console's own caller socket.
+#[cfg(test)]
+static SESSION_SITE: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
+    std::sync::Mutex::new(None);
+
+/// A law holds `site` for the served session ask.
+#[cfg(test)]
+pub(crate) fn hold_the_session_site(site: std::sync::Arc<dyn tehas_ports::Site>) {
+    *SESSION_SITE.lock().unwrap_or_else(|e| e.into_inner()) = Some(site);
+}
+
+/// The law is done with its site.
+#[cfg(test)]
+pub(crate) fn clear_the_session_site() {
+    *SESSION_SITE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The site a law holds, if one stands held: production never does.
+fn held_session_site() -> Option<std::sync::Arc<dyn tehas_ports::Site>> {
+    #[cfg(test)]
+    {
+        SESSION_SITE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
+}
+
+// The clock a law sets for the served session ask's expiry check: with one
+// set, an answer's expiry is ahead or past by the law's choice alone. The
+// command always runs with none, which reads the clock.
+#[cfg(test)]
+thread_local! {
+    static LAW_NOW: std::sync::Mutex<Option<i64>> = const { std::sync::Mutex::new(None) };
+}
+
+/// The time the served session ask reads: a law's fixed time where one is
+/// set, else the clock.
+fn session_now() -> i64 {
+    #[cfg(test)]
+    {
+        if let Some(at) = LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner())) {
+            return at;
+        }
+    }
+    time::now()
+}
+
+/// A law sets the clock the served session ask reads.
+#[cfg(test)]
+pub(crate) fn set_law_now(at: i64) {
+    LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(at));
+}
+
+/// The law is done with its clock.
+#[cfg(test)]
+pub(crate) fn clear_law_now() {
+    LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = None);
+}
+
+/// The session's token from the GitHub adapter, as the operator's site
+/// answers it (tehas-factory #4884), where the instance keeps the adapter
+/// host: the operator's site is asked for a token of the session's scope
+/// and `Ok(Some(token))` is its answer, kept in the session's directory
+/// beside the mount the container reads. `Ok(None)` says no adapter host
+/// stands for this home (or its callers run on the gh of their own PATH):
+/// the caller's direct helpers run as today. `Err` is the status whose
+/// reason was said on standard error: a grant the site refused, an answer
+/// with no token or no expiry ahead in it, a drop in that names no usable
+/// directory, or a host that cannot be reached. None of them puts anything
+/// in the environment. The App key is read nowhere on this branch and no
+/// App endpoint is asked. The renewer, which is the App path's own, does
+/// not run here either: the answer lives as long as the site's expiry says.
+fn adapter_session_token(who: &'static str) -> Result<Option<String>, u8> {
+    // Suites and lab builds keep their callers on the gh of their own
+    // PATH, as every other caller of the adapter host does there.
+    let get = |name: &str| env_lookup(name).unwrap_or_default();
+    if tehas_core::features::gh_stub_in(&get) {
+        return Ok(None);
+    }
+    let home = Home::from_env().map(|home| home.root().to_path_buf());
+    if !tehas_core::features::adapter_installed_in(&env_lookup, home.as_deref()) {
+        return Ok(None);
+    }
+    let site = match held_session_site() {
+        Some(site) => site,
+        None => {
+            let dir = match adapter_sock_dir(&env_lookup) {
+                Ok(Some(dir)) => dir,
+                Ok(None) => return Ok(None),
+                Err(why) => {
+                    eprintln!("tehas: {who}: {why}");
+                    return Err(78);
+                }
+            };
+            // The ask writes nothing, so no id is asked for to pin it.
+            match operator_site(&env_lookup, home.as_deref(), &dir, Ok(None)) {
+                Ok(site) => std::sync::Arc::from(site),
+                Err(why) => {
+                    eprintln!("tehas: {who}: the adapter is not reachable: {why}");
+                    return Err(78);
+                }
+            }
+        }
+    };
+    use tehas_ports::{Actor, Caller, Scope};
+    let answer = match site
+        .identity(&Actor::Ours(Scope::Session), Caller::new(who))
+        .map(|mut handle| handle.token(Scope::Session))
+    {
+        Ok(Ok(token)) => token,
+        Ok(Err(why)) | Err(why) => {
+            eprintln!(
+                "tehas: the session's token was not granted by the adapter: {}",
+                why.line()
+            );
+            return Err(1);
+        }
+    };
+    if answer.secret.expose().is_empty() {
+        eprintln!(
+            "tehas: the session's token was not granted by the adapter: its answer held no token"
+        );
+        return Err(1);
+    }
+    // An answer the clock has passed is the refusal it is: no expired
+    // token is handed to a container or kept beside its mount.
+    let now = session_now();
+    if answer.until.secs() <= now {
+        eprintln!("tehas: the session's token was not granted by the adapter: its answer held no expiry ahead");
+        return Err(1);
+    }
+    let token = answer.secret.expose().to_string();
+    let dir = token_dir(TokenDir::Session);
+    if fs::create_dir_all(&dir).is_err() {
+        eprintln!(
+            "tehas: the session's token directory could not be made in {}",
+            dir.display()
+        );
+        return Err(1);
+    }
+    // A token of the other path goes before this one, as on every path: no
+    // reader ever sees a token beside the upstream's mark, and a mark that
+    // will not come down keeps no token.
+    let mark = dir.join(UPSTREAM_MARK);
+    if fs::symlink_metadata(&mark).is_ok() {
+        for name in ["token", "token.expires"] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        if fs::remove_file(&mark).is_err() && mark.exists() {
+            eprintln!(
+                "tehas: the upstream's mark would not come down in {}",
+                dir.display()
+            );
+            return Err(1);
+        }
+    }
+    if !keep(&dir, &token, answer.until.secs(), Some(read_only::on())) {
+        eprintln!(
+            "tehas: the adapter's session token could not be kept in {}",
+            dir.display()
+        );
+        return Err(1);
+    }
+    Ok(Some(token))
+}
+
 /// Give this process the two tokens a planning turn's or a dev session's
-/// container is started with, the one owner of that pair. With an
-/// upstream named the App is asked nothing: the host's own name comes
-/// down and the session's mint through the port is all the container is
-/// given. Without one the App's token stands in `GH_TOKEN` and the
+/// container is started with, the one owner of that pair. Where the
+/// operator's site was kept the App is asked nothing and the adapter's
+/// answer is all the container is given, the same name as today. With an
+/// upstream named the App is asked nothing either: the host's own name
+/// comes down and the session's mint through the port is all the container
+/// is given. Without one the App's token stands in `GH_TOKEN` and the
 /// narrowed one in the container's name. `who` names the asking command
 /// in the lines said on standard error; `Err` is the status whose reason
 /// was said there.
-pub fn give_session_tokens(who: &str) -> Result<(), u8> {
+pub fn give_session_tokens(who: &'static str) -> Result<(), u8> {
+    // Where the operator's site was kept, its answer is all the container
+    // is given, under the same name as today. A refusal stops here, with
+    // nothing of it in the environment.
+    if let Some(token) = adapter_session_token(who)? {
+        env::remove_var("GH_TOKEN");
+        env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
+        env::set_var(tehas_core::sandbox::CYCLE_TOKEN, token);
+        return Ok(());
+    }
     if names_upstream() {
         // With an upstream named the App is asked nothing: the session's
         // mint below is all the session is given, and the host's ask
@@ -2347,6 +2560,8 @@ mod tests {
 
     #[cfg(test)]
     mod operator_read_tests;
+    #[cfg(test)]
+    mod served_session_tests;
     #[cfg(test)]
     mod upstream_tests;
 
