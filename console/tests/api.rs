@@ -356,7 +356,7 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
     );
     // The shipped words come next, in the registry's order: the three 2.1
     // ships, then lean, which 2.2 adds after them; the word of the
-    // upstream's bot login closes the list; a release holds plugins off.
+    // upstream's bot login closes the list.
     assert_eq!(
         raw(r#".features[-5:] | join(" ")"#, &r.out),
         "plugins adapter adapter-upstream lean adapter-upstream-login"
@@ -370,6 +370,20 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
         &r.out,
         "flags       plugins=off adapter=on adapter-upstream=on lean=on work-orders=off remote-runner=off adapter-egress=off",
     );
+}
+
+#[test]
+fn json_plugins_on_in_a_release_shows_it_on_in_flags() {
+    // The hold is lifted: the switch rules in a release, with no test
+    // variable, and the line prints it on.
+    let w = host("plugins-on");
+    installed(&w, "v0.8.0+cb6912a");
+    minimal_env(&w, &["TEHAS_PLUGIN=on"]);
+    let r = api(&w, &["--json"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(raw(r#".flags.plugins"#, &r.out), "true");
+    let r = api(&w, &[]);
+    has(&r.out, "flags       plugins=on adapter=on adapter-upstream=on lean=on work-orders=off remote-runner=off adapter-egress=off");
 }
 
 #[test]

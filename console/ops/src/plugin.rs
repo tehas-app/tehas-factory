@@ -1,6 +1,7 @@
 //! `tehas plugin`: the plugins of this factory, console/src/usage/plugin.txt.
-//! Plugins is a feature a release holds off: with it off the list still
-//! answers, and every other verb but check says so and exits 78. `tehas
+//! With the feature off the list still answers, and every other verb but
+//! check says so and exits 78; with `TEHAS_PLUGIN=on` the verbs run their
+//! real work. `tehas
 //! plugin` reads the settings and what `tehas update`
 //! left in `~/tehas/plugins/<name>/state.json`; `tehas plugin review`
 //! fetches a commit and reads it for a person to grant. `test` runs a
@@ -255,9 +256,9 @@ pub fn rows(
             let (last, tokens_today) = runs(&pin.name);
             let off = is_off(&pin.name).then(|| off_reason(enablement(&pin.name)));
             // No source yet for the package digest and the accepted vetted
-            // serial of these rows: the fetch is by git, no release package
-            // is read, and the store holds no accepted vetted list. The
-            // adapter's row reads the release's own default entry instead.
+            // serial of these rows: the fetch is by git and no release
+            // package is read. Where a vetted serial is shown, the
+            // approval question and the adapter's row read the stored list.
             match grants {
                 Some(g) if g.commit != pin.commit => Row {
                     state: State::refused(&pin.commit, "the grants are for another commit"),
@@ -589,6 +590,32 @@ fn list_covers(list: &VettedList, plugin: &str, commit: &str) -> bool {
         .any(|p| p.name == plugin && p.vetted.as_ref().is_some_and(|e| e.commit == commit))
 }
 
+/// The accepted signed vetted list the host keeps: the bytes the update
+/// stored under `state/vetted/`, read again through the same reader that
+/// let them in. Bytes that no longer read answer nothing, as no list: the
+/// host falls back to the release's defaults, never to a guess.
+fn stored_list(home: &Path) -> Option<VettedList> {
+    let at = tehas_core::home::Home::new(home).state(tehas_core::home::State::VettedList);
+    let bytes = std::fs::read(at).ok()?;
+    tehas_core::plugin::vetted::parse(&bytes).ok()
+}
+
+/// The list's vetted entry of `plugin` standing at `commit`: the entry the
+/// approval question asks about, and what the listing shows the serial of.
+/// An entry that has lost its standing answers nothing, as no entry.
+fn vetted_entry<'a>(
+    list: &'a VettedList,
+    plugin: &str,
+    commit: &str,
+) -> Option<&'a tehas_core::plugin::vetted::Entry> {
+    list.plugins
+        .iter()
+        .find(|p| p.name == plugin)?
+        .vetted
+        .as_ref()
+        .filter(|e| e.state == tehas_core::plugin::vetted::Word::Vetted && e.commit == commit)
+}
+
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
 /// record keeps it. The words of the listing and of the update step. A
 /// record that still reads as enabled means the next `tehas update` has
@@ -827,16 +854,20 @@ fn review_main(
     let commit = commit.unwrap_or(&pin.commit).to_string();
     let models = tehas_core::models::ModelFile::read(&tehas_core::models::host_path());
     let names = host_names();
+    // The approval question goes to the stored list, not a path of its
+    // own: the entry of this plugin at this commit, when the update
+    // accepted one.
+    let accepted = stored_list(home);
+    let entry = accepted
+        .as_ref()
+        .and_then(|l| vetted_entry(l, &pin.name, &commit));
     let given = review::Given {
         home,
         get,
         models: &models,
         names: &names,
         operator,
-        // No store keeps an accepted vetted list yet, as the status
-        // answer's vetted_serial says: no entry, so nothing to list
-        // apart under "needs your grant".
-        vetted: None,
+        vetted: entry,
     };
     let r = match review::review(&mut exec::Host, &given, &pin, &commit) {
         Ok(r) => r,
@@ -890,9 +921,9 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Skills { .. } => "tehas plugin skills",
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
-    // The list reads and answers while a release holds plugins; every other
-    // verb still needs the feature. TEHAS_PLUGIN=on never reaches here: the
-    // settings load refuses it with 78 while the release holds plugins.
+    // The list reads and answers while the feature is off; every other
+    // verb needs it on. With TEHAS_PLUGIN=on the load takes the line and
+    // every verb below runs its real work.
     let held = features::needs("plugins", what, &get);
     if let (Err(why), false) = (&held, matches!(asked, Words::List { .. })) {
         eprintln!("{what}: {why}");
@@ -919,10 +950,10 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
                     crate::account::gid(),
                 ),
             );
-            // The host has no accepted signed vetted list on this path
-            // until the signed vetted list reader is wired
-            // (tehas-app/tehas-factory#4690).
-            rows.push(adapter_row(&home, &get, RELEASE_PIN, None));
+            // The adapter's row reads its serial from the list the update
+            // stored, through the same reader, when the host has one.
+            let accepted = stored_list(&home);
+            rows.push(adapter_row(&home, &get, RELEASE_PIN, accepted.as_ref()));
             if json_out {
                 outln!("{}", json(&rows).dump());
             } else {
@@ -959,10 +990,24 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
 
 /// The plugins' step of `tehas update`, on the host.
 /// The instance folder is where industry's push leaves the vouched set.
-pub fn update_step(home: &Path) -> update::Said {
+/// `fetch` answers for one asset of a signing repository's newest release,
+/// and `check` answers for a fetched pair against the allowed identities:
+/// the update's caller brings both, as it brings the network.
+pub fn update_step(
+    home: &Path,
+    fetch: &crate::ListFetch,
+    check: &crate::ListCheck,
+) -> update::Said {
     let get = |name: &str| env::var(name).unwrap_or_default();
     let instance = crate::settings::instance_dir(&crate::settings::this_environment());
-    update::step(&mut exec::Host, home, Path::new(&instance), &get)
+    update::step(
+        &mut exec::Host,
+        home,
+        Path::new(&instance),
+        &get,
+        fetch,
+        check,
+    )
 }
 
 /// The most characters a text a reason copies prints as between its
@@ -1147,10 +1192,10 @@ mod tests {
         assert!(delivered(&instance, uid, gid).is_empty());
     }
 
-    /// Under the hold no plugin can run: a pin row and a delivered row that
-    /// stands are both off, with the reason, whatever they would read.
+    /// With the feature off no plugin runs: a pin row and a delivered row
+    /// that stands are both off, with the reason, whatever they would read.
     #[test]
-    fn under_the_hold_every_plugin_is_off_with_the_reason() {
+    fn with_the_feature_off_every_plugin_is_off_with_the_reason() {
         let instance = annexes_tests::world("plugin-list-held");
         let meta = std::fs::metadata(&instance).unwrap();
         let standing = delivered(&instance, Some(meta.uid()), Some(meta.gid()));
@@ -1162,10 +1207,7 @@ mod tests {
             ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", &line),
         ]);
         let why = features::needs("plugins", "this plugin", &get).unwrap_err();
-        assert!(
-            why.contains("this release does not turn plugins on"),
-            "{why}"
-        );
+        assert!(why.contains("set TEHAS_PLUGIN=on"), "{why}");
         let rows = listed(Some(&why), &get, &none, &never, &no_record, standing);
         let all: serde_json::Value = serde_json::from_str(&json(&rows).dump()).unwrap();
         let plugins = all["plugins"].as_array().unwrap();
@@ -1498,6 +1540,58 @@ mod tests {
         }
     }
 
+    /// The update stores the accepted list under `state/vetted/`; this is
+    /// the reader that takes it out again: the stored bytes go through the
+    /// same reader that let them in. No bytes, or bytes that no longer
+    /// read, answer no list, never a guess.
+    #[test]
+    fn the_stored_list_is_read_back_or_there_is_no_list() {
+        let home = TestDir::new("plugin-stored-list");
+        assert!(stored_list(&home).is_none(), "an empty home holds no list");
+        let at =
+            tehas_core::home::Home::new(home.path()).state(tehas_core::home::State::VettedList);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let commit = "f".repeat(40);
+        let list = signed_list(9, "github", &commit);
+        std::fs::write(&at, serde_json::to_vec(&list).unwrap()).unwrap();
+        let read = stored_list(&home).expect("the stored list reads");
+        assert_eq!(read, list, "the stored list reads back whole");
+        std::fs::write(&at, "no list at all").unwrap();
+        assert!(
+            stored_list(&home).is_none(),
+            "bytes that do not read answer no list"
+        );
+    }
+
+    /// The entry the approval question and the listing ask about: the
+    /// list's entry of the plugin standing at the commit. Another commit,
+    /// another plugin, or a withdrawn entry answers nothing, as no entry:
+    /// the plugin then stands as one nothing has vetted.
+    #[test]
+    fn the_vetted_entry_answers_only_for_the_commit_it_stands_at() {
+        let commit = "f".repeat(40);
+        let list = signed_list(3, "github", &commit);
+        assert!(
+            vetted_entry(&list, "github", &commit).is_some(),
+            "the standing entry at its commit answers"
+        );
+        assert!(
+            vetted_entry(&list, "github", &"e".repeat(40)).is_none(),
+            "another commit is no entry"
+        );
+        assert!(
+            vetted_entry(&list, "obeya", &commit).is_none(),
+            "another plugin is no entry"
+        );
+        let mut withdrawn = list.clone();
+        withdrawn.plugins[0].vetted.as_mut().unwrap().state =
+            tehas_core::plugin::vetted::Word::Revoked;
+        assert!(
+            vetted_entry(&withdrawn, "github", &commit).is_none(),
+            "a withdrawn entry answers nothing"
+        );
+    }
+
     /// The serial a row shows: the accepted list's when it has an entry of
     /// the plugin at the commit, the release's default entry of the plugin
     /// and commit before that, and nothing when neither covers it. A file
@@ -1617,6 +1711,56 @@ mod tests {
         assert_eq!(row.vetted_serial, None);
     }
 
+    /// The adapter's row on the fake signed list, both arms of
+    /// `shown_serial` at the row: the accepted list's own serial when its
+    /// entry covers the pinned commit, and the release entry's
+    /// `list_serial` when the list covers no commit, carries no serial,
+    /// or there is no list at all.
+    #[test]
+    fn the_adapter_row_shows_the_accepted_serial_or_the_release_entry_one() {
+        let home = TestDir::new("adapter-serial-arms");
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(12, "github", &pin.commit)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(12),
+            "the accepted list's serial, when its entry covers the commit"
+        );
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(12, "github", PIN)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "a list covering no commit falls to the release entry's serial"
+        );
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(0, "github", &pin.commit)),
+        );
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "a list carrying no serial covers nothing and falls too"
+        );
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, None);
+        assert_eq!(
+            row.vetted_serial,
+            Some(1),
+            "no accepted list stands on the release entry alone"
+        );
+    }
+
     /// The release's own pin is the source of the row: it parses, and the
     /// row's commit and asset digest are the pin's. The top level names the
     /// release's default with the selector unset or empty.
@@ -1663,10 +1807,10 @@ mod tests {
         }
     }
 
-    /// The list under the hold, as `--json` prints it: the plugin off and
-    /// the adapter ready, against `api/plugin.adapter.json`.
+    /// The list with the feature off, as `--json` prints it: the plugin off
+    /// and the adapter ready, against `api/plugin.adapter.json`.
     #[test]
-    fn the_list_under_the_hold_prints_the_adapter_sample() {
+    fn the_list_with_the_feature_off_prints_the_adapter_sample() {
         let bytes = b"\0asm the component";
         let sum = tehas_core::sum::sha256_hex(bytes);
         let (home, pin) = adapter_home("adapter-sample", Some(bytes), &sum);
@@ -1749,17 +1893,17 @@ mod tests {
         None
     }
 
-    /// Under the hold the list reads nothing of the home: no state `tehas
-    /// update` left, no enablement record and no runs, so it never calls the
-    /// store. With the feature on it reads each.
+    /// With the feature off the list reads nothing of the home: no state
+    /// `tehas update` left, no enablement record and no runs, so it never
+    /// calls the store. With the feature on it reads each.
     #[test]
-    fn under_the_hold_the_list_reads_nothing_of_the_home() {
+    fn with_the_feature_off_the_list_reads_nothing_of_the_home() {
         let get = vars(&[
             ("TEHAS_PLUGINS", &floorplan()),
             ("TEHAS_PLUGINS_OFF", "floorplan"),
         ]);
         let rows = listed(
-            Some("held"),
+            Some("off with the feature"),
             &get,
             &|_| panic!("the state was read"),
             &|_| panic!("the store was called"),

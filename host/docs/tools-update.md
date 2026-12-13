@@ -736,13 +736,15 @@ production host.
 3. Switch the feature on in `instance.env` (`TEHAS_PLUGIN=on`) and prove
    it. A shell of the tehas user does not read `environment.d`, so a command
    typed there, such as `tehas api --json`, needs
-   `TEHAS_TEST_FEATURES=plugins` in front of it, or it stops with 78.
+   `TEHAS_PLUGIN=on` in front of it. Plugins has lifted, so the test
+   variable names nothing of it.
 
-Health warns on a lab build whether the variable is set or not. Set, it says
-`A lab build: TEHAS_TEST_FEATURES names plugins, still being built. No
-release reads it.` (plugins has shipped, and a release holds it off, so it
-is named with the building features) and `checks.testFeatures` says `{"read": true, "features":
-["plugins"], "lab": true}`. Unset, it says `A lab build: TEHAS_TEST_FEATURES
+Health warns on a lab build whether the variable is set or not. Set, it
+names the building features it holds: `A lab build: TEHAS_TEST_FEATURES
+names work-orders, still being built. No release reads it.`, where
+`work-orders` stands for each building feature the variable names, and
+`checks.testFeatures` says `{"read": true, "features":
+["work-orders"], "lab": true}`. Unset, it says `A lab build: TEHAS_TEST_FEATURES
 is unset, so no building feature is on. ./install.sh without --lab-build goes
 back.` and `features` is empty. `tehas status` prints a `features` line either
 way.

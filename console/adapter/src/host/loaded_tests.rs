@@ -739,3 +739,88 @@ fn a_plugin_of_another_commit_or_version_holds_the_adapter() {
         "{other}"
     );
 }
+
+/// The four words a published release gives this release: its tag, the
+/// commit of its component, the sha256 of its package asset and the
+/// sha256 of the component inside it. One document stands for the one
+/// release the pin and the default entry must both name (the clause of
+/// tehas-app/tehas-factory#4441: the entry comes from a release alone).
+struct ReleaseDoc {
+    tag: String,
+    commit: String,
+    asset: String,
+    component: String,
+}
+
+/// The document of the release this checkout pins, read back from the
+/// pin it ships: the fixture names no digest of its own, so it stands
+/// when the real swap replaces the pin.
+fn release_doc() -> ReleaseDoc {
+    let pin = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    ReleaseDoc {
+        tag: pin.tag,
+        commit: pin.commit,
+        asset: pin.asset,
+        component: pin.component,
+    }
+}
+
+/// The pin text the release would ship for document `d`.
+fn pin_of(d: &ReleaseDoc) -> String {
+    format!(
+        "tag={}\ncommit={}\nasset-sha256={}\ncomponent-sha256={}\n",
+        d.tag, d.commit, d.asset, d.component
+    )
+}
+
+/// The default entry the release would ship for document `d`: the
+/// version, commit and component hash carry the document's words.
+fn entry_of(d: &ReleaseDoc) -> Vec<u8> {
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry["version"] = serde_json::json!(d.tag.strip_prefix('v').expect("a tag carries its v"));
+    entry["commit"] = serde_json::json!(d.commit);
+    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(d.component);
+    all.to_string().into_bytes()
+}
+
+/// One published release document makes both halves of the release: the
+/// pin and the default entry, and they stand together. Each arm of the
+/// hold then runs when the PIN is moved off the document while the entry
+/// keeps its words: another tag names the version's hold, another commit
+/// the commit's, another component the entry's hold against the pin, and
+/// an installed component that is not the document's its own. The
+/// entry's side of this pairing was proved first, editing the entry
+/// beside the release's pin; this is the pin's side, from one document.
+#[test]
+fn a_recorded_release_document_makes_pin_and_entry_one_release() {
+    let doc = release_doc();
+    assert!(
+        release_routes_sha256(&pin_of(&doc), &entry_of(&doc), &doc.component).is_ok(),
+        "one document makes a pin and an entry the host takes"
+    );
+    let mut moved = release_doc();
+    moved.tag = "v9.9.9".to_string();
+    let why = release_routes_sha256(&pin_of(&moved), &entry_of(&doc), &doc.component)
+        .expect_err("a pin of another tag than the entry's release");
+    assert!(why.contains("name another version"), "{why}");
+    let mut moved = release_doc();
+    moved.commit = "f".repeat(40);
+    let why = release_routes_sha256(&pin_of(&moved), &entry_of(&doc), &doc.component)
+        .expect_err("a pin of another commit than the entry's");
+    assert!(why.contains("name another commit"), "{why}");
+    let mut moved = release_doc();
+    moved.component = "e".repeat(64);
+    let why = release_routes_sha256(&pin_of(&moved), &entry_of(&doc), &doc.component)
+        .expect_err("a pin of another component than the entry names");
+    assert!(
+        why.contains("names another component than its adapter pin"),
+        "{why}"
+    );
+    let why = release_routes_sha256(&pin_of(&doc), &entry_of(&doc), &"a".repeat(64))
+        .expect_err("an installed component that is not the document's");
+    assert!(why.contains("not the one this release pins"), "{why}");
+}
