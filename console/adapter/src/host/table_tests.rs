@@ -972,3 +972,353 @@ fn an_origin_is_granted_the_largest_cap_of_its_routes() {
     let t = Table::load(reads.as_bytes(), None, None, Some(REPO)).expect("the table loads");
     assert_eq!(body(&t), Some(Body::None));
 }
+
+/// The rest route of the account reads: of `operation`, sending `method`
+/// to `path` on the origin `api`, with `vars`, each `(name, ty, source)`.
+/// The located rule's two account paths are a GET to exactly
+/// `/user/<account id>` and a GET to exactly `/users/<login>`; the
+/// plugin's resolves give each the variable shape, and the laws give the
+/// literal ones.
+fn account_route(operation: &str, method: &str, path: &str, vars: &[(&str, &str, &str)]) -> String {
+    let vars: Vec<String> = vars
+        .iter()
+        .map(|(n, ty, src)| {
+            format!("{{\"name\": \"{n}\", \"ty\": \"{ty}\", \"source\": \"{src}\"}}")
+        })
+        .collect();
+    format!(
+        "{{\"operation\": \"{operation}\", \"kind\": \"rest\", \"method\": \"{method}\", \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{}]}}",
+        vars.join(", ")
+    )
+}
+
+/// A table of the account reads `routes`, each named to its port method,
+/// loaded for the laws' repository: a refusal names itself.
+fn account_table(routes: &[String], methods: &[(&str, &[&str])]) -> Table {
+    let table = table_file(routes, methods);
+    Table::load(table.as_bytes(), None, None, Some(REPO))
+        .unwrap_or_else(|why| panic!("the table loads: {why}"))
+}
+
+/// The located rule admits a read of the account of a number by its
+/// account id (tehas-app/tehas-factory#4889): a rest read of exactly
+/// `/user/<account id>`, GET alone, the id a literal of decimal digits or
+/// a single variable the adapter gives, held to its type, each shape a
+/// read the gate begins.
+#[test]
+fn the_located_rule_admits_a_read_of_the_account_of_an_id() {
+    let literal = account_route("AccountOfId", "GET", "/user/42", &[]);
+    let held = account_route(
+        "AccountOfIdVar",
+        "GET",
+        "/user/{id}",
+        &[("id", "bigid", "argument")],
+    );
+    let t = account_table(
+        &[literal, held],
+        &[
+            ("code-host.account_of_id", &["AccountOfId"]),
+            ("code-host.account_of_id_var", &["AccountOfIdVar"]),
+        ],
+    );
+    let routes = |m: &str| {
+        t.call(m, &given(&[]))
+            .expect("the method is routed")
+            .routes
+    };
+    for (m, path) in [
+        ("code-host.account_of_id", "/user/42"),
+        ("code-host.account_of_id_var", "/user/{id}"),
+    ] {
+        let r = routes(m);
+        assert_eq!(r.len(), 1, "{m}");
+        let r = &r[0];
+        assert_eq!(
+            (r.origin.as_str(), r.method.as_str(), r.path.as_str()),
+            ("api", "GET", path),
+            "{m}"
+        );
+        assert!(
+            !r.write && r.idempotent && r.body.is_none() && r.query.is_empty() && r.persisted.is_none(),
+            "{m}: a read of no body"
+        );
+    }
+    assert!(
+        routes("code-host.account_of_id")[0].vars.is_empty(),
+        "a literal names no variable"
+    );
+    assert_eq!(
+        routes("code-host.account_of_id_var")[0].vars,
+        vec![("id".to_string(), Var::Adapter(Type::BigId))],
+        "the id of the call, held to its type"
+    );
+    let grant = Grant::new(t.origins.clone(), &[], &[]).expect("the grant is made");
+    let mut gate = Gate::new(
+        "p",
+        "i",
+        t.repository.as_deref(),
+        grant,
+        limits(),
+        Unasked,
+        Desk::new(limits().renew),
+    );
+    for m in ["code-host.account_of_id", "code-host.account_of_id_var"] {
+        let call = t.call(m, &given(&[])).expect("the method is routed");
+        assert_eq!(
+            gate.begin(call, Instant::now() + Duration::from_secs(30), None),
+            Ok(()),
+            "{m}: the gate begins the read"
+        );
+        gate.end();
+    }
+}
+
+/// The located rule admits a read of the account of a name by its login:
+/// a rest read of exactly `/users/<login>`, GET alone, the login a plain
+/// literal or a single variable the adapter gives, held to its type, each
+/// shape a read the gate begins.
+#[test]
+fn the_located_rule_admits_a_read_of_the_account_of_a_login() {
+    let literal = account_route("AccountOfLogin", "GET", "/users/octocat", &[]);
+    let held = account_route(
+        "AccountOfLoginVar",
+        "GET",
+        "/users/{login}",
+        &[("login", "login", "argument")],
+    );
+    let t = account_table(
+        &[literal, held],
+        &[
+            ("code-host.account_of_login", &["AccountOfLogin"]),
+            ("code-host.account_of_login_var", &["AccountOfLoginVar"]),
+        ],
+    );
+    let routes = |m: &str| {
+        t.call(m, &given(&[]))
+            .expect("the method is routed")
+            .routes
+    };
+    for (m, path) in [
+        ("code-host.account_of_login", "/users/octocat"),
+        ("code-host.account_of_login_var", "/users/{login}"),
+    ] {
+        let r = routes(m);
+        assert_eq!(r.len(), 1, "{m}");
+        let r = &r[0];
+        assert_eq!(
+            (r.origin.as_str(), r.method.as_str(), r.path.as_str()),
+            ("api", "GET", path),
+            "{m}"
+        );
+        assert!(
+            !r.write && r.idempotent && r.body.is_none() && r.query.is_empty() && r.persisted.is_none(),
+            "{m}: a read of no body"
+        );
+    }
+    assert!(
+        routes("code-host.account_of_login")[0].vars.is_empty(),
+        "a literal names no variable"
+    );
+    assert_eq!(
+        routes("code-host.account_of_login_var")[0].vars,
+        vec![("login".to_string(), Var::Adapter(Type::Login))],
+        "the login of the call, held to its type"
+    );
+    let grant = Grant::new(t.origins.clone(), &[], &[]).expect("the grant is made");
+    let mut gate = Gate::new(
+        "p",
+        "i",
+        t.repository.as_deref(),
+        grant,
+        limits(),
+        Unasked,
+        Desk::new(limits().renew),
+    );
+    for m in ["code-host.account_of_login", "code-host.account_of_login_var"] {
+        let call = t.call(m, &given(&[])).expect("the method is routed");
+        assert_eq!(
+            gate.begin(call, Instant::now() + Duration::from_secs(30), None),
+            Ok(()),
+            "{m}: the gate begins the read"
+        );
+        gate.end();
+    }
+}
+
+/// The rule still refuses everything else with the rest branch's own
+/// words: a write to either account path, anything deeper than the
+/// account segment, bare `/user` and `/users`, an account spelled with a
+/// percent escape or in capitals, a segment of two variables, and
+/// `/repositories/1` keeps its own refusal of a repository by its id.
+#[test]
+fn the_located_rule_still_refuses_writes_and_depths() {
+    let none: &[(&str, &str, &str)] = &[];
+    let id = [("id", "bigid", "argument")];
+    let login = [("login", "login", "argument")];
+    let pair = [
+        ("first", "text(100)", "argument"),
+        ("last", "text(100)", "argument"),
+    ];
+    for (what, method, path, vars) in [
+        ("a write of an account's id", "POST", "/user/42", none),
+        ("a write of an account's login", "POST", "/users/octocat", none),
+        ("a repository named past the login", "GET", "/users/x/repos/y", none),
+        ("an id one segment deeper", "GET", "/user/1/x", none),
+        ("a variable id one segment deeper", "GET", "/user/{id}/x", &id),
+        ("a login past its segment", "GET", "/users/{login}/repos", &login),
+        ("bare users", "GET", "/users", none),
+        ("bare user", "GET", "/user", none),
+        ("users with a trailing slash", "GET", "/users/", none),
+        ("user with a trailing slash", "GET", "/user/", none),
+        ("an id percent escaped", "GET", "/user/%34%32", none),
+        ("a login percent escaped", "GET", "/users/%6Fctocat", none),
+        ("the account of an id in capitals", "GET", "/User/42", none),
+        ("the account of a login in capitals", "GET", "/USERS/octocat", none),
+        ("two variables for one account", "GET", "/users/{first}{last}", &pair),
+        ("a repository by its id", "GET", "/repositories/1", none),
+    ] {
+        let route = account_route("AccountRefused", method, path, vars);
+        let table = table_file(&[route], &[]);
+        let got = Table::load(table.as_bytes(), None, None, Some(REPO));
+        match got {
+            Ok(_) => panic!("{what}: {path} {method} loads"),
+            Err(why) => assert!(
+                why.contains(
+                    "a rest path is under /repos/ of the instance's repository alone, each place its own word"
+                ),
+                "{what}: {why}"
+            ),
+        }
+    }
+}
+
+/// The table of the credential law: one origin of `credential`, its host
+/// the laws' own, and the three reads of the repository and the two
+/// accounts, each method of `credential` too and of no writes.
+fn credentialed_reads(credential: &str) -> Table {
+    let route = |op: &str, path: &str, vars: &str| {
+        format!(
+            "{{\"operation\": \"{op}\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"{credential}\", \"variables\": [{vars}]}}"
+        )
+    };
+    let routes = vec![
+        route(
+            "RepositoryRead",
+            "/repos/acme/{repo}/issues",
+            "{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}",
+        ),
+        route(
+            "AccountOfId",
+            "/user/{id}",
+            "{\"name\": \"id\", \"ty\": \"bigid\", \"source\": \"argument\"}",
+        ),
+        route(
+            "AccountOfLogin",
+            "/users/{login}",
+            "{\"name\": \"login\", \"ty\": \"login\", \"source\": \"argument\"}",
+        ),
+    ];
+    let methods = [
+        ("code-host.repository_read", "RepositoryRead"),
+        ("code-host.account_of_id", "AccountOfId"),
+        ("code-host.account_of_login", "AccountOfLogin"),
+    ]
+    .map(|(m, op)| {
+        format!("\"{m}\": {{\"credential\": \"{credential}\", \"writes\": 0, \"operations\": [\"{op}\"]}}")
+    });
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"{credential}\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        methods.join(", ")
+    );
+    Table::load(table.as_bytes(), None, None, Some(REPO))
+        .unwrap_or_else(|why| panic!("the table loads: {why}"))
+}
+
+/// What the credential gate does: the first hop to a credentialed origin
+/// carries the call's credential, and a credential the call cannot have
+/// holds the request unsent and answers `unavailable` with nothing sent.
+/// The two account reads stand under that gate exactly as the repository
+/// read does: the same refusal of a host that holds no token, and the
+/// same three requests on an origin that carries no credential.
+#[test]
+fn the_credential_gate_holds_the_account_read_unsent_as_it_holds_a_repository_read() {
+    use super::loaded_tests::{data, Seen};
+    use super::{now_secs, Data};
+    use tehas_adapter_api::bindings::tehas::adapter::{http as wh, outcome as w};
+    use tehas_ports::At;
+    let ask = |method: &str, path: &str, args: &[(&str, &str)]| wh::Outbound {
+        origin: "api".to_string(),
+        method: method.to_string(),
+        path: path.to_string(),
+        args: args
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    };
+    let no = given(&[]);
+    let ask_under = |d: &mut Data, method: &str, req: wh::Outbound| {
+        d.enter(
+            Some((method, &no as &dyn Fn(&str) -> Option<Vec<String>>)),
+            At::new(now_secs() + 30),
+        );
+        wh::Host::request(d, req)
+    };
+    let refused = Err(wh::Error::Unavailable(w::Sent::No));
+    let seen = Seen::default();
+    let mut d = data(Some(credentialed_reads("factory")), &seen);
+    let repo = ask_under(
+        &mut d,
+        "code-host.repository_read",
+        ask("GET", "/repos/acme/{repo}/issues", &[]),
+    );
+    let by_id = ask_under(
+        &mut d,
+        "code-host.account_of_id",
+        ask("GET", "/user/{id}", &[("id", "42")]),
+    );
+    let by_login = ask_under(
+        &mut d,
+        "code-host.account_of_login",
+        ask("GET", "/users/{login}", &[("login", "octocat")]),
+    );
+    assert_eq!(
+        repo, refused,
+        "the repository read is held by a credential the host cannot have"
+    );
+    assert_eq!(
+        by_id, refused,
+        "the account of an id answers as the refused repository read"
+    );
+    assert_eq!(
+        by_login, refused,
+        "the account of a login answers as the refused repository read"
+    );
+    assert!(seen.all().is_empty(), "nothing left the host");
+    let seen = Seen::default();
+    let mut d = data(Some(credentialed_reads("none")), &seen);
+    for (method, req) in [
+        ("code-host.repository_read", ask("GET", "/repos/acme/{repo}/issues", &[])),
+        ("code-host.account_of_id", ask("GET", "/user/{id}", &[("id", "42")])),
+        (
+            "code-host.account_of_login",
+            ask("GET", "/users/{login}", &[("login", "octocat")]),
+        ),
+    ] {
+        let got = ask_under(&mut d, method, req);
+        assert!(got.is_ok(), "{method}: the read of no credential sends: {got:?}");
+    }
+    let paths: Vec<String> = seen.all().into_iter().map(|(url, _)| url).collect();
+    assert_eq!(
+        paths,
+        [
+            "https://api.example.com/repos/acme/widgets/issues",
+            "https://api.example.com/user/42",
+            "https://api.example.com/users/octocat",
+        ],
+        "each read leaves the host on its own path"
+    );
+}
