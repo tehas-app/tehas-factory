@@ -557,10 +557,11 @@ fn locators(law: Option<&str>) -> usize {
 /// any kind whose first segment is not a plain literal is refused. A table
 /// whose route takes an owner, a repo, or the repository's name from the
 /// adapter, writes another repository in its path, finds a repository by
-/// its id or an account, or has a query key named for a repository or an
+/// its id, or has a query key named for a repository or an
 /// account, is refused when it is loaded. A label's name under the
-/// instance's own repository, the instance's own literal path, a page's
-/// keys and a sink's object name load.
+/// instance's own repository, the instance's own literal path, the two
+/// account reads of exactly `/user/<account id>` and `/users/<login>`, a
+/// page's keys and a sink's object name load.
 #[test]
 fn a_rest_locator_from_the_adapter_is_refused_at_load() {
     assert_eq!(locators(None), 65);
