@@ -1359,10 +1359,17 @@ const HISTORY_END: i64 = 1760700000;
 /// given in the export samples: the scratch tree of a run is named anew each
 /// run, so neither sample names it as this run does.
 const DISK_SCRATCH: &str = "/mnt/scratch";
-/// The issue `tehas start` approves in the start samples: the one read the
-/// gh fake answers, and the clock of the approval is the moment the limit is
-/// written at.
-const ISSUE_12: &str = r#"{"number": 12, "state": "open", "title": "A title", "body": "Words."}"#;
+/// The issue `tehas start` approves in the start samples: the one the gh
+/// fake answers as the tickets port asks it, and the clock of the approval is
+/// the moment the limit is written at. The text and title are the ones the
+/// samples bind the approval's sums to.
+const ISSUE_12: &str = r#"{"number": 12, "state": "open", "title": "A title", "body": "Words.", "html_url": "https://github.com/acme/widget/issues/12", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z", "labels": [], "assignees": [], "closed_at": null}"#;
+/// What the items' question answers for #12: an issue, so the start's read
+/// takes it as a ticket.
+const ITEMS_12: &str = r#"{"data":{"repository":{"s0":{"__typename":"Issue","number":12}}}}"#;
+/// What the first question of #12's ticket answers: it stands beside
+/// nothing, and its history page is empty.
+const TICKET_12: &str = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":12,"blockedBy":{"totalCount":0,"nodes":[]},"subIssues":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null,"hasPreviousPage":false,"startCursor":null},"nodes":[]},"mentions":{"pageInfo":{"hasNextPage":false,"endCursor":null,"hasPreviousPage":false,"startCursor":null},"nodes":[]},"events":{"pageInfo":{"hasNextPage":false,"endCursor":null,"hasPreviousPage":false,"startCursor":null},"nodes":[]},"milestone":null,"closes":{"nodes":[]},"parent":null}}}}"#;
 /// What the last poll decided of the two ordered issues, as
 /// console/dispatch writes it: the file of the `starts` sample. The blocked
 /// label of the hold's text is named as host/labels.tsv names it.
@@ -1412,19 +1419,26 @@ fn limit_now(name: &str) -> i64 {
     }
 }
 
-/// A host of this file: the gh fake answers the one read of the start
-/// samples, the open issue 12, and df and docker answer the disk worlds, as
-/// the shell file stubbed them for every one of its runs. The tree stands
-/// under /tmp whatever TMPDIR names: the disk samples hold the home and /tmp
-/// as one file system, and on another disk they are two.
+/// A host of this file: the gh fake answers the reads of the start samples,
+/// the open issue 12 asked as the tickets port asks it, and df and docker
+/// answer the disk worlds, as the shell file stubbed them for every one of
+/// its runs. The tree stands under /tmp whatever TMPDIR names: the disk
+/// samples hold the home and /tmp as one file system, and on another disk
+/// they are two.
 fn host(name: &str) -> World {
     let w = World::new_tmp(&format!("contract-{name}"));
     w.gh_stub(
         r#"case "$1 $2" in
   "api repos/acme/widget/issues/12") cat "$T/issue-12.json" ;;
+  "api graphql") case "$*" in
+    *"query Items("*) cat "$T/items-12.json" ;;
+    *"query IssueFirst"*) cat "$T/ticket-12.json" ;;
+  esac ;;
 esac"#,
     );
     w.fx("issue-12.json", &format!("{ISSUE_12}\n"));
+    w.fx("items-12.json", &format!("{ITEMS_12}\n"));
+    w.fx("ticket-12.json", &format!("{TICKET_12}\n"));
     w.stub("df", DF);
     w.stub("docker", DOCKER);
     w

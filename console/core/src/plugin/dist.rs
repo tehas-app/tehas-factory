@@ -299,9 +299,10 @@ pub fn sha256(files: &[(String, Vec<u8>)]) -> String {
 
 /// The libraries reviewed by hand and let through with `Function` and
 /// `constructor`, each by the sha256 of its file: generated output that
-/// builds no code from a string a person could not read. A view's policy
-/// still blocks both, and a driver runs under its grants. Each is still
-/// held to its imports, `eval` and its uses of `tehas`.
+/// builds no code from a string a person could not read. In a view the
+/// policy blocks code built from a string, and in a driver the engine
+/// refuses it at run time. Each is still held to its imports, `eval`
+/// and its uses of `tehas`.
 const REVIEWED: [(&str, &str); 2] = [
     (
         "cbf61b0182e9085d36dcd5b392f57cc816273169ac40bde80b52b808444c5cf8",

@@ -13,6 +13,10 @@ use super::{load, renamed, rules};
 pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_WORK_DIR", "set by the load: where a cycle works"),
     (
+        "TEHAS_FIRST_INSTALL",
+        "set by the console's setup for both of its install.sh runs: a record that could not mint through the upstream goes on as on a first install",
+    ),
+    (
         "TEHAS_CYCLE_LOGIN",
         "refused by the load: a cycle's token comes from the GitHub App",
     ),
@@ -177,6 +181,10 @@ pub const UNRULED: &[(&str, &str)] = &[
     (
         "TEHAS_ADAPTER_LOGIN_UID",
         "the adapter host's login uid, rendered by the instance's unit",
+    ),
+    (
+        "TEHAS_OPERATOR_LOGIN_UID",
+        "the operator door's login uid, rendered by the instance's unit",
     ),
     ("TEHAS_GATE_POLL", "release tooling, not installed"),
     ("TEHAS_PACK_ROOT", "release tooling, not installed"),
