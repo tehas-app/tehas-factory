@@ -146,6 +146,12 @@ fn said(text: &str, tokens: u32) -> Out {
 enum Out {
     Reply(Reply),
     Raw(Vec<u8>),
+    /// Closes the channel without an answer: the program is gone
+    /// mid-ask.
+    Close,
+    /// Writes these bytes and closes the channel: the answer is cut
+    /// short, as a core that dies mid-answer leaves it.
+    Cut(Vec<u8>),
     Hang(Duration),
     /// Wait, then answer this reply to the frame just read: the answer
     /// of a call that may already be past its deadline.
@@ -191,6 +197,11 @@ fn scripted(outs: Vec<Out>) -> (CoreChannel, Seen) {
                 }
                 Some(Out::Raw(bytes)) => {
                     let _ = theirs.write_all(&bytes);
+                }
+                Some(Out::Close) => return,
+                Some(Out::Cut(bytes)) => {
+                    let _ = theirs.write_all(&bytes);
+                    return;
                 }
                 Some(Out::Hang(time)) => thread::sleep(time),
                 Some(Out::Late(time, reply)) => {
@@ -494,6 +505,53 @@ fn an_answer_that_breaks_the_channel_is_unavailable_for_good() {
     // Each call held one token of prompt ("hi") and its ask of ten.
     assert_eq!(spent, 28, "a failed call gave its reservation back");
     assert_eq!(seen.frames().len(), 1);
+}
+
+/// The head of a frame is ten bytes: version, call, id and length. The
+/// laws cut frames into the body.
+const FRAME_HEAD: usize = 10;
+
+/// The whole bytes of a chat answer of the first call: the bytes a core
+/// that dies mid-answer leaves half-written.
+fn chat_answer() -> Vec<u8> {
+    let body = Reply::Answer(Answer::Chat(CoreAnswer {
+        text: "the whole answer".into(),
+        tokens: 7,
+    }))
+    .encode(Call::Chat)
+    .expect("the script's reply");
+    Frame {
+        call: Call::Chat,
+        id: 1,
+        body,
+    }
+    .encode()
+    .expect("a frame")
+}
+
+/// Law: a core that closes the channel before it answers is a core that
+/// is not there: the chat answers `unavailable` and the run goes on.
+#[test]
+fn a_core_that_closes_before_it_answers_leaves_the_chat_unavailable() {
+    let (channel, _seen) = scripted(vec![Out::Close]);
+    let (answer, went_on) = law(channel, 50, |e| {
+        Ok((chat(e, request(&["hi"], 10)), after(e)))
+    });
+    assert_eq!(named(&answer), "unavailable");
+    assert_eq!(went_on, 7);
+}
+
+/// Law: a whole header and the first bytes of a chat answer, then the
+/// socket is gone: the cut never reads as the answer its bytes were.
+#[test]
+fn a_core_that_dies_halfway_through_a_chat_is_unavailable() {
+    let part = chat_answer()[..FRAME_HEAD + 4].to_vec();
+    let (channel, _seen) = scripted(vec![Out::Cut(part)]);
+    let (answer, went_on) = law(channel, 50, |e| {
+        Ok((chat(e, request(&["hi"], 10)), after(e)))
+    });
+    assert_eq!(named(&answer), "unavailable");
+    assert_eq!(went_on, 7);
 }
 
 /// Law: `model.chat` has the deadline of part 1.4, cut to what is left of

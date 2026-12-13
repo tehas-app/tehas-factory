@@ -919,8 +919,8 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
     0
 }
 
-/// Whether the release gate must run the Kani proofs: for every release but
-/// an alpha or a beta.
+/// Whether the release gate must run the Kani proofs and the property tests
+/// at their larger number: for every release but an alpha or a beta.
 fn needs_proofs(pre: Option<Pre>) -> bool {
     !matches!(pre, Some(Pre::Alpha | Pre::Beta))
 }
@@ -1005,7 +1005,7 @@ impl Ctx<'_> {
         let say = |m: &str| say!("tag-release: {m}");
         let hint = "tag-release: --local-gate runs the gate here instead";
         if !proofs {
-            say("an alpha or a beta: the release gate runs without the Kani proofs");
+            say("an alpha or a beta: the release gate runs without the Kani proofs and the property tests at their larger number");
         }
         match lane::gate(commit, proofs, list, start, wait, say) {
             lane::Outcome::Green(url) => {
