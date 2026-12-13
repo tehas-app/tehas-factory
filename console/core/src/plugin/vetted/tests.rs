@@ -3940,6 +3940,348 @@ fn binding_grew_is_per_plugin() {
     }
 }
 
+/// The order of taking, one side: a taken release is measured only when
+/// it is first taken. With 1.2.0 and 1.2.2 taken wide, a 1.2.1 taken
+/// late narrow keeps the taken 1.2.2 running (tehas-app/tehas-factory#4712).
+#[test]
+fn a_taken_higher_patch_keeps_running_when_a_lower_patch_arrives_late() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let first = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None))],
+        ),
+    );
+    let second = accept(
+        &first,
+        &rows_list(
+            9,
+            &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        ),
+    );
+    let third = accept(
+        &second,
+        &rows_list(10, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+    );
+    let grants = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    for (version, words) in [
+        ("1.2.0", ["view", "menu"].as_slice()),
+        ("1.2.2", ["view", "menu"].as_slice()),
+        ("1.2.1", ["view"].as_slice()),
+    ] {
+        assert!(
+            third
+                .releases
+                .iter()
+                .any(|r| r.taken && r.version == version && r.grants == grants(&words)),
+            "{version} is taken: {:?}",
+            third.releases
+        );
+    }
+    // The taken 1.2.2 answers to its first measure, and it runs: the
+    // lower patch taken late never measures it again.
+    let high = rows_list(
+        11,
+        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        check(&third, "review", &named_entry(&high, "review")),
+        Ok(()),
+        "the taken 1.2.2 is not measured against the late 1.2.1"
+    );
+    let out = which_kept(&high, "review", &accept(&third, &high));
+    assert_eq!(
+        out.map(|r| r.commit),
+        Ok(THIRD.to_string()),
+        "the taken 1.2.2 keeps running"
+    );
+}
+
+/// The order of taking, the issue's second case: the release that
+/// bounds the next patch is a taken, running one. With 1.2.2 taken wide
+/// and 1.2.0 taken late narrow, 1.2.2 never becomes a refused release,
+/// so a 1.2.3 asking what 1.2.2 asked is taken (tehas-app/tehas-factory#4712).
+#[test]
+fn a_refused_release_does_not_bound_the_next_patch() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let first = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        ),
+    );
+    let second = accept(
+        &first,
+        &rows_list(9, &[("review", release_entry("1.2.0", COMMIT, &["view"], None))]),
+    );
+    // The late 1.2.0 asks no grant the taken 1.2.2 did not ask, so both
+    // stand taken and 1.2.2 still runs: no refused release bounds from
+    // the memory.
+    let high = rows_list(
+        10,
+        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        check(&second, "review", &named_entry(&high, "review")),
+        Ok(()),
+        "1.2.2 stays a release the host takes"
+    );
+    let out = which_kept(&high, "review", &second);
+    assert_eq!(
+        out.map(|r| r.commit),
+        Ok(THIRD.to_string()),
+        "1.2.2 runs while the 1.2.0 sits below it"
+    );
+    let third = accept(
+        &second,
+        &rows_list(
+            11,
+            &[("review", release_entry("1.2.3", OTHER, &["view", "menu"], None))],
+        ),
+    );
+    assert!(
+        third.releases.iter().any(|r| r.taken
+            && r.version == "1.2.3"
+            && r.grants == vec!["view".to_string(), "menu".to_string()]),
+        "1.2.3 is taken against the running 1.2.2: {:?}",
+        third.releases
+    );
+}
+
+/// The mirror: a downgrade within a line gains no grant. With 1.2.1
+/// taken narrow, a later list naming only 1.2.0 wide is refused: menu
+/// is a grant the lowest taken release above, 1.2.1, did not ask
+/// (tehas-app/tehas-factory#4712).
+#[test]
+fn a_release_below_a_taken_one_gains_no_grant() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let high = accept(
+        &empty,
+        &rows_list(8, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+    );
+    let low = rows_list(
+        9,
+        &[("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        check(&high, "review", &named_entry(&low, "review")),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            higher: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "menu is a gain the lowest taken above did not ask"
+    );
+    // The refused row is seen, never taken, and it never runs.
+    let after = accept(&high, &low);
+    assert!(
+        after
+            .releases
+            .iter()
+            .any(|r| r.version == "1.2.0" && !r.taken),
+        "the refused row is seen and not taken: {:?}",
+        after.releases
+    );
+    assert!(which_kept(&low, "review", &after).is_err(), "it does not run");
+}
+
+/// The freeze never outlives a revocation: a revoked release stops
+/// running whatever order the lists came in, with the lower patch
+/// arriving before the revocation or after it, and no later vetted row
+/// of the same binding brings it back (tehas-app/tehas-factory#4712).
+#[test]
+fn a_revoked_release_stops_running_whatever_order_the_lists_came_in() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let taken_high = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+        ),
+    );
+    let late_low = rows_list(9, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]);
+    // Order one: the lower patch is taken first, then the revocation.
+    let with_low = accept(&taken_high, &late_low);
+    let revoked_row = state_list(
+        10,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
+    );
+    let after = accept(&with_low, &revoked_row);
+    assert_eq!(
+        which_kept(&revoked_row, "review", &after),
+        Err(HoldReason::AllRevoked),
+        "the revoked 1.2.2 stops after the late lower patch"
+    );
+    // Order two: the revocation first, the lower patch after.
+    let revoked_first = accept(&taken_high, &revoked_row);
+    let later_low = rows_list(
+        11,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
+    let after = accept(&revoked_first, &later_low);
+    assert_eq!(
+        which_kept(&revoked_row, "review", &after),
+        Err(HoldReason::AllRevoked),
+        "the revoked 1.2.2 stops with the lower patch taken after"
+    );
+    // The freeze brings it back in neither order: a later vetted row of
+    // the same binding is gone all the same, the revocation never drops.
+    let again = rows_list(
+        12,
+        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        which_kept(&again, "review", &accept(&after, &again)),
+        Err(HoldReason::AllRevoked),
+        "the frozen taken row does not run once revoked"
+    );
+}
+
+/// The mirror counts taken rows alone: a row above that was refused or
+/// is only seen never bounds the entry below it, whatever grants it
+/// asked; the control is the same row taken, which bounds and is named
+/// (tehas-app/tehas-factory#4712).
+#[test]
+fn a_refused_or_only_seen_row_above_never_counts() {
+    let empty = record_with(Vec::new(), Vec::new());
+    // Refused above: another plugin binds 1.2.1 at COMMIT, so the row of
+    // 1.2.1 at another commit is refused by the moved tag and only seen.
+    let bound = accept(
+        &empty,
+        &rows_list(8, &[("aaa", release_entry("1.2.1", COMMIT, &["view"], None))]),
+    );
+    let moved = rows_list(9, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]);
+    let refused = accept(&bound, &moved);
+    assert!(
+        refused
+            .releases
+            .iter()
+            .any(|r| r.plugin == "review" && r.version == "1.2.1" && !r.taken),
+        "the moved row is seen and not taken: {:?}",
+        refused.releases
+    );
+    // The entry below asks menu, which no taken row of its own asked.
+    let low = rows_list(
+        10,
+        &[("review", release_entry("1.2.0", THIRD, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        check(&refused, "review", &named_entry(&low, "review")),
+        Ok(()),
+        "a refused row above never counts"
+    );
+    let after = accept(&refused, &low);
+    assert!(
+        after
+            .releases
+            .iter()
+            .any(|r| r.plugin == "review" && r.version == "1.2.0" && r.taken),
+        "the entry below is taken: {:?}",
+        after.releases
+    );
+    // Only seen above: the row is revoked, so it is seen and never taken.
+    let revoked_above = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], None),
+        )],
+    );
+    let seen = accept(&empty, &revoked_above);
+    let low = rows_list(
+        9,
+        &[("review", release_entry("1.2.0", COMMIT, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        check(&seen, "review", &named_entry(&low, "review")),
+        Ok(()),
+        "a revoked row above never counts"
+    );
+    let after = accept(&seen, &low);
+    assert!(
+        after
+            .releases
+            .iter()
+            .any(|r| r.version == "1.2.0" && r.taken),
+        "the entry below is taken: {:?}",
+        after.releases
+    );
+    // The control: the same row taken bounds, and the refusal names it.
+    let taken_above = accept(
+        &empty,
+        &rows_list(8, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+    );
+    assert_eq!(
+        check(&taken_above, "review", &named_entry(&low, "review")),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            higher: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "a taken row above counts"
+    );
+}
+
+/// The freeze covers taken rows alone: a row refused first is not
+/// frozen, it is measured again when a later list presents it, and it
+/// still never runs (tehas-app/tehas-factory#4712).
+#[test]
+fn a_refused_row_is_measured_when_it_is_taken() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let narrow = accept(
+        &empty,
+        &rows_list(8, &[("review", release_entry("1.2.1", OTHER, &["view"], None))]),
+    );
+    let want = Err(ReleaseRefusal::GrantNeedsMinor {
+        repo: "tehas-app/tehas-plugin-review".to_string(),
+        version: "1.2.2".to_string(),
+        prior: "1.2.1".to_string(),
+        grants: vec!["menu".to_string()],
+    });
+    let wide = rows_list(
+        9,
+        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        check(&narrow, "review", &named_entry(&wide, "review")),
+        want,
+        "the wide row is refused by the highest taken below"
+    );
+    let refused = accept(&narrow, &wide);
+    assert!(
+        refused
+            .releases
+            .iter()
+            .any(|r| r.version == "1.2.2" && r.commit == THIRD && !r.taken),
+        "the refused row is seen and not taken: {:?}",
+        refused.releases
+    );
+    // Presenting it again measures it once more: the same refusal, not a
+    // frozen answer.
+    let again = rows_list(
+        10,
+        &[("review", release_entry("1.2.2", THIRD, &["view", "menu"], None))],
+    );
+    assert_eq!(
+        check(&refused, "review", &named_entry(&again, "review")),
+        want,
+        "the never-taken row is measured again"
+    );
+    assert!(
+        which_kept(&again, "review", &accept(&refused, &again)).is_err(),
+        "it never runs"
+    );
+}
+
 /// R6: a lower patch taken after a higher one measures the higher one too
 /// (Adversarial low).
 #[test]
