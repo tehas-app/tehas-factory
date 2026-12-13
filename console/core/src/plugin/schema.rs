@@ -403,7 +403,7 @@ fn the_samples_of_a_plugin_views_messages_fit_their_schemas() {
         ("plugin-view-ready", &["sample"]),
         ("plugin-view-context", &["sample", "industry"]),
         ("plugin-view-press", &["sample"]),
-        ("plugin-view-output", &["sample", "empty"]),
+        ("plugin-view-output", &["sample", "empty", "nested"]),
         ("plugin-view-answer", &["result", "refused"]),
         ("plugin-view-error", &["sample"]),
         ("plugin-view-request", &["sample", "upload"]),
