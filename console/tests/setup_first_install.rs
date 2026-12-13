@@ -207,6 +207,18 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     h.env("SSH_AUTH_SOCK", "/run/user/1000/vscode-ssh-auth");
     h.env("GIT_SSH", "/opt/personal/ssh");
     h.env("GIT_SSH_COMMAND", "ssh -o ProxyJump=person@example");
+    // The factory's helper, as host/env.sh exports it for the login shell
+    // (lib/github-app.sh): the pairs that give git the shim's own
+    // credential helper. They are environment pairs too, and the ask of a
+    // private repository authenticates through them.
+    h.env("GIT_CONFIG_COUNT", "2");
+    h.env("GIT_CONFIG_KEY_0", "credential.https://github.com.helper");
+    h.env("GIT_CONFIG_VALUE_0", "");
+    h.env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper");
+    h.env(
+        "GIT_CONFIG_VALUE_1",
+        &format!("!{}/shim/gh auth git-credential", s(&h.home)),
+    );
     // The stub git writes the environment it stands in, marking a name
     // the environment holds nothing for. rev-parse passes to the real
     // git, as the install records the platform's commit with it.
@@ -219,7 +231,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     tehas_core::testing::write_exe(
         h.join("bin/git"),
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *rev-parse*) exec {real_git} \"$@\" ;;\nesac\n{{\n  echo \"GIT $*\"\n  echo \"HOME=${{HOME-<unset>}}\"\n  echo \"NETRC=${{NETRC-<unset>}}\"\n  echo \"GIT_CONFIG_GLOBAL=${{GIT_CONFIG_GLOBAL-<unset>}}\"\n  echo \"GIT_CONFIG_NOSYSTEM=${{GIT_CONFIG_NOSYSTEM-<unset>}}\"\n  echo \"GIT_TERMINAL_PROMPT=${{GIT_TERMINAL_PROMPT-<unset>}}\"\n  echo \"XDG_CONFIG_HOME=${{XDG_CONFIG_HOME-<unset>}}\"\n  echo \"GIT_ASKPASS=${{GIT_ASKPASS-<unset>}}\"\n  echo \"SSH_ASKPASS=${{SSH_ASKPASS-<unset>}}\"\n  echo \"GIT_CONFIG_PARAMETERS=${{GIT_CONFIG_PARAMETERS-<unset>}}\"\n  echo \"GIT_CONFIG_COUNT=${{GIT_CONFIG_COUNT-<unset>}}\"\n  echo \"GIT_CONFIG_KEY_0=${{GIT_CONFIG_KEY_0-<unset>}}\"\n  echo \"GIT_CONFIG_VALUE_0=${{GIT_CONFIG_VALUE_0-<unset>}}\"\n  echo \"SSH_AUTH_SOCK=${{SSH_AUTH_SOCK-<unset>}}\"\n  echo \"GIT_SSH=${{GIT_SSH-<unset>}}\"\n  echo \"GIT_SSH_COMMAND=${{GIT_SSH_COMMAND-<unset>}}\"\n}} >>\"$T/git-calls\"\nexit 0\n"
+            "#!/bin/sh\ncase \"$*\" in\n  *rev-parse*) exec {real_git} \"$@\" ;;\nesac\n{{\n  echo \"GIT $*\"\n  echo \"HOME=${{HOME-<unset>}}\"\n  echo \"NETRC=${{NETRC-<unset>}}\"\n  echo \"GIT_CONFIG_GLOBAL=${{GIT_CONFIG_GLOBAL-<unset>}}\"\n  echo \"GIT_CONFIG_NOSYSTEM=${{GIT_CONFIG_NOSYSTEM-<unset>}}\"\n  echo \"GIT_TERMINAL_PROMPT=${{GIT_TERMINAL_PROMPT-<unset>}}\"\n  echo \"XDG_CONFIG_HOME=${{XDG_CONFIG_HOME-<unset>}}\"\n  echo \"GIT_ASKPASS=${{GIT_ASKPASS-<unset>}}\"\n  echo \"SSH_ASKPASS=${{SSH_ASKPASS-<unset>}}\"\n  echo \"GIT_CONFIG_PARAMETERS=${{GIT_CONFIG_PARAMETERS-<unset>}}\"\n  echo \"GIT_CONFIG_COUNT=${{GIT_CONFIG_COUNT-<unset>}}\"\n  echo \"GIT_CONFIG_KEY_0=${{GIT_CONFIG_KEY_0-<unset>}}\"\n  echo \"GIT_CONFIG_VALUE_0=${{GIT_CONFIG_VALUE_0-<unset>}}\"\n  echo \"GIT_CONFIG_KEY_1=${{GIT_CONFIG_KEY_1-<unset>}}\"\n  echo \"GIT_CONFIG_VALUE_1=${{GIT_CONFIG_VALUE_1-<unset>}}\"\n  echo \"SSH_AUTH_SOCK=${{SSH_AUTH_SOCK-<unset>}}\"\n  echo \"GIT_SSH=${{GIT_SSH-<unset>}}\"\n  echo \"GIT_SSH_COMMAND=${{GIT_SSH_COMMAND-<unset>}}\"\n}} >>\"$T/git-calls\"\nexit 0\n"
         ),
     )
     .unwrap();
@@ -285,9 +297,6 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
         "GIT_ASKPASS",
         "SSH_ASKPASS",
         "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_KEY_0",
-        "GIT_CONFIG_VALUE_0",
         "SSH_AUTH_SOCK",
         "GIT_SSH",
         "GIT_SSH_COMMAND",
@@ -298,6 +307,30 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
             &format!("no {name} of the person's reaches this git"),
         );
     }
+    // The person's own pairs are gone and the factory's stand in their
+    // place: the ask authenticates through the shim helper, which is how
+    // the factory gives git its credential on the upstream path.
+    want(
+        "GIT_CONFIG_COUNT",
+        "2",
+        "the factory's helper pairs stand with their count",
+    );
+    want(
+        "GIT_CONFIG_KEY_0",
+        "credential.https://github.com.helper",
+        "the empty first value drops the helpers git's files name",
+    );
+    want("GIT_CONFIG_VALUE_0", "", "the first value is empty");
+    want(
+        "GIT_CONFIG_KEY_1",
+        "credential.https://github.com.helper",
+        "the factory's helper pair stands",
+    );
+    want(
+        "GIT_CONFIG_VALUE_1",
+        &format!("!{}/shim/gh auth git-credential", s(&h.home)),
+        "the default branch lookup authenticates through the shim helper",
+    );
 }
 
 /// The line of the stub git's record that names `name`, counted from the
@@ -316,6 +349,8 @@ fn lines_of(name: &str) -> usize {
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_KEY_0",
         "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_VALUE_1",
         "SSH_AUTH_SOCK",
         "GIT_SSH",
         "GIT_SSH_COMMAND",
