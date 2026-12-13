@@ -1308,16 +1308,40 @@ fi
 # The one place the default branch is looked up over the network. With an
 # upstream named this git could reach github.com and follow a 401 to a
 # netrc, so it runs with HOME at the run's own directory under state, the
-# one the console makes for its own git (link refused, 0700). No directory,
-# or one that is a link: the call is refused too, and the person is told to
-# name TEHAS_BRANCH rather than asked through their own home.
+# one the console makes for its own git (link refused, 0700), and with the
+# same hygiene the console gives its git children: the empty netrc, no
+# global or system gitconfig, no prompt, and none of the person's names.
+# On the update path install.sh runs with the person's whole environment
+# (the record's guard gives it back before install.sh starts), so this
+# call's own environment is the only hygiene it can have. No directory,
+# or one that is a link: the call is refused too, and the person is told
+# to name TEHAS_BRANCH rather than asked through their own home.
 if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
   warn="WARN: could not read the default branch of $TEHAS_WORK_REPO from its remote; set TEHAS_BRANCH if the commands ask for it"
   own_home=()
   if [ -n "$(upstream_opts)" ]; then
     own="$state_dir/git-home"
     if [ -d "$own" ] && [ ! -L "$own" ]; then
-      own_home=(HOME="$own")
+      # The unset options stand before the assignments: an env that
+      # sees an assignment stops reading options there, and the names
+      # would go as the command instead.
+      own_clean=(
+        -u XDG_CONFIG_HOME -u GIT_ASKPASS -u SSH_ASKPASS
+        -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT
+        -u SSH_AUTH_SOCK -u GIT_SSH -u GIT_SSH_COMMAND
+      )
+      # The environment's gitconfig pairs go with their count: git reads
+      # only the first count of them, and the count goes above.
+      if [[ ${GIT_CONFIG_COUNT:-} =~ ^[0-9]+$ ]]; then
+        for ((n = 0; n < GIT_CONFIG_COUNT; n++)); do
+          own_clean+=(-u "GIT_CONFIG_KEY_$n" -u "GIT_CONFIG_VALUE_$n")
+        done
+      fi
+      own_home=(
+        "${own_clean[@]}"
+        HOME="$own" NETRC=/dev/null GIT_CONFIG_GLOBAL=/dev/null
+        GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+      )
     else
       own_home=(no)
       echo "WARN: the run's own git home is not at $own, so the default branch is not looked up over the network; set TEHAS_BRANCH if the commands ask for it"
