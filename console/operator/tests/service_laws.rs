@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
-use tehas_core::plugin::door::{Ended, Grant};
+use tehas_core::plugin::door::{write_frame, Ended, Grant};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_operator::ask::{ask, connect, gate_of};
 use tehas_operator::service::{
@@ -697,6 +697,91 @@ fn a_down_operator_is_down() {
     let gate = gate_of(Err(&stopped));
     assert_eq!(gate, Gated::Unavailable(NoAnswer::Down));
     assert!(gate.holds() && !gate.refused());
+}
+
+/// The asker's channel gift, sent as the asker's `ask` sends it: one
+/// `SCM_RIGHTS` hop of the run's channel behind the frame, with the
+/// byte that carries the descriptor. The law writes a frame of its own,
+/// so it sends the gift of its own.
+fn gift(stream: &UnixStream, channel: &UnixStream) {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use std::os::fd::AsFd;
+    let data = [0u8; 1];
+    let iov = [std::io::IoSlice::new(&data)];
+    let fds = [channel.as_fd()];
+    let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    assert!(
+        control.push(SendAncillaryMessage::ScmRights(&fds)),
+        "no room for the gift"
+    );
+    rustix::net::sendmsg(stream, &iov, &mut control, SendFlags::empty())
+        .expect("the gift goes out");
+}
+
+/// A run ask with a grant the door cannot name comes back refused
+/// (spec 10.5, floating part 1.2): the wire carries a `live` grant as
+/// its index in the closed list, and an index beyond that list is no
+/// grant of this operator — an ask the door does not carry. It comes
+/// back as a refusal of the door's own, keyed with the ask's own key
+/// and call id: the one deliberate drift of the wire's move to core.
+/// The wire reads the grant whole and the door is the one who names it,
+/// so the refusal knows its ask, and the asker's `ask` reads it as its
+/// own answer's ending rather than dropping it: no answer still, and
+/// the gate holds.
+#[test]
+fn a_grant_the_door_cannot_name_comes_back_refused_keyed_to_its_ask() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let service = Service::new(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+        op_dir(keep.path()),
+    );
+    let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+    let mut a = Ask::new(
+        "law".to_string(),
+        vec![Grant::Live(0)],
+        30_000,
+        CTX.to_string(),
+        PROBE.as_bytes().to_vec(),
+    );
+    a.key = 43;
+    a.id = 1;
+    let mut frame = a.encode().expect("the ask frames");
+    // The frame's fixed head is eighteen bytes; the body opens with the
+    // plugin name and the grant count, and the one grant's live index
+    // stands one byte past its kind word. Corrupt it past the closed
+    // list, which is four deep.
+    let at = 18 + 2 + a.plugin.len() + 2 + 1;
+    assert_eq!(
+        frame[at - 1],
+        Grant::Live(0).to_word(),
+        "the crafted frame lost its grant"
+    );
+    assert_eq!(frame[at], 0, "the crafted frame did not carry live zero");
+    frame[at] = 255;
+    write_frame(&mut asker, &frame).expect("the ask went out");
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    gift(&asker, &ours);
+    drop(ours);
+    let handle = thread::spawn(move || service.handle(&mut door_end));
+    let (key, id, answer) = service::read_answer(&mut asker).expect("the door answered");
+    handle.join().expect("the door finished");
+    drop(theirs);
+    assert_eq!((key, id), (43, 1), "the refusal did not echo its ask");
+    let DoorAnswer::Refused(why) = answer else {
+        panic!("the unnameable grant read otherwise: {answer:?}");
+    };
+    assert!(
+        DOOR_REFUSALS.contains(&why),
+        "not a refusal of the door: {why}"
+    );
+    // And it is no answer: the gate of this ending holds, whatever the
+    // grant's policy.
+    let stopped = Stopped::Refused(why);
+    assert_eq!(gate_of(Err(&stopped)), Gated::Unavailable(NoAnswer::Down));
+    assert_eq!(stopped.no_answer(), NoAnswer::Down);
 }
 
 // The key: an answer is read only when it carries its ask's own key and
