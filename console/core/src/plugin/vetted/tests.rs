@@ -383,6 +383,25 @@ fn a_lower_serial_is_discarded() {
     assert!(same.is_ok());
 }
 
+/// The companion of the lower-serial law: the floor of 4.1 is "at
+/// least", not "greater than". A candidate at exactly the accepted
+/// serial is accepted, and the merged record keeps that serial. The
+/// serial of the release's default file rises with every change to the
+/// file by the discipline of the file's maker: the reader alone sees one
+/// file at a time and cannot hold a rise across two of them.
+#[test]
+fn an_equal_serial_is_accepted_at_least_not_greater() {
+    let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
+    let next = accept_candidate(
+        &accepted,
+        accepted_outcome(&list_bytes_of(7)),
+        &"c".repeat(64),
+        now(),
+    )
+    .expect("a candidate at the accepted serial is at least it");
+    assert_eq!(next.serial, 7, "the accept keeps the serial it was given");
+}
+
 #[test]
 fn an_accept_keeps_what_runs_and_merges_revocations() {
     let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
