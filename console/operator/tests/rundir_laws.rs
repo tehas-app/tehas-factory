@@ -365,9 +365,7 @@ fn cleaning_leaves_a_bind_mounted_directory_and_its_contents() {
     // With the mount down, nothing of the run's own is left of the set
     // but the empty mount point the walk refused to enter.
     assert_eq!(
-        fs::read_dir(&out)
-            .expect("the out dir stands")
-            .count(),
+        fs::read_dir(&out).expect("the out dir stands").count(),
         1,
         "the cleaning left more than the mount point"
     );
