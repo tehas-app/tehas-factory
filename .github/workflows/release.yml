@@ -25,7 +25,9 @@
 # api/engine/pin names with its WIT listing (libexec/engine/engine.wasm and
 # engine.wasm.wit) and the adapter's component (libexec/adapter/adapter.wasm).
 # The one signature covers them all. Everything is fetched, checked and
-# packed before the release is published, and nothing is added after.
+# packed before the release is published, and nothing is added after. When
+# the engine pin names a prerelease of the engine workflow, the release
+# verifies the provenance of the two engine files itself, before the pack.
 #
 # The adapter's component is read by a job of its own: the job that downloads
 # the plugin's released asset, checks its hash and unpacks it holds only read
@@ -162,6 +164,49 @@ jobs:
           [[ $want =~ ^[0-9a-f]{64}$ ]] ||
             { echo "api/adapter/component.pin names no component hash" >&2; exit 1; }
           echo "$want  $RUNNER_TEMP/component/dist/wasm/adapter.wasm" | sha256sum -c -
+      - name: the engine's provenance, when the pin names an engine prerelease
+        run: |
+          # A host trusts these bytes, so the release verifies their provenance
+          # itself, not only whoever moved the pin. The step runs for the
+          # engine prerelease shape of api/engine/pin alone: the bytes of a
+          # tehas release carry the provenance of the old tag run of the
+          # engine workflow, and the manual says whoever moves the pin verifies
+          # those by hand.
+          pin=api/engine/pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          [[ $tag =~ ^engine-[0-9a-f]{12}$ ]] ||
+            { echo "$tag is no engine prerelease tag: the pin's sums alone"; exit 0; }
+          sha=$(sed -n 's/^sha256=//p' "$pin")
+          wit=$(sed -n 's/^wit_sha256=//p' "$pin")
+          commit=$(sed -n 's/^commit=//p' "$pin")
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] ||
+            { echo "$pin names $tag with no commit to verify against; nothing was published" >&2; exit 1; }
+          # gh the way the publish job of the engine workflow fetches it: the
+          # same pinned download, checked against its sum.
+          . host/versions.env
+          dir=$RUNNER_TEMP/gh
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dir/gh.tar.gz" \
+            "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz"
+          echo "$GH_SHA256  $dir/gh.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/gh.tar.gz" -C "$dir" --strip-components=2 "gh_${GH_VERSION}_linux_amd64/bin/gh"
+          # The two files, each checked against the pin's sum and then against
+          # the provenance the engine workflow made for the pinned commit.
+          dl=$RUNNER_TEMP/engine-verify
+          mkdir -p "$dl"
+          for f in wasm wit; do
+            case $f in
+              wasm) want=$sha; file=engine.wasm ;;
+              wit) want=$wit; file=engine.wasm.wit ;;
+            esac
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dl/$file" \
+              "https://github.com/tehas-app/tehas-factory/releases/download/$tag/tehas-engine-$sha.$f"
+            echo "$want  $dl/$file" | sha256sum -c -
+            "$dir/gh" attestation verify "$dl/$file" --repo tehas-app/tehas-factory \
+              --signer-workflow tehas-app/tehas-factory/.github/workflows/engine.yml \
+              --source-ref refs/heads/main --source-digest "$commit" \
+              --deny-self-hosted-runners
+          done
       - name: the plugin engine, as the release the pin names carries it
         run: |
           # The engine is built once and carried, never rebuilt: the release
@@ -169,12 +214,16 @@ jobs:
           # it and checks both files against the pin's sums before it writes
           # them where the pack takes them. The assets are public, so the
           # download carries no credentials. A release never carries from
-          # itself: its run must not depend on its own assets.
+          # itself: its run must not depend on its own assets. The tag names
+          # an engine prerelease of the engine workflow, whose provenance the
+          # step above verified, or a tehas release that carries the assets
+          # beside its tarball, as tehas-app/tehas-factory#4737 left it.
           pin=api/engine/pin
           tag=$(sed -n 's/^tag=//p' "$pin")
           sha=$(sed -n 's/^sha256=//p' "$pin")
           wit=$(sed -n 's/^wit_sha256=//p' "$pin")
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $sha =~ ^[0-9a-f]{64}$ && $wit =~ ^[0-9a-f]{64}$ ]] ||
+          [[ ( $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ || $tag =~ ^engine-[0-9a-f]{12}$ ) &&
+             $sha =~ ^[0-9a-f]{64}$ && $wit =~ ^[0-9a-f]{64}$ ]] ||
             { echo "$pin names no release tag and engine sums; nothing was published" >&2; exit 1; }
           [ "$tag" != "$TAG" ] ||
             { echo "$pin names $TAG, the release being made, which cannot carry from itself; nothing was published" >&2; exit 1; }

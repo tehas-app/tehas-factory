@@ -542,7 +542,14 @@ mod tests {
         ));
         // The release job runs on a clean hosted runner, never in the lane.
         assert!(RELEASE.contains("runs-on: ubuntu-24.04\n"));
-        assert!(!RELEASE.contains("self-hosted"));
+        // The sweep holds the runner lines: a self-hosted runs on line still
+        // fails the law, and a step may name the self-hosted runners in an
+        // attestation refusal.
+        for line in RELEASE.lines() {
+            if line.trim_start().starts_with("runs-on:") {
+                assert!(!line.contains("self-hosted"), "the release runs on: {line}");
+            }
+        }
     }
 
     /// The repository root, two levels above this crate. The release's

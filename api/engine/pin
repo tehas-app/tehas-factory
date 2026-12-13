@@ -4,15 +4,19 @@
 # names published these bytes as assets of their own beside its tarball
 # (tehas-engine-<sha256>.wasm and tehas-engine-<sha256>.wit); commit= is
 # the commit they were built from, sha256= the sha256 of the component,
-# wit_sha256= the sha256 of its WIT listing. The separate engine release
-# no longer exists: each release from v2.1.0-beta.3 takes the bytes from
-# the release tag= names and carries them inside its own tarball at
-# libexec/engine/. These bytes carry build provenance made for the tag
-# engine-componentize-js-0.23.0 by the former tag run of
-# .github/workflows/engine.yml. That tag path is gone: the workflow now
-# publishes nothing, and no workflow can make new attested bytes until
-# tehas-app/tehas-factory#4734 lands a publish path, so moving this pin
-# today can only name an engine release that is already published. Only a
+# wit_sha256= the sha256 of its WIT listing. Each release from
+# v2.1.0-beta.3 takes the bytes from the release tag= names and carries
+# them inside its own tarball at libexec/engine/. New bytes are made by a
+# run of .github/workflows/engine.yml started by hand at the tip of main,
+# and published as the assets of their own prerelease
+# engine-<first twelve characters of their sha256>, with build provenance
+# the workflow makes; tag= names such a prerelease, or a tehas release
+# that carries assets as tehas-app/tehas-factory#4737 left it. The bytes
+# pinned here are that legacy case: they carry build provenance made for
+# the tag engine-componentize-js-0.23.0 by the former tag run of
+# .github/workflows/engine.yml, and host/docs/tools-releases.md says the
+# release verifies a prerelease's provenance itself and whoever moves the
+# pin verifies these legacy bytes by hand. Only a
 # reviewed change sets this pin, and
 # whoever moves it verifies the component and its WIT listing against the
 # release tag= names, as host/docs/tools-releases.md says.
