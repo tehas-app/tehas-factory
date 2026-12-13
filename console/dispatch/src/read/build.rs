@@ -625,31 +625,38 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         s["refresh_warn"] = json!(refresh_warn);
     }
     if !from.is_empty() || !requests.is_empty() {
-        s["refreshing"] = github::list(
-            calls,
-            &[
-                "pr",
-                "list",
-                "--repo",
-                &c.repo,
-                "--state",
-                "open",
-                "--label",
-                "tehas:refreshing",
-                "--limit",
-                "1000",
-                "--json",
-                "number,labels",
-            ],
-        );
+        s["refreshing"] = if src.gh_on_host {
+            github::list(
+                calls,
+                &[
+                    "pr",
+                    "list",
+                    "--repo",
+                    &c.repo,
+                    "--state",
+                    "open",
+                    "--label",
+                    "tehas:refreshing",
+                    "--limit",
+                    "1000",
+                    "--json",
+                    "number,labels",
+                ],
+            )
+        } else {
+            refreshing_list(src.board.as_deref_mut(), src.mark_name)
+        };
     }
     // The events of the refreshing pull requests are read side by side, 8 at a
-    // time, as the issues that lost the mark are read above (#1423).
+    // time, as the issues that lost the mark are read above (#1423). Where
+    // the site is the operator's the code host answers them, one read each.
     let refreshing = numbers(&s["refreshing"]);
-    for (pr, r) in refreshing
-        .iter()
-        .zip(events_all(calls, &c.repo, &refreshing))
-    {
+    let answers = if src.gh_on_host {
+        events_all(calls, &c.repo, &refreshing)
+    } else {
+        activity_all(src.code_host.as_deref_mut(), src.mark_name, &refreshing)
+    };
+    for (pr, r) in refreshing.iter().zip(answers) {
         entry(&mut issues, *pr)["events"] = r;
     }
     want(
@@ -740,7 +747,22 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         i["approval"] = shaped;
         i["history"] = store::history(calls, *n);
         if let Some(pr) = req.get("pr").and_then(Value::as_u64) {
-            let p = github::pull(calls, &c.repo, pr);
+            let p = if src.gh_on_host {
+                github::pull(calls, &c.repo, pr)
+            } else {
+                let words = board::Words {
+                    repo: &c.repo,
+                    mark: &src.mark_name,
+                };
+                // The closing information comes from the board's answer the
+                // queue read already holds, kept beside the credit reads.
+                let work = src
+                    .credit
+                    .as_ref()
+                    .map(|i| &i.work)
+                    .expect("the queue read gave its work");
+                pull_from_host(src.code_host.as_deref_mut(), work, &words, pr)
+            };
             s["pulls"][pr.to_string()] = p;
         }
     }
@@ -864,7 +886,14 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .filter(|o| behind_last_start(&issues[&o.number.to_string()], &o.labels))
         .map(|o| o.number)
         .collect();
-    for (n, r) in behind.iter().zip(events_all(calls, &c.repo, &behind)) {
+    // Where the site is the operator's, the whole history of each comes from
+    // the tickets port, the same read the credit judge makes of a cut page.
+    let answers = if src.gh_on_host {
+        events_all(calls, &c.repo, &behind)
+    } else {
+        history_all(src.tickets.as_deref_mut(), src.mark_name, &behind)
+    };
+    for (n, r) in behind.iter().zip(answers) {
         issues[&n.to_string()]["events"] = r;
     }
 
@@ -1296,6 +1325,103 @@ fn behind_last_start(issue: &Value, labels: &[String]) -> bool {
             let (_, at) = tehas_core::events::label_actor(&ev, l);
             tehas_core::time::from_iso(&at).is_some_and(|t| t <= used)
         })
+}
+
+/// The open pull requests carrying the refreshing mark, as the answer of
+/// `gh pr list` gave them, in the words of the page: one read of the board
+/// answers the list. A handle the wiring made none of, or a read the site
+/// refused, is the failed list the clean-up says once and the poll goes on.
+fn refreshing_list(
+    board: Option<&mut (dyn tehas_ports::Board + '_)>,
+    mark_name: crate::apply::MarkName,
+) -> Value {
+    let Some(b) = board else {
+        return json!({"failed": true});
+    };
+    let ask = tehas_ports::ChangeAsk {
+        filter: tehas_ports::ChangeFilter {
+            states: tehas_ports::ChangeStates::Open,
+            carrying: vec![tehas_ports::Mark::State(tehas_ports::State::Refreshing)],
+            ..Default::default()
+        },
+        files: None,
+        closing: false,
+        siblings: None,
+        activity: None,
+    };
+    let bound = tehas_ports::Bound::new(1000).expect("1000 is a bound");
+    match read(|| b.open_changes(&ask, bound)) {
+        Ok(items) => Value::Array(board::refreshing_items(items.items(), &mark_name)),
+        Err(_) => json!({"failed": true}),
+    }
+}
+
+/// The label events of several pull requests, one read of the code host
+/// each, in the REST shape the rules read. A read that failed or came back
+/// holding more than it took is the failed answer the gh read gave.
+fn activity_all(
+    mut host: Option<&mut (dyn tehas_ports::CodeHost + '_)>,
+    mark_name: crate::apply::MarkName,
+    ns: &[u64],
+) -> Vec<Value> {
+    ns.iter()
+        .map(|n| {
+            let Some(h) = host.as_deref_mut() else {
+                return json!({"failed": true});
+            };
+            let Some(no) = tehas_ports::ChangeNo::new(*n) else {
+                return json!({"failed": true});
+            };
+            match read(|| h.activity(no, tehas_ports::Window::Whole(tehas_ports::ALL_MAX))) {
+                Ok(took) if !took.more => board::change_activity(&took.items, &mark_name),
+                _ => json!({"failed": true}),
+            }
+        })
+        .collect()
+}
+
+/// The whole label history of several issues, one read of the tickets port
+/// each, in the REST shape the rules read: the same read the credit judge
+/// makes of a page the queue cut short, owned by `credit`.
+fn history_all(
+    mut tickets: Option<&mut (dyn tehas_ports::Tickets + '_)>,
+    mark_name: crate::apply::MarkName,
+    ns: &[u64],
+) -> Vec<Value> {
+    ns.iter()
+        .map(|n| {
+            let got = NonZeroU64::new(*n)
+                .and_then(|no| tickets.as_deref_mut().map(|t| credit::whole_history(t, no)));
+            match page_events(&got) {
+                Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+                    board::event_nodes(items, &mark_name)}})),
+                None => json!({"failed": true}),
+            }
+        })
+        .collect()
+}
+
+/// One pull request as the code host answers it, in the shape the refresh
+/// rules read: the closing information of the board's open work the queue
+/// read holds. A read the site refused carries the outcome's line, as a
+/// failed gh call carried its own.
+fn pull_from_host(
+    host: Option<&mut (dyn tehas_ports::CodeHost + '_)>,
+    work: &tehas_ports::OpenWork,
+    words: &board::Words,
+    pr: u64,
+) -> Value {
+    let Some(h) = host else {
+        return json!({"failed": true});
+    };
+    let Some(no) = tehas_ports::ChangeNo::new(pr) else {
+        return json!({"failed": true});
+    };
+    let bound = tehas_ports::Bound::new(u32::MAX).expect("a count is a bound");
+    match read(|| h.change(no, bound)) {
+        Ok(ch) => board::pull(&ch.digest, work, words),
+        Err(o) => json!({"failed": true, "line": o.line()}),
+    }
 }
 
 /// The label events of several issues or pull requests, read side by side

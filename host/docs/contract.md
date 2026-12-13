@@ -462,7 +462,9 @@ line is one of three:
     `TEHAS_WORK_MEMORY`, `TEHAS_DISPATCHER`, `TEHAS_THEME`, `TEHAS_LAYOUT`,
     `TEHAS_LOW_GATE`, `TEHAS_LOW_GATE_WAIT`, `TEHAS_PRIORITY_FIELD`;
   - a `setting` row of `api/renames-1.0.tsv`, which names the key that
-    replaced it or why it went;
+    replaced it or why it went, save `TEHAS_BOT_LOGIN` with an upstream
+    named: the line the factory's manager writes, `<slug>[bot]`, is then
+    read, not refused ([adapter-upstream](#adapter-upstream));
   - a value for a setting of a feature still being built, which names the
     feature.
 
@@ -1607,10 +1609,9 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   `readOnly.starts[].change`. The `pr` column of analytics.db's `runs`
   table keeps its name, the state store's history lines keep `pr` as the
   change's address, and the GitHub adapter keeps the word in its own
-  language, where it names GitHub's own fields. The `pr` fields of
-  `api/plugin-context.schema.json`, which the plugins build against, and
-  of `api/refresh.schema.json`, which `tehas refresh --pr` answers with,
-  keep GitHub's word on purpose through 2.x: they are not renamed. No
+  language, where it names GitHub's own fields. The `pr` field of
+  `api/refresh.schema.json`, which `tehas refresh --pr` answers with,
+  keeps GitHub's word on purpose through 2.x: it is not renamed. No
   old word is kept as an alias.
   Readers: MCP clients, the end-to-end suite, plugins.
   Adopter action: a program that read a session line's `pr` number reads
@@ -1873,8 +1874,12 @@ Shipped in 2.1, and held off in a release. `api/surface-2.1.txt` freezes the
 word `plugins` of `features`, the field `flags.plugins`, and the seven
 settings `TEHAS_PLUGIN`, `TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`,
 `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and
-`TEHAS_PLUGIN_GATE_ADDR`. The commands of `tehas plugin`, the two flags of
-`tehas setup` below and the plugin schemas stay open: the open list of
+`TEHAS_PLUGIN_GATE_ADDR`. The five commands of `tehas plugin` and the two
+flags of `tehas setup` below are frozen in `api/surface-2.1.txt` too: names
+only, and a later release adds to them and renames none.
+`api/plugin-check.schema.json` ships in 2.1: the shape is frozen at 2.1.0
+and is only added to after it, and its 8 fields are on the surface list now.
+The other plugin schemas stay open: the open list of
 `console/tests/surface.rs` keeps them off the surface, and they are not
 contract until they leave it. Off by default; a release refuses
 `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1`, stops every command with exit 78 and
@@ -1894,12 +1899,12 @@ above.
   reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`
   and `tehas plugin test` exit 78, and `tehas update` still fetches and
   builds no plugin. `tehas plugin check <dir>` runs: it reads a local
-  folder and no settings. `tehas help plugin` prints
+  folder and no settings, and its `--json` answer is
+  `api/plugin-check.schema.json`. `tehas help plugin` prints
   its text, and the list of `tehas help` does not name it.
 - `api/plugin.schema.json`, `api/plugin-review.schema.json`,
-  `api/plugin-manifest.schema.json`, `api/plugin-context.schema.json`,
-  `api/plugin-ctx.schema.json`, `api/plugin-test.schema.json` and
-  `api/plugin-verdict.schema.json` and
+  `api/plugin-manifest.schema.json`, `api/plugin-ctx.schema.json` and
+  `api/plugin-test.schema.json` and
   their samples stay open and are not contract until they leave the open
   list.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
@@ -1952,7 +1957,7 @@ above.
   a release installs neither. The edge router sends the names `plugin-*` and
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
-  feature, stay open and are not contract until they leave the open list.
+  feature and are frozen with it in `api/surface-2.1.txt`.
 - `tehasbot github-token --access`, the gate's token, belongs to the
   feature and is not contract until a release turns the feature on. Like every token the host
   makes from the app, it names one repository and only what its caller
@@ -2095,13 +2100,31 @@ names none.
 empty, `direct` or a well formed upstream: naming an upstream never turns
 the feature off.
 
-In this release no part of tehas speaks to an upstream yet. The adapter
-host's unit carries the four when `bootstrap.sh` writes them on it; the
-host then loads them when it starts, the certificate and its key as
-systemd credentials, stops with exit 78 when one is missing or
-malformed, and sends nothing to an upstream.
+The mint port exists and the factory's own calls use it: with an
+upstream named, the token of a cycle, a planning turn or a session, the
+token of the host's gh and git through the shim, and the ones `console
+ids record` and the `tehas setup` project pin read with are all minted
+through the upstream. The other asks of `tehasbot github-token`,
+`--check`, `--access`, `--release` and `--login`, stop there with 78:
+the App is asked nothing on the upstream path. Where no adapter host
+answers at the setup, the setup defers the project pin and the ids
+record to the first `tehas update`: the update records the project pin
+first, asked of GitHub only when none is on record, and the ids record
+after it, both through the mint, and a mint or a pin read it cannot get
+stops the update with 78 on a line of its own, the state unchanged. A
+person's command reaches the mint port through the socket directory
+named in `~/.config/tehas/adapter-sock.env`, the file `bootstrap.sh
+plugins` writes for it. A `TEHAS_ADAPTER_SOCK_DIR` set but empty, or
+holding bytes that are no text, stops the command with 78 as a bad
+setting does, naming the name: the setting is wrong, and no host is
+missing. The adapter host's unit carries the four when `bootstrap.sh`
+writes them on it; the host then loads them when it starts, the
+certificate and its key as systemd credentials, stops with exit 78 when
+one is missing or malformed, and sends nothing to an upstream until the
+factory asks.
 
-- `tehas api --json` has the word `adapter-upstream` in `features`.
+- `tehas api --json` has the words `adapter-upstream` and
+  `adapter-upstream-login` in `features`.
 - A value of a shape its row refuses stops every command with exit 78 and
   names the setting.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
@@ -2126,7 +2149,43 @@ malformed, and sends nothing to an upstream.
   naming the upstream and the missing setting. With no upstream named,
   either of the two without the other stops every command with exit 78,
   naming both.
-- This release still needs `TEHAS_GITHUB_APP_ID` with an upstream named.
+- With an upstream named the load needs no `TEHAS_GITHUB_APP_ID`: the tokens
+  named above are minted through the upstream, asked of the adapter host
+  through the mint port. With no upstream named it is still needed, and
+  nothing else about the App path changes on the upstream one. An upstream
+  `tehas setup` run takes the same hygiene as the App one, and goes further:
+  every token and credential setting of the person's in the environment and
+  in gh's and git's own config is dropped before any gh or git child of the
+  run starts, the run names those children an empty netrc so `~/.netrc` is
+  not read, and its gh and git children and the git children of its
+  checkout get a HOME of the run's own, an empty directory of mode 0700
+  under the state
+  directory with a link at the name refused, so those children read no home
+  of the person's, no `~/.netrc` of theirs and no git or gh config of
+  theirs, and gh and git over https ask only the factory's shim, so both
+  fail rather than use a login of the person's without the token minted
+  through the upstream. A run whose shim is still missing after its first
+  install stops with exit 1, naming the file. Neither the run, the first
+  install of `install.sh` nor `tehas update` makes labels on `TEHAS_REPO`:
+  with an upstream named this release leaves the labels out, and industry
+  create and upgrade make the labels. The run and the update say their skip,
+  and `install.sh` says it when its first install ends well.
+- The word `adapter-upstream-login` says the load reads a `TEHAS_BOT_LOGIN`
+  line of instance.env when an upstream is named: its value must be
+  `<slug>[bot]`, the slug letters, digits and single hyphens, up to 39, and
+  it gives the bot's and the millwright's login in place of
+  `state/github/login`, where `TEHAS_MILLWRIGHT_APP` still wins for the
+  millwright. A value of another shape stops every command with exit 78,
+  naming the setting and never echoing the value. With an upstream named
+  and no line, `state/github/login` answers only when its non-empty
+  first line holds a login of that shape, and a command's load then
+  says on stderr that the factory acts as the login the App wrote to
+  that file until its manager writes the line. Any other non-empty
+  first line gives the factory no bot and nothing is refused for it: a
+  command's load then says on stderr that the file holds no App login
+  and that the factory acts as no bot until its manager writes the
+  line, naming the setting and the file and never the value. An absent
+  file, and one whose first line is empty, stay quiet.
 - The hosts the adapter's egress refuses and each plugin's origin are
   [adapter-egress](#adapter-egress), still being built.
 - `bootstrap.sh root` and `plugins`, and the release installer, take
@@ -2563,6 +2622,34 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 3 | Not yet: a cycle is running, another index run holds its lock, or a poll held the dispatcher's lock for the whole wait; nothing was done |
 | 64 | An argument it does not know |
 | 78 | The settings are invalid, the checkout is no clone of `TEHAS_REPO`, or the host cannot run it; nothing was done |
+
+### tehas plugin
+
+| Status | When |
+| --- | --- |
+| 0 | The list was answered, or `check` found the folder keeping the rules. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
+| 1 | `check` could not write its answer |
+| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read |
+| 64 | An argument it does not know |
+| 78 | The feature is held off and the verb needs it: `review`, `skills` and `test`; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
+
+`tehas plugin check <dir> --json` answers with one object,
+`api/plugin-check.schema.json`:
+
+| Field | What it holds |
+| --- | --- |
+| `api` | The version of this answer: 1 |
+| `dir` | The folder as it was given |
+| `name` | The plugin's name from its manifest, null when the manifest could not be read |
+| `asks` | The manifest's asks, empty without a manifest that can be read |
+| `manifest_sha256` | The sha256 of the manifest file |
+| `dist_sha256` | The sha256 of `dist/`, null when the manifest could not be read |
+| `refusals` | Each rule the folder breaks, empty when it keeps them all |
+| `left` | Each check the command cannot do itself, in the words of the answer |
+
+`name` and `dist_sha256` are null only when the manifest file is there and
+cannot be read. When there is no manifest file at all, or the path is not a
+folder, the command exits 3 and prints no answer, even with `--json`.
 
 ### tehas setup
 

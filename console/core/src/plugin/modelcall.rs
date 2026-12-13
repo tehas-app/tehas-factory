@@ -12,8 +12,11 @@
 //! assert it. An upstream that is not plain http or https, and an answer
 //! that is not the model's own, stop the call or answer a named error.
 //!
-//! Nothing here logs, and no body is kept: the run's token budget is the
-//! operator's, spent before the request is forwarded.
+//! Nothing here logs, and no body is kept. Two budgets stand on either
+//! side of the socket: the run's own, the operator's, spent before the
+//! request is forwarded, and the plugin's day, core's own
+//! (`crate::plugin::day`), held before the request is forwarded and
+//! settled with what the model answered.
 
 use crate::models::{auth_from, Curl, NoAnswer};
 use crate::plugin::channel::{
@@ -52,23 +55,10 @@ pub fn respond(
     curl: Curl,
     request: &Chat,
 ) -> Reply {
-    if let Err(bad) = request.check() {
-        let error = match bad {
-            Bad::TooLarge => ErrorName::TooLarge,
-            _ => ErrorName::Refused,
-        };
-        return failure(
-            error,
-            format!(
-                "model.chat: not the request the call carries ({})",
-                bad.name()
-            ),
-        );
+    if let Some(refusal) = refused_before_send(upstream, request) {
+        return refusal;
     }
-    let url = match serveable(upstream) {
-        Some(url) => url,
-        None => return unavailable("model.chat: the instance's model endpoint is not its own"),
-    };
+    let url = serveable(upstream).expect("the pre-send checks passed the upstream");
     let auth = auth_from(&upstream.key, get);
     let body = match request_body(upstream, request) {
         Ok(body) => body,
@@ -103,12 +93,44 @@ pub fn respond(
     answer(&out, hold(request))
 }
 
+/// The checks `respond` makes before anything is sent to the model: the
+/// request's own checks, that the upstream is serveable, and that the
+/// request body can be written. Some is a refusal `respond` answers
+/// with no call at all, and the served end settles it at none; None
+/// says the request may reach the model, so every failure from there is
+/// one that may have reached it and keeps its whole hold. The served
+/// end of a run's socket calls this before it calls `respond` and
+/// answers its refusal itself: nothing sent settles none, everything
+/// past the send settles whole.
+pub(crate) fn refused_before_send(upstream: &Upstream, request: &Chat) -> Option<Reply> {
+    if let Err(bad) = request.check() {
+        let error = match bad {
+            Bad::TooLarge => ErrorName::TooLarge,
+            _ => ErrorName::Refused,
+        };
+        return Some(failure(
+            error,
+            format!(
+                "model.chat: not the request the call carries ({})",
+                bad.name()
+            ),
+        ));
+    }
+    if serveable(upstream).is_none() {
+        return Some(unavailable(
+            "model.chat: the instance's model endpoint is not its own",
+        ));
+    }
+    request_body(upstream, request).err()
+}
+
 /// What one call holds: `prompt_tokens` of the request's messages beside
 /// the token ask, saturating. The same figure the operator reserved
 /// before it sent the call (`chat_rules` in the plugin-api's `host.rs`
-/// counts with the same `prompt_tokens`): an answer with no usage figures
-/// keeps all of it, the prompt and the ask.
-fn hold(request: &Chat) -> u64 {
+/// counts with the same `prompt_tokens`) and the same one core's served
+/// end counts a chat against: an answer with no usage figures keeps all
+/// of it, the prompt and the ask.
+pub(crate) fn hold(request: &Chat) -> u64 {
     prompt_tokens(
         request
             .messages

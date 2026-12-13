@@ -1,7 +1,7 @@
 //! A hook's verdict, `/out/_tehas/verdict.json`
 //! (docs/specs/2026-11-21-plugins-hooks.md, "The verdict"), read after the tar
-//! reader took it: api/plugin-verdict.schema.json. A verdict that breaks it is
-//! a hook that did not finish.
+//! reader took it. Its shape laws are the checks in this module. A verdict
+//! that breaks them is a hook that did not finish.
 
 use crate::grammar::commit_id;
 use crate::text::one_line;
@@ -31,7 +31,7 @@ pub struct Finding {
     pub text: String,
 }
 
-/// As api/plugin-verdict.schema.json has it, so it serialises to the file.
+/// As this module's shape laws have it, so it serialises to the file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Verdict {
     pub verdict: Word,
@@ -184,30 +184,67 @@ impl End {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin::schema::{api, closed, fits};
+    use crate::plugin::schema::{closed, fits};
     use serde_json::json;
 
     fn reads(v: &Value) -> Result<Verdict, String> {
         read(v.to_string().as_bytes())
     }
 
+    /// The shape of the file as JSON text, held here because no api/ file
+    /// carries it: a 1.x artifact, ruled out of the 2.x surface, read only
+    /// by the gate's page through this module.
+    const SCHEMA: &str = r#"{"$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-verdict.schema.json",
+        "title": "/out/_tehas/verdict.json",
+        "description": "What a plugin's hook leaves in /out/_tehas/verdict.json, at most 64 KiB, read through the tar reader. verdict is pass or note; fail is v2 and is read as note. summary is one line, at most 140 characters. findings are at most 20: file a relative path in the product, line 1 or more, text one line of at most 300 characters; file and line may be left out. A verdict that breaks this shape is a hook that did not finish. console/core/src/plugin/verdict.rs reads it.",
+        "type": "object",
+        "required": ["verdict", "summary"],
+        "additionalProperties": false,
+        "properties": {
+            "verdict": {"enum": ["pass", "note", "fail"], "description": "fail is v2 and is read as note."},
+            "summary": {"type": "string", "minLength": 1, "maxLength": 140, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"},
+            "findings": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                    "type": "object",
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "file": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[^/\\u0000-\\u001f\\u007f][^\\u0000-\\u001f\\u007f]*$"},
+                        "line": {"type": "integer", "minimum": 1},
+                        "text": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}
+                    }
+                }
+            }
+        }}"#;
+
+    const NOTE: &str = r#"{"verdict": "note",
+        "summary": "The change adds an endpoint with no sign-in check.",
+        "findings": [
+            {"file": "server/routes/refund.js", "line": 42, "text": "POST /refund answers without a session"}
+        ]}"#;
+
+    const PASS: &str = r#"{"verdict": "pass", "summary": "Nothing new in the Health check."}"#;
+
     #[test]
     fn the_samples_fit_the_schema_and_read() {
-        let s = api("plugin-verdict.schema.json");
+        let s: Value = serde_json::from_str(SCHEMA).unwrap();
         assert_eq!(
             s["$id"],
             "https://github.com/tehas-app/tehas-factory/api/plugin-verdict.schema.json"
         );
         closed(&s);
-        for name in ["note", "pass"] {
-            let v = api(&format!("plugin-verdict.{name}.json"));
-            assert!(fits(&v, &s), "{name}");
-            assert!(reads(&v).is_ok(), "{name}");
+        for text in [NOTE, PASS] {
+            let v: Value = serde_json::from_str(text).unwrap();
+            assert!(fits(&v, &s), "{v}");
+            assert!(reads(&v).is_ok(), "{v}");
         }
-        let note = reads(&api("plugin-verdict.note.json")).unwrap();
-        assert_eq!(note.verdict, Word::Note);
+        let v = read(NOTE.as_bytes()).unwrap();
+        assert_eq!(v.verdict, Word::Note);
         assert_eq!(
-            note.findings,
+            v.findings,
             [Finding {
                 file: Some("server/routes/refund.js".into()),
                 line: Some(42),
@@ -219,13 +256,13 @@ mod tests {
     #[test]
     fn fail_is_read_as_note() {
         let v = json!({"verdict": "fail", "summary": "x"});
-        assert!(fits(&v, &api("plugin-verdict.schema.json")));
+        assert!(fits(&v, &serde_json::from_str::<Value>(SCHEMA).unwrap()));
         assert_eq!(reads(&v).unwrap().verdict, Word::Note);
     }
 
     #[test]
     fn what_breaks_the_schema_breaks_the_reader_too() {
-        let s = api("plugin-verdict.schema.json");
+        let s: Value = serde_json::from_str(SCHEMA).unwrap();
         let long = "x".repeat(141);
         let bad = [
             json!({"verdict": "ok", "summary": "x"}),
@@ -256,7 +293,7 @@ mod tests {
 
     #[test]
     fn an_end_reads_back_as_it_was_written() {
-        let v = reads(&api("plugin-verdict.note.json")).unwrap();
+        let v = read(NOTE.as_bytes()).unwrap();
         let end = End {
             pr: 42,
             head: H.into(),
