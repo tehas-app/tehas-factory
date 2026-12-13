@@ -57,6 +57,14 @@
   socket too. `tehas setup` sets `TEHAS_FIRST_INSTALL` for both of its
   `install.sh` runs: a record that could not mint through the upstream
   goes on as on a first install.
+- With an upstream named, the one network ask `install.sh` makes for the
+  default branch runs with `HOME` at the run's own directory and a clean
+  environment: no netrc, gitconfig, askpass program or ssh agent of the
+  person's reaches it, on every path that runs `install.sh`, `tehas
+  update` included. When that home does not stand yet the ask is skipped
+  with a `WARN` to set `TEHAS_BRANCH`. `tehas setup --upstream direct`
+  takes the three upstream companion lines out of `instance.env` and
+  says each one as it goes.
 
 ### Adopter action
 
