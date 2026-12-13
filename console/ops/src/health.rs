@@ -3346,17 +3346,17 @@ mod tests {
         assert!(r.at(&["checks", "testFeatures"]).is_null());
         assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
 
-        let r = with(Some((true, &["plugins", "lean"])));
+        let r = with(Some((true, &["work-orders", "lean"])));
         assert_eq!(r.at(&["checks", "testFeatures", "read"]), &J::Bool(true));
         assert_eq!(
             r.at(&["checks", "testFeatures", "features"]),
-            &J::Arr(vec![J::str("plugins"), J::str("lean")])
+            &J::Arr(vec![J::str("work-orders"), J::str("lean")])
         );
         assert_eq!(
             said(&r),
             (
                 "warn".into(),
-                "A lab build: TEHAS_TEST_FEATURES names plugins, lean, still being built. No release reads it.".into()
+                "A lab build: TEHAS_TEST_FEATURES names work-orders, lean, still being built. No release reads it.".into()
             )
         );
         assert_eq!(
@@ -3364,7 +3364,7 @@ mod tests {
             "A lab build: TEHAS_TEST_FEATURES is set and names no building feature."
         );
 
-        let r = with(Some((false, &["plugins"])));
+        let r = with(Some((false, &["lean"])));
         assert_eq!(r.at(&["checks", "testFeatures", "read"]), &J::Bool(false));
         assert_eq!(
             said(&r),
@@ -3401,11 +3401,79 @@ mod tests {
                 "A lab build: TEHAS_TEST_FEATURES is unset, so no building feature is on. ./install.sh without --lab-build goes back.".into()
             )
         );
-        let r = lab(true, &["plugins"]);
+        let r = lab(true, &["work-orders"]);
         assert_eq!(r.at(&["checks", "testFeatures", "lab"]), &J::Bool(true));
         assert_eq!(
             said(&r).1,
-            "A lab build: TEHAS_TEST_FEATURES names plugins, still being built. No release reads it."
+            "A lab build: TEHAS_TEST_FEATURES names work-orders, still being built. No release reads it."
+        );
+        // A lab build that names lifted plugins and nothing else names no
+        // building feature: plugins follows its own switch now.
+        assert!(test_features(Some(&Tested {
+            read: true,
+            lab: true,
+            set: true,
+            features: Vec::new(),
+        }))
+        .is_some_and(|(_, line)| line
+            == "A lab build: TEHAS_TEST_FEATURES is set and names no building feature."));
+    }
+
+    /// The lab build's health fixture is what this module's report makes
+    /// for it: the variable set and naming one building feature, an idle
+    /// queue, and the time the fixtures share. Written again by
+    /// `TEHAS_SAMPLES_WRITE=1 cargo test --locked -p tehas-ops --lib health`,
+    /// as the status samples beside it are.
+    #[test]
+    fn the_lab_health_fixture_is_the_report_of_a_lab_build() {
+        let h = home("lab-fixture");
+        h.write(
+            Live::Status,
+            r#"{"generatedAt":"2026-10-17T13:59:30Z","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
+        );
+        let r = report(
+            &h.0,
+            &Given {
+                test_features: Some(Tested {
+                    read: true,
+                    lab: true,
+                    set: true,
+                    features: vec!["work-orders"],
+                }),
+                ..Given::default()
+            },
+            NOW - 40,
+        );
+        let path = {
+            let dir = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../test/fixtures/status-json"
+            );
+            std::path::Path::new(dir).join("lab.health.json")
+        };
+        if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
+            // The same jq pass the status samples beside it go through.
+            let mut child = std::process::Command::new("jq")
+                .arg(".")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("jq");
+            child
+                .stdin
+                .take()
+                .expect("the pipe")
+                .write_all(r.dump().as_bytes())
+                .expect("the report reaches jq");
+            let out = child.wait_with_output().expect("jq answers");
+            assert!(out.status.success(), "jq refused the report");
+            fs::write(&path, out.stdout).expect("the fixture is written");
+        }
+        let want = fixture("lab.health.json");
+        assert_eq!(
+            J::parse(&want).expect("the fixture reads").dump(),
+            r.dump(),
+            "lab.health.json: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
         );
     }
 

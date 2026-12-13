@@ -3,14 +3,14 @@
 //! from another host is as old as that host left it, and the gates would run
 //! on that. Nothing here stops the run: setup's status is what it was.
 
-use super::{program, status_of, Vars};
+use super::{status_of, tool, Vars};
 use std::process::{Command, Stdio};
 
 /// Seconds for git fetch from origin, as `tehas update` gives its own.
 const FETCH_LIMIT: &str = "120";
 
 fn git(vars: &Vars, work: &str) -> Command {
-    let mut cmd = program(vars, "git");
+    let mut cmd = tool(vars, "git");
     cmd.args(["-C", work]).env("GIT_TERMINAL_PROMPT", "0");
     cmd
 }
@@ -68,7 +68,7 @@ pub(super) fn fast_forward(vars: &Vars, work: &str) -> String {
     if !asked(vars, work, &["status", "--porcelain"]).is_empty() {
         return left(work, "it has local changes");
     }
-    let mut fetch = program(vars, "timeout");
+    let mut fetch = tool(vars, "timeout");
     fetch
         .args([
             FETCH_LIMIT,

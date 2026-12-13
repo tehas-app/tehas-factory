@@ -2,7 +2,8 @@
 # Tests for the proofs job of .github/workflows/release-gate.yml: the Kani
 # proofs run only in the release gate, on a runner of their own, on the
 # gated commit, with Kani pinned,
-# and on every crate that holds code under cfg(kani).
+# and on every crate that holds code under cfg(kani), and they run last: the
+# proofs job needs every other job of the run (std4 §7).
 # shellcheck disable=SC2016  # the assertions name the literal text of the workflow
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -28,6 +29,14 @@ t_contains "$job" 'test "$(git rev-parse HEAD)" = "$COMMIT"'
 t_case "the proofs have a runner of their own"
 t_contains "$job" '    runs-on: [self-hosted, kani]'
 t_lacks "$job" 'speedlane'
+
+t_case "the proofs run last: they need every other job of the run"
+# std4 §7: in the release gate the proofs jobs depend on every other job, so
+# a quick failure reports first and no proof minute is spent on a commit that
+# fails anyway. The job ids come from the file, not from a list kept here.
+others=$(awk '/^jobs:$/ {j = 1; next} j && /^  [a-z_]+:$/ {sub(/^  /, ""); sub(/:$/, ""); if ($0 != "proofs") print}' "$gate" | sort)
+got=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' <<<"$job" | tr ', ' '\n' | sed '/^$/d' | sort)
+t_eq "$got" "$others"
 
 t_case "Kani is installed at a pinned version"
 [[ "$(grep 'KANI_VERSION:' <<<"$job")" =~ KANI_VERSION:\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || t_bad "KANI_VERSION is not an exact version"

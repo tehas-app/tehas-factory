@@ -2039,14 +2039,14 @@ mod tests {
     #[test]
     fn the_test_variable_is_a_line_and_a_field_only_where_health_says_it() {
         let lab = h(
-            r#"{"status":"warn","output":"A lab build.","time":"2026-10-17T14:00:00Z","checks":{"testFeatures":{"read":true,"features":["plugins","lean",7]}}}"#,
+            r#"{"status":"warn","output":"A lab build.","time":"2026-10-17T14:00:00Z","checks":{"testFeatures":{"read":true,"features":["work-orders","lean",7]}}}"#,
         );
         assert_eq!(
             status_json(&lab, NOW, false).get("testFeatures").dump(),
-            r#"{"read":true,"features":["plugins","lean"],"lab":false}"#
+            r#"{"read":true,"features":["work-orders","lean"],"lab":false}"#
         );
         assert!(state_lines(&lab, NOW, false, "").contains(
-            &"features  a lab build: TEHAS_TEST_FEATURES names plugins, lean, still being built"
+            &"features  a lab build: TEHAS_TEST_FEATURES names work-orders, lean, still being built"
                 .to_string()
         ));
         let release = h(

@@ -277,7 +277,9 @@ and records the pairs in `~/tehas/state/account-ids`, one
 read as the code host's, and the update writes the file once in the new
 form. `install.sh` does the same before its first copy. The pair of a login
 taken off the list stays, so the login, listed again, must still be the same
-account.
+account. On the upstream path the update records the project pin (when none
+is on record) and then the ids through the mint, and when no token can be
+minted it stops with 78 before anything moves.
 
 A GitHub App's bot is recorded under its whole login, `<slug>[bot]`, and a
 person or an organisation under its login. An organisation and the bot of an
@@ -512,7 +514,9 @@ what changed - the next run compares again and finds those files matching.
 while any of it is left, including a step line no version of tehas here knows.
 Steps run in a fixed order - systemd, the sandbox, docs, edge, labels - whatever
 order the lines were recorded in, so a step owed from an earlier run does not jump
-ahead of this run's unit reload. A hand-run install.sh leaves the same record
+ahead of this run's unit reload. With an upstream named the labels step makes no
+labels: it says that this release leaves the labels out and that industry create
+and upgrade make them, and is done. A hand-run install.sh leaves the same record
 behind; running `tehas update` finishes it, and repeating a renewal that has
 already happened is harmless. A hand-run install.sh prints its own report only for
 what its files changed: when they all match it says `tehas is up to date` even with
@@ -721,13 +725,15 @@ production host.
 3. Switch the feature on in `instance.env` (`TEHAS_PLUGIN=on`) and prove
    it. A shell of the tehas user does not read `environment.d`, so a command
    typed there, such as `tehas api --json`, needs
-   `TEHAS_TEST_FEATURES=plugins` in front of it, or it stops with 78.
+   `TEHAS_PLUGIN=on` in front of it. Plugins has lifted, so the test
+   variable names nothing of it.
 
-Health warns on a lab build whether the variable is set or not. Set, it says
-`A lab build: TEHAS_TEST_FEATURES names plugins, still being built. No
-release reads it.` (plugins has shipped, and a release holds it off, so it
-is named with the building features) and `checks.testFeatures` says `{"read": true, "features":
-["plugins"], "lab": true}`. Unset, it says `A lab build: TEHAS_TEST_FEATURES
+Health warns on a lab build whether the variable is set or not. Set, it
+names the building features it holds: `A lab build: TEHAS_TEST_FEATURES
+names work-orders, still being built. No release reads it.`, where
+`work-orders` stands for each building feature the variable names, and
+`checks.testFeatures` says `{"read": true, "features":
+["work-orders"], "lab": true}`. Unset, it says `A lab build: TEHAS_TEST_FEATURES
 is unset, so no building feature is on. ./install.sh without --lab-build goes
 back.` and `features` is empty. `tehas status` prints a `features` line either
 way.
