@@ -42,7 +42,8 @@ t_run "$install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "next: units tehas-dispatch.timer tehas-mcp.service tehas-mcp-fetch.socket tehas-preview.timer tehas-preview-sweep.timer tehas-clean.timer"
 t_eq "$(t_calls systemctl)" "--user daemon-reload"
-t_contains "$t_out" "the first install's labels or units are not done: systemctl --user enable failed"
+t_contains "$t_out" "the first install's core units are not enabled: systemctl --user enable failed"
+t_lacks "$(t_calls gh)" "label create"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" owed
 t_contains "$(cat "$th/state/update-pending")" "units tehas-dispatch.timer"
 

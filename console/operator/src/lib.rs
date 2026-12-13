@@ -65,7 +65,7 @@ pub mod vet;
 
 pub use channel::CoreChannel;
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
-pub use files::{Files, Roots, WRITE_CAP};
+pub use files::{Files, Roots, RUN_TOTAL, WRITE_CAP};
 pub use hostfns::{add_fs, add_git, add_log, add_model};
 pub use imports::{Imports, HOST_CALLS};
 pub use limits::{Limits, MAX_TIME, MEMORY};

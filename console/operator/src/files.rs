@@ -70,9 +70,20 @@ use crate::{mount_of, stays_on_root};
 
 /// The cap on one file a run writes, 256 MiB, as the fakes cap a write.
 /// It is one file's cap only; the total of `/state` is its own bound,
-/// and `/out` and `/work` hold no total (part 1.4 names no number for
-/// them, and none is guessed here).
+/// and the run's `/out` and `/work` share the one total of
+/// [`RUN_TOTAL`].
 pub const WRITE_CAP: usize = 256 << 20;
+
+/// The bytes one run's `/out` and `/work` hold in all, together: 1 GiB.
+/// The spec's Disk section caps each file a run writes at 256 MiB
+/// within a host-call budget of 10 000, which leaves a run free to ask
+/// for terabytes; one GiB sits an order of magnitude over a single
+/// full file, where a deliberate plugin stays and a runaway one is
+/// refused with room left on the operator's disk for its own state and
+/// the other runs. A write that would cross it is refused with
+/// `too-large` before anything is made; the bytes written before it
+/// stand and the run goes on.
+pub const RUN_TOTAL: usize = 1 << 30;
 
 /// What one plugin's `/state` holds in all (part 1.4): 256 MiB. A write
 /// past it answers `too-large` before the disk is touched, which fails
@@ -217,6 +228,9 @@ pub struct Files {
     read: Budget,
     /// What `/state` holds in all: [`STATE_TOTAL`], lowered for a law.
     state_total: usize,
+    /// What the run's `/out` and `/work` hold in all, together:
+    /// [`RUN_TOTAL`].
+    run_total: usize,
     /// The entries `/state` holds in all: [`STATE_ENTRIES_MAX`],
     /// lowered for a law.
     state_entries: usize,
@@ -238,6 +252,7 @@ impl Files {
             roots,
             write_cap: WRITE_CAP,
             read,
+            run_total: RUN_TOTAL,
             state_total: STATE_TOTAL,
             state_entries: STATE_ENTRIES_MAX,
             lock_wait: FS_CALL,
@@ -356,6 +371,106 @@ impl Files {
             Some(_) => in_time(path).map(|()| taken),
             None => Ok(None),
         })
+    }
+
+    /// What the run's set will hold when the cleaning comes for it:
+    /// every entry of the set, files and directories counted together,
+    /// judged the way the cleaning judges them. The cleaning enters at
+    /// the set's own directory (`/out`'s parent), so its single counter
+    /// runs over the set's top level and everything below it; the walk
+    /// here starts at that same directory with one counter of its own,
+    /// so no write can build a set that stands past the number the
+    /// walk admits. The bytes are the run's own: the files under the
+    /// writable roots `/out` and `/work`, which share the one total;
+    /// what the host placed (feed, given, view) costs entries the
+    /// cleaning must walk but no bytes of the run's total. The walk
+    /// fails closed like the one that counts `/state`: past a bound or
+    /// past the operator's own read the total is unknown, and the
+    /// answer is the [`CountFail`] of what could not be counted.
+    fn run_dirs_used(&self) -> Result<(usize, usize), CountFail> {
+        // The set is the directory `/out` stands in: where the
+        // cleaning enters, not `/out` itself.
+        let base = self.roots.out.parent().ok_or_else(|| {
+            CountFail::Io("the run's /out stands without a set directory".to_string())
+        })?;
+        let root = match open_root(base, false) {
+            Ok(root) => root,
+            // A set not made yet holds nothing: the one reading of
+            // nothing that is sure.
+            Err(rustix::io::Errno::NOENT) => return Ok((0, 0)),
+            Err(e) => return Err(CountFail::Io(format!("the run's set: {e}"))),
+        };
+        // The writable roots by the names they bear under the set: a
+        // top-level directory of either name is the run's own to spend
+        // bytes in; every other entry of the set only costs the
+        // cleaning a step.
+        let out_name = self
+            .roots
+            .out
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let work_name = self
+            .roots
+            .work
+            .as_deref()
+            .and_then(|w| w.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let mut bytes = 0usize;
+        let mut entries = 0usize;
+        // Each item: the opened directory, its label, how many levels
+        // below the set it stands, and whether the files beneath it
+        // are the run's. The depth is judged at the same step the
+        // cleaning judges it: entering a directory one level past the
+        // cleaning's bound fails the walk, so a set already past it
+        // fails closed instead of costing the walk unbounded time.
+        let mut stack: Vec<(OwnedFd, String, usize, bool)> =
+            vec![(root, String::new(), 0usize, false)];
+        while let Some((here, label, depth, run_writes)) = stack.pop() {
+            if depth > crate::rundirs::CLEAN_DEPTH_MAX {
+                return Err(CountFail::Past(format!(
+                    "the run's set stands deeper than the {} levels the cleaning enters",
+                    crate::rundirs::CLEAN_DEPTH_MAX
+                )));
+            }
+            let read = Dir::read_from(&here).map_err(|e| CountFail::Io(format!("{label}: {e}")))?;
+            for child in read.flatten() {
+                if is_dot(child.file_name()) {
+                    continue;
+                }
+                entries += 1;
+                if entries > crate::rundirs::CLEAN_ENTRIES_MAX {
+                    return Err(CountFail::Past(format!(
+                        "the run's set holds over the {} entries the cleaning walks",
+                        crate::rundirs::CLEAN_ENTRIES_MAX
+                    )));
+                }
+                let name = child.file_name().to_string_lossy().into_owned();
+                let run = if label.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{label}/{name}")
+                };
+                // The kind and the size are taken by the parent's
+                // handle, the link not followed: what counts is what
+                // stands in the directory, not what a name leads to.
+                let stat = rfs::statat(&here, child.file_name(), AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
+                match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::Directory => {
+                        let is_writes = depth == 0
+                            && (Some(name.as_str()) == out_name.as_deref()
+                                || Some(name.as_str()) == work_name.as_deref());
+                        let child = open_part(&here, &name, DIR_FLAGS, Mode::empty())
+                            .map_err(|e| CountFail::Io(format!("{run}: {e}")))?;
+                        stack.push((child, run, depth + 1, run_writes || is_writes));
+                    }
+                    FileType::RegularFile if run_writes => {
+                        bytes = bytes.saturating_add(stat.st_size as usize);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok((bytes, entries))
     }
 
     /// The open of the root `path` stands under, and the parts of its
@@ -570,12 +685,13 @@ impl Files {
                     }
                 }
             }
-            let (used, entries) = dir_bytes(dir, self.state_entries).map_err(|why| match why {
-                CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
-                CountFail::Io(why) => Error::Unavailable(format!(
-                    "{path}: the operator could not count /state: {why}"
-                )),
-            })?;
+            let (used, entries) =
+                dir_bytes(dir, self.state_entries, "/state").map_err(|why| match why {
+                    CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
+                    CountFail::Io(why) => Error::Unavailable(format!(
+                        "{path}: the operator could not count /state: {why}"
+                    )),
+                })?;
             let used = used.saturating_sub(replaces);
             let adds = adds.unwrap_or(0);
             if used.saturating_add(data.len()) > self.state_total {
@@ -791,6 +907,73 @@ impl Fs for Files {
                     "{path}: the write is {} levels below /state, past the {} levels /state may hold",
                     rel.parts().len(),
                     STATE_DEPTH_MAX
+                )));
+            }
+        }
+        // The bounds of the run's own directories, the cleaning's own
+        // numbers (src/rundirs.rs, so no write builds a tree the
+        // cleaning would refuse to take): the depth below the root, the
+        // entries the set would hold when the cleaning walks it from
+        // its own directory (one counter, top level included), and the
+        // bytes `/out` and `/work` hold together (spec part 1.2, Disk).
+        // The walk of `/state` counts its own pair and fails closed the
+        // same way. The write
+        // truncates its target in place, so the bytes of a file already
+        // there are taken off the used total first, judged on a look
+        // that follows no link. Past a bound the write is refused with
+        // `too-large` before anything is made; the bytes written before
+        // it stand and the run goes on.
+        if matches!(path.root(), Root::Out(_) | Root::Work(_)) {
+            let depth = match path.root() {
+                Root::Out(rel) | Root::Work(rel) => rel.parts().len(),
+                _ => 0,
+            };
+            if depth > crate::rundirs::CLEAN_DEPTH_MAX {
+                return Err(Error::TooLarge(format!(
+                    "{path}: the write is {depth} levels below its root, past the {} levels the cleaning walks",
+                    crate::rundirs::CLEAN_DEPTH_MAX
+                )));
+            }
+            // What this write would add to the entry count: the
+            // directories it must make, plus a file that is not there
+            // yet. A link or a mount on the way is met by the write
+            // itself and answers as it does today. A root not on the
+            // disk yet, or one the walk cannot read here, is judged
+            // nothing: the write itself opens or makes it and answers
+            // as it does today, and a new root holds no tree.
+            let mut adds = 0usize;
+            let mut replaces = 0usize;
+            if let Ok(Some((root, parts))) = self.below(path, false) {
+                if let Some((last, parents)) = parts.split_last() {
+                    match missing_below(&root, parents, last) {
+                        Ok(missing) => adds = missing.unwrap_or(0),
+                        Err(rustix::io::Errno::LOOP) | Err(rustix::io::Errno::XDEV) => {}
+                        Err(e) => return Err(unavailable(path)(e.into())),
+                    }
+                    if let Ok(Some(stat)) = look(&root, &parts) {
+                        if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
+                            replaces = stat.st_size as usize;
+                        }
+                    }
+                }
+            }
+            let (used, entries) = self.run_dirs_used().map_err(|why| match why {
+                CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
+                CountFail::Io(why) => Error::Unavailable(format!(
+                    "{path}: the operator could not count the run's directories: {why}"
+                )),
+            })?;
+            if entries.saturating_add(adds) > crate::rundirs::CLEAN_ENTRIES_MAX {
+                return Err(Error::TooLarge(format!(
+                    "{path}: the run's set holds {entries} entries of the {} the cleaning walks from the set's own directory",
+                    crate::rundirs::CLEAN_ENTRIES_MAX
+                )));
+            }
+            let used = used.saturating_sub(replaces);
+            if used.saturating_add(data.len()) > self.run_total {
+                return Err(Error::TooLarge(format!(
+                    "{path}: the run's /out and /work hold {used} bytes of the run's total of {} bytes",
+                    self.run_total
                 )));
             }
         }
@@ -1235,26 +1418,27 @@ enum CountFail {
     Io(String),
 }
 
-/// The bytes and the entries a `/state` directory holds, all the way
-/// down, files and directories counted together. The walk is
+/// The bytes and the entries a directory holds, all the way down, files
+/// and directories counted together, named under `label` (the `/state`
+/// one, or one of the run's own roots). The walk is
 /// iterative: each directory is read whole before any of its children
 /// is entered, so it holds no descriptor while it descends. It fails
 /// closed: an entry it cannot read, a tree deeper than
 /// [`STATE_DEPTH_MAX`] or more than `entries_max` entries make the
 /// total unknown, and the answer then is the [`CountFail`] of what
 /// could not be counted, never a smaller number. Names are given as
-/// `/state` paths: the operator's absolute directory is none of the
-/// plugin's business. A state directory not made yet holds nothing,
+/// paths under `label`: the operator's absolute directory is none of
+/// the plugin's business. A directory not made yet holds nothing,
 /// which is the one reading of nothing that is sure.
-fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), CountFail> {
+fn dir_bytes(dir: &Path, entries_max: usize, label: &str) -> Result<(usize, usize), CountFail> {
     let root = match open_root(dir, false) {
         Ok(root) => root,
         Err(rustix::io::Errno::NOENT) => return Ok((0, 0)),
-        Err(e) => return Err(CountFail::Io(format!("/state: {e}"))),
+        Err(e) => return Err(CountFail::Io(format!("{label}: {e}"))),
     };
     let mut total = 0usize;
     let mut entries = 0usize;
-    let mut stack: Vec<(OwnedFd, String, usize)> = vec![(root, String::from("/state"), 0usize)];
+    let mut stack: Vec<(OwnedFd, String, usize)> = vec![(root, label.to_string(), 0usize)];
     while let Some((here, run, depth)) = stack.pop() {
         if depth > STATE_DEPTH_MAX {
             return Err(CountFail::Past(format!(
@@ -1271,7 +1455,7 @@ fn dir_bytes(dir: &Path, entries_max: usize) -> Result<(usize, usize), CountFail
             entries += 1;
             if entries > entries_max {
                 return Err(CountFail::Past(format!(
-                    "/state holds over {entries_max} entries"
+                    "{label} holds over {entries_max} entries"
                 )));
             }
             let run = format!("{run}/{name}");
@@ -2256,7 +2440,7 @@ mod tests {
             assert!(files.write(&path(&long), b"1".to_vec()).is_err());
         }
         assert!(
-            matches!(dir_bytes(&state, 4), Ok((1, 1))),
+            matches!(dir_bytes(&state, 4, "/state"), Ok((1, 1))),
             "failed writes raised the entry count"
         );
         files
@@ -2337,7 +2521,7 @@ mod tests {
             assert!(files.write(&path(&long), b"1".to_vec()).is_err());
         }
         assert!(
-            matches!(dir_bytes(&state, 4), Ok((0, 0))),
+            matches!(dir_bytes(&state, 4, "/state"), Ok((0, 0))),
             "failed writes raised the entry count: {:?}",
             names(&state)
         );

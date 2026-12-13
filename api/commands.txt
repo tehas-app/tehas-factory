@@ -21,7 +21,7 @@ config set
 console --after --json
 dev --author --disposable --issue --login
 disk --cycles --full --json --publish internal=--publish
-dispatch --dry-run --soon
+dispatch --dry-run --once --soon
 drain --json --wait
 epics --json
 export --after --json
