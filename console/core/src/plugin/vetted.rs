@@ -40,7 +40,12 @@
 //!   list), and passing the release rules at that list. Taken never goes
 //!   back. The grants recorded as taken are those it asked when it was
 //!   first taken: a binding first seen refused and taken later is taken
-//!   with the grants of the later list.
+//!   with the grants of the later list. A binding is measured against the
+//!   line only when it is first taken, so a taken release stays runnable
+//!   and a later list never measures it again. The freeze never outlives
+//!   a revocation or a refused row: a revoked release stops running, and
+//!   a row refused by R2, R3 or R5 does not run, whatever order the
+//!   lists came in.
 //! - R5 Same binding, no more grants. An entry whose plugin, repository,
 //!   version and commit equal a taken binding may not ask a grant beyond
 //!   that binding's taken grants (`BindingGrew`).
@@ -988,9 +993,12 @@ pub enum ReleaseRefusal {
 /// Whether `plugin`'s `entry` is a release the host takes, against every
 /// binding the record remembers (tehas-app/tehas-factory#4145). In this
 /// order: a moved tag (R2), another repository (R3), a grown binding
-/// (R5), a new grant without a minor bump (R6). A version carrying a
-/// pre-release is measured against the highest taken release on its whole
-/// major.minor line; a plain version against the highest taken below it.
+/// (R5), a new grant without a minor bump (R6). A binding the record
+/// holds taken is not measured against the line again: a release is
+/// measured only when it is first taken (R4), so a taken release stays
+/// runnable. A version carrying a pre-release is measured against the
+/// highest taken release on its whole major.minor line; a plain version
+/// against the highest taken below it.
 /// Pure: the record and the entry in, the answer out. An entry whose
 /// version does not read has no place among the releases and is refused,
 /// naming every grant it asks.
@@ -1133,6 +1141,15 @@ fn release_refusal<'a>(
             });
         }
     }
+    // R4: a binding the memory holds taken was measured when it was
+    // first taken, and the line never measures it again, so a taken
+    // release stays runnable whatever order the lists came in. R2, R3
+    // and R5 above still answer for it, and the freeze never outlives
+    // a revocation or a refused row: the row's own state and the
+    // revocations decide those at the merge and in `which_entry`.
+    if memory.taken.contains_key(&key) {
+        return None;
+    }
     let Some(v) = version_parts(&entry.version) else {
         return Some(ReleaseRefusal::GrantNeedsMinor {
             repo: entry.repo.clone(),
@@ -1175,7 +1192,12 @@ fn release_refusal<'a>(
 /// if it names two, neither (R2). Each plugin has one row in a list, so
 /// no row's answer depends on another's but by R2, and the order of the
 /// rows changes nothing (R7). A binding seen before joins nothing; one
-/// taken now for the first time is marked taken with its grants (R4).
+/// taken now for the first time is marked taken with its grants, and it
+/// is measured only in that first list: a binding the kept memory holds
+/// taken is not measured again, so a taken release stays runnable (R4).
+/// The order in which whole lists are taken does now matter: each row
+/// is measured against the releases taken before it, not against a
+/// later list.
 fn merged_releases(
     kept: &[Release],
     list: &VettedList,
@@ -1198,11 +1220,19 @@ fn merged_releases(
         .iter()
         .map(|&(plugin, e)| {
             let folded = e.repo.to_ascii_lowercase();
+            // R4: only an entry being taken for the first time is
+            // measured. A binding the kept memory holds taken runs on
+            // its first answer; the state and revocation guards below
+            // still decide the row, so the freeze never outlives a
+            // revocation or a refused row.
+            let already_taken = memory
+                .taken
+                .contains_key(&(plugin, folded.clone(), e.version.as_str(), e.commit.as_str()));
             let (passes, binds) = match fresh.get(&(folded.clone(), e.version.as_str())) {
                 Some(commits) if commits.len() > 1 => (false, false),
-                Some(_) => (release_refusal(&memory, plugin, e).is_none(), true),
+                Some(_) => (already_taken || release_refusal(&memory, plugin, e).is_none(), true),
                 None => (
-                    release_refusal(&memory, plugin, e).is_none(),
+                    already_taken || release_refusal(&memory, plugin, e).is_none(),
                     memory
                         .tags
                         .get(&(folded.clone(), e.version.as_str()))
