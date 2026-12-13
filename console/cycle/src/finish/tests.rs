@@ -630,7 +630,8 @@ fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
 fn a_host_built_without_the_tool_refuses_a_call_that_names_it() {
     let w = World::new("served-no-tool-call");
     let mut host = Live::on_path(&toolless_path(&w.dir), true).expect("built served");
-    let d = host.run("gh", &[], &w.dir);
+    // The tool's name comes from its one owner, as every caller takes it.
+    let d = host.run(tehas_github::host_gh(), &[], &w.dir);
     assert!(!d.ok(), "{d:?}");
     assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
 }
