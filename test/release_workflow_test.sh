@@ -358,4 +358,35 @@ for message in "Release v1.2.3 - x\n" "Release v1.2.3 - x\n\npi-rukas ${pin:0:39
   t_eq "$(cat "$T/pack.args" 2>/dev/null)" ""
 done
 
+# The engine's publish path (tehas-app/tehas-factory#4734). No test file owned
+# engine.yml at this base, so its pins sit with the owner of its sibling.
+engine_workflow=$T_ROOT/.github/workflows/engine.yml
+t_case "the engine step takes a tehas release tag or an engine prerelease tag, and keeps the pin's sums"
+estep=$(step 'the plugin engine, as the release the pin names carries it')
+t_contains "$estep" '$tag =~ ^engine-[0-9a-f]{12}$'
+t_contains "$estep" 'echo "$sha  $dl/engine.wasm" | sha256sum -c -'
+t_contains "$estep" 'echo "$wit  $dl/engine.wasm.wit" | sha256sum -c -'
+t_case "the release verifies the provenance of an engine prerelease it carries"
+vstep=$(step 'the engine's provenance, when the pin names an engine prerelease')
+for want in 'gh attestation verify' '--signer-workflow tehas-app/tehas-factory/.github/workflows/engine.yml' '--source-ref refs/heads/main' '--source-digest' '--deny-self-hosted-runners' '^engine-[0-9a-f]{12}$' '^[0-9a-f]{40}$'; do
+  t_contains "$vstep" "$want"
+done
+t_case "a tehas release pin keeps today's checks alone: the step says so and calls no gh"
+mkdir -p "$T/eng/api/engine" "$T/eng/host" && printf 'tag=v1.0.0-beta.2\nsha256=%s\nwit_sha256=%s\n' "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" >"$T/eng/api/engine/pin" && printf '%s\n' GH_VERSION=2.106.1 GH_SHA256=beef >"$T/eng/host/versions.env"
+step 'the engine's provenance, when the pin names an engine prerelease' >"$T/engine-verify.sh"
+t_stub gh 'exit 0'; t_stub curl 'exit 1'
+t_run "cd '$T/eng' && RUNNER_TEMP='$T/eng/rt' bash -eo pipefail '$T/engine-verify.sh'"
+t_eq "$t_rc $t_out" "0 v1.0.0-beta.2 is no engine prerelease tag: the pin's sums alone"
+t_eq "$(t_calls gh)" ""
+t_case "a dispatched engine run is refused off main, off the tip, by a bot, and by a non admin"
+guard=$(workflow=$engine_workflow step 'a run started by hand sits at the tip of main, and an admin started it')
+for want in '= refs/heads/main' 'commits/main' "'[bot]'" '= admin'; do
+  t_contains "$guard" "$want"
+done
+t_case "the publish job waits in the engine environment, publishes a prerelease never the latest, verified against refs/heads/main"
+epub=$(awk '/^  publish:/{s=1;next} s && /^  [a-z]/{exit} s' "$engine_workflow")
+t_contains "$epub" '    environment: engine'
+t_contains "$epub" '--prerelease --latest=false'
+t_contains "$epub" '--source-ref refs/heads/main'
+
 t_done
