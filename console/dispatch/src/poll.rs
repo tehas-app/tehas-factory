@@ -1022,6 +1022,19 @@ fn body(
     while fill(&src, &mut snap, &d.needs) {
         d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     }
+    // The gate of a cycle start (part 1.2): before any start is applied, a
+    // plugin holding the point `hook:before:cycle.started` is asked once at
+    // the door for each issue it gates, and a start with no answer starts
+    // nothing. A dry poll applies nothing, so it asks nothing either: the
+    // door would run the plugin's code for a poll that decides no write.
+    let gate = if dry {
+        crate::gatestep::GateStep::default()
+    } else {
+        crate::gatestep::poll_the_gate(home, settings, &d, now)
+    };
+    for l in crate::gatestep::said(&gate) {
+        say(&l);
+    }
     end.gh = src.calls.gh_count;
     end.tidy = d.tidy;
     w.host.bot = d.bot.clone();
@@ -1066,7 +1079,17 @@ fn body(
                 k += 1;
             }
         }
-        let done = w.apply(&actions[a..end]);
+        // A start the gate held or refused drops out of the run before it
+        // reaches the writer: no answer of the door starts no cycle.
+        let keep: Vec<Value> = (a..end)
+            .filter(|i| gate.keeps(*i))
+            .map(|i| actions[i].clone())
+            .collect();
+        let done = if keep.is_empty() {
+            crate::apply::Applied::default()
+        } else {
+            w.apply(&keep)
+        };
         for l in &done.log {
             say(l);
         }

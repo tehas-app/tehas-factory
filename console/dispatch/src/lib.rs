@@ -9,6 +9,9 @@ pub mod counted;
 pub mod decide;
 pub mod events;
 pub mod finish;
+/// The gate of a cycle start: the poll's ask of the door before a start,
+/// which reads and writes nothing of the host itself.
+pub mod gatestep;
 pub mod pins;
 pub mod poll;
 pub mod questions;
