@@ -686,6 +686,19 @@ impl Rig {
     }
 }
 
+/// Forms `request` for `instance` in the set the gates of this process
+/// share, before a law presents it in an open: the gate holds every
+/// stamp to the instance that formed it, so the instance that presents
+/// a stamped call forms its id first, held for a lifetime inside the
+/// rig call's own deadline.
+pub fn form(instance: &str, request: [u8; 16]) {
+    tehas_adapter_api::http::held::Held::shared().form(
+        instance,
+        request,
+        Instant::now() + Duration::from_secs(30),
+    );
+}
+
 /// The stamp entries of an open frame: the request id, and the
 /// addresses read for the upstream's name.
 pub fn stamp_entries(request: Option<[u8; 16]>) -> Vec<(&'static str, Item)> {

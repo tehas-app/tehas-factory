@@ -16,7 +16,9 @@ use tehas_adapter_api::sockets::{Port, Socket};
 
 use super::supplier::{attack, fine, A};
 use super::Host;
-use super::{begin, chain, get, items, open, read_route, stamp_entries, Rig, Turn, INSTANCE_A};
+use super::{
+    begin, chain, form, get, items, open, read_route, stamp_entries, Rig, Turn, INSTANCE_A,
+};
 
 /// The gate refuses the header the grant never named, and the wire
 /// refuses it even from a full `Outgoing`: nothing with that name ever
@@ -100,6 +102,11 @@ fn the_factory_never_sends_an_idempotency_key_end_to_end() {
     let f = attack(A, vec![fine(), fine()]);
     let up = super::client(f.port, &["upstream-a"], "client-long");
     let rig = Rig::start(INSTANCE_A, Some(up));
+    // The gate holds every stamp to the instance that formed it, so A
+    // forms the two ids it will present before either call goes.
+    let (id_read, id_write) = ([17u8; 16], [18u8; 16]);
+    form(INSTANCE_A, id_read);
+    form(INSTANCE_A, id_write);
     // One read turn, one write turn: both go out, neither rides a key.
     rig.turn(Turn {
         credential: Credential::None,
@@ -115,8 +122,8 @@ fn the_factory_never_sends_an_idempotency_key_end_to_end() {
         ..Default::default()
     });
     let mut conn = rig.connect(Socket::PluginGate);
-    let _ = open(&mut conn, Port::Identity, stamp_entries(Some([7; 16])));
-    let _ = open(&mut conn, Port::Identity, stamp_entries(Some([8; 16])));
+    let _ = open(&mut conn, Port::Identity, stamp_entries(Some(id_read)));
+    let _ = open(&mut conn, Port::Identity, stamp_entries(Some(id_write)));
     let looks = rig.looks();
     assert_eq!(looks.len(), 2);
     for look in &looks {
