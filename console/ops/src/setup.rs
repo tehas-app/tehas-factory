@@ -3156,30 +3156,34 @@ mod tests {
     /// `TEHAS_HOME` standing in the child's environment and the child's
     /// current directory at `cwd`: the run reads the name from the
     /// process, as on a host, so the law can plant the empty and the
-    /// relative value no in-process law may set.
+    /// relative value no in-process law may set. `person_home` is the
+    /// child's `HOME`, for a law that plants an empty one.
     fn files_home_child(
         d: &tehas_core::testdir::TestDir,
         cwd: &tehas_core::testdir::TestDir,
         tehas_home: &std::ffi::OsStr,
+        person_home: Option<&std::ffi::OsStr>,
         args: &[String],
     ) -> (i32, String) {
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "setup::tests::the_files_home_child",
-                "--nocapture",
-            ])
-            .env("TEHAS_FILES_HOME_CHILD", "1")
-            .env("TEHAS_FILES_LAW_DIR", d.path())
-            .env("TEHAS_FILES_LAW_ARGS", args.join("\u{1f}"))
-            .env("HOME", d.path())
-            .env("TEHAS_INSTANCE_DIR", d.path())
-            .env("TEHAS_HOME", tehas_home)
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(cwd.path())
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("the child runs");
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args([
+            "--exact",
+            "setup::tests::the_files_home_child",
+            "--nocapture",
+        ])
+        .env("TEHAS_FILES_HOME_CHILD", "1")
+        .env("TEHAS_FILES_LAW_DIR", d.path())
+        .env("TEHAS_FILES_LAW_ARGS", args.join("\u{1f}"))
+        .env("TEHAS_INSTANCE_DIR", d.path())
+        .env("TEHAS_HOME", tehas_home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(cwd.path())
+        .stdin(std::process::Stdio::null());
+        match person_home {
+            Some(home) => run.env("HOME", home),
+            None => run.env("HOME", d.path()),
+        };
+        let out = run.output().expect("the child runs");
         let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
         said.push_str(&String::from_utf8_lossy(&out.stderr));
         (out.status.code().unwrap_or(-1), said)
@@ -4860,7 +4864,9 @@ mod tests {
     /// `$HOME/tehas`, and nothing of the current directory is met. Red
     /// before the rule: the empty value was taken as a path, and the
     /// sweep emptied the run's current directory while the stale tokens
-    /// of the real home stood.
+    /// of the real home stood. With `HOME` empty too there is no
+    /// absolute name to resolve: the run stops at 78 naming the
+    /// setting, and the current directory is swept by nothing.
     #[test]
     fn the_files_run_of_an_empty_tehas_home_sweeps_the_load_s_home() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -4911,12 +4917,36 @@ mod tests {
                 file.display()
             );
         }
+        // With `HOME` empty there is no home to resolve `tehas` under:
+        // the name would be the relative `tehas`, so the run refuses it
+        // as the load would, and the current directory is swept by
+        // nothing.
+        let (rc, said) = files_home_child(
+            &d,
+            &cwd,
+            std::ffi::OsStr::new(""),
+            Some(std::ffi::OsStr::new("")),
+            &args,
+        );
+        assert_eq!(rc, 78, "an empty home leaves no absolute tehas home: {said}");
+        assert!(
+            said.contains("TEHAS_HOME"),
+            "the stop names the setting: {said}"
+        );
+        for file in &decoys {
+            assert!(
+                file.exists(),
+                "the relative home swept nothing: {}",
+                file.display()
+            );
+        }
     }
 
-    /// A `TEHAS_HOME` of a relative path stops the files run with 78,
-    /// naming the setting and what it must be, as the load refuses it:
-    /// no sweep and no write goes with a path the run would resolve
-    /// against its current directory.
+    /// A `TEHAS_HOME` the load refuses stops the files run with 78,
+    /// naming the setting and what the value must be, before any sweep:
+    /// a relative path, an absolute one that holds `..`, and an
+    /// absolute one that holds a space are refused as one, for none of
+    /// them is a path the run would load by.
     #[test]
     fn the_files_run_refuses_a_relative_tehas_home() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -4926,22 +4956,42 @@ mod tests {
         let pins = format!("{PIN_A} {PIN_B}");
         let endpoint = models_endpoint();
         let args = a(&up_law_args(&endpoint, &pins));
-        let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new("tehas-rel"), &args);
-        assert_eq!(rc, 78, "a relative tehas home is a settings stop: {said}");
-        assert!(
-            said.contains("TEHAS_HOME"),
-            "the stop names the setting: {said}"
-        );
-        assert!(
-            said.contains("absolute"),
-            "the stop says what the value must be: {said}"
-        );
-        let kept = Home::new(&tehas).token_dir(TokenDir::App);
-        assert!(
-            kept.join("token").exists(),
-            "the stop came before any sweep: {}",
-            kept.display()
-        );
+        for (bad, made) in [
+            (
+                "tehas-rel".to_string(),
+                cwd.path().join("tehas-rel"),
+            ),
+            (
+                format!("{}/tehas/../other", d.path().display()),
+                d.path().join("other"),
+            ),
+            (
+                format!("{}/my tehas", d.path().display()),
+                d.path().join("my tehas"),
+            ),
+        ] {
+            let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new(&bad), None, &args);
+            assert_eq!(rc, 78, "the load refuses {bad}, so the files run does too: {said}");
+            assert!(
+                said.contains("TEHAS_HOME"),
+                "the stop names the setting: {said}"
+            );
+            assert!(
+                said.contains("absolute"),
+                "the stop says what the value must be: {said}"
+            );
+            let kept = Home::new(&tehas).token_dir(TokenDir::App);
+            assert!(
+                kept.join("token").exists(),
+                "the stop came before any sweep: {}",
+                kept.display()
+            );
+            assert!(
+                !made.exists(),
+                "nothing was made or swept under {}: a refused home is no home",
+                made.display()
+            );
+        }
     }
 
     /// The kept App era login answers after the run that kept it: with
