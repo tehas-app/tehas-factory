@@ -990,7 +990,7 @@ fn read_issue_from_site(tickets: &mut dyn Tickets, issue: &str) -> Option<String
                 // The text as the site holds it, our markers in it: the same
                 // body the approval's record of links was made of.
                 let body = found.raw?;
-                let who = relation_word(found.author_relation);
+                let who = relation_word(found.digest.author_relation);
                 return Some(issue_input(Some(&body), who));
             }
             // The site's word that the issue is not there: asking again

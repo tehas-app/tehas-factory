@@ -968,6 +968,7 @@ outcome.ticket-digest record, closed
   outcome.ticket-digest.marks-held: list<outcome.mark-held>
   outcome.ticket-digest.target: option<outcome.target-name>
   outcome.ticket-digest.author: option<outcome.account>
+  outcome.ticket-digest.author-relation: option<outcome.relation>
   outcome.ticket-digest.parent: option<outcome.ref-ticket-key>
   outcome.ticket-digest.stable-id: option<outcome.stable-id>
   outcome.ticket-digest.url: option<outcome.web-link>

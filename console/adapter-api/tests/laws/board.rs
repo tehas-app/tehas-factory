@@ -286,10 +286,9 @@ fn answers(h: &mut dyn Board, w: &World) -> Answers {
 }
 
 /// The served board and the one left to the host answer each joined read
-/// as the fake's own board does: nothing the record on the wire carries
-/// is lost through the component — the ticket's author standing is the
-/// one field the record does not carry yet, expected absent by `crossed`
-/// — and the host's `Join` reads the same items over the other handles.
+/// as the fake's own board does, each ticket's author standing and all:
+/// nothing is lost through the component, and the host's `Join` reads the
+/// same items over the other handles.
 #[test]
 fn the_board_left_to_the_host_answers_as_the_served_one() {
     for w in both() {
@@ -309,14 +308,23 @@ fn the_board_left_to_the_host_answers_as_the_served_one() {
         );
         assert_eq!(want.3.as_ref().unwrap().items().len(), 2, "the target's");
         assert_eq!(want.4.as_ref().unwrap().items().len(), 1, "the open change");
-        let want = (
-            crossed_open(want.0, "the open tickets"),
-            crossed(want.1, "the joined item"),
-            want.2.map(|l| crossed_items(l, "the closed tickets")),
-            want.3.map(|l| crossed_items(l, "the target's tickets")),
-            want.4,
-            want.5,
+        if let Ok(o) = &want.0 {
+            filled(&o.items, "the open tickets");
+        }
+        assert!(
+            want.1
+                .as_ref()
+                .map_or(true, |i| i.ticket.digest.author_relation.is_some()),
+            "the joined item has no standing"
         );
+        for (l, what) in [
+            (&want.2, "the closed tickets"),
+            (&want.3, "the target's tickets"),
+        ] {
+            if let Ok(l) = l {
+                filled(l, what);
+            }
+        }
         for (shape, lie) in shapes() {
             let (_a, mut h) = board(&w, &full(), lie);
             assert!(answers(h.as_mut(), &w) == want, "{shape}");
@@ -572,48 +580,27 @@ fn per_item(h: &mut dyn Board, w: &World, ask: &BoardAsk) -> PerItem {
     ]
 }
 
-/// The work item as a crossed shape must answer it: as the fake's own
-/// board answers it, the ticket's author standing absent. The ticket
-/// record on the wire does not carry the standing yet, so nothing that
-/// crosses can bring it back; the fake's own fill is asserted on the way
-/// out, so the day the record carries it the expectation breaks beside
-/// the law that reads it.
-fn crossed(item: Got<WorkItem>, what: &str) -> Got<WorkItem> {
-    assert!(
-        item.as_ref()
-            .map_or(true, |i| i.ticket.author_relation.is_some()),
-        "{what}: the fake answered a ticket with no standing"
-    );
-    item.map(|mut i| {
-        i.ticket.author_relation = None;
-        i
-    })
+/// Each answer of the fake's own board must carry its ticket's author
+/// standing: the world gives every ticket an author, so the fill is
+/// there to cross. The whole comparisons beside these assertions then
+/// hold each shape to the fake's own answer entire, standing and all.
+fn filled(list: &Whole<(TicketKey, Got<WorkItem>)>, what: &str) {
+    for (k, i) in list.items() {
+        assert!(
+            i.as_ref()
+                .map_or(true, |i| i.ticket.digest.author_relation.is_some()),
+            "{what}: {k:?} the fake left the standing out"
+        );
+    }
 }
 
-/// A per item list, each item as a crossed shape must answer it.
-fn crossed_items(
-    list: Whole<(TicketKey, Got<WorkItem>)>,
-    what: &str,
-) -> Whole<(TicketKey, Got<WorkItem>)> {
-    Whole::new(
-        list.into_items()
-            .into_iter()
-            .map(|(k, i)| (k, crossed(i, what)))
-            .collect(),
-    )
-}
-
-/// The open work as a crossed shape must answer it.
-fn crossed_open(work: Got<OpenWork>, what: &str) -> Got<OpenWork> {
-    work.map(|mut o| {
-        o.items = crossed_items(o.items, what);
-        o
-    })
-}
-
-/// Each per item read of the world as the shapes must answer it.
-fn crossed_per(want: PerItem, what: &str) -> PerItem {
-    want.map(|l| l.map(|l| crossed_items(l, what)))
+/// Each per item read of the world answers with every standing filled.
+fn filled_per(want: &PerItem, what: &str) {
+    for l in want {
+        if let Ok(l) = l {
+            filled(l, what);
+        }
+    }
 }
 
 /// A list of a work item, as long as it is.
@@ -641,13 +628,15 @@ fn item_of<'a>(want: &'a PerItem, key: &TicketKey) -> &'a WorkItem {
 /// passes whole as the fake's own board answers it; the served board that
 /// answers ticket `n` as `over` says has that item `Unread(Cut)` in each
 /// read that holds it, if `cut`, and every other item whole, as the fake
-/// answers it, the ticket's author standing absent as `crossed` says.
+/// answers it, each ticket's author standing and all; the fake's own
+/// fill is asserted before the comparison.
 /// Not `cut`, the lie passes: ticket `n` is answered as told.
 fn held(w: &World, ask: &BoardAsk, n: u64, over: Over, cut: bool, what: &str) {
     let key = w.key(n);
     let site = FakeSite::new(w);
     let mut direct = site.board(&full(), C).unwrap();
-    let want = crossed_per(per_item(direct.as_mut(), w, ask), what);
+    let want = per_item(direct.as_mut(), w, ask);
+    filled_per(&want, what);
     for (shape, lie) in shapes() {
         let (_a, mut h) = board(w, &full(), lie);
         assert!(
@@ -854,10 +843,8 @@ fn board_changes_past_their_window_cut_the_item_alone() {
         // the others whole, through the component as the fake answers.
         let ask = changes(Window::Last(n32(1)));
         let site = FakeSite::new(&w);
-        let want = crossed_per(
-            per_item(site.board(&full(), C).unwrap().as_mut(), &w, &ask),
-            "the whole item",
-        );
+        let want = per_item(site.board(&full(), C).unwrap().as_mut(), &w, &ask);
+        filled_per(&want, "the whole item");
         assert_eq!(
             want[0].as_ref().unwrap().items()[1].1.as_ref().map(drop),
             Err(&Outcome::Unread(Unread::Cut))
@@ -998,7 +985,8 @@ fn broken_item(w: &World, ask: &BoardAsk, n: u64, over: Option<Over>, want: &Out
     let key = w.key(n);
     let site = FakeSite::new(w);
     let mut direct = site.board(&full(), C).unwrap();
-    let whole = crossed_per(per_item(direct.as_mut(), w, ask), what);
+    let whole = per_item(direct.as_mut(), w, ask);
+    filled_per(&whole, what);
     for (shape, lie) in shapes() {
         let (_a, mut h) = board(w, &full(), lie);
         assert!(

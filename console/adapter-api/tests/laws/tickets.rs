@@ -379,20 +379,16 @@ fn rich(w: World) -> World {
     w
 }
 
-/// The ticket as the crossed handle must answer it: as the fake answers
-/// it, the author's standing absent. The ticket record on the wire does
-/// not carry the standing yet, so the crossing cannot bring it back; the
-/// fake's own fill is asserted on the way out, so the day the record
-/// carries it the expectation breaks beside the law that reads it.
-fn crossed(t: Got<Ticket>) -> Got<Ticket> {
+/// Every ticket the fake answers must carry its author's standing: the
+/// world gives every ticket an author, so the fill is there to cross. The
+/// whole comparisons beside this assertion then hold the crossed answer
+/// to the fake's own entire, standing and all.
+fn filled(t: &Got<Ticket>, key: &TicketKey) {
     assert!(
-        t.as_ref().map_or(true, |t| t.author_relation.is_some()),
-        "the fake answered a ticket with no standing"
+        t.as_ref()
+            .map_or(true, |t| t.digest.author_relation.is_some()),
+        "{key:?}: the fake answered a ticket with no standing"
     );
-    t.map(|mut t| {
-        t.author_relation = None;
-        t
-    })
 }
 
 #[test]
@@ -428,15 +424,15 @@ fn every_answer_of_the_fake_crosses_as_itself() {
                 Depth::Last { notes: n32(1) },
                 Depth::All,
             ] {
-                assert_eq!(
-                    through.ticket(key, depth, None),
-                    crossed(direct.ticket(key, depth, None)),
-                    "{key:?} {depth:?}"
-                );
+                let own = direct.ticket(key, depth, None);
+                filled(&own, key);
+                assert_eq!(through.ticket(key, depth, None), own, "{key:?} {depth:?}");
             }
+            let own_windowed = direct.ticket(key, Depth::All, Some(Window::Last(n32(2))));
+            filled(&own_windowed, key);
             assert_eq!(
                 through.ticket(key, Depth::All, Some(Window::Last(n32(2)))),
-                crossed(direct.ticket(key, Depth::All, Some(Window::Last(n32(2)))))
+                own_windowed
             );
             for window in [Window::Whole(b(50)), Window::Last(n32(2))] {
                 assert_eq!(
