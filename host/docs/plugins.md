@@ -175,7 +175,7 @@ shows in:
 ```
 ---
 description: Interview the person, one question at a time
-chats: [obeya, wizard]
+chats: [obeya, assistant]
 ---
 ```
 
@@ -188,12 +188,18 @@ chats: [obeya, wizard]
   Quote a value YAML reads as a null, a bool, a number or a date, such
   as `~`, `null`, `yes`, `off`, `123`, `+.inf`, `1:30` or `2026-11-30`:
   plain, it is refused.
-- `chats` lists `wizard`, `assistant`, `plugin` or an annex by its name
+- `chats` lists `assistant`, `plugin` or an annex by its name
   (`obeya` today), each once, with no empty item. An annex's name is of
   the plugin standard's grammar: lowercase letters, digits and single
   hyphens, a letter first and no hyphen last, at most 64 characters; the
   word `annex` is reserved. A skill with no `chats` shows in no chat; the
   plugin is not refused. An empty list, `chats: []`, is refused.
+- Changed in 2.1: `wizard` is no chat, as 2.1 drops industry's ticket
+  wizard (tehas-app/tehas-factory#4886). A skill that still lists it is
+  not refused: the name is ignored, the skill shows in its other chats,
+  and `tehas plugin check` says so in a `note:` line. `tehas plugin skills
+  --chat wizard` is a bad argument (64) that says the chat is gone. Both
+  are deprecated for removal in v3.0: take `wizard` out of `chats`.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
 - Any other key, a missing `description`, or a chat name off the grammar

@@ -27,17 +27,27 @@ t_eq "$t_rc" 0
 shim api graphql -f 'query=query AddLabel { addLabels(subjectId: "x") { clientMutationId } }'
 shim api graphql -f 'query=AddLabel { addLabels(subjectId: "x") { clientMutationId } }'
 shim api graphql -f 'query=fragment F on Issue { mutation }'
-# A document that names no operation is a query, and a document of -F is a
-# value and not the operation gh is asked for.
+# A document that names no operation is a query.
 shim api graphql -f 'query={ viewer { mutationField } }'
-shim api graphql -F query='query { a }'
-shim api graphql -F query='mutation { x }'
 # Nothing on the query side of it either: the document of one -f, a search
 # string of another, and flags of gh's that name no operation at all.
 shim api graphql -f q='repo:o/r is:issue is:closed' -f 'query=query { a }'
 shim api graphql -XPOST -f 'query=query { a }'
-shim api graphql --input=x -f 'query=query { a }'
 t_eq "$(lines)" ""
+# The rule reads the document of a graphql ask from the query field that -f
+# gives, the last one of them. A document carried by the variable flag is a
+# value to the rule, and a document held by the input word is a file name to
+# it: gh sends each of them as a document, so the rule tells each such call
+# as a write, one line of kind api POST.
+shim api graphql -F query='query { a }'
+t_eq "$t_rc" 0
+t_eq "$(field 2)" "api POST"
+shim api graphql -F query='mutation { x }'
+t_eq "$t_rc" 0
+t_eq "$(field 2)" "api POST"
+shim api graphql --input=x -f 'query=query { a }'
+t_eq "$t_rc" 0
+t_eq "$(field 2)" "api POST"
 # The mutations, one line each, of the kind the poll's figure counts as other:
 # the kind first, the kind in caps, the kind after a name of its own, and the
 # kind after a name and a document of its own, each separated by a newline.
@@ -56,10 +66,11 @@ for a in 'mutation { x }' 'MUTATION { x }' '
   t_eq "$(field 3)" "-"
   t_eq "$(field 4)" "-"
 done
-t_eq "$(lines | wc -l)" 4
-# The document of a call is never in the line, as no other field value is: the
-# reads above, whose every -f and -F value says mutation, added no line of
-# their own and no line of these four names the path of a repository.
+t_eq "$(lines | wc -l)" 7
+# The document of a call is never in the line, as no other field value is:
+# every value above says mutation somewhere inside it, the reads among them
+# added no line and every write added a line of kind api POST alone, and no
+# line of these seven names the path of a repository.
 
 # The REST classification of an api call that is not graphql is as it was: the
 # words of the query field of one of them name no operation.
