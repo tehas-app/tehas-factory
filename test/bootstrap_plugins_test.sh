@@ -29,7 +29,7 @@ t_stub stat 'f=$T/db/own/$(printf %s "${!#}" | tr / %); if [ -f "$f" ]; then cat
 t_stub chown 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755")
 u=$(getent passwd "${1%%:*}" | cut -d: -f3); g=$(getent group "${1#*:}" | cut -d: -f3)
 echo "$u $g ${o##* }" >"$f"'
-t_stub chmod 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755"); echo "${o% *} $1" >"$f"'
+t_stub chmod 'f=$T/db/own/$(printf %s "$2" | tr / %); o=$(cat "$f" 2>/dev/null || echo "0 0 755"); m=$1; p=${o##* }; case $m in ""|*[!0-7]*) echo "${o% *} $m" >"$f"; exit 0;; esac; case $p in [0-7][0-7][0-7][0-7]) s=${p:0:1};; *) s=0;; esac; if [ "${#m}" -ge 5 ]; then n=${m: -4}; elif [ "${#m}" -ge 4 ]; then n="$(printf %o $(( 8#${m:0:1} | 8#$s & 4 )))${m: -3}"; else n="$(printf %o $(( 8#$s & 6 )))${m: -3}"; fi; echo "${o% *} ${n#0}" >"$f"' # as the real chmod: five digits or more set every bit, a shorter mode keeps the setuid bit it does not name, and three digits keep setgid and clear sticky
 # visudo accepts only comments and literal systemctl lines of the three units.
 visudo='! grep -v "^#" "$2" | grep -vE "^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop|restart) tehas-(ad|op|af)-[0-9a-f]{8}\.service$" >/dev/null'
 t_stub visudo "$visudo"
@@ -80,7 +80,7 @@ t_eq "$t_rc:$(cat "$etc/tehas/instances/$a"):$(ls -A "$T/bob/.config")" "0:$T/sr
 t_eq "$(getent_db passwd "tehas-ad-$a" 5)" "tehas ad $a"
 t_eq "$(getent_db passwd "tehas-op-$a" 7)" /usr/sbin/nologin
 t_eq "$(getent_db group "tehas-$a" 4)" alice
-t_eq "$(owner "$var/tehas/$a/view")" "1001 $(gid "tehas-op-$a") 750"
+t_eq "$(owner "$var/tehas/$a/view")" "1001 $(gid "tehas-op-$a") 2750"
 t_eq "$(owner "$var/tehas/$a/sock")" "$(uid "tehas-ad-$a") $(gid "tehas-$a") 2750"
 t_eq "$(owner "$var/tehas/$a/fetch")" "0 $(gid "tehas-$a") 770"
 t_eq "$(owner "$var/tehas/$a/staged")" "$(uid "tehas-ad-$a") $(gid "tehas-$a") 750"
@@ -138,6 +138,7 @@ show tehas-af-$a.timer -p NeedDaemonReload
 is-enabled --quiet tehas-ad-$a.service
 is-enabled --quiet tehas-op-$a.service
 is-enabled --quiet tehas-af-$a.timer"
+t_eq "$(own "$var/tehas/$a/view" "1001 $(gid "tehas-op-$a") 750"; t_run "$bootstrap plugins alice --repo acme/widget"; mend="$t_rc $(owner "$var/tehas/$a/view")"; own "$var/tehas/$a/view" "1001 $(gid "tehas-op-$a") 6750"; t_run "$bootstrap plugins alice --repo acme/widget"; echo "$mend $t_rc $(owner "$var/tehas/$a/view")")" "0 1001 $(gid "tehas-op-$a") 2750 0 1001 $(gid "tehas-op-$a") 2750" # an intact view left at 750 by an older release, and one with a stray setuid bit, both end at the setgid mode
 
 t_case "a unit left not enabled, by a failed enable or by hand, is enabled on the next run"
 fresh
@@ -205,7 +206,7 @@ for order in "alice bob" "bob alice"; do
   t_eq "$(cut -d: -f1 "$db/passwd" | sort | uniq -d)" ""
   t_eq "$(cut -d: -f1,3 "$db/group" | sort -t: -k2 | cut -d: -f2 | uniq -d)" ""
   t_eq "$(getent_db group "tehas-$b" 4)" bob
-  t_eq "$(owner "$var/tehas/$b/view")" "1002 $(gid "tehas-op-$b") 750"
+  t_eq "$(owner "$var/tehas/$b/view")" "1002 $(gid "tehas-op-$b") 2750"
   t_eq "$(find "$etc/systemd/system" -type f | wc -l)" 8
   t_eq "$(cat "$etc/tehas/instances/$b")" "$T/srv/a-3p"
 done

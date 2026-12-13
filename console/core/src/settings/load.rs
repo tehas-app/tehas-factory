@@ -1029,6 +1029,19 @@ fn plugin_grants(vars: &mut Vars, file: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Each origins line of the family TEHAS_PLUGIN_ORIGINS_<NAME> against
+/// its rule. An empty line is not a setting: the name goes.
+fn plugin_origins(vars: &mut Vars, file: &str) -> Result<(), String> {
+    for name in vars.prefixed(rules::PLUGIN_ORIGINS) {
+        if !has(vars, &name) {
+            vars.unset(name.as_bytes());
+            continue;
+        }
+        valid(vars, &name, file)?;
+    }
+    Ok(())
+}
+
 /// The plugin settings that mean something only together. Each line has
 /// passed its rule.
 fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
@@ -1161,6 +1174,13 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
             }
         }
     }
+    // A pin line with no upstream named is a stale line: the load stops on
+    // it naming both settings, before the certificate pair is asked.
+    if !upstream_named(vars) && some("TEHAS_ADAPTER_UPSTREAM_SPKI") {
+        return Err(format!(
+            "TEHAS_ADAPTER_UPSTREAM_SPKI is set and TEHAS_ADAPTER_UPSTREAM names no upstream: name the upstream or take the line out (see {file})"
+        ));
+    }
     for (set, unset) in [(cert, key), (key, cert)] {
         if some(set) && !some(unset) {
             return Err(format!(
@@ -1292,6 +1312,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     defaults(vars, host, uid);
     check_values(vars, &gave, &file)?;
     plugin_grants(vars, &file)?;
+    plugin_origins(vars, &file)?;
     host_values(vars, &text, &file)?;
     switches(vars);
     host_switches(vars);
@@ -1722,12 +1743,12 @@ mod tests {
     }
 
     #[test]
-    fn plugins_set_on_stops_a_release_load_with_the_held_reason() {
+    fn plugins_follow_their_switch_at_the_load() {
+        // The hold is lifted: on loads as any other switch, with no test
+        // variable and in a release.
         for value in ["on", "1"] {
-            assert_eq!(
-                refused(&[&format!("TEHAS_PLUGIN={value}")]),
-                format!("TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out (see {FILE})")
-            );
+            let vars = loads(&[&format!("TEHAS_PLUGIN={value}")]);
+            assert_eq!(vars.text("TEHAS_PLUGIN"), "1", "{value}");
         }
         for value in ["off", "0", ""] {
             let vars = loads(&[&format!("TEHAS_PLUGIN={value}")]);
@@ -1855,7 +1876,12 @@ mod tests {
     fn the_adapter_upstream_settings_load_in_a_release_and_an_upstream_needs_its_pins() {
         let cert = "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt";
         let key = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key";
-        loads(&[&format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}")]);
+        // Pins with no upstream named stop the load, naming both settings.
+        let pins = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
+        assert_eq!(
+            refused(&[&pins]),
+            format!("TEHAS_ADAPTER_UPSTREAM_SPKI is set and TEHAS_ADAPTER_UPSTREAM names no upstream: name the upstream or take the line out (see {FILE})")
+        );
         // The certificate and its key load as a pair.
         loads(&[cert, key]);
         for name in [
@@ -1946,6 +1972,44 @@ mod tests {
         );
     }
 
+    /// A malformed origins line is refused by its own rule before the
+    /// building feature is asked, naming the setting and never the value.
+    /// A well formed line still stops a release naming adapter-egress,
+    /// and loads when a test turns that feature on.
+    #[test]
+    fn a_malformed_origins_line_is_named_by_its_rule_before_the_feature() {
+        let malformed = "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=two words";
+        let got = refused(&[malformed]);
+        assert!(
+            got.starts_with("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is not valid: "),
+            "{got}"
+        );
+        assert!(!got.contains("two words"), "{got}");
+        assert!(!got.contains("adapter-egress"), "{got}");
+        let line = "TEHAS_PLUGIN_ORIGINS_FLOORPLAN=https://github.com/acme/floorplan@0123abcd";
+        assert_eq!(
+            refused(&[line]),
+            format!("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is set and adapter-egress is still being built in this release: take the line out (see {FILE})")
+        );
+        // With the feature on, the rule still refuses a malformed line
+        // and the well formed one loads.
+        for line in [malformed, line] {
+            let mut vars = start(&[(crate::features::TEST_VAR, "adapter-egress")]);
+            let got = load(&mut vars, &mut Fake::with(&[line]), "1000");
+            if line == malformed {
+                let Err(why) = got else {
+                    panic!("{line}: the rule takes it");
+                };
+                assert!(
+                    why.starts_with("TEHAS_PLUGIN_ORIGINS_FLOORPLAN is not valid: "),
+                    "{why}"
+                );
+            } else {
+                assert_eq!(got, Ok(()), "{line}");
+            }
+        }
+    }
+
     /// A malformed upstream or pin is refused by its rule before the
     /// feature is asked, naming the setting and never the value.
     #[test]
@@ -1974,7 +2038,8 @@ mod tests {
     /// Every example of the upstream's settings through the load, beside
     /// a well formed other half: taken where the rule takes it, and
     /// otherwise refused by its rule, naming the setting and never the
-    /// value, in a release too.
+    /// value, in a release too. An upstream example that names none
+    /// beside the pin line meets the pins stop instead.
     #[test]
     fn the_load_holds_every_example_of_the_upstream_settings() {
         use crate::settings::upstream_tests::{EXAMPLES, UPSTREAM};
@@ -1987,6 +2052,15 @@ mod tests {
                 format!("TEHAS_ADAPTER_UPSTREAM={url}")
             };
             let got = upstream_load(&[&line, &other, CERT, KEY]);
+            if *name == UPSTREAM && *taken && !names_upstream(value) {
+                // The companion pin line stands with no upstream named.
+                assert_eq!(
+                    got,
+                    Err(format!("TEHAS_ADAPTER_UPSTREAM_SPKI is set and TEHAS_ADAPTER_UPSTREAM names no upstream: name the upstream or take the line out (see {FILE})")),
+                    "{line}"
+                );
+                continue;
+            }
             if *taken {
                 assert_eq!(got, Ok(()), "{line}");
                 continue;
@@ -2046,6 +2120,30 @@ mod tests {
             assert_eq!(upstream_load(&[&line]), Ok(()), "{line}");
         }
         assert_eq!(upstream_load(&[]), Ok(()));
+    }
+
+    /// Pins with no upstream named, unset, empty or `direct`, stop the
+    /// load naming both settings and never echo the pin value; an empty
+    /// pin line is the same as unset, the four together load, and the
+    /// pins stop the load before the certificate pair is asked.
+    #[test]
+    fn pins_with_no_upstream_named_stop_the_load_naming_both() {
+        let why = format!("TEHAS_ADAPTER_UPSTREAM_SPKI is set and TEHAS_ADAPTER_UPSTREAM names no upstream: name the upstream or take the line out (see {FILE})");
+        let pins = format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}");
+        assert_eq!(upstream_load(&[&pins]), Err(why.clone()));
+        for none in ["", "direct"] {
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={none}");
+            assert_eq!(upstream_load(&[&line, &pins]), Err(why.clone()), "{line}");
+        }
+        let got = upstream_load(&[&pins]).unwrap_err();
+        assert!(!got.contains(SPKI), "{got}");
+        // An empty pin line is the same as unset.
+        assert_eq!(upstream_load(&["TEHAS_ADAPTER_UPSTREAM_SPKI="]), Ok(()));
+        // The four together load.
+        let url = "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org";
+        assert_eq!(upstream_load(&[url, &pins, CERT, KEY]), Ok(()));
+        // The pins stop the load before the certificate pair is asked.
+        assert_eq!(upstream_load(&[&pins, CERT, KEY]), Err(why));
     }
 
     /// A named upstream needs its pins, its client certificate and that

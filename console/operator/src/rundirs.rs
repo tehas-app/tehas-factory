@@ -75,8 +75,9 @@ pub struct RunDirs {
     roots: Roots,
 }
 
-/// Whether `plugin` may name a plugin's directories: letters, digits and
-/// dashes, the shape a directory name takes without needing an escape.
+/// Whether `plugin` may name a plugin's directories: lowercase letters,
+/// digits and dashes, the shape a directory name takes without needing an
+/// escape.
 fn name_ok(plugin: &str) -> io::Result<()> {
     if plugin.is_empty()
         || !plugin
@@ -85,7 +86,7 @@ fn name_ok(plugin: &str) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a run directory name is letters, digits and dashes only",
+            "a run directory name is lowercase letters, digits and dashes only",
         ));
     }
     Ok(())
@@ -227,7 +228,7 @@ impl Drop for RunDirs {
 /// the owner cannot enter or write is opened, made writable for its
 /// owner and then taken with its contents. Past a bound the walk reports
 /// what stopped it, never looping.
-fn clean(base: &Path) -> io::Result<()> {
+pub(crate) fn clean(base: &Path) -> io::Result<()> {
     let runs = rfs::openat(
         rfs::CWD,
         base.parent().ok_or(rustix::io::Errno::INVAL)?,
