@@ -42,7 +42,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::grammar::is_hex;
 use crate::plugin::day::DayBook;
@@ -1198,11 +1198,23 @@ impl<S: Read> Read for Timed<'_, S> {
 
 /// The next hold key: the process id in the high 32 bits and a process
 /// wide counter in the low 32, every served chat taking the next value.
-/// Two served sockets of this process can never share a key, and a key
-/// of another process is told apart by its id.
+/// The counter starts at a value taken once from the clock, the low 32
+/// bits of the nanoseconds since the epoch, so keys of one process
+/// never meet and two processes of one id almost never do: a core
+/// restarted under the id of a process that died with an open hold
+/// takes keys of its own, not that hold's.
 fn next_key() -> u64 {
     static CHATS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let at = CHATS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    static START: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let seed = *START.get_or_init(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.subsec_nanos())
+            .unwrap_or(0)
+    });
+    let at = CHATS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_add(seed);
     (u64::from(std::process::id()) << 32) | u64::from(at)
 }
 
