@@ -39,8 +39,11 @@ pub const HOPS: usize = 40;
 pub const LINK_MAX: u64 = 4096;
 
 /// The version of how a view is made beyond the lists above: how a link is
-/// read and resolved, how a name is matched, what a path must be. Raise it
-/// with any change to those, so a view made before is not served again.
+/// read and resolved, how a name is matched, what a path must be, and how
+/// the view is written: its directories at 0750 and its files at 0640 or
+/// 0750, every mode set after the whole view is written, and its group
+/// taken from a setgid root that core refuses to make or to widen. Raise
+/// it with any change to those, so a view made before is not served again.
 const VERSION: u32 = 2;
 
 /// The longest path an added rule may name.
