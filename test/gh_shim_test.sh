@@ -218,6 +218,15 @@ ro_shim() { # <args...>
   t_run "$shim $* >'$T/shim.out' 2>'$T/shim.err'"
   T_ENV=()
 }
+# The hold of a refused call: the words go to the shim, no call reaches the
+# recording fake, and the caller is answered 0 with the words it would have been.
+refused() { # <words...>
+  stub_reset
+  ro_shim "$@"
+  t_eq "$t_rc" 0
+  t_eq "$(seen)" ""
+  t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+}
 
 t_case "read-only: the reads a cycle makes still reach gh"
 for call in "issue view 7 --json body" "pr list --head feature/issue-7" "pr view 12" "api repos/acme/widget/issues/7/comments" \
@@ -273,69 +282,60 @@ t_eq "$(git -C "$T/ws" status --porcelain)" ""
 # each case below runs the shim under the read-only environment against a fake
 # gh that records its calls, and a refused call must leave the record empty.
 t_case "read-only: an api ask with a field joined to --field= is refused"
-stub_reset
-set -- api --field=body=hi repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api --field=body=hi repos/acme/widget/issues
 
 t_case "read-only: an api ask with a field joined to --raw-field= is refused"
-stub_reset
-set -- api --raw-field=body=hi repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api --raw-field=body=hi repos/acme/widget/issues
 
 t_case "read-only: an api ask with an input joined to --input= is refused"
-stub_reset
 printf 'body=hi\n' >"$T/parts.json"
-set -- api --input=@"$T"/parts.json repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api --input=@"$T"/parts.json repos/acme/widget/issues
 
 t_case "read-only: an api ask with a field joined to -f is refused"
-stub_reset
-set -- api -fbody=hi repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api -fbody=hi repos/acme/widget/issues
 
 t_case "read-only: an api ask with a field joined to -F is refused"
-stub_reset
-set -- api -Fkey=value repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api -Fkey=value repos/acme/widget/issues
 
 t_case "read-only: an api ask with a field joined to -f inside a short cluster is refused"
-stub_reset
-set -- api -ifbody=hi repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api -ifbody=hi repos/acme/widget/issues
 
 t_case "read-only: an api ask with a field joined to -F inside a short cluster is refused"
-stub_reset
-set -- api -iFkey=value repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api -iFkey=value repos/acme/widget/issues
 
 t_case "read-only: an api ask with a method joined inside a short cluster is refused"
-stub_reset
-set -- api -iXPOST repos/acme/widget/issues
-ro_shim "$@"
-t_eq "$t_rc" 0
-t_eq "$(seen)" ""
-t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+refused api -iXPOST repos/acme/widget/issues
+
+# The method of a word stands at its flag position and nowhere else, and a GET
+# beside a graphql ask or a mutation word is held back as a write.
+
+t_case "read-only: an api ask with a cluster of a field flag and X gives no method to the next word"
+refused api -fX GET repos/acme/widget/issues
+
+t_case "read-only: an api ask whose field value ends in X gives no method to the next word"
+refused api -Fname=X GET repos/acme/widget/issues
+
+t_case "read-only: an api ask with a field first in a cluster ending in X gives no method to the next word"
+refused api -fiX GET repos/acme/widget/issues
+
+t_case "read-only: a graphql ask carries a mutation beside a plain GET"
+refused api graphql -X GET -f a mutation query
+
+t_case "read-only: an api ask with a method joined after a field flag is still a field"
+refused api -fX=GET repos/acme/widget/issues
+
+t_case "read-only: an api ask whose field value holds an X is no method word"
+refused api -Fbody=XGET repos/acme/widget/issues
+
+t_case "read-only: an api ask with a long field whose value holds an X is no method word"
+refused api --field=aX=GET repos/acme/widget/issues
+
+t_case "read-only: an api ask whose input name holds an X is no method word"
+refused api --input=bodyXGET repos/acme/widget/issues
+refused api --input=@bodyXGET repos/acme/widget/issues
+
+t_case "read-only: a graphql ask carries a mutation beside a joined GET"
+refused api graphql -XGET -f 'query=mutation{x}'
 
 t_case "without read-only a write goes to gh as before"
 stub_reset
