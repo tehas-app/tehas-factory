@@ -337,6 +337,68 @@ refused api --input=@bodyXGET repos/acme/widget/issues
 t_case "read-only: a graphql ask carries a mutation beside a joined GET"
 refused api graphql -XGET -f 'query=mutation{x}'
 
+# A long flag the rule cannot read is invisible to it: a call that carries one
+# decides as if the flag were absent and is answered. It must be held back as a
+# write. The read safe list of long words a read may carry is the host rule's
+# list: six words, three of them taking any attached value and three taking a
+# boolean. A header word reaches no call site of the api command, so it stays
+# unknown, so a write.
+
+t_case "read-only: a long flag the rule cannot read is held back as a write"
+refused api --frobnicate=x repos/acme/widget/issues
+refused api --frobnicate repos/acme/widget/issues
+refused api --meth=POST repos/acme/widget/issues
+refused api --inp=file repos/acme/widget/issues
+refused api --raw-fi=field=a repos/acme/widget/issues
+
+t_case "read-only: the long flags a read may carry keep answering"
+for call in "api --jq repos/acme/widget/issues" "api --template repos/acme/widget/issues" \
+  "api --cache repos/acme/widget/issues" "api --paginate repos/acme/widget/issues" \
+  "api --include repos/acme/widget/issues" "api --silent repos/acme/widget/issues" \
+  "api --jq .id repos/acme/widget/issues" "api --cache 30 repos/acme/widget/issues" \
+  "api --jq=.id repos/acme/widget/issues" "api --template=t repos/acme/widget/issues" \
+  "api --cache=@30 repos/acme/widget/issues" "api -i repos/acme/widget/issues" \
+  "api --paginate -X GET repos/acme/widget/issues"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
+for flag in --paginate --include --silent; do
+  for word in 1 0 t f T F true false TRUE FALSE True False; do
+    stub_reset
+    answer 1 "the answer" "" 0
+    ro_shim "api $flag=$word repos/acme/widget/issues"
+    t_eq "$t_rc" 0
+    t_eq "$(cat "$T/shim.out")" "the answer"
+    t_eq "$(calls)" 1
+  done
+done
+
+t_case "read-only: a boolean flag with a word no boolean parser takes is held back as a write"
+refused api --paginate=@- repos/acme/widget/issues
+refused api --include=x repos/acme/widget/issues
+refused api --silent=yes repos/acme/widget/issues
+
+t_case "read-only: a value flag with any value attached still reads"
+for call in "api --jq=@-.id repos/acme/widget/issues" "api --cache=@30 repos/acme/widget/issues"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
+
+t_case "read-only: a header word beside a plain endpoint read is held back as a write"
+refused api -H Accept:x repos/acme/widget/issues
+refused api --header=Accept:x repos/acme/widget/issues
+
+t_case "read-only: a field cluster beside a new read flag is still a write"
+refused api --paginate -f body=hi repos/acme/widget/issues
+
 t_case "without read-only a write goes to gh as before"
 stub_reset
 answer 1 "done" "" 0
