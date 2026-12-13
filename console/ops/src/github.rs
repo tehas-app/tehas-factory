@@ -901,34 +901,64 @@ pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
 pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
 
 /// The socket directory the host wrote in the file: the first line of the
-/// name; None where the file is not there, is no regular file, or names
-/// the name nowhere. A link is refused, never followed, and so is any
-/// other kind of file: reading through a link would hand out whatever the
-/// link names, and a pipe would block this reader and a huge file fill
-/// it, so at most a page plus a byte is read. A value in one pair of
-/// matching double or single quotes is read without them, as env.sh
-/// sourcing the file would.
+/// name; None where the file is not there, is no regular file, is longer
+/// than the bound, or names the name nowhere. The file is opened once,
+/// never through a link and never waiting on a pipe (`O_NOFOLLOW` and
+/// `O_NONBLOCK`), and the kind of the file is read from the open handle
+/// (fstat), so nothing swapped in between a check and the open can be
+/// followed or can block this reader. A link, a pipe or any other kind
+/// of file is refused with a line: reading through a link would hand out
+/// whatever the link names. At most a page plus a byte is read, and a
+/// file that reaches past the bound is refused with a line, never
+/// handed out with its line cut off. A value in one pair of matching
+/// double or single quotes is read without them, as env.sh sourcing the
+/// file would.
 pub(crate) fn adapter_sock_from_file() -> Option<String> {
     let home = env::var_os("HOME")?;
     let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_file() => {}
-        // Silence where the file is not there: the mint says its own line
-        // that no host answers. Any other kind of file is refused, as a
-        // link is: nothing is read through it.
-        Ok(_) => {
+    // Open once: the handle says what the file is, and neither a link
+    // nor a pipe swapped in before this open can mislead or delay it.
+    let file = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
+        // Silence where the file is not there: the mint says its own
+        // line that no host answers. A link is refused, never followed;
+        // so is a pipe with no writer, which `O_NONBLOCK` answers at
+        // once.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => {
             eprintln!(
                 "tehas: {} is no regular file: the adapter socket directory is read from the file bootstrap.sh wrote, never through a link or another kind of file",
                 path.display()
             );
             return None;
         }
-        Err(_) => return None,
+    };
+    // The kind comes from the open handle: a directory at the name
+    // opens but is no file to read, and nothing else can stand here.
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        eprintln!(
+            "tehas: {} is no regular file: the adapter socket directory is read from the file bootstrap.sh wrote, never through a link or another kind of file",
+            path.display()
+        );
+        return None;
     }
     // A page plus a byte: the file is one exported line, and a reader
-    // that met a pipe or a huge file must return rather than wait.
+    // that met a huge file must return rather than fill up.
     let mut text = String::new();
-    std::io::Read::read_to_string(&mut fs::File::open(&path).ok()?.take(4097), &mut text).ok()?;
+    std::io::Read::read_to_string(&mut (&file).take(4097), &mut text).ok()?;
+    if text.len() >= 4097 {
+        // Past the bound: the one line the host writes does not fit, so
+        // no part of this file is handed out.
+        eprintln!(
+            "tehas: {} is longer than the one exported line the host writes: the adapter socket directory is refused, never read cut off",
+            path.display()
+        );
+        return None;
+    }
     let prefix = format!("{}=", tehas_adapter_api::operator::SOCK_DIR);
     text.lines()
         .find_map(|line| line.strip_prefix(&prefix))
