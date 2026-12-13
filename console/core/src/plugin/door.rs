@@ -65,6 +65,19 @@ pub const ANSWER_MAX_BYTES: usize = 64 << 10;
 /// The longest reason an answer may carry for the asker's log.
 const REASON_MAX: usize = 1 << 10;
 
+/// The name of the door's socket, the one name the asker and the door's
+/// unit read: the asker's convention is the sock directory the host's
+/// units name under [`ADAPTER_SOCK_VAR`](crate::features::ADAPTER_SOCK_VAR),
+/// and the door stands at `op.sock` in it.
+pub const DOOR_SOCKET: &str = "op.sock";
+
+/// The door's socket path: [`DOOR_SOCKET`] under the instance's sock
+/// directory. Reading the environment is the caller's: core only joins
+/// the one name.
+pub fn door_sock_path(sock_dir: &Path) -> PathBuf {
+    sock_dir.join(DOOR_SOCKET)
+}
+
 /// The reasons the peer check answers, each with its index on the wire.
 /// The words are for the asker's log and the operator's own; no reason
 /// ever reads as an answer.
@@ -788,12 +801,13 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::{
-        ask, gate_of, read_answer, read_head, write_ask, Answer, Ask, Cause, Ended, Stopped,
-        KIND_ASK,
+        ask, door_sock_path, gate_of, read_answer, read_head, write_ask, Answer, Ask, Cause, Ended,
+        Stopped, DOOR_SOCKET, KIND_ASK,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     fn law_ask(key: u64) -> Ask {
@@ -914,5 +928,20 @@ mod tests {
         let back = gate_of(Ok(br#"{"api":1,"answer":"allow"}"#));
         assert_eq!(back, Gated::Allow, "an answer that came back is read whole");
         assert!(!back.holds(), "an allow does not hold the act");
+    }
+
+    /// The door names its socket once: `op.sock` in the sock directory,
+    /// the convention the asker reads under the adapter's socket-dir
+    /// variable, so the asker and the door's unit read one name and
+    /// cannot drift.
+    #[test]
+    fn the_door_socket_is_op_sock_under_the_sock_dir() {
+        assert_eq!(DOOR_SOCKET, "op.sock", "the door's socket has one name");
+        let path = door_sock_path(Path::new("/run/tehas/instance/sock"));
+        assert_eq!(
+            path,
+            PathBuf::from("/run/tehas/instance/sock/op.sock"),
+            "the door's path is its name under the sock directory"
+        );
     }
 }
