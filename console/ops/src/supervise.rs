@@ -27,7 +27,7 @@ pub const CRASH_LOOP_ID: &str = "plugin-operator-crash-loop";
 const INSTANCE_DIR_ENV: &str = "TEHAS_INSTANCE_DIR";
 /// Where the instance records stand, as the instance's bootstrap writes
 /// them.
-const RECORDS: &str = "/etc/tehas/instances";
+pub(crate) const RECORDS: &str = "/etc/tehas/instances";
 
 /// The step against given places: where the instance records stand, which
 /// reader of systemd to ask, the issues gates hold for want of an answer,
@@ -55,10 +55,17 @@ pub fn supervise(
         let _ = host_message::run(home, Asked::Clear(CRASH_LOOP_ID.to_string()), now);
         return false;
     }
+    // The text goes through the machinery's own reading of a text before
+    // it is asked for: what a home cannot keep is never written, so no
+    // text raises nothing and what stands stands on, and no text of any
+    // shape poisons the book every raise and clear of this home reads.
+    let Some(text) = host_message::text_of(&gate::crash_loop(held.issues())) else {
+        return false;
+    };
     let message = Message {
         id: CRASH_LOOP_ID.to_string(),
         level: "alert".to_string(),
-        text: gate::crash_loop(held.issues()),
+        text,
         link: None,
         at: String::new(),
     };
@@ -66,22 +73,18 @@ pub fn supervise(
 }
 
 /// The step as `tehasbot health` runs it: the instance directory is the
-/// setting of that name, the reader of systemd is the one the health
-/// report itself asks, and no gate has answered in this run, so the alert
-/// names what the gate module's tracker reads.
-pub fn from_env(home: &Path, systemd: &Path, now: i64) {
+/// setting of that name, the records are where the instance's bootstrap
+/// wrote them, and the reader of systemd is the one the health report
+/// itself asks. The tracker it quotes is the gate module's: with the door
+/// not yet asked by any host program, nothing fills it, so the alert of
+/// this step says core runs on and names no issue; the naming of held
+/// issues arrives with the wiring that fills the tracker.
+pub fn from_env(home: &Path, systemd: &Path, records: &Path, now: i64) {
     let Some(instance) = env::var_os(INSTANCE_DIR_ENV) else {
         return;
     };
     let instance = PathBuf::from(instance);
-    supervise(
-        home,
-        &instance,
-        Path::new(RECORDS),
-        systemd,
-        &Held::default(),
-        now,
-    );
+    supervise(home, &instance, records, systemd, &Held::default(), now);
 }
 
 #[cfg(test)]
@@ -186,11 +189,46 @@ mod tests {
         assert_eq!(m.at, tehas_core::time::iso(NOW));
         assert_eq!(m.text, gate::crash_loop(&[40, 12, 40, 3]));
         assert!(
-            m.text.contains("Gates hold #3, #12, #40 until"),
-            "each issue named once, in order: {}",
+            m.text.contains("Gates hold #40, #12, #3 until"),
+            "each issue named once, in the order first held: {}",
             m.text
         );
         assert!(m.text.contains("core runs on"), "core runs on: {}", m.text);
+    }
+
+    /// The alert goes through the host message machinery's own reading of
+    /// a text: what the home cannot keep is never written, so no text of
+    /// any length can poison the book every other raise and clear of this
+    /// home reads. Nothing stands in its place: the step raised nothing.
+    #[test]
+    fn an_alert_too_long_for_a_kept_text_raises_nothing() {
+        let w = world();
+        let ask = stub(
+            w.home.path(),
+            SYSTEMCTL_BIN,
+            &format!("printf '%s' '{IN_LOOP}'"),
+        );
+        // Seven-digit issues, enough of them that the text of the alert
+        // passes the two hundred characters a kept text holds.
+        let many: Vec<u64> = (1_000_000..1_000_030).collect();
+        assert!(
+            gate::crash_loop(&many).chars().count() > 200,
+            "the law tests a text the home cannot keep"
+        );
+        let raised = supervise(
+            w.home.path(),
+            &w.instance,
+            &w.records,
+            &ask,
+            &held(&many),
+            NOW,
+        );
+        assert!(!raised, "a text too long for the home raises nothing");
+        assert!(
+            messages(w.home.path()).is_empty(),
+            "the book of the home was not written: {:?}",
+            messages(w.home.path())
+        );
     }
 
     /// Raising again replaces the one item where it stands; the list
