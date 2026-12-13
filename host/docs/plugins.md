@@ -667,7 +667,9 @@ through that signature. `tehas update` asks each signing repository the
 release's `api/plugins-signers` names for both, at its newest release,
 and lets a candidate take the stored pair's place only when it parses,
 the signature check answers for it against the allowed identities, and
-its serial is not below the stored one. A candidate that fails one of
+its serial is not below the stored one: at the stored serial the
+candidate must be the stored list's own bytes again, for one serial
+never signs two lists. A candidate that fails one of
 these is discarded and said with its reason, the last known good stays in
 force, and nothing of the update is held by it: a host off the network
 runs on what it has. The listing and the approval question read the
