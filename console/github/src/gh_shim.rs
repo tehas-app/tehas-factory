@@ -1037,6 +1037,90 @@ mod tests {
     }
 
     #[test]
+    fn the_last_query_assignment_is_the_document_the_rule_reads() {
+        // gh sends the document of the query assignment that stands last,
+        // so the at sign, the bare dash and the mutation guards are tried
+        // against that value, never against an earlier word that merely
+        // looked plain. An assignment that arrives through the variable
+        // flag marks the ask a write on either side of the flag: the rule
+        // reads no document there.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for words in [
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=query { viewer { login } }",
+                "-f",
+                "query=@evil.graphql",
+            ][..],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=query { viewer { login } }",
+                "-f",
+                "query=-",
+            ],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=query { viewer { login } }",
+                "--field=query=@evil.graphql",
+            ],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=query { viewer { login } }",
+                "-F",
+                "query=@evil.graphql",
+            ],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=query { viewer { login } }",
+                "-Fquery=@evil.graphql",
+            ],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=query { viewer { login } }",
+                "-F",
+                "query=name",
+            ],
+        ] {
+            assert_eq!(c(words), w("api POST", "", ""), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+        // A plain document that a hidden first assignment stands behind is
+        // still the document gh sends, and reads.
+        for words in [
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=@evil.graphql",
+                "-f",
+                "query=query { viewer { login } }",
+            ][..],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=-",
+                "-fquery=query { viewer { login } }",
+            ],
+        ] {
+            assert_eq!(c(words), None, "{words:?}");
+            assert!(r(words), "{words:?}");
+        }
+    }
+
+    #[test]
     fn a_long_flag_the_rule_cannot_read_is_a_write() {
         // A long flag the rule does not know, an abbreviation of a known one
         // included, decides as a write: the rule cannot tell what it carries.
