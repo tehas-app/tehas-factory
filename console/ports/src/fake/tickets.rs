@@ -57,10 +57,12 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
         })
         .collect();
     let blockers = item.blockers.iter().map(|on| blocker(s, on)).collect();
+    let author_relation = s.relation_of(digest.author.as_ref());
     Ok(Ticket {
         digest,
         text,
         raw: item.raw_text(false),
+        author_relation,
         closed: item.closed,
         closer: item.closer.clone(),
         parts: whole_kept(parts)?.into_items(),
