@@ -481,10 +481,6 @@ pub fn loaded() -> u8 {
         .ok()
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| POLL_BUDGET.to_string());
-    // The operator's crash loop is the factory's word to keep, not a fault
-    // of this report: the alert goes up when systemd has given up on the
-    // unit, and the report is made whatever the read answers.
-    supervise::from_env(Path::new(&home), time::now());
     run_with(
         Path::new(&home),
         budget,
@@ -496,12 +492,16 @@ pub fn loaded() -> u8 {
 /// The run itself, with the budget the host's settings give: the case that
 /// names a budget of its own does not reach over the environment of the
 /// process the tests of the workspace share. The units read is the read of
-/// systemd, which a case of the units names for itself.
-fn run_with(home: &Path, budget: String, systemctl: &Path, settings: &Settings) -> u8 {
+/// systemd, which a case of the units names for itself. The step of the
+/// operator's supervision asks that same reader about the operator's unit:
+/// the alert of a crash loop is the factory's word to keep, not a fault of
+/// this report, and the report is made whatever the read answers.
+fn run_with(home: &Path, budget: String, systemd: &Path, settings: &Settings) -> u8 {
+    supervise::from_env(home, systemd, time::now());
     if !store::ready(home) {
         return not_installed();
     }
-    let given = match checks(home, &budget, systemctl, settings) {
+    let given = match checks(home, &budget, systemd, settings) {
         Ok(gathered) => gathered,
         Err(rc) => return rc,
     };

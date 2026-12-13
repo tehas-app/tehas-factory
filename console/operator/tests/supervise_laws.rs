@@ -12,6 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tehas_core::plugin::supervise::{self, Report};
+use tehas_core::testing::SYSTEMCTL_BIN;
 
 /// The unit file of the repository, the source of truth for the start
 /// limit pair.
@@ -147,14 +148,14 @@ fn the_units_own_file_draws_the_boundary() {
 /// An executable that says what it is handed, the way the host's
 /// systemctl answers for a unit.
 fn stub(dir: &Path, body: &str) -> PathBuf {
-    let file = dir.join("systemctl");
+    let file = dir.join(SYSTEMCTL_BIN);
     fs::write(&file, format!("#!/bin/sh\n{body}\n")).expect("the stub stands");
     fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("the stub runs");
     file
 }
 
 #[test]
-fn the_status_asks_the_named_systemctl_about_the_unit() {
+fn the_status_asks_the_named_reader_about_the_unit() {
     let keep = tempfile::tempdir().expect("a place for the stub");
     let seen = keep.path().join("seen");
     let said = systemd_answer("start-limit-hit", 6, 5);
@@ -189,19 +190,19 @@ fn the_status_asks_the_named_systemctl_about_the_unit() {
 }
 
 #[test]
-fn a_systemctl_that_answers_nothing_is_no_status() {
+fn a_reader_that_answers_nothing_is_no_status() {
     let keep = tempfile::tempdir().expect("a place for the stubs");
     let silent = stub(keep.path(), "exit 1");
     assert_eq!(
         supervise::unit_status(&silent, "tehas-op-0a1b2c3d.service"),
         None,
-        "a systemctl that refused answers nothing"
+        "a reader that refused answers nothing"
     );
-    let missing = keep.path().join("no-systemctl");
+    let missing = keep.path().join("no-such-reader");
     assert_eq!(
         supervise::unit_status(&missing, "tehas-op-0a1b2c3d.service"),
         None,
-        "a systemctl that is not there answers nothing"
+        "a reader that is not there answers nothing"
     );
 }
 

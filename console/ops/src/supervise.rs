@@ -30,23 +30,23 @@ const INSTANCE_DIR_ENV: &str = "TEHAS_INSTANCE_DIR";
 const RECORDS: &str = "/etc/tehas/instances";
 
 /// The step against given places: where the instance records stand, which
-/// `systemctl` to ask, the issues gates hold for want of an answer, and
-/// the time the message is stamped with. True when the alert was written.
-/// It touches nothing but the host messages, and no answer stops a run:
-/// with no record of the instance, or no answer from systemd, nothing is
-/// raised and what stands stands on.
+/// reader of systemd to ask, the issues gates hold for want of an answer,
+/// and the time the message is stamped with. True when the alert was
+/// written. It touches nothing but the host messages, and no answer stops
+/// a run: with no record of the instance, or no answer from systemd,
+/// nothing is raised and what stands stands on.
 pub fn supervise(
     home: &Path,
     instance: &Path,
     records: &Path,
-    systemctl: &Path,
+    systemd: &Path,
     held: &Held,
     now: i64,
 ) -> bool {
     let Some(unit) = detection::op_unit(records, instance) else {
         return false;
     };
-    let Some(report) = detection::unit_status(systemctl, &unit) else {
+    let Some(report) = detection::unit_status(systemd, &unit) else {
         return false;
     };
     if !detection::crash_loop_at(&report) {
@@ -66,9 +66,10 @@ pub fn supervise(
 }
 
 /// The step as `tehasbot health` runs it: the instance directory is the
-/// setting of that name, systemd is the host's, and no gate has answered
-/// in this run, so the alert names what the gate module's tracker reads.
-pub fn from_env(home: &Path, now: i64) {
+/// setting of that name, the reader of systemd is the one the health
+/// report itself asks, and no gate has answered in this run, so the alert
+/// names what the gate module's tracker reads.
+pub fn from_env(home: &Path, systemd: &Path, now: i64) {
     let Some(instance) = env::var_os(INSTANCE_DIR_ENV) else {
         return;
     };
@@ -77,7 +78,7 @@ pub fn from_env(home: &Path, now: i64) {
         home,
         &instance,
         Path::new(RECORDS),
-        Path::new("systemctl"),
+        systemd,
         &Held::default(),
         now,
     );
@@ -90,6 +91,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use tehas_core::home::{Home, State};
     use tehas_core::testdir::TestDir;
+    use tehas_core::testing::SYSTEMCTL_BIN;
 
     /// The time every message of a law is stamped with.
     const NOW: i64 = 1_789_000_000;
@@ -162,16 +164,16 @@ mod tests {
     #[test]
     fn a_detected_crash_loop_raises_the_alert_naming_each_held_issue() {
         let w = world();
-        let systemctl = stub(
+        let ask = stub(
             w.home.path(),
-            "systemctl",
+            SYSTEMCTL_BIN,
             &format!("printf '%s' '{IN_LOOP}'"),
         );
         let raised = supervise(
             w.home.path(),
             &w.instance,
             &w.records,
-            &systemctl,
+            &ask,
             &held(&[40, 12, 40, 3]),
             NOW,
         );
@@ -196,16 +198,16 @@ mod tests {
     #[test]
     fn a_second_raise_replaces_the_one_message() {
         let w = world();
-        let systemctl = stub(
+        let ask = stub(
             w.home.path(),
-            "systemctl",
+            SYSTEMCTL_BIN,
             &format!("printf '%s' '{IN_LOOP}'"),
         );
         assert!(supervise(
             w.home.path(),
             &w.instance,
             &w.records,
-            &systemctl,
+            &ask,
             &held(&[7]),
             NOW
         ));
@@ -213,7 +215,7 @@ mod tests {
             w.home.path(),
             &w.instance,
             &w.records,
-            &systemctl,
+            &ask,
             &held(&[8, 9]),
             NOW + 60
         ));
@@ -229,7 +231,7 @@ mod tests {
         let w = world();
         let looped = stub(
             w.home.path(),
-            "systemctl-loop",
+            &format!("{SYSTEMCTL_BIN}-loop"),
             &format!("printf '%s' '{IN_LOOP}'"),
         );
         assert!(supervise(
@@ -242,7 +244,7 @@ mod tests {
         ));
         let well = stub(
             w.home.path(),
-            "systemctl-well",
+            &format!("{SYSTEMCTL_BIN}-well"),
             &format!("printf '%s' '{NOT_LOOP}'"),
         );
         assert!(!supervise(
@@ -264,7 +266,7 @@ mod tests {
         let w = world();
         let looped = stub(
             w.home.path(),
-            "systemctl-loop",
+            &format!("{SYSTEMCTL_BIN}-loop"),
             &format!("printf '%s' '{IN_LOOP}'"),
         );
         supervise(
@@ -275,7 +277,7 @@ mod tests {
             &held(&[3]),
             NOW,
         );
-        let silent = stub(w.home.path(), "systemctl-silent", "exit 1");
+        let silent = stub(w.home.path(), &format!("{SYSTEMCTL_BIN}-silent"), "exit 1");
         assert!(
             !supervise(
                 w.home.path(),
@@ -297,9 +299,9 @@ mod tests {
     fn no_record_of_the_instance_raises_nothing() {
         let w = world();
         fs::remove_file(w.records.join("0a1b2c3d")).expect("the record goes");
-        let systemctl = stub(
+        let ask = stub(
             w.home.path(),
-            "systemctl",
+            SYSTEMCTL_BIN,
             &format!("printf '%s' '{IN_LOOP}'"),
         );
         assert!(
@@ -307,7 +309,7 @@ mod tests {
                 w.home.path(),
                 &w.instance,
                 &w.records,
-                &systemctl,
+                &ask,
                 &held(&[3]),
                 NOW
             ),
@@ -321,16 +323,16 @@ mod tests {
     #[test]
     fn the_empty_tracker_names_no_issue() {
         let w = world();
-        let systemctl = stub(
+        let ask = stub(
             w.home.path(),
-            "systemctl",
+            SYSTEMCTL_BIN,
             &format!("printf '%s' '{IN_LOOP}'"),
         );
         assert!(supervise(
             w.home.path(),
             &w.instance,
             &w.records,
-            &systemctl,
+            &ask,
             &held(&[]),
             NOW
         ));

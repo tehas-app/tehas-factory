@@ -105,13 +105,13 @@ pub fn op_unit(records: &Path, instance: &Path) -> Option<String> {
     None
 }
 
-/// What systemd reports of `unit` now, asked of `systemctl` under the
+/// What systemd reports of `unit` now, asked of the given reader under the
 /// bound the other host reads of this kind go by. None when it answers
 /// nothing, fails, or answers no report of the three lines.
-pub fn unit_status(systemctl: &Path, unit: &str) -> Option<Report> {
+pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
     let out = Command::new("timeout")
         .arg(ASK_WAIT)
-        .arg(systemctl)
+        .arg(program)
         .args([
             "show",
             unit,
