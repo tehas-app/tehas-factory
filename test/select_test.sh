@@ -148,9 +148,9 @@ t_contains "$(grep 'const CHILD' "$own_child")" '"TEHAS_ADAPTER_LAW_FROM_ENV"'
 own_ops=$T_ROOT/console/ops/src/github/tests/upstream_tests.rs
 t_contains "$(grep -A3 current_exe "$own_ops")" 'github::tests::upstream_tests::the_child_says_the_ask'
 own_holds=$T_ROOT/console/ops/src/holds.rs
-t_contains "$(grep -A3 current_exe "$own_holds")" 'holds::tests::the_child_says_the_verb'
+t_contains "$(grep -A3 current_exe "$own_holds")" 'holds::tests::the_child_says_the_verb'; own_setup=$T_ROOT/console/ops/src/setup.rs; t_contains "$(grep -A3 current_exe "$own_setup")" 'setup::tests::the_files_home_child'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_setup" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"
