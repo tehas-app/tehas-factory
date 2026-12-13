@@ -710,24 +710,32 @@ rules. A host will apply them once it fetches a list.
   passing in a later list is taken with the later grants.
 - **A release asks no more than it was taken with.** The same plugin,
   repository, version and commit asking a grant beyond those is refused.
-- **A new grant is at least a minor bump.** An entry may not ask a grant
-  that the highest taken release of the same plugin below it on the same
-  `<major>.<minor>` did not ask. A pre-release sorts below its release,
-  beta below rc, and is measured against the highest taken release on its
-  whole line, taken above or below its own version. With no taken release
-  to measure against on that line, there is no limit. The refusal names
-  that highest release. So
+- **A new grant is at least a minor bump.** The reader measures an entry
+  when it is first taken, in the order it takes releases, not in version
+  order. An entry may not ask a grant that the highest taken release of
+  the same plugin below it on the same `<major>.<minor>` did not ask, nor
+  a grant that the lowest taken release above it on that line did not ask.
+  A pre-release sorts below its release, beta below rc, and is measured
+  against the highest and the lowest taken releases on its whole line,
+  taken above or below its own version. With no taken release to measure
+  against on that line, there is no limit. Each refusal names the release
+  it measured against. So
   `1.2.1` may ask less than `1.2.0`, but a grant `1.2.1` dropped comes
   back only with a minor bump: `1.2.2` may not ask it again, `1.3.0` or
-  `2.0.0` may. A grant new to the line waits the same way. A release that
-  arrives below one already taken is measured the same way, and the
-  higher one is measured against it in turn. Refused releases never count.
+  `2.0.0` may. A grant new to the line waits the same way above as well as
+  below: a release that arrives below one already taken may not ask a
+  grant the taken higher one did not ask. A release taken once is not
+  measured again. Refused and revoked releases never count and never
+  freeze anything.
 - **The order of the rows changes nothing.** The memory after a list, and
   every answer after it, is the same in any order of its rows.
 - **A pin is its own plugin's.** A pin will be approved only when its
-  plugin's own entry at the pin passes against the memory as it will be
-  once the list is accepted, so nothing is approved that will not then
-  run. Another plugin's row at the same commit never decides it.
+  plugin's own entry at the pin passes the release rules against the
+  memory as it will be once the list is accepted and is the commit
+  `which_entry` would pick. The approval does not check the grants given
+  or the policy world, so an approved pin whose entry asks a grant the
+  factory did not give is held as asking grants beyond. Another plugin's
+  row at the same commit never decides it.
 - **The tag is the manifest's version.** A pin will be approved only when
   its entry's `version` equals the `version` of the manifest at the pinned
   commit; when they differ, both are named.
