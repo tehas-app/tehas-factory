@@ -88,69 +88,77 @@
     {
       "case": "the comments page after the same time",
       "port": "code-host.delta",
-      "request": {"method": "GET", "path": "/repos/acme/widgets/issues/comments", "query": [["since", "2026-12-13T08:00:00Z"], ["per_page", "100"], ["page", "1"]]},
+      "request": {"method": "GET", "path": "/repos/{owner}/{repo}/issues/comments", "query": [["since", "2026-12-13T08:00:00Z"], ["per_page", "100"], ["page", "1"]]},
       "sends": "https://api.example.com/repos/acme/widgets/issues/comments?since=2026-12-13T08%3A00%3A00Z&per_page=100&page=1"
     },
     {
       "case": "the changes list asked by position, the pages the delta reads alike",
       "port": "code-host.changes",
-      "request": {"method": "GET", "path": "/repos/acme/widgets/pulls", "query": [["state", "all"], ["sort", "updated"], ["direction", "asc"], ["per_page", "100"], ["page", "2"]]},
+      "request": {"method": "GET", "path": "/repos/{owner}/{repo}/pulls", "query": [["state", "all"], ["sort", "updated"], ["direction", "asc"], ["per_page", "100"], ["page", "2"]]},
       "sends": "https://api.example.com/repos/acme/widgets/pulls?state=all&sort=updated&direction=asc&per_page=100&page=2"
+    },
+    {
+      "case": "the search page whose words name the instance in capitals, which the search rule reads as the instance's own",
+      "port": "code-host.delta",
+      "request": {"method": "GET", "path": "/search/issues", "query": [["q", "repo:ACME/WIDGETS is:pr"], ["per_page", "100"], ["page", "1"]]},
+      "sends": "https://api.example.com/search/issues?q=repo%3AACME%2FWIDGETS+is%3Apr&per_page=100&page=1"
     }
   ],
   "refusedRequests": [
     {
       "case": "a search of another repository",
       "port": "code-host.delta",
+      "method": "GET",
       "path": "/search/issues",
       "query": [["q", "repo:victim/secret is:pr updated:>2026-12-13T08:00:00Z"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
     },
     {
       "case": "a search of the world, naming no repository",
       "port": "code-host.delta",
+      "method": "GET",
       "path": "/search/issues",
       "query": [["q", "is:pr updated:>2026-12-13T08:00:00Z"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
     },
     {
       "case": "a search that asks two repositories",
       "port": "code-host.delta",
+      "method": "GET",
       "path": "/search/issues",
       "query": [["q", "repo:acme/widgets repo:victim/secret"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
     },
     {
-      "case": "a search whose words name the instance in capitals only",
-      "port": "code-host.delta",
-      "path": "/search/issues",
-      "query": [["q", "repo:ACME/WIDGETS is:pr"], ["per_page", "100"], ["page", "1"]]
-    },
-    {
       "case": "a search with no words at all",
       "port": "code-host.delta",
+      "method": "GET",
       "path": "/search/issues",
       "query": [["per_page", "100"], ["page", "1"]]
     },
     {
       "case": "an order word that is no order",
       "port": "code-host.delta",
+      "method": "GET",
       "path": "/search/issues",
       "query": [["q", "repo:acme/widgets is:pr"], ["sort", "updated"], ["order", "ascr"], ["per_page", "100"], ["page", "1"]]
     },
     {
       "case": "a sort word that is no sort",
       "port": "code-host.delta",
+      "method": "GET",
       "path": "/search/issues",
       "query": [["q", "repo:acme/widgets is:pr"], ["sort", "stars"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
     },
     {
       "case": "a search page of no number",
       "port": "code-host.delta",
+      "method": "GET",
       "path": "/search/issues",
       "query": [["q", "repo:acme/widgets is:pr"], ["per_page", "100"], ["page", "x"]]
     },
     {
       "case": "a comments page whose time is no time",
       "port": "code-host.delta",
-      "path": "/repos/acme/widgets/issues/comments",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/comments",
       "query": [["since", "soon"], ["per_page", "100"], ["page", "1"]]
     }
   ],
@@ -167,8 +175,8 @@
     ],
     "cases": [
       {"port": "code-host.delta", "request": {"method": "GET", "path": "/search/issues", "query": [["q", "repo:acme/widgets is:pr updated:>2026-12-13T08:00:00Z"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]}, "sends": "https://api.example.com/search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+updated%3A%3E2026-12-13T08%3A00%3A00Z&sort=updated&order=asc&per_page=100&page=1"},
-      {"port": "code-host.delta", "request": {"method": "GET", "path": "/repos/acme/widgets/issues/comments", "query": [["since", "2026-12-13T08:00:00Z"], ["per_page", "100"], ["page", "1"]]}, "sends": "https://api.example.com/repos/acme/widgets/issues/comments?since=2026-12-13T08%3A00%3A00Z&per_page=100&page=1"},
-      {"port": "code-host.changes", "request": {"method": "GET", "path": "/repos/acme/widgets/pulls", "query": [["state", "all"], ["sort", "updated"], ["direction", "asc"], ["per_page", "100"], ["page", "2"]]}, "sends": "https://api.example.com/repos/acme/widgets/pulls?state=all&sort=updated&direction=asc&per_page=100&page=2"}
+      {"port": "code-host.delta", "request": {"method": "GET", "path": "/repos/{owner}/{repo}/issues/comments", "query": [["since", "2026-12-13T08:00:00Z"], ["per_page", "100"], ["page", "1"]]}, "sends": "https://api.example.com/repos/acme/widgets/issues/comments?since=2026-12-13T08%3A00%3A00Z&per_page=100&page=1"},
+      {"port": "code-host.changes", "request": {"method": "GET", "path": "/repos/{owner}/{repo}/pulls", "query": [["state", "all"], ["sort", "updated"], ["direction", "asc"], ["per_page", "100"], ["page", "2"]]}, "sends": "https://api.example.com/repos/acme/widgets/pulls?state=all&sort=updated&direction=asc&per_page=100&page=2"}
     ]
   }
 }

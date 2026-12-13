@@ -1103,9 +1103,27 @@ fn begins(t: &Table, method: &str) {
     gate.end();
 }
 
-/// The adapter's request of the fixture's `r`: its method, path and
-/// query pairs, on the laws' origin, with no body.
-fn asked(r: &serde_json::Value) -> tehas_adapter_api::bindings::tehas::adapter::http::Outbound {
+/// The adapter's request of a route's `method` and `path` with `query`,
+/// on the laws' origin, with no body.
+fn asked(
+    method: &str,
+    path: &str,
+    query: Vec<(String, String)>,
+) -> tehas_adapter_api::bindings::tehas::adapter::http::Outbound {
+    tehas_adapter_api::bindings::tehas::adapter::http::Outbound {
+        origin: "api".to_string(),
+        method: method.to_string(),
+        path: path.to_string(),
+        args: Vec::new(),
+        query,
+        headers: Vec::new(),
+        body: None,
+    }
+}
+
+/// A request of the fixture's `r`: its method, path and query pairs.
+fn request_of(r: &str) -> (String, String, Vec<(String, String)>) {
+    let r = super::replay_tests::json(r, tehas_core::call::store_failed);
     let text = |k: &str| r[k].as_str().expect("a text").to_string();
     let query = r["query"]
         .as_array()
@@ -1118,15 +1136,7 @@ fn asked(r: &serde_json::Value) -> tehas_adapter_api::bindings::tehas::adapter::
             )
         })
         .collect();
-    tehas_adapter_api::bindings::tehas::adapter::http::Outbound {
-        origin: "api".to_string(),
-        method: text("method"),
-        path: text("path"),
-        args: Vec::new(),
-        query,
-        headers: Vec::new(),
-        body: None,
-    }
+    (text("method"), text("path"), query)
 }
 
 /// Why the table of the refused case's route `route`, on its own port
@@ -1196,7 +1206,8 @@ fn the_changes_delta_pages_ask_the_instance_alone_and_oldest_first() {
             Some((port, &args as &dyn Fn(&str) -> Option<Vec<String>>)),
             At::new(super::now_secs() + 30),
         );
-        let answer = wh::Host::request(&mut d, asked(&c["request"]));
+        let (m, p, q) = request_of(&c["request"].to_string());
+        let answer = wh::Host::request(&mut d, asked(&m, &p, q));
         assert!(answer.is_ok(), "{what}: {answer:?}");
         let sent = seen.all();
         assert_eq!(sent.len(), 1, "{what}: one request left the host");
@@ -1234,7 +1245,8 @@ fn the_changes_search_rule_holds_the_words_of_the_search_and_the_order() {
             Some((port, &args as &dyn Fn(&str) -> Option<Vec<String>>)),
             At::new(super::now_secs() + 30),
         );
-        let answer = wh::Host::request(&mut d, asked(c));
+        let (m, p, q) = request_of(&c.to_string());
+        let answer = wh::Host::request(&mut d, asked(&m, &p, q));
         assert!(
             matches!(answer, Err(wh::Error::Refused(wh::Rule::Query))),
             "{what}: {answer:?}"
@@ -1253,13 +1265,27 @@ fn the_comments_page_and_the_positional_page_of_the_changes_stay_under_the_repos
     let t = changes_pages("none", &["comments", "position"]);
     begins(&t, "code-host.delta");
     begins(&t, "code-host.changes");
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let path_of = |group: &str| {
+        all["admitted"]
+            .as_array()
+            .expect("a list of cases")
+            .iter()
+            .find(|c| c["group"].as_str() == Some(group))
+            .unwrap_or_else(|| panic!("a {group} case"))["route"]["path"]
+            .as_str()
+            .expect("a path")
+            .to_string()
+    };
+    let comments_path = path_of("comments");
+    let pulls_path = path_of("position");
     let delta = t
         .call("code-host.delta", &given(&[]))
         .expect("the delta method is routed");
     let comments = delta
         .routes
         .iter()
-        .find(|r| r.path == "/repos/{owner}/{repo}/issues/comments")
+        .find(|r| r.path == comments_path)
         .expect("the comments page is of the call");
     assert_eq!(
         comments.query,
@@ -1275,7 +1301,7 @@ fn the_comments_page_and_the_positional_page_of_the_changes_stay_under_the_repos
     let pulls = position
         .routes
         .iter()
-        .find(|r| r.path == "/repos/{owner}/{repo}/pulls")
+        .find(|r| r.path == pulls_path)
         .expect("the positional page is of the call");
     assert_eq!(
         pulls.query,
@@ -1336,7 +1362,8 @@ fn the_credential_gate_holds_the_changes_delta_reads_unsent_as_it_holds_a_positi
             Some((port, &args as &dyn Fn(&str) -> Option<Vec<String>>)),
             At::new(super::now_secs() + 30),
         );
-        let answer = wh::Host::request(&mut d, asked(&c["request"]));
+        let (m, p, q) = request_of(&c["request"].to_string());
+        let answer = wh::Host::request(&mut d, asked(&m, &p, q));
         assert!(
             matches!(answer, Err(wh::Error::Unavailable(wh::Sent::No))),
             "{what}: {answer:?}"

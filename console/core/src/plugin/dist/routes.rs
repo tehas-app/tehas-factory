@@ -497,11 +497,19 @@ fn free_text(ty: &str) -> bool {
     ty.starts_with("text(")
 }
 
+/// Whether query key `k` of ty word `ty` is one of the two words of a
+/// search's order, `sort` and `order`, of a text. The gate holds each of
+/// them, at a request, to its own words: a search may order by the time
+/// it was made or last changed, and up or down.
+fn order_words(k: &str, ty: &str) -> bool {
+    matches!(k, "sort" | "order") && free_text(ty)
+}
+
 /// Why route `r` would send what the wasm gate holds back: a route of no
 /// persisted operation at the GraphQL endpoint, a route of kind GraphQL
 /// that declares a query key, a search route with free text the search
-/// rule does not hold, or a path of any kind that climbs above its root.
-/// Its filled `q` stays the gate's.
+/// rule does not hold and that is no word of the order, or a path of any
+/// kind that climbs above its root. Its filled `q` stays the gate's.
 fn unheld(r: &Route) -> Option<&'static str> {
     let segments = match r.path.as_deref().map(plain_segments) {
         Some(None) => return Some("a route's path climbs above its root"),
@@ -517,7 +525,9 @@ fn unheld(r: &Route) -> Option<&'static str> {
         );
     }
     let held = |(n, (k, ty)): (usize, &(String, String))| {
-        (k == "q" || !(free_text(ty) || k.eq_ignore_ascii_case("q")))
+        (k == "q"
+            || order_words(k, ty)
+            || !(free_text(ty) || k.eq_ignore_ascii_case("q")))
             && !r.keys[..n].iter().any(|(j, _)| j == k)
     };
     if segments.iter().any(|s| names(s, "search")) && !r.keys.iter().enumerate().all(held) {

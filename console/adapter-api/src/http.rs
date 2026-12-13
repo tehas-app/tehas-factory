@@ -457,21 +457,38 @@ fn searching(path: &str) -> bool {
 }
 
 /// Whether a search may take query key `key` of type `ty`: `q`, which
-/// the search rule holds, or a key of no free text that is no other form
-/// of `q`, such as `Q` or `q[]`.
+/// the search rule holds, one of the two words of a search's order,
+/// `sort` and `order`, of a text the request rule holds to the order's
+/// own words, or a key of no free text that is no other form of `q`,
+/// such as `Q` or `q[]`.
 fn search_key(key: &str, ty: grant::Type) -> bool {
     key == "q"
+        || ((key == "sort" || key == "order") && matches!(ty, grant::Type::Text(_)))
         || !(matches!(ty, grant::Type::Text(_))
             || key.eq_ignore_ascii_case("q")
             || key.contains(['[', ']']))
 }
 
+/// Whether the value `v` of a search's order word `key` is one of that
+/// word's own words: the search may order by the time it was made or
+/// last changed, and up or down.
+fn order_holds(key: &str, v: &str) -> bool {
+    match key {
+        "sort" => v == "created" || v == "updated",
+        _ => v == "asc" || v == "desc",
+    }
+}
+
 /// Why a request on `route`, at its filled `path` with `query`, would
 /// carry a document or a search past the search rule: `Route` for the
 /// GraphQL endpoint on a route of no persisted operation; `Query` for a
-/// search on a gate of no `repository`, or whose `q` is not
-/// [`one_repository`] of it, or that takes another key [`search_key`]
-/// refuses. Its callers refuse a key given twice before it.
+/// search on a gate of no `repository`, that asks no `q`, whose `q` is
+/// not [`one_repository`] of it, whose order word is none of its words,
+/// or that takes another key [`search_key`] refuses. A search always
+/// names a repository: its `q` must be present and hold the instance's
+/// name alone, so the search of the world, which names none, is refused
+/// as surely as one of another. Its callers refuse a key given twice
+/// before it.
 fn unheld(
     repository: Option<&str>,
     route: &Route,
@@ -487,14 +504,17 @@ fn unheld(
     let Some(repo) = repository else {
         return Some(Rule::Query);
     };
-    let held = query.iter().all(|(k, v)| {
-        let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
-        match ty {
-            _ if k == "q" => one_repository(v, repo),
-            Some(ty) => search_key(k, ty),
-            None => false,
-        }
-    });
+    let asked = query.iter().any(|(k, v)| k == "q" && one_repository(v, repo));
+    let held = asked
+        && query.iter().all(|(k, v)| {
+            let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
+            match ty {
+                _ if k == "q" => one_repository(v, repo),
+                Some(ty) if k == "sort" || k == "order" => search_key(k, ty) && order_holds(k, v),
+                Some(ty) => search_key(k, ty),
+                None => false,
+            }
+        });
     (!held).then_some(Rule::Query)
 }
 

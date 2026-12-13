@@ -1384,8 +1384,10 @@ fn a_rest_search_of_no_repository_or_a_filled_search_path_is_refused() {
 }
 
 /// A search route takes no key the rule cannot hold: a `q` in another
-/// form or case, a `q` twice, or any other key of free text never
-/// begins. Keys of numbers and words, beside one `q`, do.
+/// form or case, a `q` twice, or any other key of free text that is
+/// neither of the two words of the order, `sort` and `order`, never
+/// begins. Keys of numbers and words, a text of either word of the
+/// order, and one `q`, beside them, do.
 #[test]
 fn a_search_route_with_a_key_the_rule_cannot_hold_never_begins() {
     let with = |extra: (&str, Type)| {
@@ -1401,7 +1403,8 @@ fn a_search_route_with_a_key_the_rule_cannot_hold_never_begins() {
         ("Q", Type::Label),
         ("q", Type::Text(256)),
         ("q", Type::Label),
-        ("sort", Type::Text(20)),
+        ("Sort", Type::Text(20)),
+        ("order_of", Type::Text(20)),
     ] {
         let begun = gate().begin(with(extra), soon(), None);
         assert!(
@@ -1409,9 +1412,16 @@ fn a_search_route_with_a_key_the_rule_cannot_hold_never_begins() {
             "{extra:?}: {begun:?}"
         );
     }
-    assert!(gate()
-        .begin(with(("sort", Type::Label)), soon(), None)
-        .is_ok());
+    for extra in [
+        ("sort", Type::Label),
+        ("sort", Type::Text(20)),
+        ("order", Type::Text(20)),
+    ] {
+        assert!(
+            gate().begin(with(extra), soon(), None).is_ok(),
+            "{extra:?}"
+        );
+    }
 }
 
 /// Only a persisted operation's variable is the port call's argument: a
