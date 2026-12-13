@@ -858,8 +858,17 @@ mod tests {
             ]),
             None
         );
-        assert_eq!(c(&["api", "graphql", "-F", "query=query { a }"]), None);
-        assert_eq!(c(&["api", "graphql", "-F", "query=mutation { x }"]), None);
+        // -F gives a variable, which is no document: with no document the
+        // rule can see, the ask is a write, whether or not the variable's
+        // value spells one.
+        assert_eq!(
+            c(&["api", "graphql", "-F", "query=query { a }"]),
+            w("api POST", "", "")
+        );
+        assert_eq!(
+            c(&["api", "graphql", "-F", "query=mutation { x }"]),
+            w("api POST", "", "")
+        );
         assert_eq!(
             c(&[
                 "api",
@@ -873,10 +882,6 @@ mod tests {
         );
         assert_eq!(
             c(&["api", "graphql", "-XPOST", "-f", "query=query { a }"]),
-            None
-        );
-        assert_eq!(
-            c(&["api", "graphql", "--input=x", "-f", "query=query { a }"]),
             None
         );
     }
@@ -938,6 +943,75 @@ mod tests {
             &["api", "-XGET", "graphql", "-f", "query=mutations { x }"],
         ] {
             assert_eq!(c(words), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_graphql_query_the_rule_cannot_read_is_a_write() {
+        // The ask always posts, so it reads only when the rule can see its
+        // document: a document asked for from a file (`@file`) or from
+        // standard input (`-`), or carried by --input, decides as a write
+        // even when the words beside it spell a plain query. What the rule
+        // cannot read, it cannot call a read.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["api", "graphql", "-f", "query=@evil.graphql"][..],
+            &["api", "graphql", "--field", "query=@evil.graphql"],
+            &["api", "graphql", "--raw-field=query=@-"],
+            &["api", "graphql", "-f", "query=-"],
+            &["api", "graphql", "--input", "q.json"],
+            &["api", "graphql", "--input=q.json"],
+            &["api", "graphql", "--input", "-"],
+            &["api", "graphql", "-if", "query=@evil.graphql"],
+            &[
+                "api",
+                "graphql",
+                "--input",
+                "q.json",
+                "-f",
+                "query=query { viewer { login } }",
+            ],
+            &[
+                "api",
+                "graphql",
+                "--input=q.json",
+                "-f",
+                "query=query { viewer { login } }",
+            ],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query=@evil.graphql",
+                "-X",
+                "GET",
+                "repos/acme/widget",
+            ],
+        ] {
+            assert_eq!(c(words), w("api POST", "", ""), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+        // A document the rule can see keeps answering as a read in every
+        // form it is given, and a plain path reads as it does today.
+        for words in [
+            &["api", "graphql", "-f", "query=query { viewer { login } }"][..],
+            &["api", "graphql", "--field=query=query { viewer { login } }"],
+            &[
+                "api",
+                "graphql",
+                "--field",
+                "query=query { viewer { login } }",
+            ],
+            &[
+                "api",
+                "graphql",
+                "--raw-field",
+                "query=query { viewer { login } }",
+            ],
+            &["api", "repos/o/r"],
+        ] {
+            assert_eq!(c(words), None, "{words:?}");
+            assert!(r(words), "{words:?}");
         }
     }
 
