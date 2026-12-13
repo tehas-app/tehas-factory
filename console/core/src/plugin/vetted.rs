@@ -55,10 +55,13 @@
 //! - R7 Order. The memory after a list, and every answer after it, is the
 //!   same for any order of that list's rows.
 //! - R8 Approval. [`check_auto_approval`] knows which plugin the pin is
-//!   for, and approves only when that plugin's entry at the pin passes
-//!   against the memory as it will be after the list is merged, and
-//!   [`which_entry`] would then run exactly that commit. Rows of other
-//!   plugins at the same commit never decide it.
+//!   for: an approved pin is one whose plugin's own entry at the pin
+//!   passes the release rules against the memory as it will be after the
+//!   list is merged, and is the commit [`which_entry`] would pick.
+//!   Approval does not check the grants given or the policy world, so an
+//!   approved pin whose entry asks a grant not given is held as
+//!   `GrantsBeyond`. Rows of other plugins at the same commit never
+//!   decide it.
 //! - R9 Revocation. Revocations match the repository ASCII case folded,
 //!   the same as the memory.
 //! - R10 Hold reasons. [`which_entry`] names the refusal: `AllRevoked`
@@ -2682,8 +2685,10 @@ pub enum AutoApprovalRefusal {
     /// No vetted entry of the list names the pin: the entry must be the
     /// pin's repository, commit and `dist/` hash, all three.
     NoMatchingEntry { repo: String, commit: String },
-    /// The matching entry is no release the host takes: its tag moved,
-    /// or it asks a new grant without a minor bump.
+    /// The matching entry is no release the host takes: its tag moved
+    /// (R2), its plugin's repository differs (R3), its binding asks
+    /// grants beyond those it was taken with (R5), or it asks a new
+    /// grant without a minor bump (R6).
     Release(ReleaseRefusal),
     /// The matching entry's version is not the manifest's at the pin:
     /// both are named, the manifest's None when it names none.
@@ -2703,9 +2708,12 @@ pub enum AutoApprovalRefusal {
 /// may re-verify at the accepted serial: the same list, again. The pin
 /// is the pinned plugin's, and only that plugin's row decides it (R8):
 /// rows of other plugins at the same commit never do. It is judged
-/// against the record as it will be once the list is merged, so nothing
-/// is approved that `which_entry` will not then run. The pin is refused,
-/// in this order, when the host will know its commit as revoked, when
+/// against the record as it will be once the list is merged: an approved
+/// pin passes the release rules and is the commit `which_entry` would
+/// pick. Approval does not check the grants given or the policy world,
+/// so an approved pin whose entry asks a grant not given is held as
+/// `HoldReason::GrantsBeyond`. The pin is refused, in this order, when
+/// the host will know its commit as revoked, when
 /// the list has expired, when the plugin's row does not name the pin,
 /// when its entry is no release the host takes ([`release_check`]) and
 /// when the entry's version is not the manifest's at the pin.

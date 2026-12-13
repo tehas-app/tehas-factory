@@ -711,9 +711,12 @@ rules. A host will apply them once it fetches a list.
 - **The order of the rows changes nothing.** The memory after a list, and
   every answer after it, is the same in any order of its rows.
 - **A pin is its own plugin's.** A pin will be approved only when its
-  plugin's own entry at the pin passes against the memory as it will be
-  once the list is accepted, so nothing is approved that will not then
-  run. Another plugin's row at the same commit never decides it.
+  plugin's own entry at the pin passes the release rules against the
+  memory as it will be once the list is accepted and is the commit
+  `which_entry` would pick. The approval does not check the grants given
+  or the policy world, so an approved pin whose entry asks a grant the
+  factory did not give is held as asking grants beyond. Another plugin's
+  row at the same commit never decides it.
 - **The tag is the manifest's version.** A pin will be approved only when
   its entry's `version` equals the `version` of the manifest at the pinned
   commit; when they differ, both are named.
