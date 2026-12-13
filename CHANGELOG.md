@@ -855,6 +855,377 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - The pinned @solidjs/html moves from 2.0.1 to 2.0.3.
 - The pinned parallel-cli stays on 0.11.x: 1.1.0 is a new major
   version, and that move is a person's call.
+- Security: a plugin that cannot answer never lets work past its gate.
+  The operator gains a door: it listens on the socket given on its
+  standard input, checks with the kernel who connects before it reads
+  the ask, takes the run's place from its own cap, and runs the
+  component with the four ports it links, `fs`, `log`, `git` and
+  `model`; the other two of the six the world imports, `wasm` and
+  `run`, are stand ins that refuse by name. Only the instance's login user,
+  holding the instance's group, gets a run. The answer comes back keyed
+  to its ask, so a reply left by an earlier ask never reads as this
+  ask's answer. A gate asks the door one way and reads the ending the
+  same way everywhere: every ending other than an answer that came back
+  and says `allow` holds the act, whatever the grant's policy, and the
+  held line says the reason. A core or an operator that dies before an
+  answer, or halfway through one, leaves no answer on the channel: the
+  call is cut and reads unavailable, and nothing of what came is read as
+  an answer (part 1.2, decisions 30 and 32, #3300). The door is off by
+  default: no unit starts it yet, and no host program asks it yet.
+- The release now ships one default vetted entry, for the GitHub adapter, at `api/plugins-default`. The entry is trusted through the release's own signature, its list serial starts at 1 and rises with every change to the file, and it has no expiry until the signed vetted list. The release binds the entry's repository: a law holds that the entry names the one repository the release fetches the pinned adapter asset from. At run time the entry admits nothing by itself: it is what `tehas plugin --json` shows the adapter's serial from, and the serial of the signed vetted list comes first once the host accepts one that covers the adapter and the commit the release pins (#3345).
+- The release gate of a release candidate or a final now runs the property
+  tests of the page models at the larger number each writes beside it, on a
+  GitHub-hosted runner, before the Kani proofs, which wait for them. Such
+  a green run is titled `release-gate <commit> with proofs and property
+  tests`, and only a run with that title gates a release candidate or a
+  final: an older green run of the bare title no longer counts, and the tag
+  task starts a new one. An alpha or a beta skips the property tests as it
+  skips the proofs (tehas-app/tehas-factory#4357).
+- A board read of open changes now answers `unread` of `cut` where the
+  adapter serves a change's closing blueprints although the read did not
+  ask for them, as it already does for a change's files, siblings and
+  activity (tehas-app/tehas-factory#4405). Where the read asks for them,
+  the list is answered whole.
+- A board read now answers `unread` of `cut`, and no longer `unread` of
+  `malformed`, where the adapter serves an item past the windows the read
+  asked for and that item does not read, including the open changes read
+  whose list holds one change that does not read and one past the ask. An
+  item within the asked windows that does not read still answers
+  `malformed` (tehas-app/tehas-factory#4406).
+- The adapter host bounds the handles one caller's connection holds at
+  once, not every handle it ever opened. A program that lets a handle go
+  now tells the host so, and the host frees its place and the adapter's
+  own resource behind it, so a long running caller no longer finds every
+  open refused once it has opened thirty two handles. Letting a handle go
+  waits for nothing, asks no pin and makes no write; an older host that
+  does not know it answers it as unknown, and the caller goes on (#4447).
+- A plugin whose view entry is not an `.html` page in `dist/view/` is now
+  refused when its manifest is read; the host frames a view's entry as it
+  is, so the entry is the page and the page loads the view's scripts.
+  Every vetted plugin already names a page (#4523).
+- A release now downloads the github plugin's adapter component, checks its
+  hash and unpacks it in a job of its own, which holds only read access to
+  the repository and none of the signing secrets. The release job takes the
+  component from that job's artifact, checks the file against the pin again
+  before the pack, and the pack checks it once more before it writes. (#4543)
+- The adapter host now loads an installed plugin's route table only
+  under the routes hash of the vetted entry the release ships beside it
+  for the adapter's plugin, and only where a routes file is installed
+  beside the component and the installed component is the one the
+  release's pin names: a table that is not that hash, or a component
+  installed beside a routes file that is not that sha256, holds the
+  adapter with the reason, and nothing is sent under it. A release
+  whose pin and whose default entry name another commit, version or
+  component holds the host too, with a named reason. Where no routes
+  file is installed there is no table, no wire and no hold, and the
+  host does not compare the component with the pin.
+- The host now checks the answer of every persisted read before the
+  adapter sees it, from the request that asked it: the root of the
+  answer is the instance's repository because the request names it, a
+  reference to another repository passes only as a stub of its
+  coordinates, the `viewer` passes as the credential's own account, and
+  an item of `nodes(ids:)` is refused whoever it is. An answer with a
+  node the check cannot prove is refused whole, and its reason names
+  the count of the held nodes and nothing else of the answer. One
+  closing pull request of another repository that arrives with content
+  holds the whole read of its page, for the closer is past a stub's
+  coordinates and the page is read whole or not at all. A rest answer
+  is no persisted read and is not walked (#4610).
+- The adapter host now holds a plugin's edit of a comment to the
+  factory's own comments: the host sends the write only when it has read
+  that very comment in the same call, from the same origin and path the
+  write goes to, and the supplier named its author the factory's bot.
+  Every other write of an issue comment is refused with nothing sent;
+  review and commit comments are not held yet (#4681).
+- The adapter host no longer holds a whole list read when one of its
+  issues is closed by a pull request of another repository: such a
+  closer, or one whose repository is no longer known, is cut down to
+  its coordinates, its number, state, url and repository kept as the
+  answer gave them and its title, author, labels and other content
+  dropped, and the rest of the answer passes as it came. The line for
+  a cut answer names the count of the closers cut and nothing else of
+  the answer. A node the check cannot prove anywhere else, at a
+  closer's own list of issues or otherwise, still holds the whole read
+  (tehas-app/tehas-factory#4798).
+- A repository may add left out paths of the narrow plugin view with a
+  `[plugin]` table's `left-out` array in its root `tehas.toml`: a
+  repository may add paths and never remove a default, and a table that
+  tries to drop one is refused rather than read. Part of #3298.
+- A plugin run now holds to its part 1.4 budgets: the call past 10,000
+  host calls answers `budget` and the run goes on, and the bytes a run
+  reads through its file calls are held to one pool of 256 MiB, a read
+  past it answering `budget`. A read that would go past the pool spends
+  what is left of it, so every later read of a non empty file of that
+  run answers `budget` too.
+- The plugin world's `budget` error now names the read, token, module and
+  host-call budgets a run can spend (#3297).
+- A host call the run turns away because its time is up, or because its
+  calls past their deadline are still running, still counts toward the
+  10,000.
+- The fixed fuzz corpora of the plugin path parsers now run as ordinary
+  tests of the gate, so a parser that starts accepting what the spec
+  refuses fails the gate without a campaign.
+- A `/state` the operator cannot count now answers `unavailable`, no
+  longer `too-large`. Removing the last file of a `/state` directory
+  also removes the directories it left empty, so a later list or stat
+  of such a directory answers missing.
+- A write or remove of `/state` itself answers `refused`, as a
+  directory does.
+- Runs of one plugin that write or remove in its `/state` at the same
+  time now take turns: a run waits for the other run's write or remove
+  to end, within its call's deadline, and answers `timeout` if it does
+  not end in time. A failed write of one run no longer leaves behind
+  directories another run made.
+- A file call starts no change to the disk past its deadline, under
+  `/out`, `/work` and `/state` alike: a write or remove that answered
+  `timeout` no longer lands later, except for the one step it had
+  already started. A write or remove under a `/state` that is a link
+  answers `unavailable`.
+- The operator's file opens follow no link: a path with a link at any
+  step is refused, never followed, and a device, fifo or socket placed
+  in a run's root is refused at once, without a wait. Writes, listings
+  and removes go by opened handles under the run's own directories, so
+  nothing a name leads to can answer for an entry. Part of #3298.
+- Each asked run now gets its own fresh run directories under the
+  operator's own directory, standing at 0700, and they are taken away
+  when the invocation returns, on every path it ends by, except that a
+  mount found under a run is left standing with the run's set and the
+  cleaning reports it. A run refused a full cap makes no directories at
+  all. A plugin's kept files stand in its own directory beside the
+  runs, kept between its runs and standing apart from every other
+  plugin's. Part of #3298.
+- The door has no asker yet: no host program asks it, and the plugin
+  switch still refuses to turn on. Part of #3298.
+- The two ends of the plugins' `git.*` channel exist, but neither is
+  wired into a plugin run in this release. The plugin operator's end
+  links all ten `git.*` functions and would forward each call to core
+  under the call's deadline (10 s) and the run's grants. Core's end
+  answers from its own clone with fixed git commands, the left-out
+  files absent at every commit. Its git runs at the top of the clone,
+  whatever `core.worktree` the clone's own config names, so every path
+  is named from there; the fixed options keep the clone's own diff
+  prefixes, `diff.relative` and submodule form from changing the lines
+  the left-out files are found by.
+  Core's git reads no config of the host or the system but a file the
+  clone's own config includes, and pins over the clone's own: no hook,
+  pager, editor, prompt, credential helper, signature check, file
+  system monitor, external diff or attributes file the config names, no
+  transport and no lazy fetch. No program these settings, a filter, a
+  text conversion or a diff driver name runs for any call, an included
+  file's settings among them. `git.status` runs no filter. A file whose
+  stat data match those the index holds, and were not taken in the
+  same tick the index was written, reads as the index holds it, so a
+  file checked out through a filter, a git-lfs one among them, reads
+  unchanged until its stat data change, by an edit or a touch alone,
+  then modified. Any other file is read
+  once, never through a symbolic link, and compared with the blob the
+  index holds: first as its bytes are, then, when neither has a NUL in
+  its first 8000 bytes, with CRLF line ends read as LF and each
+  expanded `$Id: ...$` read as `$Id$` on both sides. So a fresh clone with
+  `eol=crlf`, `ident` or `core.autocrlf` reads unchanged, and a change
+  made only of line endings is not listed, though git calls it
+  modified. A file that has to be read and is over the read cap, or
+  one that is not a regular file when it is opened, reads modified.
+  An entry the index marks
+  skip-worktree or assume-unchanged reads as the index holds it, and a
+  submodule is not read. `git.status` answers missing on a clone with
+  no work tree. `git.log` and
+  `git.blob` read the root commit's paths whatever the clone's
+  `log.showRoot`.
+  The channel has one version, and a frame that is cut short, carries
+  extra bytes, claims more than a cap or holds an argument of the wrong
+  shape is refused with a named error. A git path that is a pathspec
+  magic is refused, and a call refused by these rules sends nothing.
+  `git.head` answers the run's commit, not the clone's HEAD, and `HEAD`
+  in any other git call names the run's commit too; a revision that
+  names another HEAD, such as `main-worktree/HEAD`, `ORIG_HEAD` or
+  `origin/HEAD`, is refused. `git.status` lists tracked changes only;
+  `git.log` answers at most 1000 commits, whatever `max` asks;
+  `git.blob` answers missing for a blob no commit shows at a path, a
+  merge included; and a path the channel cannot carry, a name that is
+  not UTF-8 among them, is left out of listings (#3298).
+- The plugin operator links `model.chat` and forwards each call to
+  core over the run's channel, under the run's grants. The run waits
+  for the answer at most 300 s, and no longer than the run has left;
+  core's own call to the model has its fixed 300 s bound. A call that
+  answers in time gives back what it reserved and did not use; a call
+  that failed, or that the run stopped waiting for, keeps its
+  reservation spent; a call that never started gives back its whole
+  reservation; a model answer with no usage figures keeps its whole
+  hold, the prompt's tokens beside the ask, and gives nothing back. The
+  whole call is held before it is sent: the prompt's
+  tokens (its bytes over three, rounded up) beside the token ask, and a
+  call that is more than the run has left is refused with `budget` and
+  sends nothing and reserves nothing, and a token ask over 16384 is
+  refused too. Core answers it with the instance's own model and key,
+  which never travel on the channel. A prompt is at most 64 messages
+  of 1 MiB together; a call refused by these rules sends nothing and
+  spends nothing (#3298).
+- `tehas plugin --json` now shows the vetted serial of the adapter: the serial of the signed vetted list the host accepted when it has an entry for the adapter and the commit the release pins; before that, the `list_serial` of the default entry for the adapter and the commit the release pins; null when neither does. The row matches by plugin and the pinned commit, never by repository, and no accepted signed list is read on this path yet (#3345).
+- A manual session (`tehas dev`) works again on an instance that names
+  an upstream: it no longer stops with "GH_TOKEN is not set" after the
+  session's token was minted through the upstream. `tehas dev` and
+  `tehas plan` now take their session's token pair through one owner,
+  which asks the App nothing when an upstream is named (#4373).
+- `tehas start` reads the issue it approves through the tickets port instead of running `gh api` of its own: the read asks as the poll's reads do. On the plain path it is a few calls each held to 20 seconds (75 seconds or more in all when GitHub hangs); where the instance has an adapter host it asks the operator's host as the poll does, with each call held to that host's own limit for one request, 20 seconds by default. It takes the operator's road only where the adapter host is installed and on; elsewhere it reads GitHub directly whatever the drop in names. The adapter host's socket directory comes from `TEHAS_ADAPTER_SOCK_DIR` or, when the environment names none, from the drop in the plugin part leaves for the dispatcher's unit under `~/.config/systemd/user`; where that drop in is there and names no usable directory the command names the file and records nothing, and a host that has neither reads GitHub directly, as the poll does. Where the read has no site, the command names that and records nothing, instead of asking GitHub another way. A read whose request may have gone out and timed out says plainly that it timed out; only a read known not to have gone out says it was not sent. The answers, the exit statuses and the words for an issue that is not there, closed or a pull request are as before (tehas-app/tehas-factory#4373).
+- A blessed id counts only as the code host's answer for the repository
+  the vetted entry names. The seam that answers whether a plugin is
+  blessed now takes the code host's answer for a repository in place of
+  a bare id. Its one constructor takes the numeric repository id the
+  code host answers as `id`, a JSON integer, and a `node_id` is not
+  read. It ties the id to the repository asked and to the code host's
+  own `full_name` for it, byte for byte; the gate call site carries
+  the duty that the answer is its own read of the code host. A case is
+  built only through the seam and cannot be changed after it. A
+  vetted entry names its repository as the code host answers it: an
+  answer for another name, a renamed repository's new name or another
+  case is refused, naming both spellings. A plugin is blessed only when
+  every entry the host holds of it carries the mark and names the
+  repository the answer was asked for, and the release's blessed list
+  names the id the code host answered. An entry naming one repository
+  with the id of another is not blessed, an answer that is not whole is
+  refused, naming the field, an answer in which any object names a key
+  twice is refused, naming the key, and a host that cannot ask the code
+  host blesses nobody. Part of tehas-app/tehas-factory#4497.
+
+Nothing to do for adopters: no setting changes and no command changes.
+- `tehas setup` takes the adapter host's upstream: `--upstream <url>` with `--upstream-spki "<pins>"`, `--upstream-cert <path>` and `--upstream-cert-key <path>`, or `--upstream direct` for none. Each value is checked by the rule its setting holds, the four lines are written to `instance.env`, and setup prints the `sudo <root-owned copy>/bootstrap.sh plugins <user> --repo <owner/name> ...` run that carries them onto the adapter host's unit, the same form `install.sh` prints. The two paths are checked as paths only and the files behind them are never opened: root owns them and setup runs as the person.
+- The engine workflow only builds and checks pull requests. The separate
+  engine release, its tag and its environment are gone, and the repository
+  settings check no longer asks for them.
+- With an upstream named, the factory now stamps every port call it sends there: the call carries the caller's permission bound and the addresses the factory resolved for the upstream's name, and it carries no token. A call made upstream never asks the GitHub App for a mint, even when the App's id and key are in place. A call whose upstream name resolves to no address is held, and is never sent by the direct path. The cycle's and the gh shim's tokens are minted through the upstream when one is named; on the direct path every token is still minted through the GitHub App, where the app id and key settings stay required.
+- The adapter host has gained the ability to answer a cycle's mint through an upstream: where the instance names one, the host can ask the upstream's mint route through the same client the stamped calls use, and hands back the token and its expiry only after checking the answer key by key. The factory's own calls now ask the host for that mint: with an upstream named the cycle's code-host token, the token of the host's gh and git through the shim, the ids of `tehas ids record` and the project pin of `tehas setup` are minted through the upstream, and the App is asked nothing on that path. The minted token never enters a line the host writes.
+- A vetted entry may now name a pre-release version. A tag like `v1.0.0-rc.6` or `v1.0.0-beta.4` reads, and its entry stands beside a release entry. Nothing else widens: no other pre-release word, no second suffix, no build metadata and no `v` on a version. A pre-release sorts below its release, beta below rc, and its number compares as a number. The minor bump rule measures a pre-release against the highest taken release on its whole line, so a new commit cannot widen grants through the gap below a taken release on that line.
+- With `TEHAS_ADAPTER_UPSTREAM` naming an upstream, `tehasbot
+  github-token` with no flag is answered with the cycle's mint through
+  the adapter host: it gives the cycle's token, the one `--cycle`
+  gives, and its line names it as the cycle's token. `tehas plan` and
+  `tehas dev` take the session's mint alone on that path and ask the
+  GitHub App nothing. The asks the GitHub App answers alone (`--access`
+  and `--release`, which it mints, `--login`, which reads the App's
+  login, and `--check`, which checks what a token reaches and mints
+  nothing) still refuse with a named reason: the App is asked on the
+  direct path only, and the release read gets nothing through the
+  upstream. A refused renewal leaves a
+  still valid kept token in place until a good renewal replaces it, a
+  kept refusal time ahead of the clock or one that does not parse is
+  no recent failure, and a cause the host gives prints only in the
+  host's fixed words. The push words of `tehas update --check` name
+  the path the cycle token is asked along and say what to run there.
+  Without the setting everything works as before. (#4421)
+- Every member of a release tarball fits the tar header's name field for tags up to the length of v2.10.10-beta.10, and is a regular file or a directory.
+- With an upstream named the load needs no `TEHAS_GITHUB_APP_ID`: the
+  factory's tokens come through the adapter host. A `TEHAS_BOT_LOGIN`
+  line of instance.env is then read, not refused: its value must be
+  `<slug>[bot]`, and it gives the bot's and the millwright's login in
+  place of `state/github/login`. A malformed value stops every command
+  with 78, naming the setting and never echoing the value. `tehas setup`
+  with the four upstream options skips the GitHub App step: it asks no
+  App question and makes no App. `tehas api --json` lists
+  `adapter-upstream-login` last in `features`.
+- With an upstream named and no `TEHAS_BOT_LOGIN` line,
+  `state/github/login` answers only when it holds a login of the form
+  `<slug>[bot]`. Every load then says on stderr that the factory acts as
+  that App era login until its manager writes the line, and a file login
+  of another shape gives the factory no bot, which the load says once
+  too, naming the setting and the file and never the value.
+- `tehas setup` on the upstream path drops every credential source of the
+  person's from the run (gh tokens, host and config directory, the askpass
+  programs, git's environment-level helpers and config, git's file config
+  and the ssh agent, with no prompt left open) and gives its gh and git
+  only the factory's shim, so both fail closed without the token minted
+  through the upstream; a run that finds no shim installed stops, naming
+  the missing file. git answers no 401 with the person's netrc login (the
+  run names the empty `/dev/null` as the netrc and a HOME of the run's
+  own), and gh gets an empty config directory
+  of the run's own under `state/gh-config`. Neither the run nor the
+  first install of `install.sh` makes labels there, and each says the skip:
+  with an upstream named this release leaves the labels out, and industry
+  create and upgrade make them. An upstream
+  run that finds an App configured before sweeps that App's cached token,
+  expiry and installation from the app, access, release, cycle and session
+  places, and keeps every login file.
+- `console ids record` with an upstream named ends with its own status
+  75 when no token could be minted through it: the same command may
+  pass once the mint host answers. The first install of `install.sh`
+  goes on for that status alone and says so: the ids of the accounts
+  come with the first update, which records them, and until then no
+  label, tick, answer or comment counts from any account. Every other
+  failure of the record still stops the install with 78, and so does a
+  refused mint on an installed factory, whose mint host should answer.
+  With no upstream, or `direct`, a login that does not resolve still
+  stops the install with 78.
+- With an upstream named and no adapter host answering yet, `tehas setup`
+  says so in one line and goes on: the project pin and the ids of the
+  accounts wait for the first `tehas update`. On the upstream path the
+  update records the project pin first, asking GitHub for it only when
+  none is on record, and then the ids, one mint serving both, so a pin
+  that cannot be read stops it before any id is written. An update that
+  gets no token minted moves nothing and stops with 78 in a line naming
+  the mint: no adapter host answers (bring the adapter host up, or drop
+  the upstream setting), or the mint was refused (fix what the refusal
+  names, then run the update again). `bootstrap.sh plugins` writes,
+  beside the credential file, `~/.config/tehas/adapter-sock.env` holding
+  the adapter host's socket directory (one file per login user), and the
+  host's `env.sh` exports it, so a person's commands mint through that
+  socket too. `tehas setup` sets `TEHAS_FIRST_INSTALL` for both of its
+  `install.sh` runs: a record that could not mint through the upstream
+  goes on as on a first install.
+- With an upstream named, the one network ask `install.sh` makes for the
+  default branch runs with `HOME` at the run's own directory and a clean
+  environment: no netrc, gitconfig, askpass program or ssh agent of the
+  person's reaches it, on every path that runs `install.sh`, `tehas
+  update` included. When that home does not stand yet the ask is skipped
+  with a `WARN` to set `TEHAS_BRANCH`. `tehas setup --upstream direct`
+  takes the three upstream companion lines out of `instance.env` and
+  says each one as it goes.
+- A first install now runs a short checked script instead of a loose installer:
+  `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- <user>`.
+  `host/release/get` downloads the release, checks the tarball against its
+  `.sha256` and its minisign signature with the key held in the script (the
+  same key as `host/release/minisign.pub`, kept equal by
+  `test/release_install_test.sh`), and only then extracts the release's own
+  installer from the checked tarball and runs it with `--from`. Releases from
+  v2.1.0-beta.3 publish only the tarball, its `.sha256` and its `.minisig`,
+  so the old address `releases/latest/download/install` no longer serves.
+- A host that will not pipe a script can check a release by hand: take the
+  three files with `gh release download <tag> -R tehas-app/tehas-factory
+  --pattern 'tehas-*'` or with curl, run `sha256sum -c` and `minisign -Vm`
+  with the key of `host/release/minisign.pub` (id `FE1F47199BDF1A8A`),
+  extract the one member `host/release/install` from the checked tarball and
+  run `sudo sh install --from . --version <tag> <user>`. The commands to
+  copy are in the manual, at Releases, "The installer".
+- The key block rule runs before secret values are hidden, in the console mask, the mask of a log's lines and the MCP server's mask, its events answer included. A secret value of several lines counts as one value per line toward the most the MCP server takes, and a server given more does not start.
+- The mask of a log's lines judges a line the mask marked by its mark, and keeps the plain lines after it. The start of an entry's text in the console is cut at the end of a line.
+- A name given to the mask with `--private` that holds `*`, `[` or `]` is refused, and the command stops.
+- A private key printed over several entries of the console is masked in each of them: while its header is written without its footer, the console writes each line shaped as a key's body as `***`.
+- A text masked again keeps a private key's header and footer as the first mask wrote them.
+- A name given to the mask with `--private` that is a piece of a private key's header or footer line is refused, and the command stops.
+- An open private key keeps its type until its own footer: a header of any type opens a key of its words, a footer closes only the last open key of its own words, a key of its own type opened inside it closes with its own footer, and the lines read while a key is open are hidden as one text before the lines shaped as a key's body are written.
+- The console writer, the reader that seeds itself from a written file and the MCP server's events answer now judge the lines of an open key by one rule: a footer counts only at the start of its own text's line, a key that stands open ages out 2048 lines after the latest header so the events answer speaks again past it, and the file lines the mask never reads, the clip's `[...]` line and the status lines among them, are counted too.
+- A plugin run's `git.*` calls now charge the bytes of their answers to
+  the run's read pool, the same pool its `fs.*` reads spend from. An
+  answer the pool cannot hold answers `budget` and fails that call, not
+  the run: its data is dropped, nothing reaches the plugin, and the run
+  goes on and may make further calls. An answer that is refused before
+  the port is asked charges nothing.
+- Every read of a plugin context, `Ctx::read` included, now refuses a
+  viewer login that is empty, is past 64 characters, or holds a control
+  character. `Ctx::read` held the length bound before but read a
+  control character, and a serde read held no bound at all: it built a
+  viewer from any text. The `viewer.login` rule of the ctx schema says
+  the same, and the serialized form is unchanged
+  (tehas-app/tehas-factory#4768).
+- The plugin API now holds the rules of the signed-in login for a
+  pressed run (tehas-app/tehas-factory#3344): a `viewer` carries the
+  checked session's login and no more, a run that has one is left with
+  no `keep` and no `model` in its grants and with no `keep`, `record`,
+  `issue:*`, `model:`, `http` or `net:` words in a grants line, and its
+  result is never the shared output other people see. A viewer's login
+  is now private and read through `Viewer::login()` (it was a public
+  field in the 2.1 betas). Reading a ctx now refuses a `viewer` on any
+  trigger but a press. Nothing else is wired into a run yet: the press
+  runner takes these up when it is built.
 
 ### Adopter action
 
@@ -969,6 +1340,40 @@ An instance that names an upstream needs its pins in
   and parallel-cli trees. Until it runs, `tehas update --check` says
   Dependencies: NOT OK. The update rebuilds the sandbox image, since its
   shellcheck and Playwright pins moved too.
+
+A root `tehas.toml` that is not valid TOML is now refused whole, as is
+a `[plugin]` table holding any key other than `left-out`: the file is
+refused and the defaults are never read in its place. Nothing else to
+do. The rules are read from a commit's own `tehas.toml` and hold for
+the view and the core's git answers alike; no run reads them until the
+run wiring lands.
+
+A plugin's `/state` now holds at most 256 MiB in all, at most 10,000
+files and directories in all, and nothing past 64 levels below
+`/state`: a write past any of these answers `too-large` and leaves
+nothing behind, so a plugin that keeps more than that between runs
+must keep the rest of its files elsewhere. Past a bound every new
+write answers `too-large` until the plugin removes files, which its
+`keep` grant lets it do.
+
+Nothing to do. Nothing changes on a host until the operator's run
+wiring lands: neither end of the git channel is wired into a plugin run
+yet.
+
+Nothing to do. Nothing changes on a host until the operator's run
+wiring lands: neither end of the model call is wired into a plugin
+run yet.
+
+To run on the upstream path, name the upstream and its three companions
+in `instance.env` (or give them to `tehas setup`), and have the
+factory's manager write the bot's login as a `TEHAS_BOT_LOGIN` line in
+instance.env, of the form `<slug>[bot]`. Without that line, a
+`state/github/login` of that same form answers, and every load says on
+stderr that the factory acts as that login until the line is written; a
+file login of another shape gives the factory no bot. A host whose
+adapter drop ins were written before this release: run `sudo
+bootstrap.sh plugins` again, so the person's commands find the adapter
+host's socket.
 
 ## v2.0.1 (2026-12-03)
 
