@@ -475,7 +475,10 @@ fn the_persons_lift_lets_the_start_proceed_with_the_door_down() {
         PLUGIN,
         "plugin guard unavailable: the plugin operator is not running",
     );
-    assert!(gate::lift(&mut entries, 7), "the lift marks the standing hold");
+    assert!(
+        gate::lift(&mut entries, 7),
+        "the lift marks the standing hold"
+    );
     gate::write_book(home.path(), &entries).expect("the book is written");
     let door = a_door("lift-down", Script::None);
     let mut x = a_fake(&manifest_of(true));
