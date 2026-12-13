@@ -197,6 +197,13 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
         at.state(HomeState::VettedBundleStaging),
     );
     let kept = super::stored_list(home).map(|l| l.serial);
+    // The accepted list's own bytes, read beside its serial: one serial
+    // signs one list, so at the accepted serial a candidate must carry
+    // the accepted list's bytes again, or one serial has signed two
+    // lists (the equal serial floor of 4.1, as the core's accept rule
+    // holds it; the accepted bytes again may verify, as that rule lets
+    // the same list stand again).
+    let stored_bytes = fs::read(&list_at).ok();
     for signer in &allowed {
         let named = |why: String| {
             format!(
@@ -242,6 +249,13 @@ fn vetted(home: &Path, fetch: &crate::ListFetch, check: &crate::ListCheck, said:
                 discard(
                     said,
                     format!("its serial {} is below the accepted {kept}", parsed.serial),
+                );
+                continue;
+            }
+            if parsed.serial == kept && stored_bytes.as_deref() != Some(list.as_slice()) {
+                discard(
+                    said,
+                    format!("its serial {kept} equals the accepted {kept} but its bytes differ"),
                 );
                 continue;
             }
@@ -762,6 +776,91 @@ mod tests {
         assert!(!Home::new(home.path())
             .state(HomeState::VettedListStaging)
             .exists());
+    }
+
+    /// One serial signs one list: at the accepted serial a candidate
+    /// whose bytes differ from the accepted list's is the double signing
+    /// the core's floor refuses (the same shape as the core's equal
+    /// serial refusal of the accept rule), so the update's own floor
+    /// refuses it too: discarded with both serials named, the staged
+    /// pair removed, and the accepted pair stays in force.
+    #[test]
+    fn a_list_at_the_accepted_serial_with_other_bytes_is_discarded() {
+        let home = TestDir::new("plugin-update-vetted-equal");
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let good = list_json(7);
+        super::step(
+            &mut x,
+            &home,
+            &home,
+            &on(&[]),
+            &fetcher(good.as_bytes(), b"bundle"),
+            &verifies,
+        );
+        // The same serial signed over other bytes: another list under the
+        // very serial the host already accepted.
+        let twin = good.replace(&"a".repeat(64), &"b".repeat(64));
+        assert_ne!(twin, good);
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let got = super::step(
+            &mut x,
+            &home,
+            &home,
+            &on(&[]),
+            &fetcher(twin.as_bytes(), b"bundle twin"),
+            &verifies,
+        );
+        assert_eq!(held_list(&home).as_deref(), Some(good.as_bytes()));
+        assert!(
+            got.lines
+                .iter()
+                .any(|l| l.contains("its serial 7 equals the accepted 7 but its bytes differ")),
+            "{:?}",
+            got.lines
+        );
+        assert!(!Home::new(home.path())
+            .state(HomeState::VettedListStaging)
+            .exists());
+    }
+
+    /// The accepted list may be fetched again: at the accepted serial the
+    /// candidate that carries the accepted list's own bytes is that list,
+    /// so it verifies and is stored as any fresh candidate is, and no
+    /// floor speaks against it.
+    #[test]
+    fn the_accepted_list_at_the_accepted_serial_verifies_again() {
+        let home = TestDir::new("plugin-update-vetted-equal-same");
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let good = list_json(7);
+        super::step(
+            &mut x,
+            &home,
+            &home,
+            &on(&[]),
+            &fetcher(good.as_bytes(), b"bundle"),
+            &verifies,
+        );
+        let mut x = Fake::new();
+        x.on(SYSTEMCTL_BIN, ok(""));
+        let got = super::step(
+            &mut x,
+            &home,
+            &home,
+            &on(&[]),
+            &fetcher(good.as_bytes(), b"bundle"),
+            &verifies,
+        );
+        assert_eq!(held_list(&home).as_deref(), Some(good.as_bytes()));
+        assert!(
+            !got.lines.iter().any(|l| l.contains("vetted list of")
+                && (l.contains("refused") || l.contains("below") || l.contains("bytes differ"))),
+            "{:?}",
+            got.lines
+        );
+        assert!(!got.refused);
     }
 
     /// Bytes that are no list under the reader's schema are refused the

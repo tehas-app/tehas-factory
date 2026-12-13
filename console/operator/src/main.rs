@@ -42,11 +42,11 @@ fn main() -> ExitCode {
         // `test`. USAGE names none of it, as it names no part of `test`
         // that belongs to a person.
         ["vet", dir] if !dir.is_empty() => vet(dir),
-        // `service` is the door: it listens on the socket given on its
-        // standard input and answers every ask of a run through
-        // `tehas_operator::service`. No unit starts it yet. USAGE names
-        // none of it, as it names no part of `vet` that belongs to a
-        // person.
+        // `service` is the door, which the instance's operator unit
+        // (host/plugins/tehas-op.service) starts: it listens on the
+        // socket given on its standard input and answers every ask of a
+        // run through `tehas_operator::service`. USAGE names none of it,
+        // as it names no part of `vet` that belongs to a person.
         ["service"] => service(),
         _ => {
             eprintln!("{USAGE}");

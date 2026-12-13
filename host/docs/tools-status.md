@@ -79,7 +79,7 @@ building feature on a lab host](/tools-update#proving-a-building-feature-on-a-la
 A lab build with the variable unset names no building feature:
 
 ```
-features  a lab build: TEHAS_TEST_FEATURES names plugins, still being built
+features  a lab build: TEHAS_TEST_FEATURES names work-orders, still being built
 features  a lab build: TEHAS_TEST_FEATURES names no building feature
 features  TEHAS_TEST_FEATURES is set and this build does not read it: take it out
 ```

@@ -1339,8 +1339,28 @@ if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
           own_clean+=(-u "GIT_CONFIG_KEY_$n" -u "GIT_CONFIG_VALUE_$n")
         done
       fi
+      # The sweep takes the factory's pairs with the person's, and those
+      # are how lib/github-app.sh gives git the factory's credential
+      # helper (host/env.sh sources it): this ask reaches github.com, so
+      # the helper must stand. The pairs are asked of the same function
+      # the login shell calls, in a shell of its own so none of its
+      # exports reaches this script, and they go after the sweep.
+      factory=()
+      if [ -r "$root/lib/github-app.sh" ]; then
+        while IFS= read -r -d '' kv; do
+          case $kv in GIT_CONFIG_*) factory+=("$kv") ;; esac
+        done < <(
+          # The empty environment: what the person's shell carries must not
+          # ride along into the ask under the factory's names.
+          # shellcheck disable=SC2016 # the inner shell reads $1 itself
+          env -i PATH="$PATH" TEHAS_HOME="$TEHAS_HOME" "${BASH:-bash}" \
+            -c '. "$1" >/dev/null 2>&1 && tehas_github_app_env && env -0' \
+            bash "$root/lib/github-app.sh" 2>/dev/null
+        )
+      fi
       own_home=(
         "${own_clean[@]}"
+        "${factory[@]}"
         HOME="$own" NETRC=/dev/null GIT_CONFIG_GLOBAL=/dev/null
         GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
       )

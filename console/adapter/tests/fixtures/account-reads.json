@@ -1,0 +1,126 @@
+{
+  "repository": "acme/widgets",
+  "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
+  "admitted": [
+    {
+      "case": "the account of an id by a literal of digits",
+      "group": "id",
+      "port": "code-host.account_of_id",
+      "route": {"operation": "AccountOfId", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/42", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "the account of an id by a single variable",
+      "group": "id",
+      "port": "code-host.account_of_id_var",
+      "route": {"operation": "AccountOfIdVar", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid", "source": "argument"}]}
+    },
+    {
+      "case": "the account of a login by a literal",
+      "group": "login",
+      "port": "code-host.account_of_login",
+      "route": {"operation": "AccountOfLogin", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/octocat", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "the account of a login by a single variable",
+      "group": "login",
+      "port": "code-host.account_of_login_var",
+      "route": {"operation": "AccountOfLoginVar", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{login}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "login", "ty": "login", "source": "argument"}]}
+    }
+  ],
+  "refused": [
+    {
+      "case": "a write of the account of an id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "POST", "path": "/user/42", "keys": [], "pools": ["writes"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a write of the account of a login",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "POST", "path": "/users/octocat", "keys": [], "pools": ["writes"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a repository named past the login",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/x/repos/y", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "an id one segment deeper",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/1/x", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a variable id one segment deeper",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}/x", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid", "source": "argument"}]}
+    },
+    {
+      "case": "a login past its segment",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{login}/repos", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "login", "ty": "login", "source": "argument"}]}
+    },
+    {
+      "case": "bare users",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "bare user",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "users with a trailing slash",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "user with a trailing slash",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "an id percent escaped",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/%34%32", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "a login percent escaped",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/%6Fctocat", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "the account of an id in capitals",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/User/42", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "the account of a login in capitals",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/USERS/octocat", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    },
+    {
+      "case": "two variables for one account",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{first}{last}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "first", "ty": "text(100)", "source": "argument"}, {"name": "last", "ty": "text(100)", "source": "argument"}]}
+    },
+    {
+      "case": "a repository by its id keeps its own refusal",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/repositories/1", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    }
+  ],
+  "credential": {
+    "origin": {"id": "api", "host": "api.example.com"},
+    "routes": [
+      {"operation": "RepositoryRead", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/{repo}/issues", "keys": [], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "repo", "ty": "text(100)", "source": "instance"}]},
+      {"operation": "AccountOfId", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "id", "ty": "bigid", "source": "argument"}]},
+      {"operation": "AccountOfLogin", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{login}", "keys": [], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "login", "ty": "login", "source": "argument"}]}
+    ],
+    "methods": [
+      {"name": "code-host.repository_read", "operation": "RepositoryRead"},
+      {"name": "code-host.account_of_id", "operation": "AccountOfId"},
+      {"name": "code-host.account_of_login", "operation": "AccountOfLogin"}
+    ],
+    "cases": [
+      {
+        "port": "code-host.repository_read",
+        "request": {"method": "GET", "path": "/repos/acme/{repo}/issues", "args": []},
+        "sends": "/repos/acme/widgets/issues"
+      },
+      {
+        "port": "code-host.account_of_id",
+        "request": {"method": "GET", "path": "/user/{id}", "args": [["id", "583231"]]},
+        "sends": "/user/583231"
+      },
+      {
+        "port": "code-host.account_of_login",
+        "request": {"method": "GET", "path": "/users/{login}", "args": [["login", "octocat"]]},
+        "sends": "/users/octocat"
+      }
+    ]
+  }
+}

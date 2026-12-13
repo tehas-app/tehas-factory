@@ -1209,10 +1209,14 @@ fn served_hold_keys_are_always_fresh() {
 /// slow and its frame never reaches the responder, though no single
 /// wait passes the deadline. The frame sent whole well inside the
 /// deadline is answered. The timings are loose on purpose: the law
-/// asserts the cut, never its instant.
+/// asserts the cut, never its instant. The peer first has a whole
+/// frame answered and is then held open until the served end has
+/// returned: the dribble starts while the served end stands waiting on
+/// its read, and only the deadline can end the stream, never a close.
 #[test]
 fn the_frame_deadline_cuts_a_frame_dribbled_past_its_last_byte() {
     use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
     let allowed = Allowed {
         git: true,
         tokens: None,
@@ -1230,7 +1234,21 @@ fn the_frame_deadline_cuts_a_frame_dribbled_past_its_last_byte() {
     // frame does not.
     let (mut peer, served) = UnixStream::pair().expect("a socket pair");
     let dribbled = whole.clone();
+    let (hold, keep) = mpsc::channel::<()>();
+    let hand = frame(Call::Head, Vec::new());
+    // The writer first has a whole frame answered: that answer says the
+    // served end is back to waiting on the next frame, so the deadline
+    // runs from the dribble's first byte however these threads are
+    // scheduled. The writer then holds the peer open until the served
+    // end has put its end down: only the deadline can end the stream.
     let writer = std::thread::spawn(move || {
+        peer.set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a wait on the handshake answer");
+        peer.write_all(&hand).expect("the handshake goes");
+        match read_frame(&mut peer) {
+            Ok(got) => assert_eq!((got.call, got.id), (Call::Head, 9)),
+            Err(e) => panic!("the served end never answered the handshake: {e:?}"),
+        }
         let (first, rest) = dribbled.split_at(1);
         let (middle, last) = rest.split_at(rest.len() - 1);
         let _ = peer.write_all(first);
@@ -1238,6 +1256,7 @@ fn the_frame_deadline_cuts_a_frame_dribbled_past_its_last_byte() {
         let _ = peer.write_all(middle);
         std::thread::sleep(Duration::from_millis(250));
         let _ = peer.write_all(last);
+        let _ = keep.recv();
     });
     let (_d, day) = book("frame-deadline");
     let mut served = served;
@@ -1249,11 +1268,18 @@ fn the_frame_deadline_cuts_a_frame_dribbled_past_its_last_byte() {
         &day,
         &limits,
         |_| None,
-        |_| {
-            ran.set(ran.get() + 1);
-            Reply::Answer(Answer::Paths(vec!["a.md".into()]))
+        |request| {
+            if matches!(request, Request::Files { .. }) {
+                ran.set(ran.get() + 1);
+            }
+            match request {
+                Request::Head => Reply::Answer(Answer::Text(SHA.into())),
+                _ => Reply::Answer(Answer::Paths(vec!["a.md".into()])),
+            }
         },
     );
+    // The served end has returned: the writer may let the peer go.
+    drop(hold);
     writer.join().expect("the writer ends");
     match ended {
         Err(Broken::Io(e)) => assert_eq!(

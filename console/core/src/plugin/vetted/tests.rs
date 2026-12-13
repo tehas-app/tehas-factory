@@ -1066,6 +1066,27 @@ fn blessed_only_for_a_listed_immutable_id() {
     assert_eq!(run.source, EntrySource::List);
 }
 
+/// The seam's caller reads the answer's own words: the repository it was
+/// asked for, and the numeric id the code host answered for that
+/// repository. The accessors answer only what
+/// [`RepositoryAnswer::from_code_host`] tied together: the asked name is
+/// the one the caller asked and the code host confirmed, and the id is
+/// the numeric answer, never the `node_id` the fixture's answer also
+/// carries. A caller cannot point either at another repository or
+/// another id: the fields stay private.
+#[test]
+fn the_answer_keeps_its_repository_and_its_answered_id_for_its_caller() {
+    let answer = answer_for(REVIEW_REPO, BLESSED_ID);
+    assert_eq!(answer.asked(), REVIEW_REPO);
+    assert_eq!(answer.id(), BLESSED_ID);
+    // Another repository, another answer: each keeps its own pair.
+    let other_repo = "someone-else/plugin-review";
+    let other = answer_for(other_repo, OTHER_ID);
+    assert_eq!(other.asked(), other_repo);
+    assert_eq!(other.id(), OTHER_ID);
+    assert_ne!(answer.id(), other.id(), "the id answers its own repository");
+}
+
 #[test]
 fn a_renamed_or_moved_repository_keeps_its_id_and_stays_blessed() {
     // The file names ids, never owner and name: the entry carries
