@@ -841,9 +841,9 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   malformed index line shows whole when it fits, else its first fault
   with at most 16 printed characters before it.
 - The pinned Node moves from 26.13.1 to 26.15.0.
-- The pinned gh moves from 2.105.0 to 2.106.1.
+- The pinned gh moves from 2.105.0 to 2.107.0.
 - The pinned shellcheck moves from 0.11.0 to 0.12.0.
-- The pinned Pi moves from 1.5.2 to 1.9.0.
+- The pinned Pi moves from 1.5.2 to 1.10.0.
 - The pinned ctx7 moves from 0.12.2 to 0.13.3.
 - The pinned parallel-cli moves from 0.9.4 to 0.11.4.
 - The pinned Playwright moves from 1.65.1 to 1.66.0.
@@ -1226,6 +1226,10 @@ Nothing to do for adopters: no setting changes and no command changes.
   field in the 2.1 betas). Reading a ctx now refuses a `viewer` on any
   trigger but a press. Nothing else is wired into a run yet: the press
   runner takes these up when it is built.
+
+### Held back
+
+- parallel-cli 1.1.0 is out, a new major version. `host/versions.env` keeps 0.11.4: the move is a person's call.
 
 ### Adopter action
 
