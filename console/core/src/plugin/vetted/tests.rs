@@ -1,6 +1,8 @@
 //! The 4.1 law list against fixture signed lists (plugin spec 2.0.0 part
 //! 4.1; tehas-app/tehas-factory#3302): a badly signed list changes nothing
-//! and warns; a list with a lower serial is discarded; a revoked commit
+//! and warns; a list with a lower serial is discarded; the law list
+//! carries the refusal of an equal serial over other bytes, in the accept
+//! rule and the auto-approval gate alike; a revoked commit
 //! stops receiving new port calls within the tick; a list not refreshed
 //! for 4 hours warns and holds nothing, even when its signing time is
 //! weeks old; a revoked adapter commit falls back to the newest
@@ -422,7 +424,9 @@ fn an_equal_serial_at_the_same_bytes_is_accepted_at_least_not_greater() {
 /// The floor is "at least" over the accepted list's own bytes, not over
 /// any bytes: a validly signed candidate at the accepted serial whose
 /// bytes differ is one serial signed over two lists, and is refused.
-/// The refusal names the equal serial and both digests.
+/// The refusal names the equal serial and both digests. Bytes to digest
+/// is the edge's contract, and core keys on the supplied digest: the law
+/// supplies one the edge would compute for other bytes.
 #[test]
 fn an_equal_serial_with_other_bytes_is_refused() {
     let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
@@ -445,6 +449,76 @@ fn an_equal_serial_with_other_bytes_is_refused() {
         }
         other => panic!("expected the refusal of the equal serial, got {other:?}"),
     }
+}
+
+/// The twin of the accept law in the auto-approval gate: a validly
+/// signed candidate at the accepted serial whose bytes differ is one
+/// serial signed over two lists, and the gate must refuse it too. It
+/// can never auto-approve a pin from bytes the accept rule would
+/// discard.
+#[test]
+fn auto_approval_refuses_an_equal_serial_with_other_bytes() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    // One plugin row renamed: different bytes at the same serial, the
+    // port still signing them, and a digest the edge would compute for
+    // bytes other than the accepted list's.
+    let changed = String::from_utf8(fixture_list(7))
+        .expect("utf8")
+        .replace("review-old", "review-new");
+    let fake = Fake(accepted_outcome(changed.as_bytes()));
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: changed.as_bytes(),
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin_ok(),
+            accepted: &accepted,
+            candidate_digest: &"c".repeat(64),
+            now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
+        },
+    );
+    assert_eq!(
+        out,
+        AutoApproval::Refused(AutoApprovalRefusal::SerialEqualBytesDiffer {
+            serial: 7,
+            got: "c".repeat(64),
+            want: accepted.digest().to_string(),
+        })
+    );
+}
+
+/// The equal case with the identical list keeps answering as it does
+/// today: the accepted list, again, at its own serial re-verifies and
+/// approves its pin.
+#[test]
+fn auto_approval_re_verifies_the_accepted_list_at_its_own_serial() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    let fake = Fake(accepted_outcome(&list_bytes_of(7)));
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: &list_bytes_of(7),
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin_ok(),
+            accepted: &accepted,
+            candidate_digest: &accepted.digest,
+            now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
+        },
+    );
+    assert_eq!(
+        out,
+        AutoApproval::Approved {
+            serial: 7,
+            commit: COMMIT.to_string(),
+            dist_sha256: HASH.to_string(),
+        }
+    );
 }
 
 #[test]

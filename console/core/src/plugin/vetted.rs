@@ -83,7 +83,8 @@ pub mod verify;
 pub const STALE_AFTER: i64 = 4 * 3600;
 
 /// The serial of the signed list: increasing, and a candidate below the
-/// accepted one is discarded (4.1).
+/// accepted one is discarded (4.1). At the accepted serial the list may
+/// only be the accepted list's own bytes.
 pub type Serial = u64;
 
 /// The moment a check runs at, seconds since the epoch. The rules take it
@@ -2628,6 +2629,25 @@ pub enum Discard {
     Schema(String),
 }
 
+/// The equal serial floor, one check shared by the accept rule and the
+/// auto-approval gate so the two gates cannot drift apart: one serial
+/// signs one list, so at the accepted serial the candidate must be the
+/// accepted list's own bytes. Some with that refusal when it is not,
+/// naming the serial and both digests.
+fn equal_serial_refusal(
+    serial: Serial,
+    accepted: &AcceptedRecord,
+    digest: &str,
+) -> Option<Discard> {
+    (serial == accepted.serial() && digest != accepted.digest()).then(|| {
+        Discard::SerialEqualBytesDiffer {
+            serial,
+            got: digest.to_string(),
+            want: accepted.digest().to_string(),
+        }
+    })
+}
+
 /// The one accept rule of 4.1, beside the port: a candidate is accepted
 /// only when its signature and certificate pass, its serial is at least
 /// the accepted one (and at an equal serial its digest is the accepted
@@ -2659,13 +2679,10 @@ pub fn accept_candidate(
     }
     // The floor is at least over the accepted list's own bytes: at an
     // equal serial the candidate is the accepted list again, or it is
-    // one serial signed over two lists.
-    if list.serial == accepted.serial() && digest != accepted.digest() {
-        return Err(Discard::SerialEqualBytesDiffer {
-            serial: list.serial,
-            got: digest.to_string(),
-            want: accepted.digest().to_string(),
-        });
+    // one serial signed over two lists. The check is shared with the
+    // auto-approval gate.
+    if let Some(discard) = equal_serial_refusal(list.serial, accepted, digest) {
+        return Err(discard);
     }
     Ok(accepted.merged(list, digest, now))
 }
@@ -2695,6 +2712,15 @@ pub enum AutoApprovalRefusal {
     /// The list's serial is below the accepted one, and its bytes are
     /// not the accepted list's.
     SerialLower { got: Serial, want: Serial },
+    /// Its serial equals the accepted one but its bytes differ from the
+    /// accepted list's: one serial signed over two lists, refused by the
+    /// same shared check as the accept rule, so the two gates cannot
+    /// drift apart. The serial and both digests are named.
+    SerialEqualBytesDiffer {
+        serial: Serial,
+        got: String,
+        want: String,
+    },
     /// The list has expired: an expired list turns off auto-approval of
     /// new commits and holds nothing else (4.1).
     Expired,
@@ -2721,7 +2747,10 @@ pub enum AutoApprovalRefusal {
 /// the law runs on fixture verifiers; the digests are the sha256 of the
 /// bytes, which the edge computed: core keeps digests, never computes
 /// them. A candidate whose bytes are the accepted list's (same digest)
-/// may re-verify at the accepted serial: the same list, again. The pin
+/// may re-verify at the accepted serial: the same list, again. At the
+/// accepted serial no other bytes pass: the gate holds the accept rule's
+/// refusal of one serial signed over two lists, through the same shared
+/// check, so the two gates cannot drift apart. The pin
 /// is the pinned plugin's, and only that plugin's row decides it (R8):
 /// rows of other plugins at the same commit never do. It is judged
 /// against the record as it will be once the list is merged, so nothing
@@ -2771,6 +2800,19 @@ pub fn check_auto_approval(verifier: &dyn VettedListVerifier, case: &ApprovalCas
         return AutoApproval::Refused(AutoApprovalRefusal::SerialLower {
             got: list.serial,
             want: accepted.serial(),
+        });
+    }
+    // The floor is at least over the accepted list's own bytes here too:
+    // the equal serial is refused over other bytes by the same shared
+    // check as the accept rule, so the gate never approves from bytes
+    // the accept rule would discard.
+    if let Some(Discard::SerialEqualBytesDiffer { serial, got, want }) =
+        equal_serial_refusal(list.serial, accepted, candidate_digest)
+    {
+        return AutoApproval::Refused(AutoApprovalRefusal::SerialEqualBytesDiffer {
+            serial,
+            got,
+            want,
         });
     }
     let after = accepted.merged(list, candidate_digest, now);
