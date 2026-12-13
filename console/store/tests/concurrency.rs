@@ -1113,8 +1113,10 @@ fn region(src: &str, from: &str, until: &str) -> String {
     src[a..a + b].to_string()
 }
 
-const STARVED_CASE: &str = "fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost";
-const AFTER_STARVED_CASE: &str = "#[test]\nfn three_batches_of_rows_keep_their_own_keys_and_check_counts_them";
+const STARVED_CASE: &str =
+    "fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost";
+const AFTER_STARVED_CASE: &str =
+    "#[test]\nfn three_batches_of_rows_keep_their_own_keys_and_check_counts_them";
 
 #[test]
 fn the_release_of_the_held_lock_holds_no_sleep_and_no_fixed_window() {
@@ -1148,7 +1150,11 @@ fn the_asking_again_of_a_busy_answer_waits_until_the_held_lock_is_gone() {
     // held lock is gone, and the gone word must be answered as the last
     // holder goes rather than at the next look at a clock.
     let src = this_file();
-    let road = region(&src, "let (out, timed) = if retried {", "let waits = met_lock(&out);");
+    let road = region(
+        &src,
+        "let (out, timed) = if retried {",
+        "let waits = met_lock(&out);",
+    );
     let gate = format!("release.{}gone", "");
     assert!(
         road.contains(&gate),
