@@ -297,7 +297,9 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
         one["chat"] = json!(chat);
         assert!(fits(&one, &s), "{chat}");
     }
-    for not in ["annex", "Slack", "a_b", "2obeya"] {
+    // 2.1 drops industry's ticket wizard (tehas-app/tehas-factory#4886):
+    // wizard names no chat host, and no listing names it.
+    for not in ["annex", "wizard", "Slack", "a_b", "2obeya"] {
         let mut one = sample.clone();
         one["chat"] = json!(not);
         assert!(!fits(&one, &s), "{not} is no chat host");

@@ -191,6 +191,10 @@ pub struct Reading {
     pub dist_files: Vec<(String, Vec<u8>)>,
     /// Each rule the commit breaks.
     pub refusals: Vec<String>,
+    /// What the commit still names that the host ignores, each a line to
+    /// show: a skill's chat that 2.1 drops. Deprecated for removal in v3.0,
+    /// when such a name is a refusal.
+    pub notes: Vec<String>,
 }
 
 impl Reading {
@@ -307,7 +311,18 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
     };
     for path in &m.skills {
         let said = match file(path, skill::BYTES_MAX as u64) {
-            Ok(Some(b)) => skill::read(&b).err(),
+            Ok(Some(b)) => match skill::read(&b) {
+                Ok(f) => {
+                    r.notes.extend(f.ignored.iter().map(|c| {
+                        format!(
+                            "skill {}: the {c} chat is gone from 2.1 and is ignored",
+                            super::quoted(path)
+                        )
+                    }));
+                    None
+                }
+                Err(why) => Some(why),
+            },
             Ok(None) => Some(format!("not in {place}")),
             Err(why) => Some(why),
         };
@@ -779,7 +794,7 @@ pub(super) mod tests {
             (
                 "plugin-skills-chat",
                 "---\ndescription: Grill\nchats: [Slack]\n---\n### Grill\n",
-                "frontmatter.chats: \"Slack\" is not a chat: one of wizard, assistant, plugin or an annex name",
+                "frontmatter.chats: \"Slack\" is not a chat: one of assistant, plugin or an annex name",
             ),
         ] {
             let (home, mut x) = good(
