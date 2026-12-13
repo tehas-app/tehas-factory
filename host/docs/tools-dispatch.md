@@ -13,6 +13,7 @@ script as `tehasbot dispatch`.
 ```
 tehas dispatch --dry-run       # report the decision, change nothing
 tehas dispatch                 # start the cycles there is room for, then return
+tehas dispatch --once          # one poll, then exit: the named single pass
 tehas dispatch --soon          # ask for a poll, return at once
 tehas dispatch --help          # print the usage of the command, call nothing
 ```
@@ -27,6 +28,12 @@ for another program on the host, such as a webhook receiver or a script, to
 wake the dispatcher between two runs of the timer; it needs no GitHub token and
 calls nothing. [`tehas wake`](/api#tehas-wake) is the same ask in the factory
 API, with `--json`.
+
+`--once` runs the same single poll as no argument and exits on its answer:
+the one pass under the name a release's control run asks the dispatcher by.
+It asks nothing more of the dispatcher than a plain poll does, and answers
+the same statuses, 78 included when the adapter host is given and does not
+answer, before the poll writes anything.
 
 `--help` (or `-h`) prints the header comment of the command and exits 0; it
 works even on a host with no instance settings yet. Any other argument, or more

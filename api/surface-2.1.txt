@@ -99,3 +99,4 @@ flag plugin test --json
 flag setup --app-client-id
 flag setup --app-secret-file
 setting TEHAS_BOT_LOGIN
+flag dispatch --once

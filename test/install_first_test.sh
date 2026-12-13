@@ -8,23 +8,29 @@
 . "$(dirname "$0")/install_lib.sh" || exit 1
 real_console
 
-t_case "labels that cannot be made leave the first install owed, and the next run does it"
+t_case "labels that cannot be made leave only the labels owed: the core units are enabled"
 fresh
 instance
 t_stub gh 'case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"s0\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *) [ "$1" != label ] || exit 1 ;; esac'
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "later: ./install.sh again   (the first install's labels or units are not done: tehas labels failed)"
-t_eq "$([ -e "$th/state/first-install" ] && echo owed)" "owed"
+t_eq "$(t_calls systemctl)" "--user daemon-reload
+--user enable --now tehas-dispatch.timer tehas-dispatch.path"
+t_contains "$t_out" "the labels are not made (tehas labels failed)"
+t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
+t_contains "$(cat "$th/state/update-pending")" "labels"
 t_run "$install --check"
 t_eq "$t_rc" 1
-t_contains "$t_out" "First install: NOT DONE (labels and core units; ./install.sh does them)"
-t_stub gh
+t_lacks "$t_out" "First install: NOT DONE"
+t_contains "$t_out" "Follow-ups:   NOT DONE"
+# On this installed home the copies of a rerun record nothing more, so only
+# the failed first install itself can put the labels step back into a record.
+: >"$th/state/first-install"
+: >"$th/state/update-pending"
 rm -f "$T"/calls/*
 t_run "$install"
-t_contains "$t_out" "first install: labels made in acme/widget"
-t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
-t_contains "$(t_calls systemctl)" "--user enable --now tehas-dispatch.timer tehas-dispatch.path"
+t_contains "$(cat "$th/state/update-pending")" "labels"
+t_stub gh
 
 t_case "an id that is not the recorded one stops the install with 78 and names both"
 fresh
