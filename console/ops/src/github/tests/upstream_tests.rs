@@ -3034,6 +3034,7 @@ fn the_update_gate_home_child() {
         "GH_CONFIG_DIR",
         "GH_TOKEN",
         "TEHAS_GH_TOKEN",
+        "TEHAS_ADAPTER_SOCK_DIR",
     ] {
         match std::env::var_os(name) {
             Some(v) => tehas_core::outln!("{name}={}", v.to_string_lossy()),
@@ -3112,7 +3113,11 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
 /// ends 0 the same process still holds the person's HOME, no NETRC and
 /// the person's gh config directory, so the install.sh and the finisher
 /// it goes on to spawn keep the person's environment; the gh child the
-/// record ran still saw the run's own HOME.
+/// record ran still saw the run's own HOME. The socket directory the
+/// host wrote in the person's file is no credential: it stands in the
+/// process when it came only from the file, so the finisher's
+/// `tehasbot github-token --cycle` finds the mint port as it did before
+/// the guard.
 #[test]
 fn the_update_gate_leaves_the_process_the_person_environment() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
@@ -3126,7 +3131,8 @@ fn the_update_gate_leaves_the_process_the_person_environment() {
             .any(|l| l == format!("HOME={}", crate::github::git_home(&run.home).display())),
         "the record's gh saw the run's own HOME: {seen}"
     );
-    // The process kept the person's names as they stood before the gate.
+    // The process kept the person's names as they stood before the gate,
+    // and gained the host's socket directory the file named.
     let person = run.d.path().display().to_string();
     for line in [
         format!("HOME={person}"),
@@ -3134,6 +3140,7 @@ fn the_update_gate_leaves_the_process_the_person_environment() {
         "GH_CONFIG_DIR=/opt/personal/gh-config".to_string(),
         "GH_TOKEN=personal-gh-token".to_string(),
         "TEHAS_GH_TOKEN=personal-shim-token".to_string(),
+        format!("TEHAS_ADAPTER_SOCK_DIR={}", sock_of(&run._sock).display()),
     ] {
         assert!(
             said.lines().any(|l| l == line),
