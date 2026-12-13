@@ -11,7 +11,10 @@
 //! gh's exit status, and 403 or 429 when gh's error stream says so, else `-`.
 //! Nothing else reaches the line: not the token, not a body, not a field value.
 //! `gh api graphql` always posts, so it is told by the operation at the start
-//! of its query: a mutation is a write of kind `api POST` (#792). The ask is
+//! of its query: a mutation is a write of kind `api POST` (#792). Only a
+//! query given plain after a field flag is a document this rule reads: a
+//! document carried by `--input` or asked for from a file or standard input
+//! is no text the rule can read, and the ask is a write. The ask is
 //! the bare word `graphql` wherever it stands among the call's words: a
 //! method word before or after it hides nothing, and only a word the call
 //! carries as a flag's value says nothing. A long flag this does not
@@ -88,6 +91,8 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
     let mut graphql = false;
     let mut unknown = false;
     let mut query = "";
+    let mut query_seen = false;
+    let mut input_seen = false;
     let mut prev = "";
     for a in args {
         let a = a.as_str();
@@ -125,6 +130,7 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
                 fields = true;
                 if let Some(q) = value.strip_prefix("query=").filter(|_| flag == "-f") {
                     query = q;
+                    query_seen = true;
                 }
             }
         } else if let Some(m) = a.strip_prefix("--method=") {
@@ -133,24 +139,28 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
             repo = r.to_string();
         } else if a == "graphql" && !as_value {
             graphql = true;
-        } else if matches!(a, "--field" | "--raw-field" | "--input") {
+        } else if a == "--input" {
+            fields = true;
+            input_seen = true;
+        } else if matches!(a, "--field" | "--raw-field") {
             fields = true;
         } else if let Some(v) = ["--field=", "--raw-field=", "--input="]
             .iter()
             .find_map(|p| a.strip_prefix(p))
         {
             fields = true;
-            if let Some(q) = v
-                .strip_prefix("query=")
-                .filter(|_| !a.starts_with("--input="))
-            {
+            if a.starts_with("--input=") {
+                input_seen = true;
+            } else if let Some(q) = v.strip_prefix("query=") {
                 query = q;
+                query_seen = true;
             }
         } else if a.starts_with("--") && !as_value && !known_long(a) {
             unknown = true;
         } else if let Some(q) = a.strip_prefix("query=") {
             if given {
                 query = q;
+                query_seen = true;
             }
         } else if a.starts_with(|c: char| c.is_ascii_alphabetic())
             && a.contains('/')
@@ -167,7 +177,16 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
         return Some(("api POST".to_string(), repo, number));
     }
     if graphql {
-        return mutation(query).then(|| ("api POST".to_string(), repo, String::new()));
+        // The ask always posts, so it is a read only when the rule can see
+        // its document: a document carried by --input, or asked for from a
+        // file (`@file`) or from standard input (`-`), is a write unless the
+        // query text is visible to the rule and names no mutation. What the
+        // rule cannot read, it cannot call a read.
+        let visible = query_seen && !input_seen && !query.starts_with('@') && query != "-";
+        if !visible || mutation(query) {
+            return Some(("api POST".to_string(), repo, String::new()));
+        }
+        return None;
     }
     let kind = match method.to_uppercase().as_str() {
         "" if fields => "api POST".to_string(),
@@ -353,7 +372,9 @@ pub(crate) fn line(at: i64, w: &Write, rc: i32, marker: &str) -> String {
 /// short list, the same as host/sandbox/gh-shim, and anything else counts as
 /// a write, so a command gh adds later is refused too. `gh api` reads with
 /// `-X GET`, with no method, no field and no long flag this cannot read, or
-/// as a graphql query that names no mutation.
+/// as a graphql query given plain that names no mutation: a document
+/// carried by an input flag or asked for from a file or standard input is
+/// no text the rule reads, so the ask is a write.
 pub(crate) fn reads(args: &[String]) -> bool {
     let a = |k: usize| args.get(k).map(String::as_str).unwrap_or("");
     match (a(0), a(1)) {
