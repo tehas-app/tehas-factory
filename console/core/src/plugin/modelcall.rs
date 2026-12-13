@@ -55,23 +55,10 @@ pub fn respond(
     curl: Curl,
     request: &Chat,
 ) -> Reply {
-    if let Err(bad) = request.check() {
-        let error = match bad {
-            Bad::TooLarge => ErrorName::TooLarge,
-            _ => ErrorName::Refused,
-        };
-        return failure(
-            error,
-            format!(
-                "model.chat: not the request the call carries ({})",
-                bad.name()
-            ),
-        );
+    if let Some(refusal) = refused_before_send(upstream, request) {
+        return refusal;
     }
-    let url = match serveable(upstream) {
-        Some(url) => url,
-        None => return unavailable("model.chat: the instance's model endpoint is not its own"),
-    };
+    let url = serveable(upstream).expect("the pre-send checks passed the upstream");
     let auth = auth_from(&upstream.key, get);
     let body = match request_body(upstream, request) {
         Ok(body) => body,
@@ -104,6 +91,36 @@ pub fn respond(
         Err(_) => return unavailable("model.chat: the model could not be asked"),
     };
     answer(&out, hold(request))
+}
+
+/// The checks `respond` makes before anything is sent to the model: the
+/// request's shape, and the instance's own setting of the upstream and
+/// of its answer body. Some is a refusal `respond` answers with no call
+/// at all, and the served end settles it at none; None says the request
+/// may reach the model, so every failure from there is one that may have
+/// reached it and keeps its whole hold. The served end of a run's socket
+/// calls this before it calls `respond` and answers its refusal itself:
+/// nothing sent settles none, everything past the send settles whole.
+pub(crate) fn refused_before_send(upstream: &Upstream, request: &Chat) -> Option<Reply> {
+    if let Err(bad) = request.check() {
+        let error = match bad {
+            Bad::TooLarge => ErrorName::TooLarge,
+            _ => ErrorName::Refused,
+        };
+        return Some(failure(
+            error,
+            format!(
+                "model.chat: not the request the call carries ({})",
+                bad.name()
+            ),
+        ));
+    }
+    if serveable(upstream).is_none() {
+        return Some(unavailable(
+            "model.chat: the instance's model endpoint is not its own",
+        ));
+    }
+    request_body(upstream, request).err()
 }
 
 /// What one call holds: `prompt_tokens` of the request's messages beside

@@ -787,6 +787,7 @@ fn granted(
         day,
         limits,
         Ticker::new(move || base, |_| {}),
+        |_| None,
         |request| {
             ran.push(request.call());
             respond(request)
@@ -1083,6 +1084,111 @@ fn two_chats_whose_holds_pass_the_tally_refuse_the_second() {
     );
 }
 
+/// Law: a chat whose call failed after it may have reached the model
+/// keeps its whole hold: a responder that answers `timeout`, or
+/// `unavailable` after the send, leaves the day and the run's tally
+/// charged the figure the checks held, the prompt's tokens beside the
+/// ask, as an answer with no usage figures already keeps all of it.
+#[test]
+fn a_failure_after_the_call_keeps_the_whole_hold() {
+    for error in [ErrorName::Timeout, ErrorName::Unavailable] {
+        let allowed = Allowed {
+            git: true,
+            tokens: Some(100),
+        };
+        // A prompt of 8 bytes: 3 tokens, beside the ask of 60: each chat
+        // holds 63. The first keeps its 63 when it fails, so the second
+        // of the same 63 no longer fits the tally of 100.
+        let one = frame(
+            Call::Chat,
+            Request::Chat(chat_holding(8, 60)).encode().unwrap(),
+        );
+        let mut input = Vec::new();
+        input.extend(one.clone());
+        input.extend(one);
+        let (_d, day) = book("hold-kept");
+        let (ended, replies, ran) = granted(input, &allowed, &day, &roomy(), |_| {
+            Reply::Failure(error, "model.chat: the model did not answer".to_string())
+        });
+        assert!(matches!(ended, Ok(())), "{ended:?}");
+        assert_eq!(
+            ran,
+            [Call::Chat],
+            "{error:?}: the second chat ran after the first kept its hold"
+        );
+        assert!(is_failure(&replies[0], error), "{:?}", replies[0]);
+        assert!(
+            is_failure(&replies[1], ErrorName::Budget),
+            "{:?}",
+            replies[1]
+        );
+        assert_eq!(
+            day.spent_today("calc", std::time::SystemTime::now()),
+            63,
+            "{error:?}: the failed call gave its hold back"
+        );
+    }
+}
+
+/// Law: a refusal the pre-send check answers, before anything of the
+/// call may have reached the model, spends none of the run's tokens on
+/// core's side: the responder never runs, the day keeps none of the
+/// hold, and the tally gives the whole figure back.
+#[test]
+fn a_pre_send_refusal_spends_nothing_of_the_run() {
+    let allowed = Allowed {
+        git: true,
+        tokens: Some(100),
+    };
+    // A prompt of 8 bytes: 3 tokens, beside the ask of 60: each chat
+    // holds 63 of the 100. The second reaching the pre-send check at
+    // all says the first gave its 63 back to the tally.
+    let one = frame(
+        Call::Chat,
+        Request::Chat(chat_holding(8, 60)).encode().unwrap(),
+    );
+    let mut input = Vec::new();
+    input.extend(one.clone());
+    input.extend(one);
+    let (_d, day) = book("pre-send");
+    let mut duplex = Duplex {
+        input: Cursor::new(input),
+        output: Vec::new(),
+    };
+    let base = Instant::now();
+    let ran = Cell::new(0usize);
+    let ended = serve_granted_on(
+        &mut duplex,
+        &allowed,
+        "calc",
+        &day,
+        &roomy(),
+        Ticker::new(move || base, |_| {}),
+        |_| {
+            Some(Reply::Failure(
+                ErrorName::Unavailable,
+                "model.chat: the instance's model endpoint is not its own".to_string(),
+            ))
+        },
+        |request| {
+            ran.set(ran.get() + 1);
+            chat_reply(1)
+        },
+    );
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(ran.get(), 0, "a chat the check refused ran");
+    let replies = replies_of(&duplex.output);
+    assert_eq!(replies.len(), 2);
+    for reply in &replies {
+        assert!(is_failure(reply, ErrorName::Unavailable), "{reply:?}");
+    }
+    assert_eq!(
+        day.spent_today("calc", std::time::SystemTime::now()),
+        0,
+        "a refusal before the model spent the day"
+    );
+}
+
 /// Law: core keeps its own read pool for the run: git answers are
 /// charged to it as they go, an answer past the pool is refused
 /// `budget` and never reaches the peer, and a pool once spent answers
@@ -1196,6 +1302,7 @@ fn a_slow_or_flooding_peer_is_cut() {
         &day,
         &limits,
         Ticker::new(move || clock.now(), |_| {}),
+        |_| None,
         |_| {
             ran.set(ran.get() + 1);
             Reply::Answer(Answer::Yes(true))

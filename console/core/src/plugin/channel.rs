@@ -34,8 +34,10 @@
 //! answer what they are asked, and [`serve_granted`] for the end that
 //! first refuses what the run was not granted, keeps core's own tally
 //! of the run's grant, its own read pool and the plugin's day
-//! (`crate::plugin::day`), and cuts a peer that stalls or floods. The
-//! laws of that end stand in `laws` below.
+//! (`crate::plugin::day`), and cuts a peer that stalls or floods. Its
+//! pre-send check answers what a chat fails before anything of it may
+//! have reached the model, so a failure past the send keeps its whole
+//! hold. The laws of that end stand in `laws` below.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -1203,9 +1205,12 @@ fn settle_left(left: &mut Option<u32>, asked: u32, used: u64) {
 /// ends. A chat runs only on a model grant, and only while the figure
 /// the call holds, the prompt's tokens beside the token ask, fits the
 /// run's grant, the core's own tally of the run's held and spent tokens,
-/// and the plugin's day in `day`; it settles against the day with what
-/// the model answered, none when the call failed before an answer. A git
-/// call runs only on a git grant, and
+/// and the plugin's day in `day`. It settles against the day with what
+/// the model answered, with nothing of its hold when `pre_send` refused
+/// it before anything may have been sent, and with its whole hold when
+/// the call itself failed: a failure past the send may have reached the
+/// model, and fail closed means keeping the charge. A git call runs only
+/// on a git grant, and
 /// while its answer fits the core's read pool of `limits`. A frame whose
 /// head is read but whose body is not a request of its call is answered
 /// `refused` and runs nothing. A peer that sends a frame too slowly or
@@ -1219,6 +1224,7 @@ pub fn serve_granted(
     plugin: &str,
     day: &DayBook,
     limits: &Limits,
+    pre_send: impl FnMut(&Chat) -> Option<Reply>,
     respond: impl FnMut(&Request) -> Reply,
 ) -> Result<(), Broken> {
     let armed = stream.try_clone().map_err(Broken::Io)?;
@@ -1233,12 +1239,18 @@ pub fn serve_granted(
         day,
         limits,
         Ticker::new(Instant::now, arm),
+        pre_send,
         respond,
     )
 }
 
 /// The served loop of `serve_granted` over any stream, with the clock and
-/// the socket's arm in `ticker`, so the laws drive it with their own.
+/// the socket's arm in `ticker` and the chat's pre-send checks in
+/// `pre_send`, so the laws drive it with their own. The wiring gives
+/// `pre_send` as `crate::plugin::modelcall::refused_before_send` for the
+/// instance's own upstream: its refusal answers without the call
+/// reaching `respond`, and everything `respond` itself answers failed
+/// after the send may have left.
 pub(crate) fn serve_granted_on<S: Read + Write>(
     stream: &mut S,
     allowed: &Allowed,
@@ -1246,6 +1258,7 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
     day: &DayBook,
     limits: &Limits,
     ticker: Ticker,
+    mut pre_send: impl FnMut(&Chat) -> Option<Reply>,
     mut respond: impl FnMut(&Request) -> Reply,
 ) -> Result<(), Broken> {
     let mut meter = Meter {
@@ -1323,9 +1336,16 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
                     reply_frame(stream, &frame, reply)?;
                     continue;
                 }
-                let reply = respond(&request);
+                let (reply, reached) = match pre_send(chat) {
+                    Some(refusal) => (refusal, false),
+                    None => (respond(&request), true),
+                };
                 let used = match &reply {
                     Reply::Answer(Answer::Chat(answer)) => u64::from(answer.tokens),
+                    // Past the send a failure may have reached the
+                    // model: fail closed and keep the whole hold, as an
+                    // answer with no usage figures already does.
+                    _ if reached => held,
                     _ => 0,
                 };
                 day.settle(plugin, hold, used, SystemTime::now());
