@@ -103,6 +103,18 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
             })
         }
         [verb] if *verb == "skills" => Ok(Words::Skills { chat: None, json }),
+        // The wizard's chat is gone from 2.1 (tehas-app/tehas-factory#4886):
+        // asking for it is a bad argument that says so, not the bare usage.
+        // Deprecated for removal in v3.0, when the name is any word off the
+        // grammar.
+        [verb, flag, chat]
+            if *verb == "skills" && *flag == "--chat" && *chat == plugin::manifest::GONE_CHAT =>
+        {
+            eprintln!(
+                "tehas plugin skills: the {chat} chat is gone: 2.1 drops industry's ticket wizard, so no skill shows there"
+            );
+            Err(exit::USAGE)
+        }
         [verb, flag, chat] if *verb == "skills" && *flag == "--chat" && skills::is_chat(chat) => {
             Ok(Words::Skills {
                 chat: Some(chat.to_string()),
@@ -2067,12 +2079,15 @@ mod tests {
             })
         );
         assert_eq!(
-            words_of(&["skills", "--chat", "wizard", "--json"]),
+            words_of(&["skills", "--chat", "assistant", "--json"]),
             Ok(Words::Skills {
-                chat: Some("wizard".into()),
+                chat: Some("assistant".into()),
                 json: true
             })
         );
+        // 2.1 drops the wizard's chat (tehas-app/tehas-factory#4886): asking
+        // for it is a bad argument. Deprecated for removal in v3.0.
+        assert_eq!(words_of(&["skills", "--chat", "wizard"]), Err(64));
         assert_eq!(
             words_of(&["skills", "--chat", "plugin"]),
             Ok(Words::Skills {
