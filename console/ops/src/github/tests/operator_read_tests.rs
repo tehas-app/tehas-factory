@@ -252,17 +252,27 @@ fn a_drop_in_naming_a_directory_asks_the_operator_there() {
 }
 
 /// A drop in that is there and gives no directory to ask: it cannot be
-/// read, names no `TEHAS_ADAPTER_SOCK_DIR`, or names an empty one. The run
-/// is refused by name, and the line names the file itself and the setting
-/// it should hold, with the directory the units take there, so a person can
-/// fix that file; the caller's maker never runs, gh runner included.
+/// read, names no `TEHAS_ADAPTER_SOCK_DIR`, or names a blank one, empty or
+/// only spaces. The run is refused by name, and the line names the file
+/// itself and the setting it should hold, with the directory the units
+/// take there, and says which of the two the file is missing, so a person
+/// can fix that file; the caller's maker never runs, gh runner included.
 #[test]
 fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
-    for body in [
-        "[Service]\n",
-        "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n",
-        "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\"   \"\n",
-        "[Service]\nEnvironment=TEHAS_REPO=acme/widget\n",
+    for (body, said) in [
+        ("[Service]\n", "names no TEHAS_ADAPTER_SOCK_DIR"),
+        (
+            "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n",
+            "names a blank TEHAS_ADAPTER_SOCK_DIR",
+        ),
+        (
+            "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\"   \"\n",
+            "names a blank TEHAS_ADAPTER_SOCK_DIR",
+        ),
+        (
+            "[Service]\nEnvironment=TEHAS_REPO=acme/widget\n",
+            "names no TEHAS_ADAPTER_SOCK_DIR",
+        ),
     ] {
         let person = person_home("badplug");
         plant_drop_in(&person, body);
@@ -284,6 +294,10 @@ fn a_drop_in_that_names_no_usable_directory_is_refused_by_name() {
         assert!(
             why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
             "the line names the drop in that stands in the way: {why}"
+        );
+        assert!(
+            why.contains(said),
+            "the line says what the file lacks ({body:?}): {why}"
         );
         assert!(
             why.contains(tehas_core::features::ADAPTER_SOCK_VAR),

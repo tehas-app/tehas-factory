@@ -1617,22 +1617,23 @@ fn lender_with(
 /// way, so a person can act on it.
 ///
 /// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and naming a directory in `lookup`:
-///     that directory. A value that is empty or only spaces names no
-///     directory and counts as unset, for the environment's value and for
-///     the value in the drop in alike. (b) Else the drop in that
+///     that directory, any spaces about the value trimmed away. A value
+///     that is empty or only spaces counts as unset for the environment;
+///     a blank value in the drop in is refused by name under (b). (b)
+///     Else the drop in that
 ///     `bootstrap.sh plugins` leaves for the dispatcher's unit,
 ///     `HOME`/.config/systemd/user/tehas-dispatch.service.d/
 ///     tehas-adapter.conf, read from the person's home as `lookup` gives
-///     it: the directory its `Environment` line names; a drop in that
+///     it: the directory its `Environment` line names, spaces about it
+///     trimmed; a drop in that
 ///     cannot be read, that names no `TEHAS_ADAPTER_SOCK_DIR`, or that
 ///     names a blank one, is refused by name. Only the one form that
 ///     `bootstrap.sh` writes is read, `Environment=TEHAS_ADAPTER_SOCK_DIR=
 ///     <dir>`: any other form of the line is refused by name. (c) Else,
 ///     with no drop in: no adapter host for this instance. The plugin
-///     part is what serves
-///     an instance with an adapter host: every release install carries the
-///     adapter's program in libexec, so that program alone is no evidence
-///     and the drop in is the one left.
+///     part is what serves an instance with an adapter host: every
+///     release install carries the adapter's program in libexec, so
+///     that program alone is no evidence and the drop in is the one left.
 pub(crate) fn adapter_sock_dir(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
@@ -1678,7 +1679,7 @@ pub(crate) fn adapter_sock_dir(
         )),
         Some(dir) if dir.trim().is_empty() => Err(refuse_the_drop_in(
             &drop_in,
-            "names an empty TEHAS_ADAPTER_SOCK_DIR",
+            "names a blank TEHAS_ADAPTER_SOCK_DIR",
         )),
         Some(dir) => Ok(Some(dir)),
     }
