@@ -79,8 +79,11 @@ pub(crate) fn classify(args: &[String]) -> Option<Write> {
 // a call with neither is a read. graphql always posts, so the first word of
 // its document says everything (#792): the ask is the bare word graphql
 // wherever it stands, and a method word before or after it changes nothing
-// of that; only the word a flag carries as its value says nothing. The document is the value of the field named query as -f gives
-// it: -F gives a variable, which is no document. A long flag the rule does
+// of that; only the word a flag carries as its value says nothing. The
+// document is the value of the field named query that stands last, as -f
+// gives it: -F gives a variable, which is no document, so an assignment
+// through the variable flag marks the ask a write on either side of the
+// flag. A long flag the rule does
 // not know, an abbreviation of a known one included, decides as a write:
 // what it carries cannot be told.
 fn api(args: &[String]) -> Option<(String, String, String)> {
@@ -92,11 +95,13 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
     let mut unknown = false;
     let mut query = "";
     let mut query_seen = false;
+    let mut var_query = false;
     let mut input_seen = false;
     let mut prev = "";
     for a in args {
         let a = a.as_str();
         let given = matches!(prev, "-f" | "--field" | "--raw-field");
+        let after_var_flag = prev == "-F";
         // The word is a flag's value when the word before it names a flag
         // that takes one: as a value it says nothing of its own.
         let as_value = matches!(
@@ -128,9 +133,17 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
                 method = value.to_string();
             } else {
                 fields = true;
-                if let Some(q) = value.strip_prefix("query=").filter(|_| flag == "-f") {
-                    query = q;
-                    query_seen = true;
+                if let Some(q) = value.strip_prefix("query=") {
+                    if flag == "-f" {
+                        // The document is the query assignment that stands
+                        // last, so each one replaces the value before it.
+                        query = q;
+                        query_seen = true;
+                    } else {
+                        // An assignment through the variable flag: the rule
+                        // reads no document there, so the ask is a write.
+                        var_query = true;
+                    }
                 }
             }
         } else if let Some(m) = a.strip_prefix("--method=") {
@@ -161,6 +174,8 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
             if given {
                 query = q;
                 query_seen = true;
+            } else if after_var_flag {
+                var_query = true;
             }
         } else if a.starts_with(|c: char| c.is_ascii_alphabetic())
             && a.contains('/')
@@ -178,11 +193,14 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
     }
     if graphql {
         // The ask always posts, so it is a read only when the rule can see
-        // its document: a document carried by --input, or asked for from a
-        // file (`@file`) or from standard input (`-`), is a write unless the
-        // query text is visible to the rule and names no mutation. What the
-        // rule cannot read, it cannot call a read.
-        let visible = query_seen && !input_seen && !query.starts_with('@') && query != "-";
+        // its document: the document is the assignment that stands last,
+        // and one carried by --input, asked for from a file (`@file`) or
+        // from standard input (`-`), or arriving through the variable flag,
+        // is a write unless the query text the rule keeps is visible to the
+        // rule and names no mutation. What the rule cannot read, it cannot
+        // call a read.
+        let visible =
+            query_seen && !input_seen && !var_query && !query.starts_with('@') && query != "-";
         if !visible || mutation(query) {
             return Some(("api POST".to_string(), repo, String::new()));
         }
