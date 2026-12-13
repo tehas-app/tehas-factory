@@ -129,3 +129,76 @@ fn the_run_total_counts_out_and_work_together() {
         "a /out write over the shared total was not refused: {at_out:?}"
     );
 }
+
+/// A `/out` or `/work` write may not build a tree deeper than the
+/// cleaning walks, nor one that would take the set past the cleaning's
+/// entry bound: past either the cleaning refuses, the set stands under
+/// the operator's runs directory for good, so the write is refused
+/// before anything is created. The bounds are the cleaning's own, not
+/// looser numbers of the port's.
+#[test]
+fn a_write_builds_no_tree_the_cleaning_cannot_walk() {
+    let keep = tempfile::tempdir().expect("a place for the run");
+    let mut files = port(out_only(keep.path()));
+    // The deepest allowed chain is CLEAN_DEPTH_MAX parts below `/out`:
+    // one part more is refused before anything is made.
+    let deep: Vec<String> = (0..tehas_operator::rundirs::CLEAN_DEPTH_MAX + 1)
+        .map(|i| format!("d{i}"))
+        .collect();
+    let deep_path = format!("/out/{}", deep.join("/"));
+    let refused = files.write(&path(&deep_path), b"deep".to_vec());
+    assert!(
+        matches!(refused, Err(Error::TooLarge(_))),
+        "a write deeper than the cleaning walks was not refused: {refused:?}"
+    );
+    assert!(
+        !keep.path().join("out").join(&deep[0]).exists(),
+        "the refused deep write made a directory anyway"
+    );
+    // A chain as deep as the cleaning walks still writes.
+    let ok: Vec<String> = (0..tehas_operator::rundirs::CLEAN_DEPTH_MAX)
+        .map(|i| format!("o{i}"))
+        .collect();
+    files
+        .write(&path(&format!("/out/{}", ok.join("/"))), b"ok".to_vec())
+        .expect("a write as deep as the cleaning walks goes through");
+    // The entry bound: each write below is a chain of fifty directories
+    // and a file, fifty-one entries. The write that would take the set
+    // past the number of entries the cleaning can walk is refused, and
+    // none of it stands behind.
+    let mut built = 0usize;
+    let mut refusal = None;
+    for j in 0..400 {
+        let chain: Vec<String> = (0..50).map(|p| format!("p{p}")).collect();
+        let p = format!("/out/c{j}/{}", chain.join("/"));
+        match files.write(&path(&p), b"x".to_vec()) {
+            Ok(()) => built += 1,
+            Err(Error::TooLarge(why)) => {
+                assert!(why.contains("entries"), "the refusal named no entry bound: {why}");
+                refusal = Some(j);
+                break;
+            }
+            Err(e) => panic!("the wide fill hit {e:?} at chain {j}, not an entry refusal"),
+        }
+    }
+    let refused_at = refusal.expect("no write was ever refused by the entry bound");
+    // The bound is the cleaner's own and no looser number: a hundred
+    // chains of fifty-one entries are inside it, and the set that
+    // stands does not pass it.
+    assert!(
+        built > 100,
+        "the entry bound refused too early, after {built} chains"
+    );
+    assert!(
+        built * 51 <= tehas_operator::rundirs::CLEAN_ENTRIES_MAX,
+        "the set stands past the entry bound the cleaning walks: {built} chains"
+    );
+    assert!(
+        !keep
+            .path()
+            .join("out")
+            .join(format!("c{refused_at}"))
+            .exists(),
+        "the refused wide write made a directory anyway"
+    );
+}

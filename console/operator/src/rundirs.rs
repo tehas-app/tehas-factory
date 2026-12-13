@@ -48,11 +48,15 @@ const VIEW: &str = "view";
 
 /// How deep the cleaning walks below the run's directory: the same 64
 /// levels `/state` may hold. Past it the cleaning reports what it could
-/// not take and stops descending; it never loops.
-const CLEAN_DEPTH_MAX: usize = 64;
+/// not take and stops descending; it never loops. The `fs` port writes
+/// by this bound too, so no write builds a tree the cleaning would
+/// refuse to take.
+pub const CLEAN_DEPTH_MAX: usize = 64;
 
 /// How many entries the cleaning walks in all. Past it it reports too.
-const CLEAN_ENTRIES_MAX: usize = 10_000;
+/// The `fs` port writes by this bound too, so no write builds a set the
+/// cleaning would refuse to walk.
+pub const CLEAN_ENTRIES_MAX: usize = 10_000;
 
 /// How the operator opens its own directories: read only, never a
 /// link, never waiting, and the descriptor does not cross an exec.
