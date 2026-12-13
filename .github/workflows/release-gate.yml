@@ -41,7 +41,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-proofs
+  group: release-gate-${{ inputs.commit }}
   cancel-in-progress: false
 jobs:
   gate:
