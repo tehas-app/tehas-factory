@@ -1614,12 +1614,12 @@ mod tests {
     }
 
     #[test]
-    fn plugins_set_on_stops_a_release_load_with_the_held_reason() {
+    fn plugins_follow_their_switch_at_the_load() {
+        // The hold is lifted: on loads as any other switch, with no test
+        // variable and in a release.
         for value in ["on", "1"] {
-            assert_eq!(
-                refused(&[&format!("TEHAS_PLUGIN={value}")]),
-                format!("TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out (see {FILE})")
-            );
+            let vars = loads(&[&format!("TEHAS_PLUGIN={value}")]);
+            assert_eq!(vars.text("TEHAS_PLUGIN"), "1", "{value}");
         }
         for value in ["off", "0", ""] {
             let vars = loads(&[&format!("TEHAS_PLUGIN={value}")]);

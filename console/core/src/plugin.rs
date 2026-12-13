@@ -1,4 +1,4 @@
-//! Plugins, shipped and held off on a release (docs/specs/2026-11-21-plugins.md):
+//! Plugins, shipped and lifted (docs/specs/2026-11-21-plugins.md):
 //! programs from pinned git repositories. Here are the grammar of their
 //! settings and the capabilities, which the settings' rules, the manifest's
 //! reader and `tehas plugin` share, and the parts that are rules: what a

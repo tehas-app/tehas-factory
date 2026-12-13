@@ -1869,28 +1869,30 @@ manifest and its grants may change or go in 2.1. What 2.x promises plugins
 is in [the rules for 2.x](#the-rules-for-2x) and in what 2.0 holds for
 2.1, below.
 
-Shipped in 2.1, and held off in a release. `api/surface-2.1.txt` freezes the
+Shipped in 2.1, and lifted: the release that held plugins off now turns
+them on with their switch. `api/surface-2.1.txt` freezes the
 word `plugins` of `features`, the field `flags.plugins`, and the seven
 settings `TEHAS_PLUGIN`, `TEHAS_PLUGINS`, `TEHAS_PLUGINS_MAX`,
 `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`, `TEHAS_PLUGIN_ACCESS` and
 `TEHAS_PLUGIN_GATE_ADDR`. The commands of `tehas plugin`, the two flags of
 `tehas setup` below and the plugin schemas stay open: the open list of
 `console/tests/surface.rs` keeps them off the surface, and they are not
-contract until they leave it. Off by default; a release refuses
-`TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1`, stops every command with exit 78 and
-says `TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. A person's access to a plugin's view reads the code host's
+contract until they leave it. Off by default; `TEHAS_PLUGIN=on` or `1`
+turns the feature on: the three verbs that need the feature run,
+`tehas update` fetches and prepares each pinned plugin and restarts the
+gate, and install.sh installs the gate and its unit. A person's access to
+a plugin's view reads the code host's
 `Identity::standing`, and a custom role counts as `read` at most, never
 above.
 
-- `tehas api --json` has `"plugins": false` in `flags`, and the word
-  `plugins` in `features`.
+- `tehas api --json` has `"plugins"` in `flags`, `true` with the switch on
+  and `false` off, and the word `plugins` in `features` either way.
 - The six own settings `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
   `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_ACCESS` and
-  `TEHAS_PLUGIN_GATE_ADDR` are checked and inert while a release holds the
-  feature: a malformed line stops every command with exit 78 by its rule,
-  and a good one does nothing.
-- The list form, `tehas plugin` and `tehas plugin --json`, answers with
-  exit 0: it shows the adapter's row and each plugin as `off` with the
+  `TEHAS_PLUGIN_GATE_ADDR` are checked by their rules and against each
+  other: a malformed line stops every command with exit 78.
+- With the feature off, the list form, `tehas plugin` and `tehas plugin
+  --json`, answers with exit 0: it shows the adapter's row and each plugin as `off` with the
   reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`
   and `tehas plugin test` exit 78, and `tehas update` still fetches and
   builds no plugin. `tehas plugin check <dir>` runs: it reads a local
