@@ -76,6 +76,50 @@ fn denied(w: &World) -> String {
     std::fs::read_to_string(w.t().join("denied")).unwrap_or_default()
 }
 
+/// Record one 1.x label row: the words of its write, as the journal of the
+/// old kind kept them, for an issue the site marks as running.
+fn label_row(w: &World, at: &str, issue: u64, action: &str) {
+    let args = format!(r#"{{"gh":["issue","edit","{issue}","--add-label","state:running"]}}"#);
+    let words = [
+        "--kind",
+        "label-add",
+        "--issue",
+        &issue.to_string(),
+        "--args",
+        &args,
+    ];
+    let rec = [
+        &["journal-record", "--poll", at][..],
+        &words,
+        &["--before", at],
+    ]
+    .concat();
+    assert_eq!(w.store(&rec).rc, 0);
+    assert_eq!(w.store(&["journal-attempt", "--action", action]).rc, 0);
+}
+
+/// Record one 1.x comment row: its text kept only as a sum, as the journal
+/// of the old kind kept it.
+fn comment_row(w: &World, at: &str, issue: u64, action: &str, sum: &str) {
+    let args = format!(r#"{{"input":{{"sha256":"{sum}"}}}}"#);
+    let words = [
+        "--kind",
+        "comment-post",
+        "--issue",
+        &issue.to_string(),
+        "--args",
+        &args,
+    ];
+    let rec = [
+        &["journal-record", "--poll", at][..],
+        &words,
+        &["--before", at],
+    ]
+    .concat();
+    assert_eq!(w.store(&rec).rc, 0);
+    assert_eq!(w.store(&["journal-attempt", "--action", action]).rc, 0);
+}
+
 /// No line of the denied programs is a run of gh.
 fn no_gh_ran(w: &World) {
     let runs = denied(w);
@@ -197,7 +241,7 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
 
 /// A 1.x label row and a 1.x comment row of the journal settle from the
 /// ports: the marks answer the label read and the notes the comment read,
-/// with no gh run.
+/// and nothing named gh is run.
 #[test]
 fn a_label_row_and_a_comment_row_settle_through_the_ports() {
     let body = "the text this poll means to post";
@@ -213,38 +257,8 @@ fn a_label_row_and_a_comment_row_settle_through_the_ports() {
     let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
         let at = w.row(&["poll-begin"])["at"].to_string();
         let at = at.trim_matches('"');
-        let words = [
-            "--kind",
-            "label-add",
-            "--issue",
-            "7",
-            "--args",
-            r#"{"gh":["issue","edit","7","--add-label","state:running"]}"#,
-        ];
-        let rec = [
-            &["journal-record", "--poll", at][..],
-            &words,
-            &["--before", at],
-        ]
-        .concat();
-        assert_eq!(w.store(&rec).rc, 0);
-        assert_eq!(w.store(&["journal-attempt", "--action", "1"]).rc, 0);
-        let words = [
-            "--kind",
-            "comment-post",
-            "--issue",
-            "7",
-            "--args",
-            &format!(r#"{{"input":{{"sha256":"{sum}"}}}}"#),
-        ];
-        let rec = [
-            &["journal-record", "--poll", at][..],
-            &words,
-            &["--before", at],
-        ]
-        .concat();
-        assert_eq!(w.store(&rec).rc, 0);
-        assert_eq!(w.store(&["journal-attempt", "--action", "2"]).rc, 0);
+        label_row(w, at, 7, "1");
+        comment_row(w, at, 7, "2", &sum);
     });
     assert_eq!(r.rc, 0, "{}", r.out);
     no_gh_ran(&w);
@@ -407,38 +421,8 @@ fn the_record_counts_the_new_reads_across_a_reconnect() {
         std::fs::write(w.cycles_dir().join("9.end-failed.json"), format!("{rec}\n")).unwrap();
         let at = w.row(&["poll-begin"])["at"].to_string();
         let at = at.trim_matches('"');
-        let words = [
-            "--kind",
-            "label-add",
-            "--issue",
-            "8",
-            "--args",
-            r#"{"gh":["issue","edit","8","--add-label","state:running"]}"#,
-        ];
-        let rec = [
-            &["journal-record", "--poll", at][..],
-            &words,
-            &["--before", at],
-        ]
-        .concat();
-        assert_eq!(w.store(&rec).rc, 0);
-        assert_eq!(w.store(&["journal-attempt", "--action", "1"]).rc, 0);
-        let words = [
-            "--kind",
-            "comment-post",
-            "--issue",
-            "9",
-            "--args",
-            &format!(r#"{{"input":{{"sha256":"{sum}"}}}}"#),
-        ];
-        let rec = [
-            &["journal-record", "--poll", at][..],
-            &words,
-            &["--before", at],
-        ]
-        .concat();
-        assert_eq!(w.store(&rec).rc, 0);
-        assert_eq!(w.store(&["journal-attempt", "--action", "2"]).rc, 0);
+        label_row(w, at, 8, "1");
+        comment_row(w, at, 9, "2", &sum);
     });
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, &format!("clear #7: {READY_MARK} off"));

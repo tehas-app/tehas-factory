@@ -304,15 +304,14 @@ impl Writer {
     /// each wanted label word is the mark the site names it by (`mark_of`).
     /// A word no mark names cannot be told from the site's answer: the row
     /// is left for a person, as one no read can tell of.
-    fn found_labels(&mut self, gh: &[Value], n: u64) -> Found {
-        let mut want: Vec<(tehas_ports::Mark, bool)> = Vec::new();
-        for (flag, add) in [("--add-label", true), ("--remove-label", false)] {
-            for word in after(gh, flag) {
-                match (self.mark_of)(word) {
-                    Some(m) => want.push((m, add)),
-                    None => {
-                        return Found::Unread(format!("its label {word} is not one the site names"))
-                    }
+    fn found_labels(&mut self, want: Vec<(&str, bool)>, n: u64) -> Found {
+        let words: Vec<&str> = want.iter().map(|(w, _)| *w).collect();
+        let mut marks: Vec<(tehas_ports::Mark, bool)> = Vec::new();
+        for (word, add) in &want {
+            match (self.mark_of)(word) {
+                Some(m) => marks.push((m, *add)),
+                None => {
+                    return Found::Unread(format!("its label {word} is not one the site names"))
                 }
             }
         }
@@ -327,11 +326,7 @@ impl Writer {
             Some((_, Err(o))) => return Found::Unread(o.line().to_string()),
             None => return Found::Unread("the site answered no key of the row".into()),
         };
-        if want.iter().all(|(m, add)| *add == have.contains(m)) {
-            let words: Vec<&str> = after(gh, "--add-label")
-                .into_iter()
-                .chain(after(gh, "--remove-label"))
-                .collect();
+        if marks.iter().all(|(m, add)| *add == have.contains(m)) {
             Found::Done(json!({"labels": words}))
         } else {
             Found::Abandoned("the labels are not as it wanted them")
@@ -342,11 +337,7 @@ impl Writer {
     /// tickets port: its `notes` answer the list, and a note of the bot
     /// written since the minute before the attempt, of the text it sums to,
     /// is the posting. The same rules as the gh read of the comment list.
-    fn found_comment(&mut self, a: &Value, n: u64, attempted: u64) -> Found {
-        let sum = a
-            .pointer("/args/input/sha256")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+    fn found_comment(&mut self, sum: &str, n: u64, attempted: u64) -> Found {
         let Some(key) = ticket(n) else {
             return Found::Unread("it names no issue".into());
         };
@@ -423,9 +414,19 @@ impl Writer {
             // row. The rest keep the gh path, and with no gh side their
             // refusal says only the path it would have read.
             "label-add" | "label-remove" | "label-remove-only" if !self.gh_on_host => {
-                self.found_labels(&gh, n)
+                let want: Vec<(&str, bool)> = [("--add-label", true), ("--remove-label", false)]
+                    .into_iter()
+                    .flat_map(|(flag, add)| after(&gh, flag).into_iter().map(move |w| (w, add)))
+                    .collect();
+                self.found_labels(want, n)
             }
-            "comment-post" if !self.gh_on_host => self.found_comment(a, n, attempted),
+            "comment-post" if !self.gh_on_host => {
+                let sum = a
+                    .pointer("/args/input/sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                self.found_comment(sum, n, attempted)
+            }
             "label-add" | "label-remove" | "label-remove-only" => {
                 let v = match read(self, format!("repos/{repo}/issues/{n}"), false) {
                     Ok(v) => v,

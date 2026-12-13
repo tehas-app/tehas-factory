@@ -1453,7 +1453,11 @@ fn auto_finish_step(
                 let path = format!("repos/{}/issues/{n}", settings.repo);
                 src.calls.gh(&["api", &path]).ok()
             } else {
-                auto_finish_issue(src, n)
+                auto_finish_issue(src, n).map(|f| {
+                    let state = if f.closed { "closed" } else { "open" };
+                    let labels: Vec<Value> = f.marks.iter().map(|w| json!({"name": w})).collect();
+                    json!({"state": state, "labels": labels})
+                })
             };
             c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
                 Ok(v) => match crate::read::store::approval_shape(&v) {
@@ -1470,13 +1474,19 @@ fn auto_finish_step(
     step(cases, now, &mut hands, settings);
 }
 
+/// What the auto finish needs to know of one issue where the site is the
+/// operator's: whether it is closed, and its marks spelled as label words.
+struct IssueFacts {
+    closed: bool,
+    marks: Vec<String>,
+}
+
 /// The auto finish's read of one issue where the site is the operator's, on
-/// the tickets port as the start reads its approval (console/src/start.rs):
-/// the state and the marks spelled as label words, in the shape
-/// `auto_finish::verdict` reads. None where the number names no ticket, the
-/// site does not answer, or the poll holds no handle: the step then says the
-/// issue could not be read, as a failed gh read did.
-fn auto_finish_issue(src: &mut Sources, n: u64) -> Option<Value> {
+/// the tickets port as the start reads its approval (console/src/start.rs).
+/// None where the number names no ticket, the site does not answer, or the
+/// poll holds no handle: the step then says the issue could not be read, as
+/// a failed read of the other branch did.
+fn auto_finish_issue(src: &mut Sources, n: u64) -> Option<IssueFacts> {
     let mark_name = src.mark_name;
     let number = std::num::NonZeroU64::new(n)?;
     let key = match src.tickets.as_mut()?.what_is(number).ok()? {
@@ -1485,14 +1495,10 @@ fn auto_finish_issue(src: &mut Sources, n: u64) -> Option<Value> {
     };
     let depth = tehas_ports::Depth::Cut { notes: 0 };
     let issue = src.tickets.as_mut()?.ticket(&key, depth, None).ok()?;
-    let closed = issue.digest.state != tehas_ports::TicketState::Open;
-    let labels: Vec<Value> = issue
-        .digest
-        .marks
-        .iter()
-        .map(|m| json!({"name": mark_name(m)}))
-        .collect();
-    Some(json!({"state": if closed { "closed" } else { "open" }, "labels": labels}))
+    Some(IssueFacts {
+        closed: issue.digest.state != tehas_ports::TicketState::Open,
+        marks: issue.digest.marks.iter().map(mark_name).collect(),
+    })
 }
 
 /// live/demand.json and health, as the poll's start writes them. A dry run
