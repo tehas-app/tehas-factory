@@ -712,15 +712,20 @@ mod tests {
             None
         );
         // Plugins has lifted and lean ships in 2.2: naming either names no
-        // feature a release does not turn on, as naming no feature does.
+        // feature a release does not turn on, so only the building feature
+        // is listed.
         assert_eq!(
-            test_features_in(&vars(&[(TEST_VAR, "plugins nothing lean")]), true, false),
-            tested(true, false, true, &[])
+            test_features_in(
+                &vars(&[(TEST_VAR, "plugins nothing lean work-orders")]),
+                true,
+                false
+            ),
+            tested(true, false, true, &["work-orders"])
         );
         // A release does not read it, and says what it names all the same.
         assert_eq!(
-            test_features_in(&vars(&[(TEST_VAR, "plugins")]), false, false),
-            tested(false, false, true, &["plugins"])
+            test_features_in(&vars(&[(TEST_VAR, "work-orders")]), false, false),
+            tested(false, false, true, &["work-orders"])
         );
         assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "nothing")]), true, false),
@@ -774,12 +779,12 @@ mod tests {
 
     #[test]
     fn a_lab_build_reads_the_test_variable_and_a_release_does_not() {
-        let get = vars(&[(TEST_VAR, "lean")]);
-        let lean = find("lean").unwrap();
-        assert!(usable_in(lean, &get, reads(false, Some("on"))));
-        assert!(usable_in(lean, &get, reads(true, None)));
-        assert!(!usable_in(lean, &get, reads(false, Some("off"))));
-        assert!(!usable_in(lean, &get, reads(false, None)));
+        let get = vars(&[(TEST_VAR, "work-orders")]);
+        let orders = find("work-orders").unwrap();
+        assert!(usable_in(orders, &get, reads(false, Some("on"))));
+        assert!(usable_in(orders, &get, reads(true, None)));
+        assert!(!usable_in(orders, &get, reads(false, Some("off"))));
+        assert!(!usable_in(orders, &get, reads(false, None)));
         // Plugins has lifted: a release turns it on without the variable.
         let plugins = find("plugins").unwrap();
         assert!(usable_in(plugins, &vars(&[]), false));
@@ -1525,19 +1530,22 @@ mod tests {
     #[test]
     fn the_test_variable_lets_a_building_feature_follow_its_switch() {
         for (value, want) in [("on", true), ("1", true), ("off", false), ("0", false)] {
-            let get = vars(&[("TEHAS_LEAN", value), (TEST_VAR, "other lean")]);
-            assert_eq!(on_in("lean", &get), want, "{value}");
+            let get = vars(&[
+                ("TEHAS_WORK_ORDERS", value),
+                (TEST_VAR, "other work-orders"),
+            ]);
+            assert_eq!(on_in("work-orders", &get), want, "{value}");
         }
-        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "leanx")]);
-        assert!(!on_in("lean", &get));
+        let get = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, "work-ordersx")]);
+        assert!(!on_in("work-orders", &get));
     }
 
     #[test]
     fn a_release_build_ignores_the_test_variable() {
-        let lean = find("lean").unwrap();
-        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "lean")]);
-        assert!(!usable_in(lean, &get, false));
-        assert!(usable_in(lean, &get, true));
+        let orders = find("work-orders").unwrap();
+        let get = vars(&[("TEHAS_WORK_ORDERS", "on"), (TEST_VAR, "work-orders")]);
+        assert!(!usable_in(orders, &get, false));
+        assert!(usable_in(orders, &get, true));
         // Plugins has lifted: it follows its switch in a release whatever
         // the variable names.
         let plugins = find("plugins").unwrap();
