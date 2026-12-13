@@ -19,8 +19,8 @@
       "properties": {
         "plugins": {"type": "boolean"},
         "adapter": {"type": "boolean"},
-        "lean": {"type": "boolean"},
         "adapter-upstream": {"type": "boolean"},
+        "lean": {"type": "boolean"},
         "work-orders": {"type": "boolean"},
         "remote-runner": {"type": "boolean"},
         "adapter-egress": {"type": "boolean"}
