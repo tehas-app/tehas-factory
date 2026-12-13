@@ -1,8 +1,10 @@
 //! The user ids of the accounts that may authorise work (tehas_core::accounts).
 //!
 //!   console ids record [--accept-id <login>]...
-//!     asks GitHub for the user id of each login of TEHAS_ALLOWED_LABELERS and
-//!     TEHAS_MILLWRIGHT_LOGIN (`GET /users/<login>`) and records the pairs in
+//!     asks GitHub for the user id of each login of TEHAS_ALLOWED_LABELERS,
+//!     TEHAS_BOT_LOGIN and TEHAS_MILLWRIGHT_LOGIN (`GET /users/<login>`;
+//!     the bot's whole login is listed always, also when
+//!     TEHAS_MILLWRIGHT_APP names another millwright) and records the pairs in
 //!     $TEHAS_HOME/state/account-ids. The pair of a login no longer listed
 //!     stays, so a login listed again later must still be the same account.
 //!     install.sh runs it, and `tehas update` with the --accept-id it was given.
@@ -29,13 +31,21 @@
 //! read with certainty stops with 78 before GitHub is asked, names the line,
 //! and is left as it is.
 //!
-//! With an app named and no GH_TOKEN, gh is given the app's token, made from
-//! its key as `tehasbot github-token` makes it (console/ops/src/github.rs). A first
-//! install runs this before the shim is in place, so gh has no other token. A
-//! token that cannot be had stops with 78.
+//! With an upstream named, gh is given the token minted through the
+//! upstream, asked the way the cycle's calls ask it (console/ops/src/github.rs):
+//! neither the App's credential nor the person's is used, and a GH_TOKEN
+//! of the person's is replaced. On the direct path, with an app named and
+//! no GH_TOKEN, gh is given the app's token, made from its key as
+//! `tehasbot github-token` makes it. A first install runs this before the
+//! shim is in place, so gh has no other token. A token that cannot be had
+//! stops with 78, except on the upstream path and only there: when no
+//! token could be minted through the upstream the record ends with its
+//! own status 75, since the same command may pass once the mint host
+//! answers.
 //!
-//! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 78 as
-//! above or TEHAS_HOME unset or the file cannot be read or written.
+//! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 75
+//! when no token could be minted through the upstream, 78 as above or
+//! TEHAS_HOME unset or the file cannot be read or written.
 
 use crate::forge::CALL_BOUND;
 use std::collections::BTreeMap;
@@ -168,14 +178,122 @@ fn unlisted<'a>(accept: &'a [String], logins: &[String]) -> Option<&'a String> {
         .find(|a| !logins.iter().any(|l| folded(&key(l)) == folded(&key(a))))
 }
 
+/// The settings' logins as written, the allowed ones first, each login
+/// read through `look`: the allowed ones, then the bot's own login and
+/// the millwright's, each listed once. The bot is listed always, under
+/// its whole login: with `TEHAS_MILLWRIGHT_APP` set the millwright
+/// answers as the app's account, and the bot's line of the settings
+/// stands beside it rather than being lost.
+fn logins_of(look: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |login: String| {
+        if !login.is_empty() && !out.iter().any(|l| l.eq_ignore_ascii_case(&login)) {
+            out.push(login);
+        }
+    };
+    for login in look("TEHAS_ALLOWED_LABELERS")
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        add(login.to_string());
+    }
+    for name in ["TEHAS_BOT_LOGIN", "TEHAS_MILLWRIGHT_LOGIN"] {
+        if let Some(login) = look(name) {
+            add(login.trim().to_string());
+        }
+    }
+    out
+}
+
 /// The settings' logins as written, the allowed ones first.
 fn logins() -> Vec<String> {
-    let var = |k: &str| env::var(k).unwrap_or_default();
-    var("TEHAS_ALLOWED_LABELERS")
-        .split_whitespace()
-        .map(str::to_string)
-        .chain(Some(var("TEHAS_MILLWRIGHT_LOGIN")).filter(|m| !m.is_empty()))
-        .collect()
+    logins_of(&|k| env::var(k).ok().filter(|v| !v.is_empty()))
+}
+
+/// Give gh the token this record acts with, set through `put` under the
+/// two names gh and the factory's shim read. With an upstream named the
+/// token is the one minted through the upstream, asked the way the
+/// cycle's calls ask it: neither the App's credential nor the person's
+/// is used, and a token the person left in the environment is replaced,
+/// so every ask answers as the factory's own. On the direct path the
+/// App's credential is given, and a token of the person's own stands.
+/// The error is the exit status the refusal deserves, whether an
+/// adapter host was reached, and the one line saying what could not be
+/// had: a mint stopped by the settings is 78, the stop every other
+/// settings fault takes; any other failure to mint through the upstream
+/// is 75, and the same command may pass once the mint host answers.
+fn give_gh_the_token(
+    upstream: bool,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    app: &mut dyn FnMut() -> Result<(), u8>,
+    put: &mut dyn FnMut(&str, &str),
+) -> Result<(), Missed> {
+    let missed = |code, reached, why: &str| Missed {
+        code,
+        reached,
+        why: why.to_string(),
+    };
+    if upstream {
+        return match mint() {
+            Ok(token) => {
+                put("GH_TOKEN", &token);
+                put("TEHAS_GH_TOKEN", &token);
+                Ok(())
+            }
+            // A mint that stopped on the settings is not a host that may
+            // yet answer: its 78 comes through, said and retried like
+            // every other settings stop. Only a mint that was refused or
+            // failed is the record's own 75.
+            Err(tehas_core::exit::SETTINGS) => Err(missed(
+                tehas_core::exit::SETTINGS,
+                true,
+                "the upstream mint stopped on the settings, so no user id was recorded",
+            )),
+            Err(crate::github::MINT_NO_HOST) => Err(missed(
+                tehas_core::exit::ids::NO_MINT,
+                false,
+                "no token minted through the upstream: no adapter host answers, so no user id was recorded",
+            )),
+            Err(_) => Err(missed(
+                tehas_core::exit::ids::NO_MINT,
+                true,
+                "no token minted through the upstream, so no user id was recorded",
+            )),
+        };
+    }
+    app().map_err(|_| {
+        missed(
+            tehas_core::exit::SETTINGS,
+            true,
+            "no GitHub token for the app, so no user id was recorded",
+        )
+    })
+}
+
+/// A token the record could not give its gh.
+struct Missed {
+    code: u8,
+    /// False only when no adapter host was there to ask.
+    reached: bool,
+    why: String,
+}
+
+/// How a record ended: its status, or no token minted through the
+/// upstream, with whether an adapter host was reached to refuse it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ended {
+    Status(u8),
+    NoMint { reached: bool },
+}
+
+impl Ended {
+    /// The exit status of `console ids record` for this ending.
+    pub(crate) fn code(&self) -> u8 {
+        match self {
+            Ended::Status(code) => *code,
+            Ended::NoMint { .. } => tehas_core::exit::ids::NO_MINT,
+        }
+    }
 }
 
 /// A login of the shape GitHub allows, with `[bot]` for an app: nothing that
@@ -267,32 +385,144 @@ pub fn carry_beside(dir: &Path, old: &str, new: &str) -> bool {
 
 /// `console ids record`, for `tehas update`'s gate.
 pub fn record_here(accept: &[String]) -> u8 {
+    record_then(accept, &mut || 0).code()
+}
+
+/// The environment of the record's children: names hidden from the
+/// process and names given to it for the length of the record, each put
+/// back when the record ends. The gh the record runs inherits them from
+/// the process; the process stands again as it was found, so the update
+/// that ran the record goes on spawning its other children (install.sh,
+/// the finisher) with the person's own environment, as setup's `tool`
+/// holds its git and gh children apart from the installer's.
+struct ForTheChildren {
+    saved: Vec<(String, Option<std::ffi::OsString>)>,
+}
+
+impl ForTheChildren {
+    fn new() -> ForTheChildren {
+        ForTheChildren { saved: Vec::new() }
+    }
+    fn hide(&mut self, name: &str) {
+        self.saved.push((name.to_string(), env::var_os(name)));
+        env::remove_var(name);
+    }
+    fn give(&mut self, name: &str, value: &std::ffi::OsStr) {
+        self.saved.push((name.to_string(), env::var_os(name)));
+        env::set_var(name, value);
+    }
+}
+
+impl Drop for ForTheChildren {
+    fn drop(&mut self) {
+        for (name, value) in self.saved.drain(..).rev() {
+            match value {
+                Some(v) => env::set_var(name, v),
+                None => env::remove_var(name),
+            }
+        }
+    }
+}
+
+/// `record_here`, with `first` run once gh holds the token and before
+/// any id is asked: a status other than 0 from it ends the record with
+/// nothing written. The update records the project pin there on the
+/// upstream path, so the ids go on record only once the pin is, and the
+/// kept token serves both.
+pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> Ended {
     let Some(home) = env::var("TEHAS_HOME").ok().filter(|h| !h.is_empty()) else {
         eprintln!("console ids: TEHAS_HOME is not set");
-        return 78;
+        return Ended::Status(78);
     };
     let logins = logins();
     if let Some(a) = unlisted(accept, &logins) {
         eprintln!(
             "tehas: --accept-id {a} names no login of TEHAS_ALLOWED_LABELERS or the millwright"
         );
-        return 64;
+        return Ended::Status(64);
     }
     // Checked before a token is made: nothing is asked of GitHub for a file
     // that cannot be recorded into.
     if let Err(code) = loaded(Path::new(&home)) {
-        return code;
+        return Ended::Status(code);
     }
-    if crate::github::give_gh_the_app().is_err() {
-        eprintln!("tehas: ids record: no GitHub token for the app, so no user id was recorded");
-        return 78;
+    let upstream = crate::github::names_upstream();
+    // The socket directory is the host's word for the login user,
+    // written beside the credential file: an update run from a command
+    // that did not start from a login shell finds it there, as env.sh
+    // exports it for one that did. It is the person's own word, not a
+    // credential: it goes to the process before the guard and stays, so
+    // the update's later children (the finisher's `tehasbot
+    // github-token --cycle`) find the mint port as they did before the
+    // guard existed.
+    if upstream {
+        crate::github::give_the_process_the_adapter_socket();
+    }
+    // The names the record gives its children live on the process only
+    // for the record's length: the gh the record runs sees them, and
+    // the process holds the person's own again when the record ends, so
+    // the update's later children keep the person's HOME, netrc and gh
+    // config. Never set these on the process past this guard: the
+    // update spawns install.sh in the same process.
+    let mut children = upstream.then(ForTheChildren::new);
+    if let Some(children) = children.as_mut() {
+        // The record acts as the factory, not as the person who ran the
+        // update: no token, host or stored config of theirs reaches the
+        // gh the ids are asked through, which gets a config directory
+        // of its own under the home.
+        for name in crate::github::GH_NAMES_OF_THE_PERSON {
+            children.hide(name);
+        }
+        // gh and git act as the factory, not as the person who ran the
+        // update: the record's children are given NETRC naming an empty
+        // file and HOME an empty directory of the factory's own, so no
+        // netrc or file of the person's home answers a 401 for them.
+        children.give("NETRC", std::ffi::OsStr::new("/dev/null"));
+        let dir = match crate::github::own_gh_config_dir(Path::new(&home)) {
+            Ok(dir) => dir,
+            Err(why) => {
+                eprintln!("tehas: ids record: the gh config directory of the factory's own cannot be made under {home}: {why}");
+                return Ended::Status(78);
+            }
+        };
+        children.give("GH_CONFIG_DIR", dir.as_os_str());
+        let own_home = match crate::github::own_git_home(Path::new(&home)) {
+            Ok(dir) => dir,
+            Err(why) => {
+                eprintln!("tehas: ids record: the home of the factory's own cannot be made under {home}: {why}");
+                return Ended::Status(78);
+            }
+        };
+        children.give("HOME", own_home.as_os_str());
+    }
+    if let Err(missed) = give_gh_the_token(
+        upstream,
+        &mut crate::github::token_env,
+        &mut crate::github::give_gh_the_app,
+        &mut |k, v| match children.as_mut() {
+            Some(children) => children.give(k, std::ffi::OsStr::new(v)),
+            None => env::set_var(k, v),
+        },
+    ) {
+        eprintln!("tehas: ids record: {}", missed.why);
+        return if missed.code == tehas_core::exit::ids::NO_MINT {
+            Ended::NoMint {
+                reached: missed.reached,
+            }
+        } else {
+            Ended::Status(missed.code)
+        };
+    }
+    let rc = first();
+    if rc != 0 {
+        return Ended::Status(rc);
     }
     // gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
     // first, and an install from a checkout has the person's own.
     let mut gh = Bounded::new("gh", CALL_BOUND);
-    record_in(Path::new(&home), &logins, accept, &mut |l| {
+    Ended::Status(record_in(Path::new(&home), &logins, accept, &mut |l| {
         ask_github(&mut gh, l)
-    })
+    }))
 }
 
 /// The pairs of `home`, or 78 said when its file cannot be read.
@@ -806,6 +1036,159 @@ mod tests {
         assert!(carry(&h, "acme-old[bot]", "acme-new[bot]").is_err());
         assert_eq!(fs::read_to_string(h.join(accounts::FILE)).unwrap(), text);
         fs::remove_dir_all(&h).unwrap();
+    }
+
+    /// With an upstream named the record acts with the token minted
+    /// through the upstream: the mint is asked once, its token is what
+    /// gh is given under both names, and the App is never entered. On
+    /// the direct path the App's credential is given and no mint is
+    /// asked. A mint that cannot be had stops the record with its own
+    /// line and gives gh nothing.
+    #[test]
+    fn the_upstream_record_asks_the_mint_and_not_the_app() {
+        let mut minted = 0;
+        let mut app_asks = 0;
+        let mut given: Vec<(String, String)> = Vec::new();
+        let got = give_gh_the_token(
+            true,
+            &mut || {
+                minted += 1;
+                Ok("ghs_up".to_string())
+            },
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |k, v| given.push((k.to_string(), v.to_string())),
+        );
+        assert!(got.is_ok(), "the minted token is had");
+        assert_eq!(minted, 1, "the upstream mint was not asked");
+        assert_eq!(app_asks, 0, "the App was entered");
+        assert_eq!(
+            given,
+            vec![
+                ("GH_TOKEN".to_string(), "ghs_up".to_string()),
+                ("TEHAS_GH_TOKEN".to_string(), "ghs_up".to_string()),
+            ],
+            "gh is given the minted token under both names"
+        );
+        // The direct path: the App's credential, no mint, no puts.
+        let mut minted = 0;
+        let mut app_asks = 0;
+        let got = give_gh_the_token(
+            false,
+            &mut || {
+                minted += 1;
+                Ok("no".to_string())
+            },
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |_, _| panic!("the direct path puts nothing of its own"),
+        );
+        assert!(got.is_ok(), "the App's token is had");
+        assert_eq!(
+            (app_asks, minted),
+            (1, 0),
+            "the direct path asks the App, not the mint"
+        );
+        // A mint that was refused or failed is the record's own line and
+        // its own status 75: nothing of the App's reaches gh, the words
+        // name the upstream, and the same command may pass once the host
+        // answers. A mint that stopped on the settings is no such
+        // promise: its 78 comes through unchanged.
+        let mut app_asks = 0;
+        let Missed {
+            code, why: line, ..
+        } = give_gh_the_token(
+            true,
+            &mut || Err(1),
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |_, _| panic!("a refused mint gives gh nothing"),
+        )
+        .unwrap_err();
+        assert_eq!(app_asks, 0, "the App was entered for a mint refused");
+        assert_eq!(
+            code,
+            tehas_core::exit::ids::NO_MINT,
+            "a mint that was refused or failed is the record's 75"
+        );
+        assert!(
+            line.contains("minted through the upstream")
+                && line.contains("no user id was recorded"),
+            "{line}"
+        );
+        let mut app_asks = 0;
+        let Missed {
+            code, why: line, ..
+        } = give_gh_the_token(
+            true,
+            &mut || Err(78),
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &mut |_, _| panic!("a settings refusal gives gh nothing"),
+        )
+        .unwrap_err();
+        assert_eq!(app_asks, 0, "the App was entered for a refused setting");
+        assert_eq!(
+            code,
+            tehas_core::exit::SETTINGS,
+            "the mint's settings refusal is 78, not a 75 to retry later"
+        );
+        assert!(line.contains("no user id was recorded"), "{line}");
+        // Every other failure keeps 78: an App that gives no token on the
+        // direct path is a setting or a key that will not mend by waiting.
+        let Missed { code, .. } = give_gh_the_token(
+            false,
+            &mut || panic!("the direct path mints nothing"),
+            &mut || Err(78),
+            &mut |_, _| panic!("a refused App gives gh nothing"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            code,
+            tehas_core::exit::SETTINGS,
+            "an App that gives no token stays 78"
+        );
+    }
+
+    /// The bot's login is listed always, the whole login: with the
+    /// millwright's App set the millwright answers as the app's account
+    /// and the bot's own line stands beside it, and without it the bot
+    /// is listed once. Its id is recorded under the whole login.
+    #[test]
+    fn the_bot_login_is_listed_also_when_the_millwright_is_an_app() {
+        let with_app = |k: &str| match k {
+            "TEHAS_ALLOWED_LABELERS" => Some("alice bob".to_string()),
+            "TEHAS_BOT_LOGIN" => Some("acme-factory[bot]".to_string()),
+            "TEHAS_MILLWRIGHT_LOGIN" => Some("app/acme-factory".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            logins_of(&with_app),
+            vec!["alice", "bob", "acme-factory[bot]", "app/acme-factory"],
+            "the bot is listed also with the millwright's App"
+        );
+        // Without the app setting the millwright is the bot: listed once.
+        let plain = |k: &str| match k {
+            "TEHAS_ALLOWED_LABELERS" => Some("alice".to_string()),
+            "TEHAS_BOT_LOGIN" => Some("mill[bot]".to_string()),
+            "TEHAS_MILLWRIGHT_LOGIN" => Some("mill[bot]".to_string()),
+            _ => None,
+        };
+        assert_eq!(logins_of(&plain), vec!["alice", "mill[bot]"]);
+        // And its id is recorded under its whole login.
+        let (ids, _) = record(&logins_of(&plain), &BTreeMap::new(), &[], &mut github).unwrap();
+        assert_eq!(
+            accounts::text(&ids, &BTreeMap::new()),
+            "code-host alice 1001\ncode-host mill[bot] 3001\n"
+        );
     }
 
     #[test]

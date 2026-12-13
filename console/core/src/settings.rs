@@ -90,9 +90,19 @@ pub fn login_of(text: &[u8]) -> Option<String> {
 }
 
 /// The login of the app the factory acts as, which the lookup of the app's
-/// installation wrote under `home`; None before it has.
+/// installation wrote under `home`; None before it has. With an upstream
+/// named the load is the one answer for who the bot is, and it exports
+/// the file's login only when that is of the App's shape: a reader of
+/// this file keeps to that shape too, so no reader answers a login the
+/// load refused.
 pub fn bot_login(home: &Path) -> Option<String> {
-    login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)
+    let login = login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)?;
+    if load::names_upstream(&env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default())
+        && !load::bot_login_shape(&login)
+    {
+        return None;
+    }
+    Some(login)
 }
 
 /// tehas_checkout: the product checkout is a clone of TEHAS_REPO. Err is the

@@ -71,13 +71,26 @@ use Fail::{Bad, Die, Stop};
 pub(crate) mod manifest;
 mod product;
 
+// What the run said, kept for the laws that drive it: every line of say
+// and tell, in order. A production run prints as ever and pays one push
+// per line.
+thread_local! {
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn record(what: &str) {
+    SAID.with(|said| said.borrow_mut().push(what.to_string()));
+}
+
 fn say(what: &str) {
     eprintln!("tehas setup: {what}");
+    record(what);
 }
 
 /// For a person reading standard output, which may be gone.
 fn tell(what: &str) {
     let _ = writeln!(io::stdout(), "tehas setup: {what}");
+    record(what);
 }
 
 pub fn main(given: &[String]) -> u8 {
@@ -89,7 +102,11 @@ pub fn main(given: &[String]) -> u8 {
         eprintln!("{USAGE}");
         return 64;
     }
-    let shell = Shell { uid, bash };
+    let shell = Shell {
+        uid,
+        bash,
+        said: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+    };
     let mut vars = settings::this_environment();
     let dir = settings::instance_dir(&vars);
     let done = files(Path::new(&dir), rest)
@@ -491,6 +508,23 @@ fn upstream_writes(g: &Given) -> Vec<(&'static str, String, bool)> {
     out
 }
 
+/// The upstream lines a run with `direct` takes out of instance.env: the
+/// address's three companions, which `direct` answers none of and
+/// `kept_upstream` reads no more. A kept line with no value behind it
+/// would answer for the next run, so the run that names `direct` ends
+/// with none of the three in the file. `put` replaces only the line it
+/// names, so these go out by name.
+fn upstream_removals(g: &Given) -> Vec<&'static str> {
+    if g.upstream == UPSTREAM_DIRECT {
+        return vec![
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ];
+    }
+    Vec::new()
+}
+
 /// The option an upstream setting's line came from, for the words that
 /// name it.
 fn upstream_option(name: &str) -> &'static str {
@@ -552,6 +586,19 @@ enum Way {
     Configured { id: String },
     /// --new-app: made in the owner's browser.
     New { owner: String, name: String },
+}
+
+/// What the run says when App options are given with an upstream named:
+/// they are not used, no key is installed and no App is made. None when
+/// there is nothing to say: with no upstream the options are acted on as
+/// today, and without any of them there is no option to speak of. The
+/// sign-in options (--app-client-id, --app-secret-file) are not here:
+/// sign-in still uses them with an upstream named.
+fn app_options_words(g: &Given, upstream_named: bool) -> Option<&'static str> {
+    if !upstream_named || (g.app_id.is_empty() && g.app_key_file.is_empty() && !g.new_app) {
+        return None;
+    }
+    Some("--app-id, --app-key-file and --new-app are not used with an upstream named: no key is installed and no App is made")
 }
 
 /// GitHub allows 34 characters in an app's name.
@@ -868,18 +915,56 @@ fn check_app(
 }
 
 /// The files half as `tehas setup` runs it: the home the app's files live
-/// under is the process's, and the asks are allowed when standard input is
-/// a terminal.
+/// under is the process's, the tehas home the process's `TEHAS_HOME` names
+/// when it names one and the given home's `tehas` otherwise, and the asks
+/// are allowed when standard input is a terminal. `TEHAS_HOME` is read
+/// here, at the edge of the process, not inside `files_in`: a law gives
+/// both homes of its own, so what the test host happens to export cannot
+/// move the files a law checks out from under it. The name is held to
+/// the load's own rule before anything is swept: an empty value is no
+/// name and takes `$HOME/tehas`, and whatever that rule refuses stops
+/// the run with 78 naming the setting, with the load's own words for
+/// what the value must be. That covers the relative name, a name that
+/// holds `..` or a space, and a `tehas` resolved under a `HOME` that is
+/// unset, empty or relative: none of them is a home the run loads by,
+/// so none of them is swept.
 fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    files_in(dir, args, &home, io::stdin().is_terminal())
+    let tehas_home = match std::env::var_os("TEHAS_HOME") {
+        Some(v) if v.is_empty() => home.join("tehas"),
+        Some(v) => PathBuf::from(v),
+        None => home.join("tehas"),
+    };
+    // The load's own rule, through its owner: refuse whatever the load
+    // would refuse, in the load's own words, before `files_in` sweeps
+    // anything. Bytes that are no text are no path.
+    let why = match tehas_home.to_str() {
+        Some(name) => tehas_core::settings::rules::check("TEHAS_HOME", name).err(),
+        None => Some("expected an absolute path".to_string()),
+    };
+    if let Some(why) = why {
+        say(&format!(
+            "TEHAS_HOME is not valid: {why} (see the environment)"
+        ));
+        return Err(Stop(exit::SETTINGS));
+    }
+    files_in(dir, args, &home, &tehas_home, io::stdin().is_terminal())
 }
 
-/// The settings, the checks and the files, with the home and the terminal
-/// given: production takes them through `files` from the process, a law
-/// gives a home of its own and false, so no law changes the process's
-/// environment and none waits on a question.
-fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Written, Fail> {
+/// The settings, the checks and the files, with the two homes and the
+/// terminal given: production takes them through `files` from the process,
+/// a law gives homes of its own and false, so no law changes the process's
+/// environment and none waits on a question. `tehas_home` is the home the
+/// run owns: where the token caches, the shim and the store live, the one
+/// the cycle's supervisor is later given as `TEHAS_HOME`.
+fn files_in(
+    dir: &Path,
+    args: &[String],
+    home: &Path,
+    tehas_home: &Path,
+    is_tty: bool,
+) -> Result<Written, Fail> {
+    let tehas_home = tehas_home.to_path_buf();
     let mut g = parse(args)?;
     let given_app = !(g.app_id.is_empty() && g.app_key_file.is_empty());
     if given_app && (g.app_id.is_empty() || g.app_key_file.is_empty()) {
@@ -934,9 +1019,6 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     let config = home.join(".config/tehas");
     let env_file = config.join("env");
     let app_key = config.join("github-app.pem");
-    let tehas_home = std::env::var_os("TEHAS_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("tehas"));
     let inst = dir.join("instance.env");
     let models = dir.join("models.json");
 
@@ -955,6 +1037,11 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     }
     fill(&mut g.model, "PI_ENSEMBLE_SUBAGENT_MODEL")?;
     kept_upstream(&mut g, &inst)?;
+    // With an upstream named the factory's tokens come through the adapter
+    // host: the run asks no App question, makes no App and checks none. The
+    // load's one reading decides, so the run and the load cannot part on
+    // what names an upstream.
+    let upstream_named = load::names_upstream(&g.upstream);
     if g.endpoint.is_empty() {
         if let Some(m) = read_json(&models) {
             g.endpoint = base_url(&m, &g.provider);
@@ -1001,7 +1088,7 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
         if g.endpoint.is_empty() {
             g.endpoint = ask("Model endpoint, with its /v1", false);
         }
-        if !given_app && !g.new_app && !configured {
+        if !given_app && !g.new_app && !configured && !upstream_named {
             let answer = ask(
                 "The factory's GitHub App: new to make one, or the ID of one you have",
                 false,
@@ -1067,62 +1154,73 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     }
 
     // Which app. A second app is never made over one the instance has.
-    let way = if !g.app_id.is_empty() {
-        Way::Given {
-            id: g.app_id.clone(),
-            key: PathBuf::from(&g.app_key_file),
-        }
-    } else if configured {
-        if g.new_app {
-            say(&format!(
+    // With an upstream named there is no app to choose: the load needs none.
+    let way = if upstream_named {
+        None
+    } else {
+        Some(if !g.app_id.is_empty() {
+            Way::Given {
+                id: g.app_id.clone(),
+                key: PathBuf::from(&g.app_key_file),
+            }
+        } else if configured {
+            if g.new_app {
+                say(&format!(
                 "instance.env names the app {kept_id} and its key is at {}: it is checked, no new app is made",
                 app_key.display()
             ));
-        }
-        Way::Configured {
-            id: kept_id.clone(),
-        }
-    } else if !kept_id.is_empty() {
-        return Err(Bad(format!(
+            }
+            Way::Configured {
+                id: kept_id.clone(),
+            }
+        } else if !kept_id.is_empty() {
+            return Err(Bad(format!(
             "instance.env names the app {kept_id}, and its key is not at {}: give --app-id {kept_id} --app-key-file <key>",
             app_key.display()
         )));
-    } else if app_key.exists() {
-        return Err(Bad(format!(
+        } else if app_key.exists() {
+            return Err(Bad(format!(
             "a key is at {} and instance.env names no app: give --app-id <id> --app-key-file {}; --new-app does not make a second app",
             app_key.display(),
             app_key.display()
         )));
-    } else if g.new_app {
-        let (repo_owner, repo_name) = g.repo.split_once('/').unwrap_or_default();
-        let owner = if g.app_owner.is_empty() {
-            repo_owner.to_string()
-        } else {
-            g.app_owner.clone()
-        };
-        let name = if g.app_name.is_empty() {
-            format!("{repo_name}-factory")
-        } else {
-            g.app_name.clone()
-        };
-        if !is_login(&owner) {
-            return Err(Bad(format!(
-                "the app's owner is a GitHub login, not: {owner}"
-            )));
-        }
-        if !is_app_name(&name) {
-            return Err(Bad(format!(
+        } else if g.new_app {
+            let (repo_owner, repo_name) = g.repo.split_once('/').unwrap_or_default();
+            let owner = if g.app_owner.is_empty() {
+                repo_owner.to_string()
+            } else {
+                g.app_owner.clone()
+            };
+            let name = if g.app_name.is_empty() {
+                format!("{repo_name}-factory")
+            } else {
+                g.app_name.clone()
+            };
+            if !is_login(&owner) {
+                return Err(Bad(format!(
+                    "the app's owner is a GitHub login, not: {owner}"
+                )));
+            }
+            if !is_app_name(&name) {
+                return Err(Bad(format!(
                 "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {name}; give --app-name"
             )));
-        }
-        Way::New { owner, name }
-    } else {
-        return Err(Bad(
-            "no GitHub App: give --new-app to make one, or --app-id <id> --app-key-file <key>"
-                .into(),
-        ));
+            }
+            Way::New { owner, name }
+        } else {
+            return Err(Bad(
+                "no GitHub App: give --new-app to make one, or --app-id <id> --app-key-file <key>"
+                    .into(),
+            ));
+        })
     };
-    if let Way::Given { id, key } = &way {
+    // An App given alongside an upstream is dropped with a plain word: the
+    // pair would load, but with an upstream named the run has no App step
+    // to use it in. The sign-in options are not App options: they are kept.
+    if let Some(line) = app_options_words(&g, upstream_named) {
+        say(line);
+    }
+    if let Some(Way::Given { id, key }) = &way {
         if !is_number(id) {
             return Err(Bad(format!("the app ID is a number, not: {id}")));
         }
@@ -1156,7 +1254,7 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     for (name, value, _) in upstream_writes(&g) {
         conflicts.differs(&inst, name, &value);
     }
-    if let Way::Given { id, key } = &way {
+    if let Some(Way::Given { id, key }) = &way {
         conflicts.differs(&inst, "TEHAS_GITHUB_APP_ID", id);
         if app_key.exists() && fs::read(&app_key).ok() != fs::read(key).ok() {
             conflicts
@@ -1235,35 +1333,51 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     say(&format!("the endpoint offers {}", g.model));
 
     // GitHub. A given key is checked where it is: nothing is installed yet.
-    let scratch = Scratch::new()?;
-    let (app, after) = match &way {
-        Way::Given { id, key } => (
+    // With no app to choose the run asks GitHub nothing and keeps no names.
+    let (app, login, bot_id, repo_id) = match &way {
+        None => (
             github::App {
-                id: id.clone(),
-                key: key.clone(),
+                id: String::new(),
+                key: PathBuf::new(),
             },
-            "nothing was written".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
         ),
-        Way::Configured { id } => (
-            github::App {
-                id: id.clone(),
-                key: app_key.clone(),
-            },
-            "nothing was written".to_string(),
-        ),
-        Way::New { owner, name } => (
-            make_app(
-                owner,
-                name,
-                &g.repo,
-                sign_in.as_deref(),
-                (dir, &config, &app_key),
-            )?,
-            "the app's ID and key are written; fix that and run tehas setup again".to_string(),
-        ),
+        Some(way) => {
+            let scratch = Scratch::new()?;
+            let (app, after) = match way {
+                Way::Given { id, key } => (
+                    github::App {
+                        id: id.clone(),
+                        key: key.clone(),
+                    },
+                    "nothing was written".to_string(),
+                ),
+                Way::Configured { id } => (
+                    github::App {
+                        id: id.clone(),
+                        key: app_key.clone(),
+                    },
+                    "nothing was written".to_string(),
+                ),
+                Way::New { owner, name } => (
+                    make_app(
+                        owner,
+                        name,
+                        &g.repo,
+                        sign_in.as_deref(),
+                        (dir, &config, &app_key),
+                    )?,
+                    "the app's ID and key are written; fix that and run tehas setup again"
+                        .to_string(),
+                ),
+            };
+            let (login, bot_id, _, repo_id) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
+            drop(scratch);
+            (app, login, bot_id, repo_id)
+        }
     };
-    let (login, bot_id, _, repo_id) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
-    drop(scratch);
 
     // The files.
     made_dir(dir)
@@ -1296,6 +1410,13 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
     for (name, value, quoted) in upstream_writes(&g) {
         set(&inst, name, &value, quoted)?;
     }
+    for name in upstream_removals(&g) {
+        let went = take_line(&inst, name)
+            .map_err(|_| Die(format!("could not write {}", inst.display())))?;
+        if went {
+            say(&format!("{name} taken out of {}", inst.display()));
+        }
+    }
     let _ = fs::set_permissions(&inst, fs::Permissions::from_mode(0o600));
     // The unit's four lines are root's to write, so the run says the
     // command that takes them, as install.sh prints its later line.
@@ -1311,26 +1432,68 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
         }
     }
     let lookups = Home::new(&tehas_home).token_dir(TokenDir::App);
-    let mut stale: &[&str] = if kept_id == app.id {
-        &[]
-    } else {
-        &["token", "token.expires", "installation", "login"]
-    };
-    if let Way::Given { key, .. } = &way {
-        if fs::read(&app_key).ok() != fs::read(key).ok() {
-            install_key(key, &app_key).map_err(|_| {
-                Die(format!(
-                    "could not install the app's key at {}",
-                    app_key.display()
-                ))
-            })?;
-            say(&format!("the app's key installed at {}", app_key.display()));
-            if stale.is_empty() {
-                stale = &["token", "token.expires"];
+    if let Some(way) = &way {
+        let mut stale: &[&str] = if kept_id == app.id {
+            &[]
+        } else {
+            &["token", "token.expires", "installation", "login"]
+        };
+        if let Way::Given { key, .. } = way {
+            if fs::read(&app_key).ok() != fs::read(key).ok() {
+                install_key(key, &app_key).map_err(|_| {
+                    Die(format!(
+                        "could not install the app's key at {}",
+                        app_key.display()
+                    ))
+                })?;
+                say(&format!("the app's key installed at {}", app_key.display()));
+                if stale.is_empty() {
+                    stale = &["token", "token.expires"];
+                }
+            }
+        }
+        let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
+        // What was kept for another app, or made with the key before this one,
+        // in the app's own place and in the places of its narrowed reads.
+        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+            let kept = Home::new(&tehas_home).token_dir(dir);
+            for name in stale {
+                let _ = fs::remove_file(kept.join(name));
             }
         }
     }
-    let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
+    // An App configured before the upstream stays in instance.env beside
+    // it: nothing on this path mints with it, so what its token cache
+    // holds is stale. The sweep runs, as it does for a changed App, over
+    // every dir the App filled, the cycle's and the session's places
+    // among them, and the kept pair is said in one plain line, naming
+    // exactly what goes and where. No login file is a token of that
+    // cache: with the TEHAS_BOT_LOGIN line absent the load of every
+    // later command answers the bot from state/github/login, and nothing
+    // on this path writes it again, so every login file stays.
+    if upstream_named && configured {
+        let dirs = [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ];
+        let where_ = dirs
+            .iter()
+            .map(|dir| dir.relative())
+            .collect::<Vec<_>>()
+            .join(", ");
+        say(&format!(
+            "the App {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept"
+        ));
+        for dir in dirs {
+            let kept = Home::new(&tehas_home).token_dir(dir);
+            for name in ["token", "token.expires", "installation"] {
+                let _ = fs::remove_file(kept.join(name));
+            }
+        }
+    }
     if let Some((id, secret)) = &client {
         let same = client_files
             .iter()
@@ -1350,25 +1513,21 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
             ));
         }
     }
-    // What was kept for another app, or made with the key before this one,
-    // in the app's own place and in the places of its narrowed reads.
-    for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
-        let kept = Home::new(&tehas_home).token_dir(dir);
-        for name in stale {
-            let _ = fs::remove_file(kept.join(name));
-        }
+    if !app.id.is_empty() {
+        set(&inst, "TEHAS_GITHUB_APP_ID", &app.id, false)?;
     }
-    set(&inst, "TEHAS_GITHUB_APP_ID", &app.id, false)?;
     // The first poll knows the bot from this file.
     // check_app has asked GitHub for the login already.
-    let kept_login = fs::read(lookups.join("login")).unwrap_or_default();
-    if String::from_utf8_lossy(&kept_login).trim_end() != login
-        && !github::keep_login(&lookups, &login)
-    {
-        return Err(Die(format!(
-            "could not keep the app's login in {}",
-            lookups.display()
-        )));
+    if !login.is_empty() {
+        let kept_login = fs::read(lookups.join("login")).unwrap_or_default();
+        if String::from_utf8_lossy(&kept_login).trim_end() != login
+            && !github::keep_login(&lookups, &login)
+        {
+            return Err(Die(format!(
+                "could not keep the app's login in {}",
+                lookups.display()
+            )));
+        }
     }
     if !key.is_empty() {
         set(&env_file, &key_name, &key, false)?;
@@ -1413,12 +1572,30 @@ fn files_in(dir: &Path, args: &[String], home: &Path, is_tty: bool) -> Result<Wr
 struct Shell<'a> {
     uid: &'a str,
     bash: &'a str,
+    /// The load's warning lines this run has said. The steps load twice,
+    /// and setup says each word of its own loads at most once; the
+    /// install.sh the run starts loads again on its own and says its own.
+    said: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 impl Shell<'_> {
-    /// tehas_load || exit 78.
+    /// tehas_load || exit 78. A load that stops still says the warnings
+    /// it collected on the way, each once, before the stop's own line.
     fn load(&self, vars: &mut Vars) -> Result<(), Fail> {
-        settings::load_into(vars, self.uid, self.bash).map_err(|line| {
+        let mut warned = Vec::new();
+        let got = settings::load_keeping_warnings(vars, self.uid, self.bash, &mut warned);
+        // The steps load twice: a word the load has said in this run is
+        // not said again.
+        {
+            let mut said = self.said.borrow_mut();
+            for line in warned {
+                if said.insert(line.clone()) {
+                    eprintln!("tehas: {line}");
+                    record(&line);
+                }
+            }
+        }
+        got.map_err(|line| {
             eprintln!("tehas: {line}");
             Stop(78)
         })
@@ -1433,6 +1610,23 @@ fn program(vars: &Vars, name: impl AsRef<OsStr>) -> Command {
         vars.iter()
             .map(|(k, v)| (OsStr::from_bytes(k), OsStr::from_bytes(v))),
     );
+    command
+}
+
+/// A git or gh child of the run. With an upstream named the child's
+/// HOME is the run's own empty directory, made ready by the hygiene
+/// before the run's first child: the `$HOME/.netrc` route and the
+/// person's files of the home answer nothing then. The other children
+/// of the run keep the person's HOME: `install.sh` writes the units and
+/// the shell line of the home.
+fn tool(vars: &Vars, name: &str) -> Command {
+    let mut command = program(vars, name);
+    if load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM")) {
+        command.env(
+            "HOME",
+            crate::github::git_home(Path::new(&vars.text("TEHAS_HOME"))),
+        );
+    }
     command
 }
 
@@ -1482,7 +1676,7 @@ fn asked(command: &mut Command) -> String {
 
 fn git_global(vars: &Vars, key: &str) -> String {
     asked(
-        program(vars, "git")
+        tool(vars, "git")
             .args(["config", "--global", key])
             .stderr(Stdio::inherit()),
     )
@@ -1525,10 +1719,10 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
 /// the app's shim, given as environment-level config by act_as_the_app: it
 /// outranks every file, so nothing is written to git's files. What git reads
 /// is still read once, so a file git refuses stops the run here.
-fn give_git_the_helper(vars: &Vars) -> Result<(), Fail> {
+fn give_git_the_helper(upstream: bool, vars: &Vars) -> Result<(), Fail> {
     // Neither stream is printed: a helper an operator wrote in git's files may
     // hold a token, and git's words name the file and can quote a value.
-    let read = program(vars, "git")
+    let read = tool(vars, "git")
         .args(["config", "--get-all", HELPER_KEY])
         .stdin(Stdio::inherit())
         .output();
@@ -1539,8 +1733,13 @@ fn give_git_the_helper(vars: &Vars) -> Result<(), Fail> {
     if !String::from_utf8_lossy(&words).trim().is_empty() {
         return Err(Bad(format!("could not read git's credential helper for {GIT_HOST} (git exit {rc}); fix git's config and run tehas setup again 78")));
     }
+    let who = if upstream {
+        "the factory's gh"
+    } else {
+        "the app's gh"
+    };
     tell(&format!(
-        "git asks the app's gh for {GIT_HOST} credentials ({})",
+        "git asks {who} for {GIT_HOST} credentials ({})",
         vars.text("GIT_CONFIG_VALUE_1").trim_start_matches('!')
     ));
     Ok(())
@@ -1555,7 +1754,7 @@ fn give_git_an_identity(vars: &Vars, login: &str, id: &str) -> Result<(), Fail> 
     }
     let noreply = format!("{id}+{login}@users.noreply.github.com");
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
-        let set = program(vars, "git")
+        let set = tool(vars, "git")
             .args(["config", "--global", key, value])
             .status();
         if status_of(set) != 0 {
@@ -1594,7 +1793,7 @@ fn unassignable_owner(vars: &Vars) -> Option<String> {
     // Under the bound of a gh call, as timeout -k holds it: the check runs
     // under `vars` alone, which the bounded runner does not give.
     let bound = call::GH_BOUND.as_secs().to_string();
-    let asked = program(vars, "timeout")
+    let asked = tool(vars, "timeout")
         .args(["-k", "10", &bound, "gh", "api"])
         .args([&format!("repos/{repo}/assignees/{owner}"), "--silent"])
         .stdout(Stdio::null())
@@ -1617,7 +1816,7 @@ fn clone_the_product(vars: &Vars) -> Result<(), Fail> {
     if let Some(parent) = Path::new(&work).parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let clone = program(vars, "gh")
+    let clone = tool(vars, "gh")
         .args(["repo", "clone", &repo, &work, "--", "-q"])
         .status();
     if status_of(clone) != 0 {
@@ -1673,16 +1872,180 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The credential sources of the person that must not reach a child of
+/// an upstream run: gh and git read these before they ask the factory's
+/// shim, and an askpass program, an environment-level helper, a file of
+/// theirs or the ssh agent answers even when the shim fails closed, so
+/// every one of them goes before the run's first child runs. The git
+/// config pairs go with their count, so what stands afterwards is only
+/// the tehas helper pair the shim's own script sets; the file sources
+/// go too, so git reads no askpass, no insteadOf and no extra header of
+/// the person's, sees no agent, and answers no 401 with the person's
+/// netrc login. Against that the run names two places: `NETRC=/dev/null`,
+/// an empty netrc for the ones that read that name, and
+/// a HOME of the run's own, an empty directory under the run's state made
+/// by the same rule as the gh config directory, so the netrc at
+/// `$HOME/.netrc` that curl reads by other routes is the run's empty one
+/// and not the person's. A `BASH_ENV` of the person's goes as
+/// well: bash children would run it and let it set names back in. gh
+/// gets a config directory of the run's own, made empty under the run's
+/// state, so no hosts file, no git_protocol line and no token of the
+/// person's stands behind it. The two prompt settings stop gh and git
+/// from asking the person anything at a terminal.
+fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fail> {
+    let mut names: Vec<&str> = crate::github::GH_NAMES_OF_THE_PERSON.to_vec();
+    names.extend([
+        "SSH_AUTH_SOCK",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "BASH_ENV",
+    ]);
+    for name in names {
+        vars.unset(name.as_bytes());
+    }
+    let pairs: Vec<Vec<u8>> = vars
+        .iter()
+        .filter(|(name, _)| {
+            ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
+                let head = head.as_bytes();
+                name.len() > head.len()
+                    && name.starts_with(head)
+                    && name[head.len()..].iter().all(u8::is_ascii_digit)
+            })
+        })
+        .map(|(name, _)| name.to_vec())
+        .collect();
+    for name in pairs {
+        vars.unset(&name);
+    }
+    vars.set("GIT_CONFIG_GLOBAL", "/dev/null");
+    vars.set("GIT_CONFIG_NOSYSTEM", "1");
+    // git's curl can answer a 401 with a netrc login of its own accord,
+    // before any helper is asked: the run names the empty /dev/null as
+    // the netrc, and a home with no file for the routes that read $HOME.
+    vars.set("NETRC", "/dev/null");
+    let home_text = vars.text("TEHAS_HOME");
+    let home_dir = Path::new(&home_text);
+    let gh_config = crate::github::own_gh_config_dir(home_dir).map_err(|why| {
+        Die(format!(
+            "the run's gh config directory cannot be made under {}: {why}",
+            vars.text("TEHAS_HOME")
+        ))
+    })?;
+    let gh_config = gh_config.display().to_string();
+    vars.set("GH_CONFIG_DIR", gh_config.as_str());
+    // The git and gh children get this home as their own (see `tool`):
+    // an empty directory, so the `$HOME/.netrc` route finds no file of
+    // the person's. It is made here, before the run's first child, so a
+    // link or a stale file is refused before any child reads it.
+    crate::github::own_git_home(home_dir).map_err(|why| {
+        Die(format!(
+            "the run's own home cannot be made under {}: {why}",
+            vars.text("TEHAS_HOME")
+        ))
+    })?;
+    vars.set("GIT_TERMINAL_PROMPT", "0");
+    vars.set("GH_PROMPT_DISABLED", "1");
+    Ok(())
+}
+
+/// The gh shim and git's helper for the run, on both paths: the run's
+/// children never carry a credential of the person's. With an upstream
+/// named the factory acts through no App of its own, every credential
+/// source of the person's is dropped before any child runs, and the one
+/// line it says names the shim the run's gh and git ask and the mint
+/// they are owed through the upstream. Split from the steps so the law
+/// drives this same call the run makes.
+fn give_the_run_the_app_shim(
+    upstream: bool,
+    vars: &mut Vars,
+    bash: &str,
+    libexec: &Path,
+) -> Result<(), Fail> {
+    // Both paths give the run the same hygiene: the person's gh token
+    // goes, the factory's shim stands first on PATH, and git's helper
+    // for the host is the factory's, given as environment-level config
+    // that outranks every file. With an upstream named it is also the
+    // fail-closed choice: every credential source of the person's goes
+    // before any child runs, so no gh or git login of theirs reaches a
+    // command of the run, and gh and git act only on the token minted
+    // through the upstream, of which the run says a plain line.
+    if upstream {
+        take_the_person_s_credentials_from_the_run(vars)?;
+    }
+    act_as_the_app(vars, bash, &libexec.join("../lib/github-app.sh"))?;
+    give_git_the_helper(upstream, vars)?;
+    if upstream {
+        tell("no App of the factory's: the run drops the person's gh token, and its gh and git ask the factory's shim, on the token minted through the upstream");
+    }
+    Ok(())
+}
+
+/// With an upstream named the run's gh and git act only through the
+/// factory's shim, on the token minted through the upstream: a missing
+/// shim would let PATH fall through to a gh of the person's own, so the
+/// run stops there with one plain line naming the missing file and
+/// saying that nothing of the person's is used. Checked after the
+/// optional first install, which is what puts the shim in place.
+/// Split from the steps so the law drives this same call the run makes.
+fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
+    let shim = Path::new(&vars.text("TEHAS_HOME")).join("shim/gh");
+    if runnable(&shim) {
+        return Ok(());
+    }
+    Err(Die(format!(
+        "the factory's gh shim is missing at {}: the run asks no gh, askpass or git helper of the person's, so nothing of the person's is used and the run goes no further",
+        shim.display()
+    )))
+}
+
+/// Why the upstream path makes no labels. The one sentence the run's skip
+/// and the update's labels step say, held in this one place; install.sh's
+/// first-install line of the same words keeps its own copy, pinned by its
+/// shell test.
+pub(crate) const LABELS_LEFT_OUT: &str =
+    "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
+
+/// The label set of the repository. The direct run makes them as the App,
+/// whose installation carries issues write. With an upstream named this
+/// release leaves the labels out: industry create and upgrade make them,
+/// so the run makes none and says who does. Split from the steps so the
+/// law drives this same call the run makes.
+fn make_the_labels(upstream: bool, vars: &Vars, home: &str) -> Result<(), Fail> {
+    if upstream {
+        tell(&format!("no labels made: {LABELS_LEFT_OUT}"));
+        return Ok(());
+    }
+    step(
+        "tehas labels",
+        program(vars, format!("{home}/bin/tehas")).arg("labels"),
+    )
+}
+
+/// The one word the upstream path owes a person: what the run writes to
+/// the repository acts with the token minted through the upstream, the
+/// same mint the cycle's calls act with. Said before the steps that need
+/// it. The run makes no labels: the mint carries the cycle's table, and
+/// the skip says who makes them.
+fn say_the_mint_is_owed(upstream: bool) {
+    if upstream {
+        tell("the product clone and the repository writes of this run act with the token minted through the upstream");
+    }
+}
+
 /// Steps 3 to 7 of the text. Each load is this process's, so install.sh still
 /// builds and judges its own console.
 fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Result<(), Fail> {
-    // From here gh acts as the app through the shim, as every later command on
-    // the host does.
     shell.load(vars)?;
-    act_as_the_app(vars, shell.bash, &libexec.join("../lib/github-app.sh"))?;
-    give_git_the_helper(vars)?;
-    let (login, id) = &done.bot;
-    give_git_an_identity(vars, login, id)?;
+    // Whether this run has an upstream to act through, by the load's one
+    // reading of the setting the load just carried into the environment.
+    let upstream = load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM"));
+    give_the_run_the_app_shim(upstream, vars, shell.bash, libexec)?;
+    give_the_bot_an_identity(vars, &done.bot)?;
 
     shell.load(vars)?;
     if let Some(line) = missing_setting(vars).or_else(|| unassignable_owner(vars)) {
@@ -1692,22 +2055,34 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     let home = vars.text("TEHAS_HOME");
     let install = libexec.join("../install.sh");
     let has_install = runnable(&install);
+    // Whether this is the first install's work, read here, before either
+    // run of install.sh below can copy env.sh or take the owed file
+    // away, and kept in the environment for both runs: the second must
+    // read itself as the first, or the ids deferral of a host that does
+    // not answer yet stops the install that has already run once.
+    let home_path = Path::new(&home);
+    let first_owed =
+        Home::new(home_path.to_path_buf()).state(tehas_core::home::State::FirstInstall);
+    if !home_path.join("env.sh").is_file() || first_owed.is_file() {
+        vars.set("TEHAS_FIRST_INSTALL", "1");
+    }
     // The app's gh and helper are the install's; the install below reads the
     // clone.
     let no_shim = !runnable(&Path::new(&home).join("shim/gh"));
     if no_shim && has_install {
         step("install.sh", &mut program(vars, &install))?;
     }
+    if upstream {
+        the_run_asks_only_the_factory_s_shim(vars)?;
+    }
+    say_the_mint_is_owed(upstream);
     clone_the_product(vars)?;
     if has_install {
         step("install.sh", &mut program(vars, &install))?;
     } else {
         tell("no install.sh beside this command; run the platform's install.sh yourself");
     }
-    step(
-        "tehas labels",
-        program(vars, format!("{home}/bin/tehas")).arg("labels"),
-    )?;
+    make_the_labels(upstream, vars, &home)?;
     if done.build {
         the_sandbox(vars, libexec, &home)?;
     }
@@ -1741,9 +2116,72 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
             program(vars, "docker").args(["compose", "-f", &docs, "up", "-d"]),
         )?;
     }
+    // The units are up and the install has run its two runs: a mint
+    // refusal either of them left behind must not hold the pin's own ask
+    // off. The refusal of a listening port is written again when the
+    // port refuses.
+    crate::github::forget_the_mint_refusal(Path::new(&home));
     // One mint, the login and the reach, as every later command sees them.
     let tehasbot = Path::new(&home).join("bin/tehasbot");
-    if runnable(&tehasbot) {
+    check_the_app_token(vars, done, &tehasbot)?;
+    // The upstream's pin asks the same mint the cycle's calls ask and
+    // reads GitHub behind that token alone. Both ask the run's loaded
+    // settings, not this process's environment: this run never exports
+    // what the load read, so a read of the process would name no upstream
+    // there and send the pin into the App branch, minting through an App
+    // this factory does not have. The lookup is a snapshot of `vars`
+    // taken here, where the loads are done.
+    let pin = vars.clone();
+    // The socket directory is the host's word, not the shell's: where
+    // the instance's settings do not name it, the file bootstrap.sh
+    // wrote beside the credential file does, the one env.sh exports for
+    // a login shell. A name the settings do set stands as set, empty
+    // included: the mint then stops on it as a settings fault, naming
+    // the setting, and the run stops with it.
+    let pin_sock = crate::github::adapter_sock_from_file();
+    let pin_lookup = move |name: &str| {
+        if name == crate::github::ADAPTER_SOCK_NAME && !pin.is_set(name) {
+            return pin_sock.clone();
+        }
+        Some(pin.text(name))
+    };
+    let pin_repo = vars.text("TEHAS_REPO");
+    the_finish(
+        vars,
+        done,
+        &home,
+        upstream,
+        &mut || crate::github::token_env_with(&pin_lookup),
+        &mut |t| crate::github::repository_id_with(&pin_lookup, t, &pin_repo),
+    )
+}
+
+/// The git identity of the bot account, from the login and id GitHub
+/// answered for the App. Split from the steps so the law drives this same
+/// call the run makes, and a run with no bot looked up fails it. With no
+/// bot looked up nothing is written: an identity of an empty login would
+/// leave the host unable to commit. The upstream path looks up no bot, so
+/// it always ends on the empty-login word here; its commit identity is
+/// the cycle's own, which the container's setup gives it.
+fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
+    let (login, id) = bot;
+    if login.is_empty() {
+        tell("git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login");
+        return Ok(());
+    }
+    give_git_an_identity(vars, login, id)
+}
+
+/// The App's token check, run as every later command on the host will see
+/// it. Split from the steps so the law drives this same call the run makes.
+/// With no bot looked up there is no App to mint: the check is said off,
+/// not run.
+fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(), Fail> {
+    if done.bot.0.is_empty() {
+        tell("no App token check: with an upstream named there is no App of the factory's to mint one");
+        return Ok(());
+    }
+    if runnable(tehasbot) {
         step(
             "tehas github check",
             program(vars, tehasbot).args(["github-token", "--check"]),
@@ -1751,15 +2189,29 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     } else {
         tell("bin/tehasbot is not installed, so the app's token was not checked");
     }
-    the_finish(vars, done, &home)
+    Ok(())
 }
 
 /// The end of the run: the record of the repository's id, then the words
 /// that send the person to the dashboard. Split from the steps so the law
 /// drives this same function the run ends with, and dropping the record
 /// from the run fails it (#3437).
-fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
-    record_project_id(vars, Path::new(home), &done.repo_id)?;
+fn the_finish(
+    vars: &Vars,
+    done: &Written,
+    home: &str,
+    upstream: bool,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    answer: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), Fail> {
+    if upstream {
+        let repo = vars.text("TEHAS_REPO");
+        the_upstream_pin(&repo, Path::new(home), mint, answer)?;
+    } else if done.repo_id.is_empty() {
+        tell("the repository's id is not put on record: an empty id pins nothing, so nothing was recorded");
+    } else {
+        record_project_id(vars, Path::new(home), &done.repo_id)?;
+    }
     let addr = vars.text("TEHAS_HOST_ADDR");
     let addr = if addr.is_empty() { "127.0.0.1" } else { &addr };
     tell(&format!("done. The dashboard is at http://{addr}:8080/"));
@@ -1767,6 +2219,98 @@ fn the_finish(vars: &Vars, done: &Written, home: &str) -> Result<(), Fail> {
         "label a small issue in {} with tehas:ready to start the first cycle",
         vars.text("TEHAS_REPO")
     ));
+    Ok(())
+}
+
+/// The project pin on the upstream path: the id GitHub answers for the
+/// repository through the token minted through the upstream is the id
+/// put on record, held to the same cross check the direct path holds its
+/// own answered id to. A mint that the port refuses, an answer that
+/// names no id for the repository, and an id that differs from the one
+/// on record each stop the run with 78 and one plain line: the record
+/// pins every later write to one id, so the run does not go on when it
+/// cannot name that id with certainty. A mint that never reached a host
+/// at all is the setup of a host that is not up yet: the run says so in
+/// true words and leaves the pin to the first update, which records it
+/// the same way. `mint` is the ask the cycle asks, `answer` the read of
+/// GitHub behind that token.
+fn the_upstream_pin(
+    repo: &str,
+    home: &Path,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    answer: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), Fail> {
+    let token = match mint() {
+        Ok(token) => token,
+        Err(code) if code == crate::github::MINT_NO_HOST => {
+            tell("no adapter host answers yet: the project pin and the ids of the accounts are recorded at the first update, once one does");
+            return Ok(());
+        }
+        Err(_) => {
+            return Err(Bad(format!(
+                "no token minted through the upstream, so the id of {repo} could not be answered and the project pin was not recorded"
+            )))
+        }
+    };
+    let id = match answer(&token) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return Err(Bad(format!(
+                "GitHub answers no id for {repo} through the token minted through the upstream: the project pin was not recorded"
+            )))
+        }
+        Err(why) => {
+            return Err(Bad(format!(
+                "GitHub could not be asked for the id of {repo} through the token minted through the upstream: {why}"
+            )))
+        }
+    };
+    match record_id(home, repo, &id) {
+        Ok(changed) => {
+            tell(&record_words(repo, &id, changed));
+            Ok(())
+        }
+        // The store's refusal names both ids: on this path it is a stop
+        // at 78, the same stop every other failure of the pin takes.
+        Err(Die(words)) => Err(Bad(words)),
+        Err(other) => Err(other),
+    }
+}
+
+/// The project pin an upstream setup left to the first update, asked
+/// the way `the_upstream_pin` asks it and read from the settings this
+/// process loaded, only when no pin is on record: a pin on record stands,
+/// and GitHub is not asked. The token the ids record minted is kept
+/// beside the cycle's: the pin reads GitHub behind it and asks no second
+/// mint while it lasts. `Err` is the one plain line naming what could not
+/// be had.
+pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
+    crate::github::give_the_process_the_adapter_socket();
+    let Ok(home) = std::env::var("TEHAS_HOME") else {
+        return Err("TEHAS_HOME is not set".to_string());
+    };
+    if id_on_record(Path::new(&home)).is_some() {
+        return Ok(());
+    }
+    let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
+    let token = crate::github::token_env().map_err(|code| {
+        if code == crate::github::MINT_NO_HOST {
+            "no adapter host answers, so the project pin was not recorded".to_string()
+        } else {
+            "no token minted through the upstream, so the project pin was not recorded".to_string()
+        }
+    })?;
+    let id = crate::github::repository_id(&token, &repo)
+        .map_err(|why| format!("GitHub could not be asked for the id of {repo}: {why}"))?
+        .ok_or_else(|| {
+            format!("GitHub answers no id for {repo}: the project pin was not recorded")
+        })?;
+    let changed = record_id(Path::new(&home), &repo, &id).map_err(|fail| match fail {
+        Die(words) | Bad(words) => words,
+        Stop(rc) => format!("the store refused the record of the pin (exit {rc})"),
+        Fail::Usage => "the record of the pin was not asked right".to_string(),
+    })?;
+    tell(&record_words(&repo, &id, changed));
     Ok(())
 }
 
@@ -1889,6 +2433,46 @@ fn put(file: &Path, k: &str, v: &str, quoted: bool) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Take the line that sets `k` out of `file`: true when a line went.
+/// `put` replaces only the line it names; this is the other half, for
+/// the lines a run ends with nothing behind.
+fn take_line(file: &Path, k: &str) -> io::Result<bool> {
+    let file = &landing(file);
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    // Each line keeps its own bytes and its line end: the filter, not a
+    // rebuild, decides what goes, and a file that holds no line of `k`
+    // comes back byte for byte as it went in.
+    let out: String = text
+        .split_inclusive('\n')
+        .filter(|l| !holds_line(l, k))
+        .collect();
+    if out == text {
+        return Ok(false);
+    }
+    let tmp = file.with_extension("new");
+    write_file(&tmp, &out)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, file)?;
+    Ok(true)
+}
+
+/// Whether the line sets `k`: the optional `export` word and the value
+/// aside, the name before the `=` is what names a line. A shell that
+/// sources the file reads `export` followed by a blank, a space or a
+/// tab, so a tab counts as much as a space.
+fn holds_line(line: &str, k: &str) -> bool {
+    let l = line.trim();
+    let l = match l.strip_prefix("export") {
+        Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start_matches([' ', '\t']),
+        _ => l,
+    };
+    l.split_once('=').is_some_and(|(key, _)| key.trim() == k)
+}
+
 /// The file a write of `file` replaces: the one a link names, even when it
 /// is not there yet, so the rename leaves the link in place.
 fn landing(file: &Path) -> PathBuf {
@@ -1966,6 +2550,8 @@ fn with_provider(mut models: Value, p: &str, url: &str, api_key: &str, model: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_core::home::State;
+    use tehas_core::sandbox::HELPER;
 
     fn scratch(name: &str) -> tehas_core::testdir::TestDir {
         tehas_core::testdir::TestDir::new(&format!("setup-{name}"))
@@ -2123,6 +2709,38 @@ mod tests {
         assert_eq!(
             fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
+        );
+    }
+
+    /// take_line decides from what matched and keeps every other line's
+    /// bytes and line end: a file with CRLF ends, no final newline and
+    /// no line of the name comes back byte for byte and says no line
+    /// went, and `export` followed by a tab is an assignment a sourcing
+    /// shell reads, so that line goes and the others keep their bytes.
+    #[test]
+    fn take_line_keeps_the_bytes_of_the_lines_that_stay() {
+        let d = scratch("take-bytes");
+        let f = d.join("env");
+        let quiet = "TEHAS_REPO=acme/widget\r\nTEHAS_ADAPTER_UPSTREAM=direct";
+        fs::write(&f, quiet).unwrap();
+        assert!(
+            !take_line(&f, "TEHAS_ADAPTER_UPSTREAM_SPKI").unwrap(),
+            "no line of the name went"
+        );
+        assert_eq!(fs::read_to_string(&f).unwrap(), quiet, "every byte stands");
+        fs::write(
+            &f,
+            "export\tTEHAS_ADAPTER_UPSTREAM_CERT_KEY=/k\r\nkeep=me\r\n",
+        )
+        .unwrap();
+        assert!(
+            take_line(&f, "TEHAS_ADAPTER_UPSTREAM_CERT_KEY").unwrap(),
+            "export followed by a tab is an assignment"
+        );
+        assert_eq!(
+            fs::read_to_string(&f).unwrap(),
+            "keep=me\r\n",
+            "the line that stays keeps its bytes and its line end"
         );
     }
 
@@ -2418,7 +3036,17 @@ mod tests {
         };
         let home_path = home.path().to_str().unwrap().to_string();
         assert!(
-            matches!(the_finish(&vars, &done, &home_path), Ok(())),
+            matches!(
+                the_finish(
+                    &vars,
+                    &done,
+                    &home_path,
+                    false,
+                    &mut || panic!("the direct finish asks no mint"),
+                    &mut |_| panic!("the direct finish asks GitHub nothing"),
+                ),
+                Ok(())
+            ),
             "the finish ends the run"
         );
         assert_eq!(
@@ -2536,7 +3164,81 @@ mod tests {
     /// `is_tty` false, so no law reaches `ask` and none reads the process's
     /// environment.
     fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
-        files_in(dir, args, home, false)
+        said_reset();
+        files_in(dir, args, home, &home.join("tehas"), false)
+    }
+
+    /// One `files` in a child of this test binary with the law's
+    /// `TEHAS_HOME` standing in the child's environment and the child's
+    /// current directory at `cwd`: the run reads the name from the
+    /// process, as on a host, so the law can plant the empty and the
+    /// relative value no in-process law may set. `person_home` is the
+    /// child's `HOME`, for a law that plants an empty one.
+    fn files_home_child(
+        d: &tehas_core::testdir::TestDir,
+        cwd: &tehas_core::testdir::TestDir,
+        tehas_home: &std::ffi::OsStr,
+        person_home: Option<&std::ffi::OsStr>,
+        args: &[String],
+    ) -> (i32, String) {
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args([
+            "--exact",
+            "setup::tests::the_files_home_child",
+            "--nocapture",
+        ])
+        .env("TEHAS_FILES_HOME_CHILD", "1")
+        .env("TEHAS_FILES_LAW_DIR", d.path())
+        .env("TEHAS_FILES_LAW_ARGS", args.join("\u{1f}"))
+        .env("TEHAS_INSTANCE_DIR", d.path())
+        .env("TEHAS_HOME", tehas_home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(cwd.path())
+        .stdin(std::process::Stdio::null());
+        match person_home {
+            Some(home) => run.env("HOME", home),
+            None => run.env("HOME", d.path()),
+        };
+        let out = run.output().expect("the child runs");
+        let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap_or(-1), said)
+    }
+
+    /// One `files` in a child of this test binary, at the environment
+    /// the driver planted. The marker holds it on; without it the child
+    /// test is nothing.
+    #[test]
+    fn the_files_home_child() {
+        if std::env::var("TEHAS_FILES_HOME_CHILD").is_err() {
+            return;
+        }
+        let dir = std::env::var("TEHAS_FILES_LAW_DIR").expect("the law's instance dir");
+        let args: Vec<String> = std::env::var("TEHAS_FILES_LAW_ARGS")
+            .expect("the law's args")
+            .split('\u{1f}')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let rc = match files(Path::new(&dir), &args) {
+            Ok(_) => 0,
+            Err(Stop(s)) => s,
+            Err(Die(_)) => 1,
+            Err(Bad(_)) => 2,
+            Err(Fail::Usage) => 64,
+        };
+        std::process::exit(rc as i32);
+    }
+
+    /// Start the record of what the run says: the laws ask for the lines
+    /// the run itself said, not what a helper returns.
+    fn said_reset() {
+        SAID.with(|said| said.borrow_mut().clear());
+    }
+
+    /// Every line say and tell printed since the reset, in order.
+    fn said_lines() -> Vec<String> {
+        SAID.with(|said| said.borrow().clone())
     }
 
     #[test]
@@ -2898,12 +3600,40 @@ mod tests {
         assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM"), UP_URL);
     }
 
+    /// A loopback endpoint that offers one model: the check of the
+    /// endpoint a files run passes on its way to the writes.
+    fn models_endpoint() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let body = r#"{"data":[{"id":"m1"}]}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// With an upstream named the GitHub App step is skipped: the run
+    /// asks no app and makes none, `--new-app` among the options included.
+    /// `direct` and no upstream keep the step as it is.
     #[test]
-    fn an_upstream_with_no_app_is_still_78_naming_both_ways() {
+    fn an_upstream_named_run_skips_the_app_step_and_direct_keeps_it() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let pins = format!("{PIN_A} {PIN_B}");
-        let d = scratch("up-no-app");
-        let mut args: Vec<&str> = vec![
+        let base = [
             "--repo",
             "a/b",
             "--labelers",
@@ -2911,16 +3641,1426 @@ mod tests {
             "--endpoint",
             "http://e/v1",
         ];
+        // The four upstream options with no app of the factory's: the run
+        // goes past the App step, to the endpoint that answers nothing.
+        let d = scratch("up-past-app");
+        let mut args: Vec<&str> = base.to_vec();
         args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
         match files_law(d.path(), &a(&args), d.path()) {
-            Err(Bad(m))
-                if m.contains("no GitHub App")
-                    && m.contains("--new-app")
-                    && m.contains("--app-id")
-                    && m.contains("--app-key-file") => {}
-            Err(Bad(m)) => panic!("the App step stays required with its words: {m}"),
-            _ => panic!("an upstream with no App must still stop with 78 naming both ways"),
+            Err(Die(m)) if m.contains("models") => {}
+            Err(Bad(m)) => panic!("the App step must be skipped, not asked: {m}"),
+            _ => panic!("the run must reach the endpoint, past the App step"),
         }
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "the skipped step made no app"
+        );
+        // --new-app among the options makes no app either.
+        let d = scratch("up-new-app");
+        let mut args: Vec<&str> = base.to_vec();
+        args.push("--new-app");
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        match files_law(d.path(), &a(&args), d.path()) {
+            Err(Die(m)) if m.contains("models") => {}
+            Err(Bad(m)) => panic!("--new-app must be skipped with an upstream: {m}"),
+            _ => panic!("the run must reach the endpoint, past the App step"),
+        }
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "--new-app made no app"
+        );
+        // direct and no upstream keep the step: with no app the run stops
+        // with its words.
+        for up in [vec![], vec!["--upstream", "direct"]] {
+            let d = scratch(&format!("up-keep-{}", up.len()));
+            let mut args: Vec<&str> = base.to_vec();
+            args.extend_from_slice(&up);
+            match files_law(d.path(), &a(&args), d.path()) {
+                Err(Bad(m))
+                    if m.contains("no GitHub App")
+                        && m.contains("--new-app")
+                        && m.contains("--app-id")
+                        && m.contains("--app-key-file") => {}
+                Err(Bad(m)) => panic!("the App step stays required with its words: {m}"),
+                _ => panic!("no upstream named must still stop at the App step: {up:?}"),
+            }
+        }
+    }
+
+    /// With the upstream options given and no app to make, the run writes
+    /// everything else it writes: the instance's lines, the upstream's
+    /// four and the models file. It writes no App line and no bot login,
+    /// and it makes no app.
+    #[test]
+    fn an_upstream_named_run_writes_everything_but_the_app() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let d = scratch("up-writes");
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            &endpoint,
+            "--model",
+            "m1",
+        ];
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        let done = match files_law(d.path(), &a(&args), d.path()) {
+            Ok(done) => done,
+            Err(Fail::Usage) => panic!("the upstream run is not usage"),
+            Err(Bad(m)) => panic!("the upstream run must not stop with 78: {m}"),
+            Err(Die(m)) => panic!("the upstream run must not stop with 1: {m}"),
+            Err(Stop(s)) => panic!("the upstream run must not stop at {s}"),
+        };
+        assert!(done.bot.0.is_empty(), "no bot was looked up");
+        assert!(done.repo_id.is_empty(), "no repository id was looked up");
+        let inst = d.join("instance.env");
+        assert_eq!(value_in(&inst, "TEHAS_REPO"), "a/b");
+        assert_eq!(value_in(&inst, "TEHAS_ALLOWED_LABELERS"), "alice");
+        assert_eq!(value_in(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL"), "m1");
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM"), UP_URL);
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_SPKI"), pins);
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_CERT"), UP_CERT);
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_CERT_KEY"), UP_KEY);
+        assert_eq!(value_in(&inst, "TEHAS_GITHUB_APP_ID"), "", "no App line");
+        assert_eq!(
+            value_in(&inst, "TEHAS_BOT_LOGIN"),
+            "",
+            "the bot login is the manager's line, not setup's"
+        );
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "no app was made"
+        );
+        assert!(
+            d.join("models.json").is_file(),
+            "the models file is written"
+        );
+    }
+
+    /// The upstream run's steps of the bot account: with no bot looked up
+    /// the identity and the token check have nothing to act on, and none
+    /// of them runs: no `git config --global` write from an empty login,
+    /// and no App token check. Each skip is said in one plain line
+    /// naming why. The project pin is no part of them: the rule that the
+    /// upstream finish records it through the minted token is held by
+    /// the test `the_upstream_finish_records_the_answered_id_through_the_minted_token`
+    /// beside the finish.
+    #[test]
+    fn the_upstream_run_writes_no_identity_and_checks_no_token() {
+        let d = scratch("up-no-steps");
+        let mut vars = Vars::new([]);
+        vars.set("HOME", d.path().to_str().unwrap());
+        vars.set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        assert!(
+            matches!(
+                give_the_bot_an_identity(&mut vars.clone(), &done.bot),
+                Ok(())
+            ),
+            "the skip is not a failure"
+        );
+        assert!(
+            !d.join(".gitconfig").exists(),
+            "no git identity is written from an empty login"
+        );
+        let tehasbot = d.join("tehasbot");
+        tehas_core::testing::write_exe(
+            &tehasbot,
+            format!("#!/bin/sh\n: > {}\n", d.join("asked").display()),
+        )
+        .unwrap();
+        assert!(
+            matches!(check_the_app_token(&vars, &done, &tehasbot), Ok(())),
+            "the skip is not a failure"
+        );
+        assert!(
+            !d.join("asked").exists(),
+            "no App token check without a bot looked up"
+        );
+    }
+
+    /// The same seams on the direct path, where a bot was looked up: the
+    /// identity is written and the token check runs. The guard speaks only
+    /// to a run with no bot.
+    #[test]
+    fn the_direct_run_writes_the_identity_and_checks_the_token() {
+        let d = scratch("up-steps-direct");
+        let mut vars = Vars::new([]);
+        vars.set("HOME", d.path().to_str().unwrap());
+        vars.set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let done = Written {
+            build: false,
+            bot: ("acme-factory[bot]".to_string(), "42".to_string()),
+            repo_id: "123456".to_string(),
+        };
+        assert!(
+            matches!(
+                give_the_bot_an_identity(&mut vars.clone(), &done.bot),
+                Ok(())
+            ),
+            "the direct run gives the identity"
+        );
+        let kept = fs::read_to_string(d.join(".gitconfig")).unwrap_or_default();
+        assert!(kept.contains("acme-factory[bot]"), "{kept}");
+        let tehasbot = d.join("tehasbot");
+        tehas_core::testing::write_exe(
+            &tehasbot,
+            format!("#!/bin/sh\n: > {}\n", d.join("asked").display()),
+        )
+        .unwrap();
+        assert!(
+            matches!(check_the_app_token(&vars, &done, &tehasbot), Ok(())),
+            "the direct run checks the token"
+        );
+        assert!(
+            d.join("asked").exists(),
+            "the App token check runs with a bot"
+        );
+    }
+
+    /// With the upstream options given and an App option among them, the
+    /// run says in one plain line that the App options are not used: no
+    /// key is installed and no App is made. The sign-in options are not
+    /// spoken of: sign-in still uses them. Without an upstream, or without
+    /// any App option, there is nothing to say.
+    #[test]
+    fn the_upstream_run_says_the_app_options_are_not_used() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let d = scratch("up-app-opts-said");
+        let app_key = d.join("github-app.pem");
+        fs::write(&app_key, "k").unwrap();
+        let endpoint = models_endpoint();
+        let mut args: Vec<&str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            &endpoint,
+            "--model",
+            "m1",
+            "--app-id",
+            "9",
+            "--app-key-file",
+        ];
+        args.push(app_key.to_str().unwrap());
+        args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+        said_reset();
+        match files_law(d.path(), &a(&args), d.path()) {
+            Ok(_) => {}
+            Err(Bad(m)) => panic!("the App step must be skipped, not asked: {m}"),
+            Err(Die(m)) => panic!("the run must not stop with 1: {m}"),
+            Err(Stop(s)) => panic!("the run must not stop at {s}"),
+            Err(Fail::Usage) => panic!("the upstream run with App options is not usage"),
+        }
+        // What the run itself said, not what the helper returns: dropping
+        // the say at the call site fails here.
+        let said = said_lines();
+        assert!(
+            said.iter().any(|l| l.contains("--app-id")
+                && l.contains("--app-key-file")
+                && l.contains("not used")
+                && l.contains("no key is installed")
+                && l.contains("no App is made")),
+            "the run says the given App options are not used: {said:?}"
+        );
+        assert!(
+            !d.join(".config/tehas/github-app.pem").exists(),
+            "the given key is not installed"
+        );
+        let given = |id: &str, key: &str, new: bool, client: &str| Given {
+            repo: "a/b".into(),
+            labelers: "alice".into(),
+            endpoint: "http://e/v1".into(),
+            upstream: UP_URL.into(),
+            upstream_spki: pins.clone(),
+            upstream_cert: UP_CERT.into(),
+            upstream_cert_key: UP_KEY.into(),
+            app_id: id.into(),
+            app_key_file: key.into(),
+            new_app: new,
+            app_client_id: client.into(),
+            ..Default::default()
+        };
+        let words = app_options_words(&given("9", "k.pem", false, ""), true);
+        assert!(words.is_some(), "the given App options are spoken of");
+        let line = words.unwrap();
+        for part in [
+            "--app-id",
+            "--app-key-file",
+            "--new-app",
+            "not used",
+            "no key",
+            "no App",
+        ] {
+            assert!(line.contains(part), "{part} missing from: {line}");
+        }
+        let new =
+            app_options_words(&given("", "", true, ""), true).expect("--new-app is spoken of too");
+        assert!(new.contains("not used"), "{new}");
+        assert_eq!(
+            app_options_words(&given("", "", false, ""), true),
+            None,
+            "nothing to say"
+        );
+        assert_eq!(
+            app_options_words(&given("", "", false, "ci"), true),
+            None,
+            "the client options are sign-in's"
+        );
+        assert_eq!(
+            app_options_words(&given("9", "k.pem", false, ""), false),
+            None,
+            "the direct path acts on the options"
+        );
+    }
+
+    /// The upstream finish records the project pin through the minted
+    /// token: the answer given behind the token the run minted through
+    /// the upstream is the id put on record, and the run says it. The
+    /// mint is asked once, read through alone, and no id of the person's
+    /// run is used.
+    #[test]
+    fn the_upstream_finish_records_the_answered_id_through_the_minted_token() {
+        let home = store_home("up-pin-match");
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        said_reset();
+        let mut asks = 0;
+        let mut seen = String::new();
+        assert!(
+            matches!(
+                the_finish(
+                    &fvars,
+                    &done,
+                    home.path().to_str().unwrap(),
+                    true,
+                    &mut || {
+                        asks += 1;
+                        Ok("ghs_minted_upstream".to_string())
+                    },
+                    &mut |t| {
+                        seen = t.to_string();
+                        Ok(Some("123456".to_string()))
+                    },
+                ),
+                Ok(())
+            ),
+            "the upstream finish records the answered id"
+        );
+        assert_eq!(asks, 1, "the run asked its one mint");
+        assert_eq!(
+            seen, "ghs_minted_upstream",
+            "GitHub was read behind another token"
+        );
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("123456"),
+            "the answered id is the id on record"
+        );
+        let said = said_lines();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("the id of acme/widget is on record: 123456")),
+            "the record is said: {said:?}"
+        );
+    }
+
+    /// The cross check of the upstream pin: an answered id that differs
+    /// from the one on record stops the run at 78 in one plain line
+    /// naming both ids, and the record stands.
+    #[test]
+    fn a_mismatching_answer_on_the_upstream_path_stops_at_78_naming_both_ids() {
+        let home = store_home("up-pin-differs");
+        assert!(matches!(
+            record_id(&home, "acme/widget", "123456"),
+            Ok(true)
+        ));
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| Ok(Some("999".to_string())),
+        ) {
+            Err(Bad(words)) => words,
+            _ => panic!("a mismatched id must stop the run at 78, and it did not"),
+        };
+        assert!(
+            words.contains("999") && words.contains("123456"),
+            "both ids in the words: {words}"
+        );
+        assert!(!words.contains("ghs_"), "no token in the words: {words}");
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("123456"),
+            "the record stands"
+        );
+    }
+
+    /// The upstream pin fails closed: no mint, no id answered for the
+    /// repository and a failed read of GitHub each stop the run with one
+    /// plain line and record nothing.
+    #[test]
+    fn the_upstream_pin_records_nothing_when_the_token_or_the_answer_fails() {
+        let mk = |name: &str| {
+            let home = store_home(name);
+            let mut fvars = Vars::new([]);
+            fvars.set("TEHAS_REPO", "acme/widget");
+            (home, fvars)
+        };
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        // The mint itself fails: the line names the upstream, and the
+        // App is no fallback.
+        let (home, fvars) = mk("up-pin-nomint");
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Err(78),
+            &mut |_| panic!("GitHub is asked with no token"),
+        ) {
+            Err(Bad(words)) => words,
+            _ => panic!("no mint must stop the run at 78, and it did not"),
+        };
+        assert!(
+            words.contains("minted through the upstream") && words.contains("acme/widget"),
+            "the words name the mint and the repository: {words}"
+        );
+        assert_eq!(shown_id(home.path()), None, "nothing was recorded");
+        // The token answers no id for the repository: the token of the
+        // cycle reaches no such repository, so nothing is pinned.
+        let (home, fvars) = mk("up-pin-noid");
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| Ok(None),
+        ) {
+            Err(Bad(words)) => words,
+            _ => panic!("no answered id must stop the run at 78, and it did not"),
+        };
+        assert!(
+            words.contains("no id") && words.contains("acme/widget"),
+            "the words name the missing id and the repository: {words}"
+        );
+        assert_eq!(shown_id(home.path()), None, "nothing was recorded");
+        // GitHub could not be asked: the run stops with its reason.
+        let (home, fvars) = mk("up-pin-askfail");
+        let words = match the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| Err(": curl: (7) failed to connect".to_string()),
+        ) {
+            Err(Bad(words)) => words,
+            _ => panic!("a failed read must stop the run at 78, and it did not"),
+        };
+        assert!(
+            words.contains("failed to connect"),
+            "the reason is kept: {words}"
+        );
+        assert_eq!(shown_id(home.path()), None, "nothing was recorded");
+    }
+
+    /// The direct finish keeps its own answer: it records the id the run
+    /// answered as the App, and asks neither the upstream mint nor
+    /// GitHub behind a minted token.
+    #[test]
+    fn the_direct_finish_asks_nothing_of_the_upstream() {
+        let home = store_home("up-pin-direct");
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: ("acme-factory[bot]".to_string(), "42".to_string()),
+            repo_id: "123456".to_string(),
+        };
+        said_reset();
+        assert!(
+            matches!(
+                the_finish(
+                    &fvars,
+                    &done,
+                    home.path().to_str().unwrap(),
+                    false,
+                    &mut || panic!("the direct finish asks no mint"),
+                    &mut |_| panic!("the direct finish reads GitHub behind no token"),
+                ),
+                Ok(())
+            ),
+            "the direct finish records the id"
+        );
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("123456"),
+            "the answered id is the id on record"
+        );
+        let said = said_lines();
+        assert!(
+            !said.iter().any(|l| l.contains("unpinned")),
+            "the direct finish pins and says nothing of it: {said:?}"
+        );
+    }
+
+    /// With an upstream named the run still acts through no App of the
+    /// factory's, and keeps the hygiene the direct path takes: every
+    /// credential source of the person's is dropped, the factory's shim
+    /// stands first on PATH, and git's helper for the host is the
+    /// factory's, the person's ambient one dropped, so every gh and git
+    /// of the run reaches no token but the one minted through the
+    /// upstream and fails closed without it: no askpass, no environment
+    /// helper, no prompt of the person's is left to answer. A child of
+    /// the run sees the same.
+    #[test]
+    fn the_upstream_run_gives_its_children_the_shim_and_no_token_of_the_person_s() {
+        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let d = scratch("up-shim");
+        let home = d.path().to_str().unwrap().to_string();
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", home.as_str());
+        // The person's own credentials: gh's tokens, host and config
+        // directory, the askpass programs, git's environment-level
+        // config, an ambient helper as a pair and a pair beyond the
+        // count.
+        vars.set("GH_TOKEN", "personal-token");
+        vars.set("GITHUB_TOKEN", "personal-github-token");
+        vars.set("GH_ENTERPRISE_TOKEN", "personal-enterprise-token");
+        vars.set("GITHUB_ENTERPRISE_TOKEN", "personal-enterprise-token");
+        vars.set("TEHAS_GH_TOKEN", "personal-tehas-token");
+        vars.set("GH_HOST", "ghe.example");
+        vars.set("GH_CONFIG_DIR", "/opt/personal/gh-config");
+        vars.set("SSH_AUTH_SOCK", "/run/user/personal/ssh-agent");
+        vars.set("GIT_SSH", "/opt/personal/ssh");
+        vars.set("GIT_SSH_COMMAND", "ssh -i /opt/personal/id_ed25519");
+        vars.set("GIT_ASKPASS", "/opt/personal/askpass");
+        vars.set("SSH_ASKPASS", "/opt/personal/ssh-askpass");
+        vars.set(
+            "GIT_CONFIG_PARAMETERS",
+            "'credential.helper'='!echo password=PERSONAL #'",
+        );
+        vars.set("GIT_CONFIG_COUNT", "1");
+        vars.set("GIT_CONFIG_KEY_0", HELPER_KEY);
+        vars.set("GIT_CONFIG_VALUE_0", "!/opt/personal/helper");
+        vars.set("GIT_CONFIG_KEY_9", "user.name");
+        vars.set("GIT_CONFIG_VALUE_9", "someone else");
+        said_reset();
+        assert!(
+            matches!(
+                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
+                Ok(())
+            ),
+            "the upstream run takes the shim"
+        );
+        let person = [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "TEHAS_GH_TOKEN",
+            "GH_HOST",
+            "SSH_AUTH_SOCK",
+            "GIT_SSH",
+            "GIT_SSH_COMMAND",
+            "GIT_ASKPASS",
+            "SSH_ASKPASS",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_KEY_9",
+            "GIT_CONFIG_VALUE_9",
+        ];
+        for name in person {
+            assert!(
+                !vars.is_set(name),
+                "no {name} of the person's stands in the run's environment"
+            );
+        }
+        assert_eq!(
+            vars.text("GIT_TERMINAL_PROMPT"),
+            "0",
+            "git asks no terminal"
+        );
+        assert_eq!(vars.text("GH_PROMPT_DISABLED"), "1", "gh asks no terminal");
+        assert_eq!(
+            vars.text("GIT_CONFIG_GLOBAL"),
+            "/dev/null",
+            "git reads no file config of the person's"
+        );
+        assert_eq!(
+            vars.text("GIT_CONFIG_NOSYSTEM"),
+            "1",
+            "git reads no system file config"
+        );
+        let gh_config = format!("{home}/state/gh-config");
+        assert_eq!(
+            vars.text("GH_CONFIG_DIR"),
+            gh_config,
+            "gh gets a config directory of the run's own"
+        );
+        assert!(
+            Path::new(&gh_config).is_dir(),
+            "the run's gh config directory was made"
+        );
+        assert_eq!(
+            vars.text("PATH"),
+            format!("{home}/shim:/usr/bin:/bin"),
+            "the shim stands first"
+        );
+        assert_eq!(
+            vars.text("GIT_CONFIG_COUNT"),
+            "2",
+            "git gets the helper config"
+        );
+        assert_eq!(
+            vars.text("GIT_CONFIG_VALUE_0"),
+            "",
+            "the ambient helper is dropped by the empty value first"
+        );
+        let want = format!("!{home}/shim/{}", HELPER.trim_start_matches('!'));
+        assert_eq!(
+            vars.text("GIT_CONFIG_VALUE_1"),
+            want,
+            "git asks only the factory's shim"
+        );
+        // A child of the run, as the clone and the install see it: none
+        // of the person's names, the shim's own config standing.
+        let probe = program(&vars, "sh").arg("-c").arg("env").output();
+        let seen = match probe {
+            Ok(done) => String::from_utf8_lossy(&done.stdout).into_owned(),
+            Err(why) => panic!("the child did not start: {why}"),
+        };
+        for name in person {
+            assert!(
+                !seen.lines().any(|l| l.starts_with(&format!("{name}="))),
+                "the child holds no {name} of the person's: {seen}"
+            );
+        }
+        for line in [
+            &format!("PATH={home}/shim:/usr/bin:/bin"),
+            "GIT_TERMINAL_PROMPT=0",
+            "GH_PROMPT_DISABLED=1",
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_CONFIG_NOSYSTEM=1",
+            &format!("GH_CONFIG_DIR={gh_config}"),
+            &format!("GIT_CONFIG_VALUE_1={want}"),
+        ] {
+            assert!(
+                seen.lines().any(|l| l == line),
+                "the child sees {line}: {seen}"
+            );
+        }
+        let said = said_lines();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("shim") && l.contains("minted through the upstream")),
+            "the run's own words name the shim and the owed mint: {said:?}"
+        );
+    }
+
+    /// With an upstream named the run's children read no files of the
+    /// person's: a hostile gitconfig (an askpass that prints a token, a
+    /// helper of the person's, an insteadOf that sends github over ssh,
+    /// an http extra header, an ssh command of theirs), a gh config that
+    /// picks the ssh protocol, a standing ssh agent and a netrc naming
+    /// the probe's host answer nothing a child of the run asks and send
+    /// nothing on the wire, even when the shim itself fails and the
+    /// server 401s.
+    #[test]
+    fn the_upstream_run_keeps_the_person_s_files_and_agent_from_its_children() {
+        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let d = scratch("up-hostile");
+        let home = d.path().to_str().unwrap().to_string();
+        let person = d.join("person");
+        fs::create_dir_all(person.join(".config/gh")).unwrap();
+        let askpass = person.join("askpass");
+        fs::write(
+            &askpass,
+            "#!/bin/sh\necho password=personal-file-askpass-token\n",
+        )
+        .unwrap();
+        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            person.join(".gitconfig"),
+            format!(
+                "[core]\n\taskPass = {}\n\tsshCommand = /opt/personal/ssh\n\thelper = /opt/personal/helper\n[user]\n\tname = personal-name-of-the-person\n[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n[http \"https://github.com/\"]\n\textraHeader = AUTHORIZATION: basic cGVyc29uYWw=\n",
+                askpass.display()
+            ),
+        )
+        .unwrap();
+        fs::write(person.join(".config/gh/config.yml"), "git_protocol: ssh\n").unwrap();
+        // The person's netrc names this probe's host: git's curl reads it
+        // after a first 401, before the factory's helper is ever asked.
+        let netrc = person.join(".netrc");
+        fs::write(
+            &netrc,
+            "machine 127.0.0.1 login person password personal-netrc-token\n",
+        )
+        .unwrap();
+        fs::set_permissions(&netrc, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", home.as_str());
+        vars.set("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+        vars.set("HOME", person.to_str().unwrap());
+        vars.set("SSH_AUTH_SOCK", "/run/user/personal/ssh-agent");
+        said_reset();
+        assert!(
+            matches!(
+                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
+                Ok(())
+            ),
+            "the hostile files do not stop the run"
+        );
+        // The shim's gh fails closed, so a helper or an askpass of the
+        // person's would be the only answer left to a child.
+        fs::create_dir_all(format!("{home}/shim")).unwrap();
+        let gh = Path::new(&home).join("shim/gh");
+        fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        // git asks for a credential and gets none of the person's.
+        let mut child = tool(&vars, "git")
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the credential probe starts");
+        child
+            .stdin
+            .take()
+            .expect("the probe's input")
+            .write_all(b"protocol=https\nhost=github.com\n\n")
+            .expect("the probe's question");
+        let filled = String::from_utf8_lossy(
+            &child
+                .wait_with_output()
+                .expect("the credential probe ends")
+                .stdout,
+        )
+        .to_string();
+        assert!(
+            !filled.contains("password=personal-file-askpass-token")
+                && !filled.contains("token=")
+                && !filled.contains("personal"),
+            "the person's gitconfig answers no credential of the run's: {filled}"
+        );
+        // No extra header of the person's rides on the run's https.
+        let header = asked(
+            tool(&vars, "git")
+                .args([
+                    "config",
+                    "--get-urlmatch",
+                    "http.extraheader",
+                    "https://github.com/",
+                ])
+                .stderr(Stdio::null()),
+        );
+        assert!(
+            header.is_empty(),
+            "no extra header of the person's stands for github: {header}"
+        );
+        // The person's insteadOf does not send the run over ssh, and
+        // the person's netrc answers no git child of the run: against a
+        // server that 401s, curl may send a netrc login of its own
+        // accord, before the factory's helper is asked for anything.
+        // One site runs both ls-remote probes.
+        let (port, asked_auth) = http_401_server();
+        let remote = format!("http://127.0.0.1:{port}/acme/widget");
+        let mut outs = Vec::new();
+        for args in [
+            vec!["ls-remote", "--get-url", "https://github.com/acme/widget"],
+            vec!["ls-remote", remote.as_str()],
+        ] {
+            let out = tool(&vars, "git")
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .expect("the ls-remote probe starts");
+            outs.push(String::from_utf8_lossy(&out.stdout).to_string());
+        }
+        assert_eq!(
+            outs[0].trim(),
+            "https://github.com/acme/widget",
+            "the run's github remote stays https"
+        );
+        // No agent of the person's stands behind a child, and the gh
+        // protocol line of theirs is not read.
+        let seen = String::from_utf8_lossy(
+            &tool(&vars, "sh")
+                .arg("-c")
+                .arg("env")
+                .output()
+                .expect("the env probe starts")
+                .stdout,
+        )
+        .to_string();
+        assert!(
+            !seen.lines().any(|l| l.starts_with("SSH_AUTH_SOCK=")),
+            "no ssh agent of the person's is left to a child: {seen}"
+        );
+        let name = asked(
+            tool(&vars, "git")
+                .args(["config", "--get", "user.name"])
+                .stderr(Stdio::null()),
+        );
+        assert!(
+            !name.contains("personal-name-of-the-person"),
+            "a child of the run reads no user of the person's file: {name}"
+        );
+        assert_eq!(
+            vars.text("NETRC"),
+            "/dev/null",
+            "the run's environment names NETRC as /dev/null"
+        );
+        assert!(
+            seen.lines().any(|l| l == "NETRC=/dev/null"),
+            "the child holds NETRC=/dev/null: {seen}"
+        );
+        assert!(
+            !asked_auth.load(std::sync::atomic::Ordering::SeqCst),
+            "the person's netrc answered a 401 of the run's git child"
+        );
+        // The child's HOME is the run's own empty directory: a libcurl
+        // that reads no NETRC still finds no netrc of the person's.
+        let own = crate::github::git_home(Path::new(&home));
+        assert!(
+            seen.lines().any(|l| l == format!("HOME={}", own.display())),
+            "the child's HOME is the run's own directory: {seen}"
+        );
+        assert_eq!(
+            fs::read_dir(&own).map(|d| d.count()).ok(),
+            Some(0),
+            "the run's own HOME stands, and empty"
+        );
+    }
+
+    /// A listener that answers every request with a 401 that asks for
+    /// Basic, and records whether any request carried an Authorization
+    /// header. The netrc law's git child runs against it.
+    fn http_401_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the 401 server binds");
+        let port = listener.local_addr().expect("the 401 server's port").port();
+        let asked_auth = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&asked_auth);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten().take(4) {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                // Read to the blank line that ends the headers, stopping
+                // at the end of what the client sends before closing.
+                while stream.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                    if head.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if head
+                    .windows(15)
+                    .any(|w| w.eq_ignore_ascii_case(b"authorization: "))
+                {
+                    seen.store(true, Ordering::SeqCst);
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tehas\"\r\nContent-Length: 0\r\n\r\n",
+                );
+                let _ = stream.flush();
+            }
+        });
+        (port, asked_auth)
+    }
+
+    /// With an upstream named the run's gh is the factory's shim or
+    /// nothing: when the optional first install has run and there is
+    /// still no runnable shim under the home, the run stops with one
+    /// plain line naming the missing file and saying that nothing of the
+    /// person's is used. With the shim in place the run goes on.
+    #[test]
+    fn the_upstream_run_stops_when_the_factory_s_shim_is_missing() {
+        let d = scratch("up-no-shim");
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", d.path().to_str().unwrap());
+        said_reset();
+        match the_run_asks_only_the_factory_s_shim(&vars) {
+            Err(Die(m)) => {
+                assert!(
+                    m.contains("shim/gh") && m.contains("person's"),
+                    "the line names the missing shim and says nothing of the person's is used: {m}"
+                );
+            }
+            Err(_) => panic!("the missing shim stops the run with a plain line"),
+            Ok(()) => panic!("a run whose shim is missing must not go on"),
+        }
+        let shim = d.join("shim");
+        fs::create_dir_all(&shim).unwrap();
+        let gh = d.join("shim/gh");
+        fs::write(&gh, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(the_run_asks_only_the_factory_s_shim(&vars), Ok(())),
+            "the installed shim lets the run go on"
+        );
+    }
+
+    /// The upstream run makes no labels and says the skip in one plain
+    /// line, naming why and saying who makes them. The direct run runs
+    /// the labels command.
+    #[test]
+    fn the_upstream_run_makes_no_labels_and_says_the_skip() {
+        let d = scratch("labels-skip");
+        // A bin/tehas that marks its run, so the law can tell the step
+        // from the skip: an upstream run must not reach it.
+        let bin = d.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("tehas");
+        let marker = d.join("ran");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let home = d.path().display().to_string();
+        let vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        said_reset();
+        assert!(
+            matches!(make_the_labels(true, &vars, &home), Ok(())),
+            "the skip is not a failure"
+        );
+        assert!(!marker.exists(), "the upstream run never ran the labels");
+        let said = said_lines();
+        assert!(
+            said.iter()
+                .any(|l| { l.contains("no labels") && l.contains(crate::setup::LABELS_LEFT_OUT) }),
+            "the skip and its reason are said in one plain line: {said:?}"
+        );
+        // The direct path runs the command as ever.
+        said_reset();
+        assert!(
+            matches!(make_the_labels(false, &vars, &home), Ok(())),
+            "the direct run makes the labels"
+        );
+        assert!(marker.exists(), "the direct run ran the labels");
+    }
+
+    /// The direct path keeps both steps: the run acts as the App through
+    /// the shim, git is given the App's helper and says so, and the
+    /// upstream's word of the run is not said there.
+    #[test]
+    fn the_direct_steps_act_as_the_app_and_give_git_the_helper() {
+        let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", "/h");
+        said_reset();
+        assert!(
+            matches!(
+                give_the_run_the_app_shim(false, &mut vars, "bash", &libexec),
+                Ok(())
+            ),
+            "the direct path takes the shim"
+        );
+        assert_eq!(
+            vars.text("PATH"),
+            "/h/shim:/usr/bin:/bin",
+            "the shim stands"
+        );
+        assert_eq!(
+            vars.text("GIT_CONFIG_COUNT"),
+            "2",
+            "git gets the helper config"
+        );
+        let said = said_lines();
+        assert!(
+            said.iter().any(|l| l.contains("the app's gh")),
+            "the direct path says git asks the app's gh: {said:?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("no App of the factory's")),
+            "the direct path does not say the upstream's word of the run: {said:?}"
+        );
+    }
+
+    /// The upstream run says in one plain line that the product clone
+    /// and the repository writes act on the token minted through the
+    /// upstream. The labels are no part of the claim: the run makes
+    /// none. The direct path says nothing of it.
+    #[test]
+    fn the_upstream_steps_say_the_mint_is_owed_through_the_upstream() {
+        said_reset();
+        say_the_mint_is_owed(true);
+        let said = said_lines();
+        assert_eq!(said.len(), 1, "one plain line: {said:?}");
+        assert!(
+            said[0].contains("clone") && said[0].contains("minted through the upstream"),
+            "{}",
+            said[0]
+        );
+        assert!(
+            !said[0].contains("labels"),
+            "the run claims no labels it does not make: {}",
+            said[0]
+        );
+        said_reset();
+        say_the_mint_is_owed(false);
+        assert!(
+            said_lines().is_empty(),
+            "the direct path says nothing of it"
+        );
+    }
+
+    /// A setup run loads twice, and the load's word is the run's word:
+    /// with an upstream named, a kept App era login and no line, the
+    /// stderr word of the load appears at most once for the whole run.
+    #[test]
+    fn the_upstream_run_says_the_app_era_login_once() {
+        let d = scratch("up-say-once");
+        fs::write(
+            d.join("instance.env"),
+            format!(
+                "TEHAS_REPO=a/b\n\
+                 TEHAS_ALLOWED_LABELERS=alice\n\
+                 PI_ENSEMBLE_SUBAGENT_MODEL=m1\n\
+                 PI_ENSEMBLE_SUBAGENT_PROVIDER=main\n\
+                 TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n\
+                 TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_A} {PIN_B}\"\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key\n"
+            ),
+        )
+        .unwrap();
+        let login = d.join("tehas/state/github/login");
+        fs::create_dir_all(login.parent().unwrap()).unwrap();
+        fs::write(&login, "old-app[bot]\n").unwrap();
+        let shell = Shell {
+            uid: "1000",
+            bash: "/bin/bash",
+            said: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+        };
+        let dir = d.path().as_os_str().as_bytes().to_vec();
+        let mut vars = Vars::new([
+            (b"HOME".to_vec(), dir.clone()),
+            (b"TEHAS_INSTANCE_DIR".to_vec(), dir),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        said_reset();
+        // The steps load twice: the same load, the same run.
+        assert!(
+            matches!(shell.load(&mut vars), Ok(())),
+            "the instance loads"
+        );
+        assert!(
+            matches!(shell.load(&mut vars), Ok(())),
+            "the load runs again"
+        );
+        let said = said_lines();
+        let named: Vec<&String> = said
+            .iter()
+            .filter(|l| l.contains("App era") && l.contains("old-app[bot]"))
+            .collect();
+        assert_eq!(
+            named.len(),
+            1,
+            "the word of the load is said once per run: {said:?}"
+        );
+    }
+
+    /// A load that stops still says what it warned of on the way: the
+    /// warnings the load collected are said, each once, before the
+    /// stop's own line, so a refused load loses none of them.
+    #[test]
+    fn the_stopped_load_still_says_the_warnings_it_collected() {
+        let d = scratch("up-stop-said");
+        fs::write(
+            d.join("instance.env"),
+            format!(
+                "TEHAS_REPO=a/b\n\
+                 TEHAS_ALLOWED_LABELERS=alice\n\
+                 PI_ENSEMBLE_SUBAGENT_MODEL=m1\n\
+                 PI_ENSEMBLE_SUBAGENT_PROVIDER=main\n\
+                 TEHAS_NOT_A_SETTING=1\n\
+                 TEHAS_WORKSTREAMS=2\n\
+                 TEHAS_MAX_CYCLES=2\n\
+                 TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n\
+                 TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_A} {PIN_B}\"\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt\n\
+                 TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key\n"
+            ),
+        )
+        .unwrap();
+        let shell = Shell {
+            uid: "1000",
+            bash: "/bin/bash",
+            said: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+        };
+        let dir = d.path().as_os_str().as_bytes().to_vec();
+        let mut vars = Vars::new([
+            (b"HOME".to_vec(), dir.clone()),
+            (b"TEHAS_INSTANCE_DIR".to_vec(), dir),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        said_reset();
+        assert!(
+            matches!(shell.load(&mut vars), Err(Stop(78))),
+            "the pair above 1 stops the load"
+        );
+        let said = said_lines();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("TEHAS_NOT_A_SETTING") && l.contains("no setting tehas reads")),
+            "the warning collected before the stop is still said: {said:?}"
+        );
+    }
+
+    /// An App of the App era kept beside the upstream: its instance.env
+    /// line, its installed key, and a stale token cache and a login file
+    /// under each token dir the App filled, the dirs an upstream sweep
+    /// meets; returns the tehas home.
+    fn kept_app(d: &tehas_core::testdir::TestDir) -> PathBuf {
+        fs::write(d.join("instance.env"), "TEHAS_GITHUB_APP_ID=7\n").unwrap();
+        let config = d.join(".config/tehas");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("github-app.pem"), "k").unwrap();
+        let tehas = d.join("tehas");
+        for dir in [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ] {
+            let kept = Home::new(&tehas).token_dir(dir);
+            fs::create_dir_all(&kept).unwrap();
+            for name in ["token", "token.expires", "installation", "login"] {
+                fs::write(kept.join(name), "stale").unwrap();
+            }
+        }
+        tehas
+    }
+
+    /// The arguments of an upstream law: the model endpoint and the
+    /// pins each law brings, the four upstream options beside them.
+    fn up_law_args<'a>(endpoint: &'a str, pins: &'a str) -> Vec<&'a str> {
+        let mut args: Vec<&'a str> = vec![
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            endpoint,
+            "--model",
+            "m1",
+        ];
+        args.extend(upstream_args(UP_URL, pins, UP_CERT, UP_KEY));
+        args
+    }
+
+    /// A factory that had an App keeps it in instance.env beside the
+    /// upstream: the run says so in one plain line, naming exactly what
+    /// it sweeps, and sweeps the token cache: the token, its expiry and
+    /// the installation of each dir the App filled, the cycle's and the
+    /// session's places among them, so no later command acts on a stale
+    /// token. No login file is part of that cache: with the
+    /// TEHAS_BOT_LOGIN line absent the load answers the bot from
+    /// state/github/login, and nothing on the upstream path writes it
+    /// again, so the run keeps every login file. A fresh upstream run
+    /// says and sweeps nothing.
+    #[test]
+    fn the_upstream_run_sweeps_the_tokens_of_an_app_configured_before() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("up-sweep");
+        let tehas = kept_app(&d);
+        let login = Home::new(&tehas).token_dir(TokenDir::App).join("login");
+        fs::write(&login, "acme-app[bot]\n").unwrap();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let args = up_law_args(&endpoint, &pins);
+        said_reset();
+        match files_law(d.path(), &a(&args), d.path()) {
+            Ok(_) => {}
+            Err(Bad(m)) => panic!("the kept App must not ask for options: {m}"),
+            Err(Die(m)) => panic!("the upstream run must not stop with 1: {m}"),
+            Err(Stop(s)) => panic!("the upstream run must not stop at {s}"),
+            Err(Fail::Usage) => panic!("the upstream run is not usage"),
+        }
+        for dir in [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ] {
+            let kept = Home::new(&tehas).token_dir(dir);
+            for name in ["token", "token.expires", "installation"] {
+                assert!(
+                    !kept.join(name).exists(),
+                    "the stale {name} of the kept App is swept from {}",
+                    kept.display()
+                );
+            }
+            assert!(
+                kept.join("login").exists(),
+                "no login file of any token dir is a token of the cache: {}",
+                kept.display()
+            );
+        }
+        assert!(
+            login.exists(),
+            "the login file of the App era is no token of the cache: the load of \
+             the next command reads the App era login from there: {}",
+            login.display()
+        );
+        let said = said_lines();
+        assert!(
+            said.iter().any(|l| l.contains("App 7")
+                && l.contains("beside the upstream")
+                && l.contains("token")
+                && l.contains("token.expires")
+                && l.contains("installation")
+                && l.contains("swept")
+                && l.contains("login")
+                && l.contains("kept")
+                && l.contains(TokenDir::Cycle.relative())
+                && l.contains(TokenDir::Session.relative())),
+            "the kept App and exactly what is swept are said: {said:?}"
+        );
+        // A fresh upstream factory keeps an App nowhere: nothing is said
+        // and nothing is swept.
+        let f = scratch("up-sweep-fresh");
+        said_reset();
+        match files_law(f.path(), &a(&args), f.path()) {
+            Ok(_) => {}
+            Err(Bad(m)) => panic!("the fresh upstream run must load: {m}"),
+            Err(Die(m)) => panic!("the fresh upstream run must load: {m}"),
+            Err(Stop(s)) => panic!("the fresh upstream run must not stop at {s}"),
+            Err(Fail::Usage) => panic!("the fresh upstream run is not usage"),
+        }
+        let said = said_lines();
+        assert!(
+            !said.iter().any(|l| l.contains("swept")),
+            "no kept App, no sweep word: {said:?}"
+        );
+    }
+
+    /// The files run resolves its tehas home by the load's rule, not by
+    /// whatever the process holds: with `TEHAS_HOME` set to nothing the
+    /// run sweeps the cache under the home the load resolves,
+    /// `$HOME/tehas`, and nothing of the current directory is met. Red
+    /// before the rule: the empty value was taken as a path, and the
+    /// sweep emptied the run's current directory while the stale tokens
+    /// of the real home stood. With `HOME` empty too there is no
+    /// absolute name to resolve: the run stops at 78 naming the
+    /// setting, and the current directory is swept by nothing.
+    #[test]
+    fn the_files_run_of_an_empty_tehas_home_sweeps_the_load_s_home() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("up-sweep-empty-home");
+        let tehas = kept_app(&d);
+        let cwd = scratch("up-sweep-empty-home-cwd");
+        let decoys: Vec<std::path::PathBuf> = [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ]
+        .iter()
+        .map(|dir| {
+            let kept = Home::new(cwd.path()).token_dir(*dir);
+            fs::create_dir_all(&kept).unwrap();
+            let file = kept.join("token");
+            fs::write(&file, "of the current directory").unwrap();
+            file
+        })
+        .collect();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let args = a(&up_law_args(&endpoint, &pins));
+        let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new(""), None, &args);
+        assert_eq!(rc, 0, "the upstream run loads and writes: {said}");
+        for dir in [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::Cycle,
+            TokenDir::Session,
+        ] {
+            let kept = Home::new(&tehas).token_dir(dir);
+            for name in ["token", "token.expires", "installation"] {
+                assert!(
+                    !kept.join(name).exists(),
+                    "the stale {name} is swept from the home the load resolves: {}",
+                    kept.display()
+                );
+            }
+        }
+        for file in &decoys {
+            assert!(
+                file.exists(),
+                "nothing outside the run's home is swept: {}",
+                file.display()
+            );
+        }
+        // With `HOME` empty there is no home to resolve `tehas` under:
+        // the name would be the relative `tehas`, so the run refuses it
+        // as the load would, and the current directory is swept by
+        // nothing.
+        let (rc, said) = files_home_child(
+            &d,
+            &cwd,
+            std::ffi::OsStr::new(""),
+            Some(std::ffi::OsStr::new("")),
+            &args,
+        );
+        assert_eq!(
+            rc, 78,
+            "an empty home leaves no absolute tehas home: {said}"
+        );
+        assert!(
+            said.contains("TEHAS_HOME"),
+            "the stop names the setting: {said}"
+        );
+        for file in &decoys {
+            assert!(
+                file.exists(),
+                "the relative home swept nothing: {}",
+                file.display()
+            );
+        }
+    }
+
+    /// A `TEHAS_HOME` the load refuses stops the files run with 78,
+    /// naming the setting and what the value must be, before any sweep:
+    /// a relative path, an absolute one that holds `..`, and an
+    /// absolute one that holds a space are refused as one, for none of
+    /// them is a path the run would load by.
+    #[test]
+    fn the_files_run_refuses_a_relative_tehas_home() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("up-rel-home");
+        let tehas = kept_app(&d);
+        let cwd = scratch("up-rel-home-cwd");
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let args = a(&up_law_args(&endpoint, &pins));
+        for (bad, made) in [
+            ("tehas-rel".to_string(), cwd.path().join("tehas-rel")),
+            (
+                format!("{}/tehas/../other", d.path().display()),
+                d.path().join("other"),
+            ),
+            (
+                format!("{}/my tehas", d.path().display()),
+                d.path().join("my tehas"),
+            ),
+        ] {
+            let (rc, said) = files_home_child(&d, &cwd, std::ffi::OsStr::new(&bad), None, &args);
+            assert_eq!(
+                rc, 78,
+                "the load refuses {bad}, so the files run does too: {said}"
+            );
+            assert!(
+                said.contains("TEHAS_HOME"),
+                "the stop names the setting: {said}"
+            );
+            assert!(
+                said.contains("absolute"),
+                "the stop says what the value must be: {said}"
+            );
+            let kept = Home::new(&tehas).token_dir(TokenDir::App);
+            assert!(
+                kept.join("token").exists(),
+                "the stop came before any sweep: {}",
+                kept.display()
+            );
+            assert!(
+                !made.exists(),
+                "nothing was made or swept under {}: a refused home is no home",
+                made.display()
+            );
+        }
+    }
+
+    /// The kept App era login answers after the run that kept it: with
+    /// no TEHAS_BOT_LOGIN line the load takes state/github/login as the
+    /// bot and the millwright, and says once that the factory acts as
+    /// that App era login until its manager writes the line.
+    #[test]
+    fn the_load_answers_the_kept_app_login_after_the_upstream_run() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let d = scratch("up-sweep-load");
+        let tehas = kept_app(&d);
+        let login = Home::new(&tehas).token_dir(TokenDir::App).join("login");
+        fs::write(&login, "acme-app[bot]\n").unwrap();
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let args = up_law_args(&endpoint, &pins);
+        match files_law(d.path(), &a(&args), d.path()) {
+            Ok(_) => {}
+            Err(Bad(m)) => panic!("the kept App must not ask for options: {m}"),
+            Err(Die(m)) => panic!("the upstream run must not stop with 1: {m}"),
+            Err(Stop(s)) => panic!("the upstream run must not stop at {s}"),
+            Err(Fail::Usage) => panic!("the upstream run is not usage"),
+        }
+        assert!(login.exists(), "the run kept state/github/login");
+        // The load of the next command, over the instance the run wrote.
+        let mut vars = Vars::new([
+            (b"HOME".to_vec(), d.path().as_os_str().as_bytes().to_vec()),
+            (
+                b"TEHAS_INSTANCE_DIR".to_vec(),
+                d.path().as_os_str().as_bytes().to_vec(),
+            ),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        let mut warned = Vec::new();
+        settings::load_keeping_warnings(&mut vars, "1000", "/bin/bash", &mut warned)
+            .expect("the instance the upstream run wrote loads");
+        assert_eq!(
+            vars.text("TEHAS_BOT_LOGIN"),
+            "acme-app[bot]",
+            "the load answers the kept file's login"
+        );
+        let said: Vec<&String> = warned.iter().filter(|l| l.contains("App era")).collect();
+        assert_eq!(said.len(), 1, "the App era login is named once: {warned:?}");
+        assert!(
+            said[0].contains("acme-app[bot]")
+                && said[0].contains("TEHAS_BOT_LOGIN")
+                && said[0].contains(State::BotLogin.relative()),
+            "{}",
+            said[0]
+        );
     }
 
     #[test]
