@@ -218,7 +218,56 @@ pub enum Kind {
     /// #7 whatever was asked, its link [`LEFT_LINK`] and the rest zeroed.
     /// Every other read traps, so a join that reads a blueprint fails.
     LeftBoard,
+    /// The naming kind: the site's `configure-instance` records the words
+    /// it is given into the module's own memory, `[static]tickets.open`
+    /// records the opening of a handle, and `mark-name` answers what was
+    /// recorded in order, so a law reads the namings and their order
+    /// against the first handle. A world that does not name the export
+    /// yet gets the same recording export written for it: extra exports
+    /// are the one thing a component may always carry.
+    Names,
 }
+
+/// The words the naming's world adds, as `api/adapter/adapter.wit` holds
+/// them once the site gained the naming: each stands in its file once,
+/// and [`component_built_before`] takes each whole out.
+const NAMING_RECORD: &str = concat!(
+    "  /// What the host says of the one project this component serves. The\n",
+    "  /// component builds its web words from these: the cite of an item, its\n",
+    "  /// page, the page that files a ticket, the files a text links to on the\n",
+    "  /// site's own store, and the meter. It holds them as the host gives\n",
+    "  /// them, and reads no word of its own into one.\n",
+    "  record instance-words {\n",
+    "    /// The repository's owner, as the host spells it.\n",
+    "    owner: string,\n",
+    "    /// The repository's name, as the host spells it.\n",
+    "    name: string,\n",
+    "  }\n",
+    "\n",
+);
+
+/// The naming function's words, doc comment and all, as the site holds
+/// them once the site gained the naming.
+const NAMING_FUNC: &str = concat!(
+    "  /// The words of the one project this copy serves, named by the host\n",
+    "  /// before the first handle opens. A host that names none keeps every\n",
+    "  /// web word of the site answering unwired: an empty cite, no link,\n",
+    "  /// the reserved new ticket link, no file named in a text, and no row\n",
+    "  /// in the meter. A host names the project once; what it names a\n",
+    "  /// second time changes nothing, and the words are held as it gives\n",
+    "  /// them.\n",
+    "  configure-instance: func(words: instance-words);\n",
+    "\n",
+);
+
+/// The naming's use of the record, as the site's use list spells it.
+const NAMING_USE: &str = "instance-words, ";
+
+/// Where the naming kind counts its recorded bytes, and where those
+/// bytes lie: past the counter's word and its room, clear of the bump
+/// allocator, which reaches here only with a hundred pages of answers.
+const NAMING_COUNT: i32 = DATA;
+const NAMING_LOG: i32 = DATA + 64;
 
 /// The link of the ticket the board left to the host reads.
 pub const LEFT_LINK: &str = "https://x.test/7";
@@ -523,6 +572,29 @@ fn rest_args(params: usize, method: &str, path: &str, pairs: &[(&str, &str)]) ->
     (stores, args.join(" "))
 }
 
+/// The recording export of the naming kind, the words of one repository
+/// lowered as four i32s: each naming joins the log with `owner/name;`,
+/// the count of logged bytes held at [`NAMING_COUNT`]. The words cross as
+/// texts the host wrote into the instance's own memory, which the copy
+/// copies whole behind the `N` that marks the naming.
+fn naming_export(site_name: &str, params: &str) -> String {
+    format!(
+        "(func (export \"{site_name}#configure-instance\") (param {params}) (local $c i32)\n\
+         \x20 (local.set $c (i32.load (i32.const {NAMING_COUNT})))\n\
+         \x20 (i32.store8 (i32.add (i32.const {NAMING_LOG}) (local.get $c)) (i32.const 78))\n\
+         \x20 (local.set $c (i32.add (local.get $c) (i32.const 1)))\n\
+         \x20 (memory.copy (i32.add (i32.const {NAMING_LOG}) (local.get $c)) (local.get 0) (local.get 1))\n\
+         \x20 (local.set $c (i32.add (local.get $c) (local.get 1)))\n\
+         \x20 (i32.store8 (i32.add (i32.const {NAMING_LOG}) (local.get $c)) (i32.const 47))\n\
+         \x20 (local.set $c (i32.add (local.get $c) (i32.const 1)))\n\
+         \x20 (memory.copy (i32.add (i32.const {NAMING_LOG}) (local.get $c)) (local.get 2) (local.get 3))\n\
+         \x20 (local.set $c (i32.add (local.get $c) (local.get 3)))\n\
+         \x20 (i32.store8 (i32.add (i32.const {NAMING_LOG}) (local.get $c)) (i32.const 59))\n\
+         \x20 (local.set $c (i32.add (local.get $c) (i32.const 1)))\n\
+         \x20 (i32.store (i32.const {NAMING_COUNT}) (local.get $c)))"
+    )
+}
+
 /// The core module of the fixture: one export per function the site
 /// interface holds, its types the world's own, and a bump allocator for
 /// the answers. `realms` and the site's plain answers are zeroed memory,
@@ -620,10 +692,49 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         )
         .unwrap();
     }
+    let mut named = false;
     for (_, f) in iface.functions.iter() {
         let export = resolve.wasm_signature(AbiVariant::GuestExport, f);
         let params: Vec<&str> = export.params.iter().map(|t| wasm_type(*t)).collect();
         let params = params.join(" ");
+        if f.name == "configure-instance" {
+            named = true;
+            assert_eq!(
+                params, "i32 i32 i32 i32",
+                "the words of one repository cross as two texts"
+            );
+            if matches!(kind, Kind::Names) {
+                writeln!(funcs, "{}", naming_export(site_name, &params)).unwrap();
+            } else {
+                // The export of a copy that carries it but reads it no
+                // further: named or not, it answers the same.
+                writeln!(
+                    funcs,
+                    "(func (export \"{site_name}#configure-instance\") (param {params}))"
+                )
+                .unwrap();
+            }
+            continue;
+        }
+        if f.name == "mark-name" && matches!(kind, Kind::Names) {
+            // The readback of the naming kind: the answer is the recorded
+            // log itself, its bytes and their count from the module's
+            // own memory, which the law reads as the site's word. The
+            // mark's flat case words pass through unread; a lone text
+            // answer crosses as one pointer to the pair of its pointer
+            // and length, as the site's own plain answers do.
+            assert_eq!(export.results.len(), 1, "a lone text crosses as its place");
+            let pair = NAMING_COUNT + 8;
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#mark-name\") (param {params}) (result i32)\n\
+                 \x20 (i32.store (i32.const {pair}) (i32.const {NAMING_LOG}))\n\
+                 \x20 (i32.store offset=4 (i32.const {pair}) (i32.load (i32.const {NAMING_COUNT})))\n\
+                 \x20 (i32.const {pair}))"
+            )
+            .unwrap();
+            continue;
+        }
         let makes_a_handle = matches!(
             f.kind,
             FunctionKind::Static(_) | FunctionKind::Constructor(_)
@@ -940,9 +1051,26 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             let offset = sizes
                 .payload_offset(wit_parser::Int::U8, [Some(&Type::U32), Some(&err)])
                 .size_wasm32();
+            // The naming kind records the opening of the first handle too,
+            // its `O;` joining the log after the naming's words.
+            let names = matches!(kind, Kind::Names) && f.name == "[static]tickets.open";
+            let (locals, record) = if names {
+                (
+                    " (local $c i32)",
+                    format!(
+                        "\x20 (local.set $c (i32.load (i32.const {NAMING_COUNT})))\n\
+                         \x20 (i32.store8 (i32.add (i32.const {NAMING_LOG}) (local.get $c)) (i32.const 79))\n\
+                         \x20 (i32.store8 (i32.add (i32.const {NAMING_LOG}) (i32.add (local.get $c) (i32.const 1))) (i32.const 59))\n\
+                         \x20 (i32.store (i32.const {NAMING_COUNT}) (i32.add (local.get $c) (i32.const 2)))\n"
+                    ),
+                )
+            } else {
+                ("", String::new())
+            };
             writeln!(
                 funcs,
-                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32){locals}\n\
+                 {record}\
                  \x20 (local.set $r (call $alloc (i32.const {size})))\n\
                  \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
                  \x20 (i32.store offset={offset} (local.get $r) (call $new_{resource} (i32.const 1)))\n\
@@ -959,6 +1087,13 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             f.name,
         )
         .unwrap();
+    }
+    if matches!(kind, Kind::Names) && !named {
+        // A world that does not name the export yet: the copy of the
+        // naming kind built from it still carries the recording export,
+        // which a host may name through or not, and an extra export is
+        // the one thing a component may always carry.
+        writeln!(funcs, "{}", naming_export(site_name, "i32 i32 i32 i32")).unwrap();
     }
     format!(
         "(module\n\
@@ -993,11 +1128,78 @@ pub fn component(kind: Kind) -> Vec<u8> {
     let world: WorldId = resolve
         .select_world(&[package], Some("adapter"))
         .expect("the adapter world");
-    let wat = module(&resolve, &kind);
+    encode(&resolve, world, kind)
+}
+
+/// The bytes of the fixture component of `kind` as built before the site
+/// gained the naming: the world's WIT read with the naming's words taken
+/// out of `adapter.wit`, so the component's own type carries no such
+/// export and its module asks for none. Where the WIT does not hold the
+/// naming's words yet, this is [`component`] whole.
+pub fn component_built_before(kind: Kind) -> Vec<u8> {
+    let old = temp();
+    for file in ["adapter.wit", "blobs.wit", "http.wit", "log.wit"] {
+        let text = fs::read_to_string(dir("../../api/adapter").join(file))
+            .unwrap_or_else(|why| panic!("{file} does not read: {why}"));
+        let text = match file {
+            "adapter.wit" => unname(&text),
+            _ => text,
+        };
+        fs::write(old.join(file), text).expect("the unnamed wit is written");
+    }
+    let mut resolve = Resolve::new();
+    let (package, _) = resolve.push_dir(&old.0).expect("the unnamed wit resolves");
+    // The strip worked: the world taken for the build names no naming,
+    // neither the site's function nor the outcome's record. Were the
+    // wit's words ever to part from the constants above without this
+    // law noticing, the build would still be a build of the naming, and
+    // the law below would pass on a copy that never lacked the export.
+    for (_, iface) in resolve.interfaces.iter() {
+        assert!(
+            !iface
+                .functions
+                .iter()
+                .any(|(_, f)| f.name == "configure-instance"),
+            "the stripped world still names the site its words"
+        );
+        assert!(
+            !iface
+                .types
+                .iter()
+                .any(|(_, t)| resolve.types[*t].name.as_deref() == Some("instance-words")),
+            "the stripped world still carries the words of an instance"
+        );
+    }
+    let world: WorldId = resolve
+        .select_world(&[package], Some("adapter"))
+        .expect("the adapter world");
+    encode(&resolve, world, kind)
+}
+
+/// The naming's words, whole, taken out of `adapter.wit`'s text. Each
+/// stands once where the WIT names it and nowhere where it does not yet,
+/// so the same read gives the world as built before the naming whether
+/// or not the WIT has joined it.
+fn unname(text: &str) -> String {
+    let mut text = text.to_string();
+    for piece in [NAMING_RECORD, NAMING_FUNC, NAMING_USE] {
+        assert!(
+            text.matches(piece).count() <= 1,
+            "the naming's words stand more than once, or in a shape no law here reads"
+        );
+        text = text.replace(piece, "");
+    }
+    text
+}
+
+/// The core module of `kind` wrapped into a component of `world`, as a
+/// component's own build does.
+fn encode(resolve: &Resolve, world: WorldId, kind: Kind) -> Vec<u8> {
+    let wat = module(resolve, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,
-        &resolve,
+        resolve,
         world,
         wit_component::StringEncoding::UTF8,
         false,

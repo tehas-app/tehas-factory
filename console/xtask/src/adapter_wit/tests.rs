@@ -745,13 +745,20 @@ fn what_core_answers_and_what_the_world_does_not_hold_stay_out() {
 fn the_ports_site_holds_its_meter_and_names_and_leaves_until_to_the_host() {
     assert_eq!(
         PORTS.site,
-        ["realms", "meter", "mark_name", "marker_text"],
-        "the site's own answers"
+        [
+            "configure_instance",
+            "realms",
+            "meter",
+            "mark_name",
+            "marker_text"
+        ],
+        "the site's own answers, the naming of the instance first"
     );
     assert!(PORTS.cores.contains(&("Site", "until")));
     let text = generate(&root()).unwrap();
     let site = block(&text, "interface site {");
     for line in [
+        "  configure-instance: func(words: instance-words);\n",
         "  meter: func() -> list<meter-row>;\n",
         "  mark-name: func(mark: mark) -> string;\n",
         "  marker-text: func(marker: marker) -> string;\n",

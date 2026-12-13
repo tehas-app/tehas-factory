@@ -673,10 +673,12 @@ fn build(root: &Path, target: &str, out: &Path) -> Result<(), String> {
         "--manifest-path",
         &manifest,
     ];
-    build.extend(["--target-dir", target]);
-    for (_, package, _) in BINS {
-        build.extend(["-p", package]);
-    }
+    // The workspace's programs and tests, so the build resolves the features
+    // `cargo test --workspace` resolves: the gate's cargo test beside this run
+    // then finds every unit built and replaces no program of the target, and
+    // nothing compiles twice. `-p` of the six programs alone resolved other
+    // features and built some eighty crates a second time.
+    build.extend(["--target-dir", target, "--workspace", "--bins", "--tests"]);
     let fetch = ["fetch", "--locked", "--quiet", "--manifest-path", &manifest];
     let built = || cargo(&build, &build_log);
     if built() || (cargo(&fetch, &out.join("store-fetch.log")) && built()) {
@@ -722,8 +724,14 @@ fn stage(target: &str, out: &Path) -> Result<Vec<PathBuf>, String> {
         BINS.iter()
             .map(|(_, _, bin)| {
                 let to = dir.join(bin);
-                fs::copy(debug.join(bin), &to)
-                    .map(|_| to)
+                let from = debug.join(bin);
+                // A link where it can be, as testing::link_exe: no copy of a
+                // program of a hundred MiB for each run. The run's root is
+                // new, so nothing stands at `to`; where something does, the
+                // link fails and the copy writes into it.
+                fs::hard_link(&from, &to)
+                    .or_else(|_| fs::copy(&from, &to).map(|_| ()))
+                    .map(|()| to)
                     .map_err(|e| format!("{bin} was built and cannot be copied: {e}"))
             })
             .collect()
