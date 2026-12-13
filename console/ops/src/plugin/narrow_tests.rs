@@ -259,20 +259,30 @@ fn the_view_has_no_other_bits() {
     );
 }
 
-/// The groups `id` reports for the test user, their own primary group
-/// left out: groups a `chgrp` by them is allowed to give.
-fn other_groups() -> Vec<String> {
-    let names = |args: &[&str]| -> Vec<String> {
-        let out = Command::new("id").args(args).output().expect("id runs");
+/// The groups `id` reports for the test user by number, their own
+/// primary group left out: groups a `chgrp` by them is allowed to give.
+/// Numbers, never names: a user whose supplementary group has no name
+/// still answers the number reads, and the check under test compares
+/// numbers too, so no machine can fail this helper for want of a name.
+fn other_groups() -> Vec<u32> {
+    other_groups_from(std::ffi::OsStr::new("id"))
+}
+
+/// [`other_groups`] with the reader given, so a law can stand a machine
+/// whose named group read fails and see whether the helper still gets
+/// its numbers.
+fn other_groups_from(id_bin: &std::ffi::OsStr) -> Vec<u32> {
+    let numbers = |args: &[&str]| -> Vec<u32> {
+        let out = Command::new(id_bin).args(args).output().expect("id runs");
         assert!(out.status.success(), "id {args:?} failed");
         String::from_utf8(out.stdout)
             .expect("text")
             .split_whitespace()
-            .map(str::to_string)
+            .map(|n| n.parse().expect("id answers a group number"))
             .collect()
     };
-    let primary = names(&["-gn"]).pop().unwrap_or_default();
-    names(&["-Gn"])
+    let primary = numbers(&["-g"]).pop().unwrap_or_default();
+    numbers(&["-G"])
         .into_iter()
         .filter(|g| *g != primary)
         .collect()
@@ -292,7 +302,7 @@ fn the_group_check_wants_the_roots_group_in_every_entry() {
     // whole view holds the refusal instead.
     if let Some(g) = other_groups().first() {
         let out = Command::new("chgrp")
-            .arg(g)
+            .arg(g.to_string())
             .arg(at.join("sub/f"))
             .output()
             .expect("chgrp runs");
@@ -312,6 +322,61 @@ fn the_group_check_wants_the_roots_group_in_every_entry() {
         check_group(&at, own).is_err(),
         "a link met in the walk was no error"
     );
+}
+
+/// A nameless supplementary group is no fault of the machine's laws:
+/// the group helper reads numbers, never names, so a user whose named
+/// group read fails on a group with no name still gets the answer that
+/// drives the refusal. The stub `id` fails every named read the way
+/// such a machine does, and answers the two number reads as the machine
+/// itself does.
+#[test]
+fn a_nameless_supplementary_group_still_drives_the_group_check() {
+    let t = TestDir::new("narrow-check-group-nameless");
+    // The machine's own numbers, read before the stub stands.
+    let numbers = |args: &[&str]| -> String {
+        let out = Command::new("id").args(args).output().expect("id runs");
+        assert!(out.status.success(), "id {args:?} failed");
+        String::from_utf8(out.stdout)
+            .expect("text")
+            .trim()
+            .to_string()
+    };
+    let all = numbers(&["-G"]);
+    let primary = numbers(&["-g"]);
+    let bin = t.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let stub = bin.join("id");
+    fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n  -Gn|-gn) echo 'id: cannot find name for group ID 65534' >&2; exit 1;;\n  -G) printf '%s' '{all}';;\n  -g) printf '%s' '{primary}';;\n  *) echo 'stub id reads numbers only' >&2; exit 2;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let at = t.join("tree");
+    fs::create_dir_all(at.join("sub")).unwrap();
+    fs::write(at.join("sub/f"), "f\n").unwrap();
+    let own = fs::symlink_metadata(&at).unwrap().gid();
+    check_group(&at, own).expect("the tree holds the user's own group");
+    if let Some(g) = other_groups_from(stub.as_os_str()).into_iter().next() {
+        let out = Command::new("chgrp")
+            .arg(g.to_string())
+            .arg(at.join("sub/f"))
+            .output()
+            .expect("chgrp runs");
+        assert!(
+            out.status.success(),
+            "chgrp {g}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let why = check_group(&at, own).unwrap_err();
+        assert!(
+            why.starts_with("the root's group did not pass to the view"),
+            "{why}"
+        );
+    }
 }
 
 #[test]
