@@ -81,6 +81,11 @@ pub enum State {
     /// Written once by `tehas update` beside a pause it carried from the
     /// old control issue (src/update/carry.rs).
     PauseCarried,
+    /// The day of model tokens per plugin, kept by core
+    /// (`plugin::day::DayBook`).
+    PluginDay,
+    /// Held while the day book is written.
+    PluginDayLock,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
     /// When the platform was last fetched.
@@ -121,6 +126,17 @@ pub enum State {
     UpdatePending,
     /// The cleaner's record of its last upkeep.
     Upkeep,
+    /// The signed vetted list the host accepted at its last `tehas update`,
+    /// its bytes as the signing repository released them.
+    VettedList,
+    /// The Sigstore bundle that signs the accepted list.
+    VettedBundle,
+    /// A list a run fetched and has not accepted yet: it stands here until
+    /// the checks pass, and a candidate that fails one is discarded from
+    /// here.
+    VettedListStaging,
+    /// The bundle of that candidate.
+    VettedBundleStaging,
 }
 
 impl State {
@@ -157,6 +173,8 @@ impl State {
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
             State::PauseCarried => "state/pause-carried",
+            State::PluginDay => "state/plugin-day.json",
+            State::PluginDayLock => "state/plugin-day.lock",
             State::PluginFiles => "state/plugin-files",
             State::PlatformFetch => "state/platform-fetch",
             State::PlatformNewest => "state/platform-newest",
@@ -177,6 +195,10 @@ impl State {
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
             State::Upkeep => "state/upkeep.json",
+            State::VettedList => "state/vetted/plugins.json",
+            State::VettedBundle => "state/vetted/plugins.json.sig",
+            State::VettedListStaging => "state/vetted/plugins.json.new",
+            State::VettedBundleStaging => "state/vetted/plugins.json.sig.new",
         }
     }
 }
@@ -499,6 +521,8 @@ mod tests {
             (State::Limit, "/h/state/limit.json"),
             (State::McpFetchLock, "/h/state/mcp-fetch.lock"),
             (State::Pause, "/h/state/pause.json"),
+            (State::PluginDay, "/h/state/plugin-day.json"),
+            (State::PluginDayLock, "/h/state/plugin-day.lock"),
             (State::PluginFiles, "/h/state/plugin-files"),
             (State::PlatformFetch, "/h/state/platform-fetch"),
             (State::PlatformNewest, "/h/state/platform-newest"),
@@ -519,6 +543,13 @@ mod tests {
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),
             (State::Upkeep, "/h/state/upkeep.json"),
+            (State::VettedList, "/h/state/vetted/plugins.json"),
+            (State::VettedBundle, "/h/state/vetted/plugins.json.sig"),
+            (State::VettedListStaging, "/h/state/vetted/plugins.json.new"),
+            (
+                State::VettedBundleStaging,
+                "/h/state/vetted/plugins.json.sig.new",
+            ),
         ];
         for (s, want) in cases {
             assert_eq!(at(h().state(s)), want, "{s:?}");

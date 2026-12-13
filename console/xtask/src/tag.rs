@@ -155,6 +155,15 @@ pub enum Parsed {
     Run(Args),
 }
 
+/// std4 §7's reason, as both refusals say it.
+const PROOFS_WHY: &str = "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included";
+
+/// The refusal of an option that skips the proofs, said for a release
+/// candidate or a final.
+fn skip_refused(opt: &str) -> String {
+    format!("{opt} is refused for a release candidate or a final: {PROOFS_WHY}. An alpha and a beta may still use it.")
+}
+
 /// The arguments, as the script's loop read them: the first error in their
 /// order, or --help wherever it comes before one. An error is said after
 /// "tag-release: " and ends 64. A relative --rukas-caps is read from `pwd`.
@@ -199,6 +208,17 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             },
             "-h" | "--help" => return Ok(Parsed::Help),
             other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    // std4 §7: no option skips the proofs of a release candidate or a final.
+    // The refusal lands here, where the options are read: nothing of the tag
+    // task has run yet, no gate, no network, no write.
+    if needs_proofs(a.pre) {
+        if !a.verify {
+            return Err(skip_refused("--no-verify"));
+        }
+        if a.local_gate {
+            return Err(skip_refused("--local-gate"));
         }
     }
     Ok(Parsed::Run(a))

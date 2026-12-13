@@ -9,12 +9,12 @@
 //! that cycle's own, and is left alone: a poll that abandoned it would have
 //! the cycle's write refused.
 
-use super::{looked_key, text, word, Looked, Writer};
+use super::{looked_key, text, ticket, word, Looked, Writer};
 use serde_json::{json, Value};
 use tehas_core::journal::{settle as rules, Found as Settled};
 use tehas_core::lock::{probe, Probe};
 use tehas_core::verb::Verb;
-use tehas_ports::{At, Bound, Write};
+use tehas_ports::{At, Bound, Window, Write};
 
 /// How a fresh read settles one action.
 enum Found {
@@ -299,6 +299,77 @@ impl Writer {
         }
     }
 
+    /// What the site says now of one 1.x label row, read through the tickets
+    /// port: its `several` answers the marks, as an unmark reads them, and
+    /// each wanted label word is the mark the site names it by (`mark_of`).
+    /// A word no mark names cannot be told from the site's answer: the row
+    /// is left for a person, as one no read can tell of.
+    fn found_labels(&mut self, want: Vec<(&str, bool)>, n: u64) -> Found {
+        let words: Vec<&str> = want.iter().map(|(w, _)| *w).collect();
+        let mut marks: Vec<(tehas_ports::Mark, bool)> = Vec::new();
+        for (word, add) in &want {
+            match (self.mark_of)(word) {
+                Some(m) => marks.push((m, *add)),
+                None => {
+                    return Found::Unread(format!("its label {word} is not one the site names"))
+                }
+            }
+        }
+        let Some(key) = ticket(n) else {
+            return Found::Unread("it names no issue".into());
+        };
+        let Some(h) = self.ports.as_mut() else {
+            return Found::Unread("the poll has no handles of the code host".into());
+        };
+        let have = match h.tickets.several(std::slice::from_ref(&key)).pop() {
+            Some((_, Ok(d))) => d.marks,
+            Some((_, Err(o))) => return Found::Unread(o.line().to_string()),
+            None => return Found::Unread("the site answered no key of the row".into()),
+        };
+        if marks.iter().all(|(m, add)| *add == have.contains(m)) {
+            Found::Done(json!({"labels": words}))
+        } else {
+            Found::Abandoned("the labels are not as it wanted them")
+        }
+    }
+
+    /// What the site says now of one 1.x comment row, read through the
+    /// tickets port: its `notes` answer the list, and a note of the bot
+    /// written since the minute before the attempt, of the text it sums to,
+    /// is the posting. The same rules as the gh read of the comment list.
+    fn found_comment(&mut self, sum: &str, n: u64, attempted: u64) -> Found {
+        let Some(key) = ticket(n) else {
+            return Found::Unread("it names no issue".into());
+        };
+        let Some(h) = self.ports.as_mut() else {
+            return Found::Unread("the poll has no handles of the code host".into());
+        };
+        let bound = Bound::new(100).expect("100 is a bound");
+        let notes = match h.tickets.notes(&key, Window::Whole(bound)) {
+            Ok(t) => t.items,
+            Err(o) => return Found::Unread(o.line().to_string()),
+        };
+        // A minute of slack for the clocks of the host and the site: a post
+        // is also found by its sum, as the gh read gave its window.
+        let since = attempted.saturating_sub(60) as i64;
+        // The bot's login, when the settings name it: the settling comes
+        // before the poll has read it.
+        let bot = crate::settings::account(&self.host.bot);
+        let posted = notes.into_iter().find(|c| {
+            let login = c.author.as_ref().map(|a| a.login.as_str()).unwrap_or("");
+            let text = c.raw.as_deref().unwrap_or(&c.body);
+            (bot.is_empty() || crate::settings::account(login) == bot)
+                && c.created.secs() >= since
+                && sum_of(text) == sum
+        });
+        match posted {
+            Some(c) => Found::Done(json!({"comment": c.id})),
+            // Only its sum is kept, so it is never posted again: this
+            // poll decides whether anything is still to be said.
+            None => Found::Abandoned("no comment of the bot with its text is there"),
+        }
+    }
+
     /// What GitHub says now of one attempted write.
     fn found(&mut self, a: &Value, kind: &str, n: u64, attempted: u64) -> Found {
         // A row of `Journal::send` shares the 1.x words but has no argv: it
@@ -338,6 +409,24 @@ impl Writer {
             })
         };
         match kind {
+            // Where the site is the operator's these two kinds read from the
+            // ports: the marks answer a label row and the notes a comment
+            // row. The rest keep the gh path, and with no gh side their
+            // refusal says only the path it would have read.
+            "label-add" | "label-remove" | "label-remove-only" if !self.gh_on_host => {
+                let want: Vec<(&str, bool)> = [("--add-label", true), ("--remove-label", false)]
+                    .into_iter()
+                    .flat_map(|(flag, add)| after(&gh, flag).into_iter().map(move |w| (w, add)))
+                    .collect();
+                self.found_labels(want, n)
+            }
+            "comment-post" if !self.gh_on_host => {
+                let sum = a
+                    .pointer("/args/input/sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                self.found_comment(sum, n, attempted)
+            }
             "label-add" | "label-remove" | "label-remove-only" => {
                 let v = match read(self, format!("repos/{repo}/issues/{n}"), false) {
                     Ok(v) => v,

@@ -56,8 +56,9 @@ const DIRS: [&str; 10] = [
 /// the file is not a new one. A seed reads nanoseconds of the host's clock to
 /// tell two names apart, and an mtime age compares a file's time with the
 /// host's clock: no second of the workspace's clock answers either.
-const EXEMPT: [(&str, &str); 10] = [
+const EXEMPT: [(&str, &str); 11] = [
     ("core/src/file.rs", "seed of a temporary's name"),
+    ("core/src/plugin/channel.rs", "seed of a hold key"),
     ("cycle/src/after.rs", "seed of a temporary's name"),
     ("cycle/src/start.rs", "seed of a temporary's name"),
     (

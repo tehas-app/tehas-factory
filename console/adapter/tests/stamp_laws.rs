@@ -36,6 +36,7 @@ use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbou
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route};
+use tehas_adapter_api::http::held::Held;
 use tehas_adapter_api::http::wire::{
     dns_name, Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
 };
@@ -73,6 +74,9 @@ struct Turn {
     /// Whether the gate sends through the host's own upstream client
     /// rather than the laws' wire of their own.
     real: bool,
+    /// How long the call of this turn lives: the deadline its `begin`
+    /// is given, thirty seconds where the law sets none.
+    deadline: Option<Duration>,
 }
 
 /// What the probe saw in one port call.
@@ -141,6 +145,10 @@ struct Probe {
     /// The host's own upstream client, for the turn that sends through
     /// it rather than the laws' wire.
     upstream: Option<Upstream>,
+    /// The instance this host is the adapter of, as its gate names it.
+    instance: String,
+    /// The formed ids the gate of this call holds stamps to.
+    held: Arc<Held>,
 }
 
 impl Probe {
@@ -185,12 +193,7 @@ impl Probe {
 
     /// One call through a gate over the desk, on `wire`: what the desk
     /// gave the call, what the wire saw and how the gate ended it.
-    fn looked<W: Wire>(
-        &self,
-        _turn: Turn,
-        wire: W,
-        seen: Option<Arc<Mutex<Vec<Carried>>>>,
-    ) -> Look {
+    fn looked<W: Wire>(&self, turn: Turn, wire: W, seen: Option<Arc<Mutex<Vec<Carried>>>>) -> Look {
         let stamp = self.desk.stamp();
         let desk = self.desk.clone();
         let elsewhere = std::thread::spawn(move || desk.stamp())
@@ -201,13 +204,14 @@ impl Probe {
         let grant = Grant::new(vec![origin], &[], &[]).expect("the grant is kept");
         let mut gate = Gate::new(
             "p",
-            "i",
+            &self.instance,
             None,
             grant,
             Limits::default(),
             wire,
             self.desk.clone(),
-        );
+        )
+        .holding(self.held.clone());
         let call = Call {
             method: "tickets.open".to_string(),
             credential: Credential::None,
@@ -224,7 +228,8 @@ impl Probe {
             }],
             writes: 0,
         };
-        gate.begin(call, Instant::now() + Duration::from_secs(30), None)
+        let life = turn.deadline.unwrap_or_else(|| Duration::from_secs(30));
+        gate.begin(call, Instant::now() + life, None)
             .expect("the call begins");
         let sent = gate
             .request(Outbound {
@@ -315,12 +320,23 @@ struct Rig {
 
 impl Rig {
     fn start() -> Rig {
-        Rig::start_with(None)
+        Rig::started("i", None, Held::shared())
     }
 
     /// As [`Rig::start`], with the host sending upstream through
     /// `upstream` where a turn asks it to.
     fn start_with(upstream: Option<Upstream>) -> Rig {
+        Rig::started("i", upstream, Held::shared())
+    }
+
+    /// A host of the instance `instance`, its gate holding formed ids in
+    /// `held`: laws that run two instances side by side, or run the
+    /// bound out, keep a table of their own.
+    fn of(instance: &str, held: Arc<Held>) -> Rig {
+        Rig::started(instance, None, held)
+    }
+
+    fn started(instance: &str, upstream: Option<Upstream>, held: Arc<Held>) -> Rig {
         let sock = temp();
         let mut cfg = test_config("stamped", &sock, sock.join("absent.wasm"));
         cfg.upstream = upstream;
@@ -328,9 +344,11 @@ impl Rig {
         let log = Arc::new(Mutex::new(Vec::new()));
         let turns = Arc::new(Mutex::new(VecDeque::new()));
         let desks = Arc::new(Mutex::new(Vec::new()));
+        let instance = instance.to_string();
         let make = {
             let (log, turns, desks) = (log.clone(), turns.clone(), desks.clone());
             let upstream = cfg.upstream.clone();
+            let (instance, held) = (instance.clone(), held.clone());
             move |desk: &Desk| {
                 desks.lock().expect("one lock").push(desk.clone());
                 Arc::new(Probe {
@@ -339,6 +357,8 @@ impl Rig {
                     log: log.clone(),
                     turns: turns.clone(),
                     upstream: upstream.clone(),
+                    instance: instance.clone(),
+                    held: held.clone(),
                 }) as Arc<dyn Site>
             }
         };
@@ -1228,4 +1248,168 @@ fn a_stamped_call_leaves_through_the_upstream_client() {
         !saw.contains("tehas-permissions"),
         "the class none stamps no bound: {saw}"
     );
+}
+
+/// A stamp a law's instance forms: an id and the addresses of one name.
+fn held_stamp(id: [u8; 16]) -> Vec<(&'static str, Item)> {
+    vec![
+        ("request", Item::Bytes(id.to_vec())),
+        ("resolved", names(&[("up.example", &["192.0.2.7"])])),
+    ]
+}
+
+/// What one request of the law's wire carried: the id and the addresses,
+/// no bound in the class none.
+fn carried(id: Option<[u8; 16]>) -> Vec<Carried> {
+    vec![(
+        id,
+        None,
+        vec![("up.example".to_string(), vec![ip("192.0.2.7")])],
+    )]
+}
+
+/// The gate holds every stamp to the instance that formed it: an id the
+/// gate formed for one instance answers that instance alone. The witness
+/// of the first instance stands before anything of the other exists; the
+/// other's call is refused whole before the wire, and its end names the
+/// cause in the host's own words.
+#[test]
+fn a_stamp_of_one_instance_answers_nothing_for_the_other() {
+    let held = Arc::new(Held::new());
+    let rig_a = Rig::of("held-own", held.clone());
+    let mut conn = rig_a.connect(Socket::Dispatch);
+    let end = open(&mut conn, Port::Tickets, held_stamp([9; 16]));
+    assert!(opened(&end), "{end:?}");
+    drop(conn);
+    let looks = rig_a.looks();
+    assert_eq!(looks.len(), 1);
+    assert_eq!(looks[0].decision, Some(Decision::Answered));
+    assert_eq!(looks[0].wire, carried(Some([9; 16])));
+    // The other instance brings the very id: the call is refused, the
+    // wire sees no byte of the id, and the end names the cause.
+    let rig_b = Rig::of("held-other", held);
+    let mut conn = rig_b.connect(Socket::Dispatch);
+    let end = open(&mut conn, Port::Tickets, held_stamp([9; 16]));
+    assert!(opened(&end), "the handle opens: {end:?}");
+    let looks = rig_b.looks();
+    assert_eq!(looks.len(), 1);
+    assert_eq!(
+        looks[0].decision,
+        Some(Decision::Failed(Fault::Upstream(
+            p::Sent::No,
+            Cause::Unformed
+        ))),
+        "a stamp answers nothing for an instance that did not form its id"
+    );
+    assert!(looks[0].wire.is_empty(), "the wire saw no byte of the id");
+    rig_b.turn(Turn {
+        unavailable: true,
+        ..Turn::default()
+    });
+    let end = open(&mut conn, Port::Tickets, held_stamp([9; 16]));
+    assert_eq!(
+        end,
+        End::Outcome(UNREACHED, Some("upstream request unformed".to_string()))
+    );
+}
+
+/// A genuine stamp of the instance is answered: a fresh id answers the
+/// instance that formed it, and a further call of that instance answers
+/// under the same id while its lifetime stands.
+#[test]
+fn a_genuine_stamp_of_the_instance_is_answered() {
+    let held = Arc::new(Held::new());
+    let rig = Rig::of("held-genuine", held);
+    let mut conn = rig.connect(Socket::Dispatch);
+    for _ in 0..2 {
+        let end = open(&mut conn, Port::Tickets, held_stamp([11; 16]));
+        assert!(opened(&end), "{end:?}");
+    }
+    let looks = rig.looks();
+    assert_eq!(looks.len(), 2, "the instance keeps its own id");
+    for look in &looks {
+        assert_eq!(look.decision, Some(Decision::Answered));
+        assert_eq!(look.wire, carried(Some([11; 16])));
+    }
+}
+
+/// The bound is held: the set of [`Held::new`] keeps at most
+/// [`Held::BOUND`] (4096) ids, which the set's own test runs out whole;
+/// this law runs a bound of four out at the gate. Past the bound the
+/// oldest id leaves the held set, and a stamp under it answers nothing
+/// more, even to the instance that formed it.
+#[test]
+fn an_id_past_the_bound_answers_no_more() {
+    let held = Arc::new(Held::bound(4));
+    let rig = Rig::of("held-bound", held);
+    let mut conn = rig.connect(Socket::Dispatch);
+    for n in 0..5u8 {
+        let end = open(&mut conn, Port::Tickets, held_stamp([40 + n; 16]));
+        assert!(opened(&end), "id {n}: {end:?}");
+    }
+    // The oldest of the four has left the held set: a stamp under it is
+    // refused before the wire, its own instance bringing it.
+    rig.turn(Turn {
+        unavailable: true,
+        ..Turn::default()
+    });
+    let end = open(&mut conn, Port::Tickets, held_stamp([40; 16]));
+    assert_eq!(
+        end,
+        End::Outcome(UNREACHED, Some("upstream request unformed".to_string()))
+    );
+    let looks = rig.looks();
+    let last = looks.last().expect("the call ran");
+    assert_eq!(
+        last.decision,
+        Some(Decision::Failed(Fault::Upstream(
+            p::Sent::No,
+            Cause::Unformed
+        )))
+    );
+    assert!(last.wire.is_empty(), "the wire saw no byte of the id");
+}
+
+/// The id is held for its stamp's life alone: the call's deadline ends
+/// the hold, and a stamp under the id after it answers nothing, even
+/// from the instance that formed it.
+#[test]
+fn a_stamp_past_its_lifetime_is_no_longer_held() {
+    let held = Arc::new(Held::new());
+    let rig = Rig::of("held-life", held);
+    let mut conn = rig.connect(Socket::Dispatch);
+    rig.turn(Turn {
+        deadline: Some(Duration::from_millis(1200)),
+        ..Turn::default()
+    });
+    let end = open(&mut conn, Port::Tickets, held_stamp([7; 16]));
+    assert!(opened(&end), "{end:?}");
+    let looks = rig.looks();
+    assert_eq!(
+        looks.last().expect("the call ran").decision,
+        Some(Decision::Answered),
+        "the forming instance is answered under its own id"
+    );
+    // The call's deadline has passed: the set no longer holds the id,
+    // and a stamp under it is refused rather than answered.
+    std::thread::sleep(Duration::from_millis(1400));
+    rig.turn(Turn {
+        unavailable: true,
+        ..Turn::default()
+    });
+    let end = open(&mut conn, Port::Tickets, held_stamp([7; 16]));
+    assert_eq!(
+        end,
+        End::Outcome(UNREACHED, Some("upstream request unformed".to_string()))
+    );
+    let looks = rig.looks();
+    let last = looks.last().expect("the call ran");
+    assert_eq!(
+        last.decision,
+        Some(Decision::Failed(Fault::Upstream(
+            p::Sent::No,
+            Cause::Unformed
+        )))
+    );
+    assert!(last.wire.is_empty(), "the wire saw no byte of the id");
 }

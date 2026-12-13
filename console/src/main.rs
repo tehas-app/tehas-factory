@@ -1323,6 +1323,39 @@ mod wiring {
     }
 }
 
+/// One asset of the newest release of `repo`, asked without a credential:
+/// the signed vetted list and its bundle ride a public release, so no
+/// token is needed and none is sent. The console's wiring brings the code
+/// host, as ops names none of its own.
+fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, String> {
+    let mut host = wiring::anon_code_host(repo).map_err(|o| o.line().to_string())?;
+    let release = host
+        .latest_release()
+        .map_err(|o| o.line().to_string())?
+        .ok_or_else(|| "the repository has no release".to_string())?;
+    let file = tehas_ports::FileName::new(name).map_err(|_| "not a file name".to_string())?;
+    // A list is a few kilobytes and its bundle the size of a certificate
+    // chain: one megabyte is far above both, and far below anything that
+    // is no list.
+    let mut bytes: Vec<u8> = Vec::new();
+    host.download(&release.tag, &file, 1 << 20, &mut bytes)
+        .map_err(|o| o.line().to_string())?;
+    Ok(bytes)
+}
+
+/// Whether a fetched list and bundle stand for the release's allowed
+/// identities. Until a release ships the pinned trust root the signature
+/// check needs, nothing verifies, and the host keeps the list it last
+/// accepted. Answering yes without a root would take the gate off its
+/// signing, so this answers no.
+fn vetted_check(
+    _: &[u8],
+    _: &[u8],
+    _: &[tehas_core::plugin::vetted::AllowedIdentity],
+) -> Result<(), String> {
+    Err("this release builds no verifier for the vetted list".to_string())
+}
+
 fn mask_stdin() -> io::Result<()> {
     let mut given = Vec::new();
     io::stdin().read_to_end(&mut given)?;
@@ -1396,6 +1429,8 @@ fn main() -> ExitCode {
                     &given[1..],
                     &wiring::releases,
                     &wiring::carry_tickets,
+                    &vetted_asset,
+                    &vetted_check,
                 ))
             }
             Some("usage") => return ExitCode::from(commands::usage(&given[1..])),
