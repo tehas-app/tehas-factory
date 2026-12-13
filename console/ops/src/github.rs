@@ -901,22 +901,34 @@ pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
 pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
 
 /// The socket directory the host wrote in the file: the first line of the
-/// name; None where the file is not there, is a link, or names the name
-/// nowhere. A link is refused, never followed: bootstrap.sh refuses to
-/// write over one, and reading through a link would hand out whatever
-/// the link names. A value in one pair of matching double or single
-/// quotes is read without them, as env.sh sourcing the file would.
+/// name; None where the file is not there, is no regular file, or names
+/// the name nowhere. A link is refused, never followed, and so is any
+/// other kind of file: reading through a link would hand out whatever the
+/// link names, and a pipe would block this reader and a huge file fill
+/// it, so at most a page plus a byte is read. A value in one pair of
+/// matching double or single quotes is read without them, as env.sh
+/// sourcing the file would.
 pub(crate) fn adapter_sock_from_file() -> Option<String> {
     let home = env::var_os("HOME")?;
     let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
-    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        eprintln!(
-            "tehas: {} is a link: the adapter socket directory is read from the file bootstrap.sh wrote, not through a link",
-            path.display()
-        );
-        return None;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        // Silence where the file is not there: the mint says its own line
+        // that no host answers. Any other kind of file is refused, as a
+        // link is: nothing is read through it.
+        Ok(_) => {
+            eprintln!(
+                "tehas: {} is no regular file: the adapter socket directory is read from the file bootstrap.sh wrote, never through a link or another kind of file",
+                path.display()
+            );
+            return None;
+        }
+        Err(_) => return None,
     }
-    let text = fs::read_to_string(&path).ok()?;
+    // A page plus a byte: the file is one exported line, and a reader
+    // that met a pipe or a huge file must return rather than wait.
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut fs::File::open(&path).ok()?.take(4097), &mut text).ok()?;
     let prefix = format!("{}=", tehas_adapter_api::operator::SOCK_DIR);
     text.lines()
         .find_map(|line| line.strip_prefix(&prefix))
@@ -2158,6 +2170,41 @@ mod tests {
         } else {
             std::env::remove_var("HOME");
         }
+    }
+
+    /// The file must be a regular file to be read at all: a FIFO at the
+    /// name would have `File::open` wait for a writer that never comes,
+    /// and the command asking for the mint port would never return. The
+    /// read runs beside the law and is waited on briefly, so the law
+    /// fails as a timed assertion instead of hanging.
+    #[test]
+    fn adapter_sock_from_file_never_blocks_on_a_pipe() {
+        let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("sock-fifo");
+        let old_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", d.path());
+        let conf = d.join(".config/tehas");
+        fs::create_dir_all(&conf).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(conf.join("adapter-sock.env"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo made a pipe at the file's name");
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(adapter_sock_from_file());
+        });
+        let read = got.recv_timeout(std::time::Duration::from_secs(5));
+        if let Some(home) = old_home {
+            std::env::set_var("HOME", home);
+        } else {
+            std::env::remove_var("HOME");
+        }
+        let answer = read.expect("the read returned instead of blocking on the pipe");
+        assert_eq!(
+            answer, None,
+            "a pipe at the socket file's name is refused, like a link"
+        );
     }
 
     /// The cycle's body on `repo`, as it was made before the callers had a
