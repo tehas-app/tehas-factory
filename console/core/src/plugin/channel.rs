@@ -1199,10 +1199,10 @@ impl<S: Read> Read for Timed<'_, S> {
 
 /// The next hold key: the process id in the high 32 bits and a process
 /// wide counter in the low 32, every served chat taking the next value.
-/// The counter starts at a value taken once from the clock, the low 32
-/// bits of the nanoseconds since the epoch, so keys of one process
-/// never meet and two processes of one id almost never do: a core
-/// restarted under the id of a process that died with an open hold
+/// The counter starts from the nanoseconds within the current second,
+/// read from the clock once at first use (`subsec_nanos`), so keys of
+/// one process never meet and two processes of one id almost never do:
+/// a core restarted under the id of a process that died with an open hold
 /// takes keys of its own, not that hold's.
 fn next_key() -> u64 {
     static CHATS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
