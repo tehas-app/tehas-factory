@@ -2153,8 +2153,8 @@ factory asks.
   `tehas setup` run takes the same hygiene as the App one, and goes further:
   every token and credential setting of the person's in the environment and
   in gh's and git's own config is dropped before any gh or git child of the
-  run starts, the run names a netrc no child can open so `~/.netrc` is not
-  read, and its gh and git children and the git children of its checkout get
+  run starts, the run names those children an empty netrc so `~/.netrc` is
+  not read, and its gh and git children and the git children of its checkout get
   a HOME of the run's own, an empty directory of mode 0700 under the state
   directory with a link at the name refused, so those children read no home
   of the person's, no `~/.netrc` of theirs and no git or gh config of
