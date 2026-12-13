@@ -329,11 +329,7 @@ pub mod tickets {
     /// exactly the digests whose `parent` names it, the whole list in
     /// list order. The fixture holds `key` with at least one part within
     /// `bound`, and one ticket that is a part of nothing.
-    pub fn part_takes_the_parts_of_it(
-        h: &mut dyn Tickets,
-        key: &TicketKey,
-        bound: Bound,
-    ) -> Law {
+    pub fn part_takes_the_parts_of_it(h: &mut dyn Tickets, key: &TicketKey, bound: Bound) -> Law {
         const LAW: &str = "tickets::part_takes_the_parts_of_it";
         let every = got(LAW, "every ticket", h.list(&Filter::default(), bound))?.into_items();
         let parent = crate::Ref::Here(key.clone());

@@ -343,15 +343,21 @@ fn tickets_blocker_takes_the_tickets_it_blocks() {
         let (k1, k7) = (w.key(1), w.key(7));
         let w = w
             .ticket(1, |t| t.title("free"))
-            .ticket(2, |t| t.title("waiting one").blocker(Item::Ticket(k7.clone())))
-            .ticket(3, |t| t.title("waiting two").blocker(Item::Ticket(k7.clone())))
+            .ticket(2, |t| {
+                t.title("waiting one").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(3, |t| {
+                t.title("waiting two").blocker(Item::Ticket(k7.clone()))
+            })
             .ticket(4, |t| {
                 t.title("waiting on both")
                     .blocker(Item::Ticket(k7.clone()))
                     .blocker(Item::Ticket(k1.clone()))
             })
             .ticket(7, |t| t.title("the blocker"))
-            .ticket(8, |t| t.title("waiting elsewhere").blocker(Item::Ticket(k1)));
+            .ticket(8, |t| {
+                t.title("waiting elsewhere").blocker(Item::Ticket(k1))
+            });
         let site = FakeSite::new(&w);
         let mut h = site.tickets(&full(), C).unwrap();
         ok(laws::tickets::blocker_takes_the_tickets_it_blocks(
@@ -383,9 +389,7 @@ fn tickets_part_takes_the_parts_of_it() {
             .ticket(3, |t| t.title("another part"))
             .ticket(4, |t| t.title("alone"))
             .ticket(1, |t| {
-                t.title("the whole")
-                    .part(k2.clone())
-                    .part(k3.clone())
+                t.title("the whole").part(k2.clone()).part(k3.clone())
             });
         let site = FakeSite::new(&w);
         let mut h = site.tickets(&full(), C).unwrap();

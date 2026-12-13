@@ -2054,12 +2054,7 @@ fn tickets_laws() {
         let mut h = open!("tickets", t());
         // Ticket 7, tests/recorded/issue-7/issue.json; the law's row
         // holds the call, so this ask stands for the shape it names.
-        laws::tickets::mention_takes_the_tickets_that_mention_it(
-            h.as_mut(),
-            &k(7),
-            &[k(8)],
-            b(50),
-        )
+        laws::tickets::mention_takes_the_tickets_that_mention_it(h.as_mut(), &k(7), &[k(8)], b(50))
     });
     score.law("a_mark_event_names_the_marks_id", || {
         let mut h = open!("tickets", tw());

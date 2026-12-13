@@ -1797,7 +1797,9 @@ pub mod from {
                 .collect::<p::Got<Vec<_>>>()?,
             kind: v.kind.map(kind).transpose()?,
             target: v.target.map(p::TargetId::new),
-            ..Default::default()
+            blocker: v.blocker.map(ticket_key).transpose()?,
+            part: v.part.map(ticket_key).transpose()?,
+            mention: v.mention.map(ticket_key).transpose()?,
         })
     }
 

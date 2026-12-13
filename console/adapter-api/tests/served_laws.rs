@@ -183,9 +183,15 @@ fn blocker_takes_the_tickets_it_blocks_through_the_socket() {
     for w in both() {
         let (k1, k7) = (w.key(1), w.key(7));
         let w = w
-            .ticket(2, |t| t.title("waiting one").blocker(Item::Ticket(k7.clone())))
-            .ticket(3, |t| t.title("waiting two").blocker(Item::Ticket(k7.clone())))
-            .ticket(4, |t| t.title("waiting elsewhere").blocker(Item::Ticket(k1)))
+            .ticket(2, |t| {
+                t.title("waiting one").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(3, |t| {
+                t.title("waiting two").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(4, |t| {
+                t.title("waiting elsewhere").blocker(Item::Ticket(k1))
+            })
             .ticket(7, |t| t.title("the blocker"));
         let (_served, site) = served(&w, Socket::Mcp);
         let mut h = site.tickets(&full(), C).unwrap();
@@ -218,13 +224,15 @@ fn part_takes_the_parts_of_it_through_the_socket() {
             .ticket(3, |t| t.title("another part"))
             .ticket(4, |t| t.title("alone"))
             .ticket(1, |t| {
-                t.title("the whole")
-                    .part(k2.clone())
-                    .part(k3.clone())
+                t.title("the whole").part(k2.clone()).part(k3.clone())
             });
         let (_served, site) = served(&w, Socket::Mcp);
         let mut h = site.tickets(&full(), C).unwrap();
-        ok(laws::tickets::part_takes_the_parts_of_it(h.as_mut(), &k1, b(50)));
+        ok(laws::tickets::part_takes_the_parts_of_it(
+            h.as_mut(),
+            &k1,
+            b(50),
+        ));
         let one = Filter {
             part: Some(k1),
             ..Filter::default()
