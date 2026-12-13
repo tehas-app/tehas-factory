@@ -9,13 +9,17 @@
 //! - PI_RUKAS_FOLLOW may be set in instance.env, over the line of versions.env.
 //! - Loading runs no git command, makes no network call and writes nothing.
 //! - TEHAS_GITHUB_APP_ID names the GitHub App the factory acts as, and is the
-//!   only setting that does; the load refuses without it. The app's login is
+//!   only setting that does; the load refuses without it, unless
+//!   TEHAS_ADAPTER_UPSTREAM names an upstream: the factory's tokens come
+//!   through the adapter host then, and no App is needed. The app's login is
 //!   not a setting: state/github/login holds it, one line, `<slug>[bot]`, and
 //!   the load gives it to TEHAS_BOT_LOGIN and TEHAS_MILLWRIGHT_LOGIN. Without
 //!   the file the load sets neither until the first mint writes it. Neither
 //!   is a setting: an instance that sets one, or
 //!   TEHAS_GITHUB_APP_INSTALLATION, is refused as a row of
-//!   api/renames-1.0.tsv (renamed.rs). TEHAS_MILLWRIGHT_APP, `<slug>[bot]`, names a second app the factory
+//!   api/renames-1.0.tsv (renamed.rs). With an upstream named the load makes
+//!   one exception for TEHAS_BOT_LOGIN: its line in instance.env is read, in
+//!   place of the file, and must have the shape `<slug>[bot]`. TEHAS_MILLWRIGHT_APP, `<slug>[bot]`, names a second app the factory
 //!   trusts as its millwright: the load gives it to TEHAS_MILLWRIGHT_LOGIN
 //!   over the factory's own login, and TEHAS_BOT_LOGIN stays the factory's.
 //!   GH_TOKEN in ~/.config/tehas/env, GH_CYCLE_TOKEN and TEHAS_CYCLE_LOGIN
@@ -586,14 +590,66 @@ fn tokens(vars: &Vars, host: &dyn Host, instance: &[u8]) -> Result<(), String> {
 
 /// The login the app has, from state/github/login, is the bot and the
 /// millwright. Without the file neither is set. TEHAS_MILLWRIGHT_APP, when the
-/// instance sets it, is the millwright, with or without the file.
-fn app_login(vars: &mut Vars, host: &mut dyn Host) {
-    // Joined as text, not as a Path: an empty home that instance.env set
-    // still names /state/github/login, not a path under the cwd.
-    let path = format!("{}/{}", vars.text("TEHAS_HOME"), State::BotLogin.relative());
-    if let Some(login) = host.read(&path).as_deref().and_then(super::login_of) {
-        vars.set("TEHAS_BOT_LOGIN", login.clone());
+/// instance sets it, is the millwright, with or without the file. With an
+/// upstream named and a TEHAS_BOT_LOGIN line in instance.env, the line gives
+/// both logins in place of the file: the bot is the upstream's bot.
+fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), String> {
+    if upstream_named(vars) && vars.is_set("TEHAS_BOT_LOGIN") {
+        let login = vars.text("TEHAS_BOT_LOGIN");
+        if !bot_login_shape(&login) {
+            return Err(format!(
+                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see {file})"
+            ));
+        }
         vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
+    } else {
+        // Joined as text, not as a Path: an empty home that instance.env set
+        // still names /state/github/login, not a path under the cwd.
+        let path = format!("{}/{}", vars.text("TEHAS_HOME"), State::BotLogin.relative());
+        // The file's first line, trimmed: what the readers judge, and
+        // what the upstream word is said of even when it names no login
+        // of any shape. An absent file, and one whose first line is
+        // empty, stay quiet.
+        let first = host
+            .read(&path)
+            .as_deref()
+            .and_then(|text| {
+                String::from_utf8_lossy(text)
+                    .lines()
+                    .next()
+                    .map(str::to_string)
+            })
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty());
+        if let Some(login) = first {
+            if upstream_named(vars) {
+                // One shape for the bot login: with an upstream named a
+                // file login of the App's shape answers as the manager's
+                // line would, so the load exports it and says once that
+                // the factory acts as that App era login until its
+                // manager writes the line. A first line of no App's
+                // shape, a person's login and a line with inner spaces
+                // included, answers no bot to the readers, so the load
+                // exports none either and says that once too, naming the
+                // setting and the file and never the raw value.
+                if bot_login_shape(&login) {
+                    host.warn(&format!(
+                        "TEHAS_BOT_LOGIN is not set: the factory acts as its App era login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
+                    ));
+                    vars.set("TEHAS_BOT_LOGIN", login.clone());
+                    vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
+                } else {
+                    host.warn(
+                        "TEHAS_BOT_LOGIN is not set and state/github/login holds no App login: the factory acts as no bot until its manager writes the line",
+                    );
+                }
+            } else if let Some(login) = super::login_of(login.as_bytes()) {
+                // Without an upstream the file answers as ever: only a
+                // login of the App's own shape, and quietly.
+                vars.set("TEHAS_BOT_LOGIN", login.clone());
+                vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
+            }
+        }
     }
     // A second app the factory trusts as its millwright, in place of its own
     // login. A value of another shape is left to the rules to refuse.
@@ -601,6 +657,25 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host) {
     if let Some(login) = super::login_of(second.as_bytes()) {
         vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
     }
+    Ok(())
+}
+
+/// The shape of the bot login the upstream's manager writes: letters, digits
+/// and single hyphens, up to 39, then `[bot]`. Stricter than the app-login
+/// rule the line sits under (rules.rs): the line names the account the
+/// factory acts as through the upstream, and a GitHub App's slug is at most
+/// 39 characters, with no hyphens run together and none at the ends. The
+/// published rule is the wider login shape; this is the shape of an App.
+/// The load holds the manager's line and the file's login to this one
+/// (`app_login`), so no reader parts from the load on who the bot is.
+pub(crate) fn bot_login_shape(login: &str) -> bool {
+    login.strip_suffix("[bot]").is_some_and(|slug| {
+        !slug.is_empty()
+            && slug.len() <= 39
+            && rules::is_login(slug)
+            && !slug.contains("--")
+            && !slug.ends_with('-')
+    })
 }
 
 fn retired_names(vars: &mut Vars, file: &str) -> Result<(), String> {
@@ -727,8 +802,14 @@ fn ignored_kinds(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str)]) {
 /// names are not the instance's, and a renamed one there is swept before the
 /// instance is sourced.
 fn renamed(vars: &mut Vars, host: &dyn Host, file: &str) -> Result<(), String> {
+    let upstream = upstream_named(vars);
     for row in renamed::rows() {
         if !vars.is_set(row.old) {
+            continue;
+        }
+        // The bot's login: with an upstream named the line the factory's
+        // manager writes is read in place of state/github/login (app_login).
+        if upstream && renamed::read_when_upstream(row.old) {
             continue;
         }
         if renamed::quiet(row.old, &vars.text(row.old)) {
@@ -737,9 +818,14 @@ fn renamed(vars: &mut Vars, host: &dyn Host, file: &str) -> Result<(), String> {
         }
         return Err(format!("{} (see {file})", row.why()));
     }
+    // The credential file is the host's, not the manager's: no line of it
+    // is read, with an upstream named or not.
     let creds_file = credential_file(vars);
     let creds = host.read(&creds_file).unwrap_or_default();
-    match renamed::found_in(&creds, &creds_file).into_iter().next() {
+    match renamed::found_in(&creds, &creds_file, false)
+        .into_iter()
+        .next()
+    {
         Some(line) => Err(line),
         None => Ok(()),
     }
@@ -1012,15 +1098,22 @@ fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether TEHAS_ADAPTER_UPSTREAM names an upstream: not unset, empty or
-/// the word its rule holds for none.
-fn names_upstream(vars: &Vars) -> bool {
-    let value = vars.text("TEHAS_ADAPTER_UPSTREAM");
+/// Whether this value of TEHAS_ADAPTER_UPSTREAM names an upstream: not
+/// empty and not the word its rule holds for none. The one decision of
+/// the setting: the load, its bot login reading, the setup run and the
+/// refused list all ask this function, so none of them can part from the
+/// others on what an upstream is.
+pub fn names_upstream(value: &str) -> bool {
     !value.is_empty()
         && !TABLE.iter().any(|s| {
             s.name == "TEHAS_ADAPTER_UPSTREAM"
                 && matches!(s.rule, rules::Rule::Upstream(none) if none == value)
         })
+}
+
+/// Whether the instance names an upstream, by the one decision.
+fn upstream_named(vars: &Vars) -> bool {
+    names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM"))
 }
 
 fn number(vars: &Vars, name: &str) -> u64 {
@@ -1033,7 +1126,9 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
     let on = |name: &str| vars.text(name) == "1";
     let some = |name: &str| has(vars, name);
     workarounds(vars, file)?;
-    if !some("TEHAS_GITHUB_APP_ID") {
+    // With an upstream named the factory's tokens come through the adapter
+    // host: no GitHub App is needed, and none is asked for.
+    if !some("TEHAS_GITHUB_APP_ID") && !upstream_named(vars) {
         return Err(format!(
             "TEHAS_GITHUB_APP_ID is not set: run tehas setup --new-app, or give --app-id and --app-key-file (see {file})"
         ));
@@ -1047,7 +1142,7 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
         "TEHAS_ADAPTER_UPSTREAM_CERT",
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
     );
-    if names_upstream(vars) {
+    if upstream_named(vars) {
         for (name, give) in [
             (
                 "TEHAS_ADAPTER_UPSTREAM_SPKI",
@@ -1181,8 +1276,12 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     internal_names(vars, host);
     unknown_names(vars, host);
     renamed(vars, host, &file)?;
-    app_login(vars, host);
+    // The given set is what the instance gave, taken here: after
+    // app_login it would hold the login the load worked out of
+    // state/github/login, and the rules row would then check the file's
+    // answer as if the manager had written the line.
     let gave = given(vars);
+    app_login(vars, host, &file)?;
     // Asked before the defaults fill the feature's settings in; said after the
     // values are checked, so a malformed one is named as such first.
     let set = |name: &str| match name.strip_suffix(rules::FAMILY) {
@@ -1215,11 +1314,20 @@ pub fn bad(vars: &Vars) -> Vec<(String, String)> {
     let roles = ["PI_ENSEMBLE_MODEL_", "PI_ENSEMBLE_PROVIDER_"]
         .iter()
         .flat_map(|prefix| vars.prefixed(prefix));
+    // The bot login row checks the line the manager wrote, the same
+    // given set check_values uses: with an upstream named and the
+    // instance giving the line. A login the load worked out of
+    // state/github/login is the load's own answer, named once there;
+    // it is no entry of the script a shell evals.
+    let gave = given(vars);
+    let asked =
+        |name: &str| name != "TEHAS_BOT_LOGIN" || (upstream_named(vars) && gave.contains(name));
     TABLE
         .iter()
         .map(|s| s.name.to_string())
         .chain(roles)
         .filter(|name| has(vars, name))
+        .filter(|name| asked(name))
         .filter_map(|name| {
             let why = rules::check(&name, &vars.text(&name)).err()?;
             Some((name, why))
@@ -2852,8 +2960,12 @@ mod tests {
     #[test]
     fn a_renamed_setting_is_in_no_list_of_names_this_version_reads() {
         for row in renamed::rows() {
+            // One name is both: the bot login line is refused by the
+            // renames row with no upstream and read as a setting with
+            // one, so its rule lives in TABLE beside the row.
+            let both = renamed::read_when_upstream(row.old);
             assert!(
-                !TABLE.iter().any(|s| s.name == row.old),
+                both || !TABLE.iter().any(|s| s.name == row.old),
                 "{} is in TABLE",
                 row.old
             );
@@ -2972,6 +3084,268 @@ mod tests {
             "{got}"
         );
         assert!(got.ends_with(&format!("(see {FILE})")), "{got}");
+    }
+
+    /// The upstream's four lines: an https upstream, its pin, its client
+    /// certificate and that certificate's key.
+    fn upstream_four() -> Vec<String> {
+        vec![
+            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org".to_string(),
+            format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}"),
+            CERT.to_string(),
+            KEY.to_string(),
+        ]
+    }
+
+    /// The minimal lines with the upstream's four and `extra`. `no_app`
+    /// takes the App ID line out.
+    fn upstream_instance(extra: &[&str], no_app: bool) -> Vec<String> {
+        let base: &[&str] = if no_app { &MINIMAL[1..] } else { &MINIMAL };
+        let mut all: Vec<String> = base.iter().map(|l| l.to_string()).collect();
+        all.extend(upstream_four());
+        all.extend(extra.iter().map(|l| l.to_string()));
+        all
+    }
+
+    fn refs(lines: &[String]) -> Vec<&str> {
+        lines.iter().map(String::as_str).collect()
+    }
+
+    /// With an upstream named the factory's tokens come through the
+    /// adapter host: the load needs no TEHAS_GITHUB_APP_ID. Without one it
+    /// still does, `direct` and an empty line naming no upstream.
+    #[test]
+    fn an_upstream_named_loads_without_the_app_id() {
+        let lines = upstream_instance(&[], true);
+        let (vars, got) = run(&mut Fake::new(&refs(&lines)));
+        assert_eq!(got, Ok(()));
+        assert_eq!(
+            vars.text("TEHAS_ADAPTER_UPSTREAM"),
+            "https://adapter.example.org"
+        );
+        for none in ["direct", ""] {
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={none}");
+            let mut base: Vec<String> = MINIMAL[1..].iter().map(|l| l.to_string()).collect();
+            base.push(line);
+            let got = run(&mut Fake::new(&refs(&base))).1.unwrap_err();
+            assert!(
+                got.starts_with("TEHAS_GITHUB_APP_ID is not set: run tehas setup"),
+                "{got}"
+            );
+            assert!(got.ends_with(&format!("(see {FILE})")), "{got}");
+        }
+    }
+
+    /// An upstream named and the App ID set together load: the pair is
+    /// accepted, and the id is read while it stands; with an upstream
+    /// named no ask enters the App, whose mint answers no token there.
+    #[test]
+    fn an_upstream_and_the_app_id_load_together() {
+        let lines = upstream_instance(&[], false);
+        let (vars, got) = run(&mut Fake::new(&refs(&lines)));
+        assert_eq!(got, Ok(()));
+        assert_eq!(vars.text("TEHAS_GITHUB_APP_ID"), "1");
+    }
+
+    /// With an upstream named the line the factory's manager writes gives
+    /// the bot and the millwright their login, in place of
+    /// state/github/login; TEHAS_MILLWRIGHT_APP still wins for the
+    /// millwright, and the last line that sets the name wins.
+    #[test]
+    fn an_upstream_named_reads_the_bot_login_line() {
+        let mut host = Fake::new(&refs(&upstream_instance(
+            &["TEHAS_BOT_LOGIN=acme-gateway[bot]"],
+            false,
+        )))
+        .file(&login(), "old-app[bot]\n");
+        let (vars, got) = run(&mut host);
+        assert_eq!(got, Ok(()));
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "acme-gateway[bot]");
+        assert_eq!(vars.text("TEHAS_MILLWRIGHT_LOGIN"), "acme-gateway[bot]");
+        let vars = loads_upstream(&[
+            "TEHAS_BOT_LOGIN=acme-gateway[bot]",
+            "TEHAS_MILLWRIGHT_APP=acme-mill[bot]",
+        ]);
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "acme-gateway[bot]");
+        assert_eq!(vars.text("TEHAS_MILLWRIGHT_LOGIN"), "acme-mill[bot]");
+        // The last line that sets it wins, as a shell sourcing the file
+        // reads it.
+        let vars = loads_upstream(&[
+            "TEHAS_BOT_LOGIN=not-a-bot",
+            "TEHAS_BOT_LOGIN=acme-gateway[bot]",
+        ]);
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "acme-gateway[bot]");
+        let got = refused_upstream(&[
+            "TEHAS_BOT_LOGIN=acme-gateway[bot]",
+            "TEHAS_BOT_LOGIN=not-a-bot",
+        ]);
+        assert!(got.starts_with("TEHAS_BOT_LOGIN is not valid: "), "{got}");
+        // A slug of 39 characters is the bound of the shape.
+        let slug = "a".repeat(39);
+        let vars = loads_upstream(&[&format!("TEHAS_BOT_LOGIN={slug}[bot]")]);
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), format!("{slug}[bot]"));
+    }
+
+    fn loads_upstream(extra: &[&str]) -> Vars {
+        let lines = upstream_instance(extra, false);
+        let (vars, got) = run(&mut Fake::new(&refs(&lines)));
+        assert_eq!(got, Ok(()));
+        vars
+    }
+
+    fn refused_upstream(extra: &[&str]) -> String {
+        let lines = upstream_instance(extra, false);
+        run(&mut Fake::new(&refs(&lines))).1.unwrap_err()
+    }
+
+    /// A malformed line with an upstream named stops the load with the
+    /// setting named and the value never echoed.
+    #[test]
+    fn an_upstream_named_refuses_a_malformed_bot_login() {
+        let forty = "a".repeat(40);
+        let long = format!("{forty}[bot]");
+        for value in [
+            "acme",            // no [bot]
+            "ac me[bot]",      // a space
+            long.as_str(),     // over the bound of the slug
+            "",                // empty
+            "acme\"[bot]",     // a quote inside the value
+            "acme[bot]\nrest", // a newline in the value
+            "a--b[bot]",       // hyphens run together are not single
+            "-ab[bot]",        // a slug does not start with a hyphen
+            "ab-[bot]",        // a slug does not end with one
+        ] {
+            let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={value}")]);
+            assert_eq!(
+                got,
+                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see /i/instance.env)"
+            );
+            if value.len() > 3 {
+                assert!(!got.contains(value), "{value:?} echoed in {got}");
+            }
+        }
+    }
+
+    /// With an upstream named and no line, the login file answers as
+    /// today; with neither, the load sets nothing and does not stop.
+    #[test]
+    fn an_upstream_named_without_the_line_keeps_the_state_file() {
+        let mut host =
+            Fake::new(&refs(&upstream_instance(&[], false))).file(&login(), "old-app[bot]\n");
+        let (vars, got) = run(&mut host);
+        assert_eq!(got, Ok(()));
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "old-app[bot]");
+        assert_eq!(vars.text("TEHAS_MILLWRIGHT_LOGIN"), "old-app[bot]");
+        let (vars, got) = run(&mut Fake::new(&refs(&upstream_instance(&[], false))));
+        assert_eq!(got, Ok(()));
+        assert!(!vars.is_set("TEHAS_BOT_LOGIN"));
+        assert!(!vars.is_set("TEHAS_MILLWRIGHT_LOGIN"));
+    }
+
+    /// The same decision answers the bot login line everywhere: `direct`
+    /// and an empty line name no upstream, so with the line set the load
+    /// stops with the renames words exactly as it does when no upstream
+    /// line is there at all. A value the rule refuses but that is neither
+    /// empty nor `direct` names an upstream: the line is then read, and
+    /// the load stops on the upstream's own refusal, or on the line's
+    /// shape when the value of the line fails it.
+    #[test]
+    fn the_upstream_value_decides_the_bot_login_line_alone() {
+        let renames = "TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login, kept in state/github/login, so take the line out (see /i/instance.env)";
+        for none in ["direct", ""] {
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={none}");
+            let got = refused_upstream(&[line.as_str(), "TEHAS_BOT_LOGIN=acme-gateway[bot]"]);
+            assert_eq!(got, renames, "TEHAS_ADAPTER_UPSTREAM={none}");
+        }
+        for odd in [" direct", "DIRECT"] {
+            let line = format!("TEHAS_ADAPTER_UPSTREAM={odd}");
+            let got = refused_upstream(&[line.as_str(), "TEHAS_BOT_LOGIN=acme-gateway[bot]"]);
+            assert!(
+                got.starts_with("TEHAS_ADAPTER_UPSTREAM is not valid: "),
+                "{odd:?}: {got}"
+            );
+            let bad = refused_upstream(&[line.as_str(), "TEHAS_BOT_LOGIN=not a bot"]);
+            assert!(
+                bad.starts_with("TEHAS_BOT_LOGIN is not valid: "),
+                "{odd:?}: {bad}"
+            );
+        }
+    }
+
+    /// The script a shell evals stays what it was before the bot login
+    /// row: a login kept in state/github/login is the load's own answer,
+    /// not a line the instance gave, so with no upstream named it is
+    /// exported and holds no `_tehas_bad` entry. The manager's line is
+    /// the instance's own: a malformed one with an upstream named stops
+    /// the load and joins the bad list as any refused line does.
+    #[test]
+    fn the_script_of_a_no_upstream_file_login_holds_no_bot_login_entry() {
+        let mut host = Fake::with(&[]).file(&login(), "acme_app[bot]\n");
+        let before = start(&[]);
+        let mut vars = before.clone();
+        assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
+        let text = String::from_utf8_lossy(&script(&before, &vars)).into_owned();
+        assert!(
+            text.contains("export TEHAS_BOT_LOGIN='acme_app[bot]'"),
+            "the file answers the login: {text}"
+        );
+        assert!(
+            text.contains("_tehas_bad=()"),
+            "the file's login is no entry of the bad list: {text}"
+        );
+        // The line the manager wrote is checked as given: a malformed
+        // one with an upstream named is refused by the load and listed.
+        let lines = upstream_instance(&["TEHAS_BOT_LOGIN=acme\"[bot]"], false);
+        let mut host = Fake::new(&refs(&lines));
+        let before = start(&[]);
+        let mut vars = before.clone();
+        assert!(load(&mut vars, &mut host, "1000").is_err());
+        let text = String::from_utf8_lossy(&script(&before, &vars)).into_owned();
+        assert!(
+            text.contains("[TEHAS_BOT_LOGIN]="),
+            "the refused line the instance gave is a bad entry: {text}"
+        );
+    }
+
+    /// What the rules table checks is what the instance gave: the line the
+    /// manager wrote. A login the load worked out of state/github/login
+    /// never reaches the row, and loads exactly as at the base: without
+    /// an upstream the file answers as ever, and with one named and no
+    /// line the load does not stop on the file's login. The same value
+    /// written in instance.env as a line is refused, naming the setting
+    /// and the file.
+    #[test]
+    fn the_rules_row_checks_the_line_the_manager_wrote_not_the_file() {
+        for odd in ["acme_app[bot]", "acme.app[bot]"] {
+            let file = format!("{odd}\n");
+            // No upstream: the file's login gives the bot and the
+            // millwright, as at the base, and nothing is said.
+            let mut host = Fake::with(&[]).file(&login(), &file);
+            let (vars, got) = run(&mut host);
+            assert_eq!(got, Ok(()), "{odd}: the file's login loads as at the base");
+            assert_eq!(vars.text("TEHAS_BOT_LOGIN"), odd);
+            assert_eq!(vars.text("TEHAS_MILLWRIGHT_LOGIN"), odd);
+            assert!(host.warned.is_empty(), "{odd}: {:?} said", host.warned);
+            // An upstream named and no line: the same file loads, the
+            // load does not stop on the file's login.
+            let mut host = Fake::new(&refs(&upstream_instance(&[], false))).file(&login(), &file);
+            let got = run(&mut host).1;
+            assert_eq!(got, Ok(()), "{odd}: no line, no stop");
+            // The same value as a line the manager wrote is refused, the
+            // setting named and the file, the value never echoed.
+            let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={odd}")]);
+            assert_eq!(
+                got,
+                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see /i/instance.env)"
+            );
+        }
+        // A file login of the ordinary shape stays silent without an
+        // upstream too.
+        let mut host = Fake::with(&[]).file(&login(), "old-app[bot]\n");
+        let (vars, got) = run(&mut host);
+        assert_eq!(got, Ok(()));
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "old-app[bot]");
+        assert!(host.warned.is_empty(), "{:?}", host.warned);
     }
 
     #[test]

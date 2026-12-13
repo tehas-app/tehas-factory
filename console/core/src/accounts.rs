@@ -358,17 +358,60 @@ pub fn carried(ids: &BTreeMap<String, u64>, old: &str, new: &str) -> Option<BTre
 /// App's, keyed by the bot's whole login. An ids file that cannot be read,
 /// or that is not `settled`, or no id for the login, gives no id: then no
 /// account is the factory's own, and a write the site may have taken is
-/// settled as unknown, never sent again.
+/// settled as unknown, never sent again. The login is the load's answer
+/// ([`bot_login`]): the file without an upstream; with one, the line the
+/// factory's manager writes, or the file's login that the load carried
+/// when the line was absent, said once by the load itself.
 pub fn bot(home: &Path) -> (String, Option<u64>) {
-    let login = bot_login(home);
+    bot_with(home, &process_var)
+}
+
+/// The bot reader over the environment `var` reads: [`bot`] for the
+/// process's own, the laws for their own.
+fn bot_with(home: &Path, var: &dyn Fn(&str) -> String) -> (String, Option<u64>) {
+    let login = bot_login(home, var);
     let id = Some(&login)
         .filter(|l| !account(l).is_empty())
-        .and_then(|l| id_of(&settled(home).ok()?.ids, &bot_key(l)));
+        .and_then(|l| id_of(&settled_with(home, var).ok()?.ids, &bot_key(l)));
     (login, id)
 }
 
-/// The bot's login as the home keeps it, trimmed; empty when it keeps none.
-fn bot_login(home: &Path) -> String {
+/// A setting of the load environment.
+fn process_var(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
+/// Whether this environment names an upstream, by the load's one reading
+/// of the setting.
+fn upstream_named(var: &dyn Fn(&str) -> String) -> bool {
+    crate::settings::load::names_upstream(&var("TEHAS_ADAPTER_UPSTREAM"))
+}
+
+/// The bot's login as the load environment holds it, when an upstream is
+/// named and the value is of the App's login shape. None when no upstream
+/// is named, and when one is named but the line is absent, empty or of
+/// another shape: then no login answers, rather than the file in silence.
+fn env_bot(var: &dyn Fn(&str) -> String) -> Option<String> {
+    if !upstream_named(var) {
+        return None;
+    }
+    let value = var("TEHAS_BOT_LOGIN");
+    crate::settings::load::bot_login_shape(&value).then_some(value)
+}
+
+/// The bot's login as the load left it, or as the home keeps it, trimmed;
+/// empty when neither keeps one. With no upstream named the file answers
+/// as ever. With an upstream named the environment answers: the line the
+/// factory's manager writes wins over the file, and with no such line the
+/// run that has loaded carries the file's answer in the environment
+/// already, because the load takes it from state/github/login and says it
+/// once there, and says so while the line is absent. A reader whose own
+/// environment holds no usable line gets no bot, never the file of its
+/// own accord.
+fn bot_login(home: &Path, var: &dyn Fn(&str) -> String) -> String {
+    if upstream_named(var) {
+        return env_bot(var).unwrap_or_default();
+    }
     read_bot_login(home).ok().flatten().unwrap_or_default()
 }
 
@@ -408,15 +451,20 @@ fn login_unreadable(e: crate::file::ReadError) -> Unreadable {
     }
 }
 
-/// The bots this process knows of `home`: the factory's, the millwright and
-/// the listed logins spelled as bots. The factory's is the fault of its
-/// login file: a guard judged of these bots must not be judged of a list
-/// that silently lacks the factory's.
-fn known_bots(home: &Path) -> Result<Vec<String>, Unreadable> {
-    let var = |k: &str| std::env::var(k).unwrap_or_default();
-    let factory = read_bot_login(home)?
-        .filter(|l| !account(l).is_empty())
-        .map(|l| bot_key(&l));
+/// The bots the reader over the environment `var` knows: the factory's, the
+/// millwright and the listed logins spelled as bots. The factory's entry
+/// follows [`bot_login`]: the file without an upstream, the environment's
+/// line with one, and nothing when an upstream is named and no line
+/// answers. A guard judged of these bots must not be judged of a list that
+/// silently lacks the factory's.
+fn known_bots_with(home: &Path, var: &dyn Fn(&str) -> String) -> Result<Vec<String>, Unreadable> {
+    let factory = if upstream_named(var) {
+        env_bot(var)
+    } else {
+        read_bot_login(home)?
+    }
+    .filter(|l| !account(l).is_empty())
+    .map(|l| bot_key(&l));
     let listed = format!(
         "{} {}",
         var("TEHAS_ALLOWED_LABELERS"),
@@ -443,8 +491,14 @@ pub fn ambiguous<'a>(ids: &BTreeMap<String, u64>, bots: &'a [String]) -> Option<
 /// settles it. A bot login that cannot be read is unreadable too: the guard
 /// would be judged of a list that lacks the factory's bot.
 pub fn settled(home: &Path) -> Result<Pairs, Unreadable> {
+    settled_with(home, &process_var)
+}
+
+/// [`settled`] over the environment `var` reads: [`settled`] for the
+/// process's own, the laws for their own.
+fn settled_with(home: &Path, var: &dyn Fn(&str) -> String) -> Result<Pairs, Unreadable> {
     let pairs = load(home)?;
-    let bots = known_bots(home)?;
+    let bots = known_bots_with(home, var)?;
     match ambiguous(&pairs.ids, &bots) {
         Some(bot) => Err(Unreadable::whole(
             format!(
@@ -1652,5 +1706,358 @@ mod bot_tests {
         let side = home_with(Some("tehas-bot[bot]"), Some(ids));
         assert!(settled(side.path()).is_err());
         assert!(unsettled(side.path()).is_some());
+    }
+}
+
+/// The bot readers on the upstream path: the load environment answers with
+/// the line the factory's manager writes, the file answers as today with
+/// no upstream, and no silent file behind a missing or refused line.
+#[cfg(test)]
+mod upstream_bot_tests {
+    use super::{bot_with, known_bots_with};
+    use crate::home::{Home, State};
+    use crate::testdir::TestDir;
+    use std::fs;
+
+    fn home_with(login: Option<&str>, ids: Option<&str>) -> TestDir {
+        let d = TestDir::new("accounts-upstream-bot");
+        let home = Home::new(d.path());
+        if let Some(l) = login {
+            let p = home.state(State::BotLogin);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, l).unwrap();
+        }
+        if let Some(i) = ids {
+            let p = home.state(State::AccountIds);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, i).unwrap();
+        }
+        d
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> String {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| {
+            owned
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    const UP: &str = "https://adapter.example.org";
+
+    /// The environment of an upstream factory whose manager wrote `bot`
+    /// (None: no line at all).
+    fn upstream(bot: Option<&str>) -> impl Fn(&str) -> String {
+        let mut pairs: Vec<(&str, &str)> = vec![("TEHAS_ADAPTER_UPSTREAM", UP)];
+        if let Some(b) = bot {
+            pairs.push(("TEHAS_BOT_LOGIN", b));
+        }
+        env(&pairs)
+    }
+
+    /// With no upstream named the state file answers the bot readers
+    /// exactly as today: a TEHAS_BOT_LOGIN in the environment changes
+    /// nothing, the file's login and its recorded id stand.
+    #[test]
+    fn the_file_answers_when_no_upstream_is_named() {
+        let d = home_with(Some("tehas-bot[bot]"), Some("tehas-bot[bot] 7\n"));
+        let var = env(&[("TEHAS_BOT_LOGIN", "gw[bot]")]);
+        assert_eq!(
+            bot_with(d.path(), &var),
+            ("tehas-bot[bot]".to_string(), Some(7))
+        );
+        let bots = known_bots_with(d.path(), &var).unwrap();
+        assert!(bots.iter().any(|b| b == "tehas-bot[bot]"), "{bots:?}");
+        assert!(!bots.iter().any(|b| b == "gw[bot]"), "{bots:?}");
+    }
+
+    /// With an upstream named and both the setting and the file present,
+    /// the setting wins: the bot and its id are the line's, and the
+    /// file's App-era login is in no answer.
+    #[test]
+    fn the_setting_wins_over_the_file_when_an_upstream_is_named() {
+        let d = home_with(Some("old-app[bot]"), Some("old-app[bot] 7\ngw[bot] 9\n"));
+        let var = upstream(Some("gw[bot]"));
+        assert_eq!(bot_with(d.path(), &var), ("gw[bot]".to_string(), Some(9)));
+        let bots = known_bots_with(d.path(), &var).unwrap();
+        assert!(bots.iter().any(|b| b == "gw[bot]"), "{bots:?}");
+        assert!(!bots.iter().any(|b| b.contains("old-app")), "{bots:?}");
+    }
+
+    /// What the reader proves of its own environment: a TEHAS_BOT_LOGIN
+    /// that is absent, empty or of no App's shape answers no bot, and the
+    /// file is not read: no bot account, never the file's login of the
+    /// reader's own accord. A run that has loaded and holds no line
+    /// carries the file's login because the load put it there and said it
+    /// once (the load law
+    /// `the_loaded_upstream_run_answers_the_file_login_and_says_it_once`);
+    /// this law holds the reader, not the load.
+    #[test]
+    fn an_environment_without_a_usable_line_gives_no_bot() {
+        for value in [
+            None,
+            Some(""),
+            Some("not a bot"),
+            Some("ab-[bot]"),
+            Some("a b[bot]"),
+        ] {
+            let d = home_with(Some("old-app[bot]"), Some("old-app[bot] 7\n"));
+            let var = upstream(value);
+            assert_eq!(
+                bot_with(d.path(), &var),
+                (String::new(), None),
+                "TEHAS_BOT_LOGIN={value:?}"
+            );
+            let bots = known_bots_with(d.path(), &var).unwrap();
+            assert!(
+                !bots.iter().any(|b| b.contains("old-app")),
+                "TEHAS_BOT_LOGIN={value:?}: {bots:?}"
+            );
+        }
+    }
+
+    /// The plugin gate builds its site from this answer: with an upstream
+    /// named, the setting set and no ids entry for that login, the bot is
+    /// the login with no id. The gate stops nowhere on that: the id is
+    /// what `Bot::is` (console/github/src/tickets.rs) requires, and with
+    /// none the site simply knows no account as its own.
+    #[test]
+    fn an_upstream_bot_without_an_ids_entry_answers_login_and_no_id() {
+        let d = home_with(Some("old-app[bot]"), Some("old-app[bot] 7\n"));
+        let var = upstream(Some("gw[bot]"));
+        assert_eq!(bot_with(d.path(), &var), ("gw[bot]".to_string(), None));
+        let bots = known_bots_with(d.path(), &var).unwrap();
+        assert_eq!(bots, vec!["gw[bot]".to_string()], "{bots:?}");
+    }
+
+    /// The host of a load from the law's own home: instance.env from the
+    /// lines it is given, every other file read from disk where the
+    /// readers read it.
+    struct LoadHost {
+        lines: Vec<String>,
+        warned: Vec<String>,
+    }
+
+    impl crate::settings::load::Host for LoadHost {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            if path.ends_with("instance.env") {
+                return Some(self.lines.join("\n").into_bytes());
+            }
+            std::fs::read(path).ok()
+        }
+        fn source(
+            &mut self,
+            _file: &str,
+            env: &crate::settings::load::Vars,
+        ) -> crate::settings::load::Sourced {
+            let mut vars: Vec<(Vec<u8>, Vec<u8>)> =
+                env.iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect();
+            for line in &self.lines {
+                let (k, v) = line.split_once('=').unwrap();
+                let (k, v) = (k.as_bytes().to_vec(), v.as_bytes().to_vec());
+                match vars.iter_mut().find(|(n, _)| *n == k) {
+                    Some(old) => old.1 = v,
+                    None => vars.push((k, v)),
+                }
+            }
+            vars.push((b"_".to_vec(), b"/usr/bin/env".to_vec()));
+            crate::settings::load::Sourced { vars, ok: true }
+        }
+        fn cpus(&mut self) -> i64 {
+            8
+        }
+        fn warn(&mut self, line: &str) {
+            self.warned.push(line.to_string());
+        }
+    }
+
+    const PIN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    /// An upstream factory loaded for the law: the four upstream lines and
+    /// the App ID beside them (the pair loads), the bot login line only
+    /// when `bot` is Some. The state files stand where the home keeps
+    /// them, and the load reads them as its own reader does.
+    fn loaded(
+        bot: Option<&str>,
+        home: &std::path::Path,
+    ) -> (crate::settings::load::Vars, Vec<String>, Result<(), String>) {
+        let home_dir = home.display().to_string();
+        let mut lines = vec![
+            "TEHAS_GITHUB_APP_ID=1".to_string(),
+            "TEHAS_REPO=acme/widget".to_string(),
+            "TEHAS_ALLOWED_LABELERS=alice".to_string(),
+            "PI_ENSEMBLE_SUBAGENT_MODEL=test-model".to_string(),
+            "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider".to_string(),
+            format!("TEHAS_HOME={home_dir}"),
+            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org".to_string(),
+            format!("TEHAS_ADAPTER_UPSTREAM_SPKI={PIN}"),
+            "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt".to_string(),
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key".to_string(),
+        ];
+        if let Some(b) = bot {
+            lines.push(format!("TEHAS_BOT_LOGIN={b}"));
+        }
+        let mut host = LoadHost {
+            lines,
+            warned: Vec::new(),
+        };
+        let mut vars = crate::settings::load::Vars::new([
+            (b"HOME".to_vec(), home_dir.as_bytes().to_vec()),
+            (b"TEHAS_INSTANCE_DIR".to_vec(), home_dir.as_bytes().to_vec()),
+            (b"PATH".to_vec(), b"/usr/bin:/bin".to_vec()),
+        ]);
+        let got = crate::settings::load::load(&mut vars, &mut host, "1000");
+        (vars, host.warned, got)
+    }
+
+    /// The load to the readers, over a loaded environment and not a
+    /// synthetic one: with an upstream named, no line and the file
+    /// keeping a login, the load takes the file's answer and says once
+    /// on standard error that the factory acts as that App era login
+    /// until its manager writes the TEHAS_BOT_LOGIN line, and the
+    /// readers answer the file's login with the id it recorded.
+    #[test]
+    fn the_loaded_upstream_run_answers_the_file_login_and_says_it_once() {
+        let d = home_with(Some("old-app[bot]\n"), Some("old-app[bot] 7\n"));
+        let (vars, warned, got) = loaded(None, d.path());
+        assert_eq!(got, Ok(()), "the load does not stop without the line");
+        assert_eq!(vars.text("TEHAS_BOT_LOGIN"), "old-app[bot]");
+        let said: Vec<&String> = warned
+            .iter()
+            .filter(|l| l.contains("TEHAS_BOT_LOGIN"))
+            .collect();
+        assert_eq!(said.len(), 1, "the login is named once: {warned:?}");
+        assert!(
+            said[0].contains("old-app[bot]") && said[0].contains("App era"),
+            "{}",
+            said[0]
+        );
+        let var = |k: &str| vars.text(k);
+        assert_eq!(
+            bot_with(d.path(), &var),
+            ("old-app[bot]".to_string(), Some(7))
+        );
+        let bots = known_bots_with(d.path(), &var).unwrap();
+        assert!(bots.iter().any(|b| b == "old-app[bot]"), "{bots:?}");
+    }
+
+    /// One shape for the bot login: a login the app-login rule passes and
+    /// the load's shape refuses (`a--b[bot]`) is not exported by the load
+    /// with an upstream named, so the load and the readers answer alike:
+    /// no bot, and the file in no answer. The load does not stop: no line
+    /// never stops it. And it is not silent either: once on standard
+    /// error, naming the setting and the file and never the raw value,
+    /// it says the file holds no App login and the factory acts as no
+    /// bot until its manager writes the line.
+    #[test]
+    fn a_login_the_rule_passes_and_the_shape_refuses_answers_alike() {
+        let d = home_with(Some("a--b[bot]\n"), Some("a--b[bot] 7\n"));
+        let (vars, warned, got) = loaded(None, d.path());
+        assert_eq!(got, Ok(()), "no line, no stop");
+        assert_eq!(
+            vars.text("TEHAS_BOT_LOGIN"),
+            "",
+            "the load exported no login"
+        );
+        let said: Vec<&String> = warned
+            .iter()
+            .filter(|l| l.contains("TEHAS_BOT_LOGIN"))
+            .collect();
+        assert_eq!(
+            said.len(),
+            1,
+            "the refused file login is named once: {warned:?}"
+        );
+        assert!(
+            said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+            "{}",
+            said[0]
+        );
+        assert!(
+            !said[0].contains("a--b"),
+            "the raw value is not echoed: {}",
+            said[0]
+        );
+        let var = |k: &str| vars.text(k);
+        assert_eq!(bot_with(d.path(), &var), (String::new(), None));
+        let bots = known_bots_with(d.path(), &var).unwrap();
+        assert!(!bots.iter().any(|b| b.contains("a--b")), "{bots:?}");
+    }
+
+    /// A first line of no App login is said of, never kept quiet: the
+    /// person's own login, a line with inner spaces, and a `[bot]` of
+    /// another shape each get the one warning that the file holds no App
+    /// login and the factory acts as no bot until its manager writes the
+    /// line, with the raw value never echoed and no login exported. An
+    /// absent file, and one whose first line is empty, stay quiet.
+    #[test]
+    fn a_first_line_of_no_app_login_is_said_and_exports_nothing() {
+        for line in ["alice\n", "alice smith\n", "]bot[\n", "app [bot]\n"] {
+            let d = home_with(Some(line), Some("alice 1001\n"));
+            let (vars, warned, got) = loaded(None, d.path());
+            assert_eq!(got, Ok(()), "{line:?}: the load does not stop");
+            assert_eq!(
+                vars.text("TEHAS_BOT_LOGIN"),
+                "",
+                "{line:?}: a login was exported"
+            );
+            let said: Vec<&String> = warned
+                .iter()
+                .filter(|l| l.contains("TEHAS_BOT_LOGIN"))
+                .collect();
+            assert_eq!(said.len(), 1, "{line:?}: said once: {warned:?}");
+            assert!(
+                said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+                "{line:?}: {}",
+                said[0]
+            );
+            let raw = line.trim();
+            assert!(
+                !said[0].contains(raw),
+                "{line:?}: the value was echoed: {}",
+                said[0]
+            );
+            let var = |k: &str| vars.text(k);
+            assert_eq!(bot_with(d.path(), &var), (String::new(), None), "{line:?}");
+        }
+        // Quiet where there is nothing to say: no file, and a file whose
+        // first line is empty.
+        for line in [None, Some("\n")] {
+            let d = home_with(line, Some("alice 1001\n"));
+            let (_, warned, got) = loaded(None, d.path());
+            assert_eq!(got, Ok(()));
+            assert!(
+                warned.iter().all(|l| !l.contains("App login")),
+                "{line:?}: quiet: {warned:?}"
+            );
+        }
+    }
+
+    /// An empty line or a refused one stops the load with 78, and the
+    /// file never answers in its place: the environment holds no login
+    /// of the file's, and the readers get no bot.
+    #[test]
+    fn an_empty_or_refused_line_stops_the_load_before_the_file_answers() {
+        for line in ["", "not a bot"] {
+            let d = home_with(Some("old-app[bot]\n"), Some("old-app[bot] 7\n"));
+            let (vars, _, got) = loaded(Some(line), d.path());
+            let why = got.expect_err("an empty or refused line stops the load");
+            assert!(
+                why.starts_with("TEHAS_BOT_LOGIN is not valid: "),
+                "{line:?}: {why}"
+            );
+            assert!(
+                !vars.text("TEHAS_MILLWRIGHT_LOGIN").contains("old-app"),
+                "{line:?}: the file did not answer"
+            );
+            let var = |k: &str| vars.text(k);
+            assert_eq!(bot_with(d.path(), &var), (String::new(), None), "{line:?}");
+        }
     }
 }
