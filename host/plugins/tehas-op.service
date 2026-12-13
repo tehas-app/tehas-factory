@@ -1,17 +1,29 @@
 # Written by bootstrap.sh for the instance @ID@ (@INSTANCE@). Run it again to change this file: an edit here is lost.
 # The operator: runs the instance's plugins as a user of its own, with no
-# network (plugin spec 1 and 10.5). It reads the views the login user @LOGIN@
-# prepares in @VAR@/view and keeps its own cache in @VAR@/op.
+# network (plugin spec 1 and 10.5). It is the door: every ask of a run
+# passes through it, and each run's directories stand under its own
+# @VAR@/op.
 [Unit]
 Description=Tehas: the plugin operator of the instance @ID@
 ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-operator
+# Floating part 1.2: the restart is systemd's job, with a start limit. A
+# crash loop alerts the factory's owners and leaves core running, and the
+# detection reads these two numbers back from systemd: the unit is their
+# one owner.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=tehas-op-@ID@
 Group=tehas-op-@ID@
-ExecStart=@HOME@/tehas/libexec/tehas-operator
+ExecStart=@HOME@/tehas/libexec/tehas-operator service
 Restart=on-failure
+# 78 is the door's stop for a setting it cannot read, first of them the
+# socket it is given on its standard input: a restart would meet the same
+# fault, so the unit stays stopped until the setting is right and a person
+# starts it again.
+RestartPreventExitStatus=78
 UMask=0077
 ProtectHome=tmpfs
 @HOMETMPFS@

@@ -364,6 +364,12 @@ struct Load {
     short: AtomicU32,
     waited: Mutex<Vec<Waited>>,
     busy_fails: AtomicUsize,
+    /// The two facts the starved-holder case and the retried askings wait
+    /// on, in one lock and count variable, when the load runs against a
+    /// held lock, and the token one retried asking holds while it asks, so
+    /// the asking again of the wave is begun one at a time rather than by
+    /// eight at once. The load case above passes None and runs on unheard.
+    release: Option<(Mutex<Release>, Condvar, Mutex<()>)>,
     /// The bound a child store waits for the write lock, asked of a child
     /// before the load starts rather than copied from a constant this file
     /// would have to keep in step: it is what a retried busy must have
@@ -371,12 +377,36 @@ struct Load {
     write_bound: Duration,
     /// The calls of the load begun: the starved poll's panic says who to blame.
     asks: AtomicUsize,
+    /// Writes that answered ok. A retried asking that fails says with it how
+    /// many of these the rest of the load got through while it sat the
+    /// bound: a number says a starved writer of the load held the lock, zero
+    /// says the store sat busy with no writer in it, which is a finding.
+    wins: AtomicUsize,
+}
+
+/// The two facts of a held lock, measured rather than assumed: a busy
+/// answer that waited the full bound has been counted, and the lock is
+/// gone. The case releases on the first and the retried askings wait on
+/// the second, so an asking again is begun only against a lock that is
+/// known to be free of the holder.
+struct Release {
+    /// A writer's busy answer that waited the full bound was counted.
+    noticed: bool,
+    /// The held write lock is gone; a retried asking may be begun.
+    gone: bool,
 }
 
 impl Load {
     /// A load, leaked to `'static`: the threads outlive the scope that
     /// names them, as the pieces did before they were one struct.
     fn new(home: &Path) -> &'static Load {
+        Self::held(home, None)
+    }
+
+    /// A load whose retried askings wait for a held lock to be let go and
+    /// are then begun one at a time: the starved-holder case passes the
+    /// triple, and no one else does.
+    fn held(home: &Path, release: Option<(Mutex<Release>, Condvar, Mutex<()>)>) -> &'static Load {
         Box::leak(Box::new(Load {
             home: home.to_path_buf(),
             end: Instant::now() + LOAD,
@@ -384,8 +414,10 @@ impl Load {
             short: AtomicU32::new(WRITERS + READERS),
             waited: Mutex::new(Vec::new()),
             busy_fails: AtomicUsize::new(0),
+            release,
             write_bound: child_write_bound(home),
             asks: AtomicUsize::new(0),
+            wins: AtomicUsize::new(0),
         }))
     }
 
@@ -446,13 +478,57 @@ impl Load {
             let (out, timed) = if retried {
                 self.busy_fails.fetch_add(1, Ordering::SeqCst);
                 self.note(&who(n), &a, &asked, asked_waits, true);
+                let w_before = self.wins.load(Ordering::SeqCst);
+                let gate_began = Instant::now();
+                let _alone = match &self.release {
+                    Some((lock, cvar, solo)) => {
+                        {
+                            let mut release = lock.lock().unwrap();
+                            if !release.noticed {
+                                release.noticed = true;
+                                cvar.notify_all();
+                            }
+                            // The asking again may meet only a lock free of
+                            // the holder: stand here until the case says it
+                            // is gone, `STARVED` bounding the wait so a case
+                            // that never releases reads as its own failure,
+                            // not a hang.
+                            let began = Instant::now();
+                            while !release.gone && began.elapsed() < STARVED {
+                                let (held, _timed_out) =
+                                    cvar.wait_timeout(release, RELEASE_POLL).unwrap();
+                                release = held;
+                            }
+                        }
+                        // And it is begun one at a time: a retried asking
+                        // holds this token while it asks, so the wave of
+                        // retried askings walks through the store alone,
+                        // with no sibling that can sit the write lock past
+                        // its bound while it waits.
+                        Some(solo.lock().unwrap_or_else(|e| e.into_inner()))
+                    }
+                    None => None,
+                };
+                let gate_waited = gate_began.elapsed();
                 let retry_began = Instant::now();
-                (run(&self.home, &refs), retry_began)
+                let retry_out = run(&self.home, &refs);
+                if !retry_out.status.success() {
+                    eprintln!(
+                        "retried ask {who}: gate waited {gate_waited:?}, the asking again sat {:?} and answered busy, {} writes of the load got through beside it",
+                        retry_began.elapsed(),
+                        self.wins.load(Ordering::SeqCst).saturating_sub(w_before),
+                        who = who(n),
+                    );
+                }
+                (retry_out, retry_began)
             } else {
                 (asked, began)
             };
             let waits = met_lock(&out);
             if out.status.success() {
+                if writer {
+                    self.wins.fetch_add(1, Ordering::SeqCst);
+                }
                 done.push(n);
                 if done.len() == FLOOR {
                     self.short.fetch_sub(1, Ordering::SeqCst);
@@ -484,11 +560,74 @@ type ReaderAnswer = (usize, Vec<String>);
 /// fewest calls any one process got through by kind, and the failure notes.
 type Gathered = (BTreeSet<(i64, String)>, (usize, usize), Vec<String>);
 
+/// The meeting point of the writers one case arranges: each says it stands
+/// there, and the case lets them all go together once every one has come.
+/// Both waits run under `STARVED`, as the other bounds in this file do, so
+/// an arrival that never comes is a panic with a number, not a hang.
+struct Arrive {
+    state: Mutex<ArriveState>,
+    arrived: Condvar,
+    gone: Condvar,
+}
+
+#[derive(Default)]
+struct ArriveState {
+    /// The writers that have said they stand at the meeting point.
+    count: usize,
+    /// Whether the case has let the arranged wave go.
+    go: bool,
+}
+
+impl Arrive {
+    fn new() -> Self {
+        Arrive {
+            state: Mutex::new(ArriveState::default()),
+            arrived: Condvar::new(),
+            gone: Condvar::new(),
+        }
+    }
+
+    /// One writer says it is ready and stands there until the case lets the
+    /// wave go. False says it waited `STARVED` for a going that never came.
+    fn ready_and_wait(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state.count += 1;
+        self.arrived.notify_all();
+        let began = Instant::now();
+        while !state.go && began.elapsed() < STARVED {
+            let (held, _timed_out) = self.gone.wait_timeout(state, RELEASE_POLL).unwrap();
+            state = held;
+        }
+        state.go
+    }
+
+    /// The case waits for every writer and then lets the wave go together.
+    /// False says they never all came within `STARVED`.
+    fn let_go(&self, writers: u32) -> bool {
+        let began = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        while state.count < writers as usize && began.elapsed() < STARVED {
+            let (held, _timed_out) = self.arrived.wait_timeout(state, RELEASE_POLL).unwrap();
+            state = held;
+        }
+        if state.count < writers as usize {
+            return false;
+        }
+        state.go = true;
+        self.gone.notify_all();
+        true
+    }
+}
+
 /// The sixteen processes of a load, on one `load`: writers of three rows
-/// under a batch of their own, readers of `check`. The handles are joined
-/// by the case.
+/// under a batch of their own, readers of `check`. Writers given an
+/// `arrive` stand at that meeting point until the case lets them all go
+/// together; the load case passes None and the writers go as the runner
+/// lends them a turn, as they always did. The handles are joined by the
+/// case.
 fn press(
     load: &'static Load,
+    arrive: Option<Arc<Arrive>>,
 ) -> (
     Vec<thread::JoinHandle<WriterAnswer>>,
     Vec<thread::JoinHandle<ReaderAnswer>>,
@@ -497,7 +636,15 @@ fn press(
     let writers = (0..WRITERS)
         .map(|w| {
             let rows = rows.clone();
+            let arrive = arrive.clone();
             thread::spawn(move || {
+                // A case that arranges the writers holds them here until all
+                // are ready, so they meet the store together by design.
+                if let Some(meeting) = &arrive {
+                    if !meeting.ready_and_wait() {
+                        panic!("writer {w} waited {STARVED:?} for the case to let it go");
+                    }
+                }
                 let (done, failed) = load.process(
                     true,
                     |n| format!("writer {w}, batch {}", w * 1_000_000 + n as u32),
@@ -562,7 +709,7 @@ fn gather(
 fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() {
     let home = home("load");
     let load = Load::new(&home);
-    let (writers, readers) = press(load);
+    let (writers, readers) = press(load, None);
     // A busy database is exit 1 with the word on stderr: a writer that met
     // SQLITE_BUSY to the end of its bound is asked again once, as
     // `Load::process` says, and both its answer and the waits in it are
@@ -620,26 +767,42 @@ fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() 
     assert!(String::from_utf8_lossy(&out.stdout).contains("\"integrity\":\"ok\""));
 }
 
-/// The floor of the poll's window in the case below: past the five the
-/// installed busy handler waits, so a call that meets the holder answers
-/// `busy` to its bound the way the starved holder of #3476 did, and the
-/// window covers one such wait. The holder lets go at the first busy the
-/// load meets, whenever that comes: the figure bounds the waiting for one,
-/// not the holding.
-const HELD: Duration = Duration::from_secs(6);
-
 #[test]
 fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
     // The mechanism of the flake, made on purpose: one holder that keeps the
     // write lock past a busy bound, as a process the runner starved does.
-    // Every call that meets it answers `busy` to its bound, is asked again,
-    // and gets through once the holder lets go. What the case shows is the
-    // load's recovery from a starved holder; a store that is the trouble
-    // rather than a starved holder is named by the busy bound of the case
-    // above, not proven away here.
+    // The eight writers come to that lock by arrangement rather than as the
+    // runner assembles them: they wait at a meeting point and step off
+    // together.
+    // The holder lets go on the load's own note of a busy answer that waited
+    // the full bound, woken as the note is counted, so no sleep and no poll
+    // of the clock stands between the answer and the release. The asking
+    // again of such an answer stands at the load's gate until the case says
+    // the held lock is gone, and is then begun one at a time on a token, so
+    // it meets only a lock free of the holder and no sibling of the wave
+    // that can sit the write lock past the bound while it waits. Every call
+    // that meets the
+    // holder answers `busy` to its bound, is asked again, and gets through
+    // once the holder lets go. What the case shows is the load's recovery
+    // from a starved holder; a store that is the trouble rather than a
+    // starved holder is named by the busy bound of the case above, not
+    // proven away here.
     let home = home("starved");
-    // The load first, while the store is idle: it asks a child for the bound.
-    let load = Load::new(&home);
+    // The facts the release and the retried askings wait on, with the token
+    // that begins the askings one at a time, given to the load before it
+    // starts: the store is still idle, so the load can ask a child for the
+    // bound.
+    let load = Load::held(
+        &home,
+        Some((
+            Mutex::new(Release {
+                noticed: false,
+                gone: false,
+            }),
+            Condvar::new(),
+            Mutex::new(()),
+        )),
+    );
     let holder = Connection::open(db(&home)).unwrap();
     holder.busy_timeout(Duration::ZERO).unwrap();
     holder
@@ -648,28 +811,52 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
              VALUES (0, 1, 'kept', 'starved', 'concurrency');",
         )
         .unwrap();
-    let (writers, readers) = press(load);
-    // Hold until a call of the load has met the lock and answered busy to
-    // its bound, then let go: on a starved runner the first writer may
-    // start its wait late, and a fixed sleep could be over before any call
-    // got there. The window covers that late start and the bound of the
-    // wait itself, and the panic names how many calls were asked, so a
-    // runner that never gave the load a turn reads differently from a
-    // store that did not sit its bound.
-    let began = Instant::now();
-    while load.busy_fails.load(Ordering::SeqCst) == 0 {
-        thread::sleep(Duration::from_millis(50));
-        if began.elapsed() >= HELD + load.write_bound + Duration::from_secs(15) {
-            panic!(
-                "the held lock met no busy answer in {:?}: {} calls of the load \
-                 were asked, so the runner starved it or the store did not sit \
-                 its bound",
-                began.elapsed(),
-                load.asks.load(Ordering::SeqCst),
-            );
-        }
+    // Eight writers stand at the meeting point and none of them asks the
+    // store until all are ready and this case lets them go together.
+    let arrive = Arc::new(Arrive::new());
+    let (writers, readers) = press(load, Some(Arc::clone(&arrive)));
+    if !arrive.let_go(WRITERS) {
+        panic!("the writers never came to the meeting point: {WRITERS} were expected");
     }
+    // Hold until the load itself says a call has sat the bound: the note is
+    // counted by `Load::process`, which wakes this thread as it counts it.
+    // `STARVED` bounds the wait, as elsewhere in this file, so a runner that
+    // never gave the load a turn reads differently from a store that did not
+    // sit its bound, and the panic names how many calls were asked.
+    let began = Instant::now();
+    let (lock, cvar, _solo) = load
+        .release
+        .as_ref()
+        .expect("the starved load has a release pair");
+    let mut release = lock.lock().unwrap();
+    while !release.noticed && began.elapsed() < STARVED {
+        // wait_timeout, not wait: the elapsed check needs a wake-up of its
+        // own, as the releaser of the held-lock case does.
+        let (held, _timed_out) = cvar.wait_timeout(release, RELEASE_POLL).unwrap();
+        release = held;
+    }
+    if !release.noticed {
+        panic!(
+            "the held lock met no busy answer in {:?}: {} calls of the load \
+             were asked, so the runner starved it or the store did not sit \
+             its bound",
+            began.elapsed(),
+            load.asks.load(Ordering::SeqCst),
+        );
+    }
+    drop(release);
+    // The write lock goes with the rollback, before the close: a checkpoint
+    // that the close still owes must not stand between the release and the
+    // calls waiting for it. The transaction dies uncommitted either way.
+    holder.execute_batch("ROLLBACK;").unwrap();
     drop(holder);
+    // And only now the gate lifts: an asking again that starts after this
+    // meets a lock free of the holder, and one that stood at the gate meets
+    // it too.
+    let mut release = lock.lock().unwrap();
+    release.gone = true;
+    cvar.notify_all();
+    drop(release);
     let (want, fewest, mut failed) = gather(writers, readers);
     let busy = load.busy_fails.load(Ordering::SeqCst);
     eprintln!("{busy} calls answered busy and were asked again; fewest writes, reads: {fewest:?}");
@@ -899,4 +1086,96 @@ fn a_writer_killed_mid_transaction_leaves_a_whole_store_and_none_of_its_rows() {
     // The lock died with the process: the next writer is not kept waiting.
     let out = run(&home, &["test-write", "--batch", "3", "--rows", "1"]);
     assert!(out.status.success(), "{}", said(&out));
+}
+
+/// The text of this very file, read at the head under test, so the three
+/// laws below can say what the harness of the starved case is made of. The
+/// case it walks is the one named in the issue tehas-app/tehas-factory#4892:
+/// its release starved the retriers under a busy machine and passed on a
+/// quiet one, and a shape read from the file says one thing every time
+/// where a timing read from the runner said one thing only when the
+/// machine lent it turns.
+fn this_file() -> String {
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/concurrency.rs"))
+        .expect("the harness reads its own file")
+}
+
+/// The part of the file from one marker to the next. A marker that has
+/// moved is named, so a law that cannot find its road reads as the harness
+/// having moved and not as a silent pass.
+fn region(src: &str, from: &str, until: &str) -> String {
+    let a = src
+        .find(from)
+        .unwrap_or_else(|| panic!("the harness moved: {from} is gone from this file"));
+    let b = src[a..]
+        .find(until)
+        .unwrap_or_else(|| panic!("the harness moved: {until} is gone from this file"));
+    src[a..a + b].to_string()
+}
+
+const STARVED_CASE: &str =
+    "fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost";
+const AFTER_STARVED_CASE: &str =
+    "#[test]\nfn three_batches_of_rows_keep_their_own_keys_and_check_counts_them";
+
+#[test]
+fn the_release_of_the_held_lock_holds_no_sleep_and_no_fixed_window() {
+    // The sleep fault of #4892: the release of the held lock looked at the
+    // clock after a fixed sleep, with a fixed window floored under the
+    // wait, so on a machine that carried its helpers elsewhere the answer
+    // came late and the release came later. The release must be woken by
+    // what it waits for and nothing else: a sleep or a fixed window
+    // standing in the road again is the flake of the issue returning.
+    let src = this_file();
+    let road = region(&src, STARVED_CASE, AFTER_STARVED_CASE);
+    let sleeper = format!("{}::sleep", "thread");
+    assert!(
+        !road.contains(&sleeper),
+        "a fixed sleep stands in the road of the held lock release"
+    );
+    let window = format!("const {}:", "HELD");
+    assert!(
+        !src.contains(&window),
+        "a fixed window is floored under the held lock wait again"
+    );
+}
+
+#[test]
+fn the_asking_again_of_a_busy_answer_waits_until_the_held_lock_is_gone() {
+    // The gone fault of #4892: an asking again begun while the holder still
+    // kept the write lock met it to its own bound and answered busy a
+    // second time, and the law stopped there (the red of run twenty nine of
+    // forty: the asking came five seconds late and still read busy). The
+    // road of a retried asking must pass only after the case has said the
+    // held lock is gone, and the gone word must be answered as the last
+    // holder goes rather than at the next look at a clock.
+    let src = this_file();
+    let road = region(
+        &src,
+        "let (out, timed) = if retried {",
+        "let waits = met_lock(&out);",
+    );
+    let gate = format!("release.{}gone", "");
+    assert!(
+        road.contains(&gate),
+        "an asking again is begun without first hearing that the held lock is gone"
+    );
+}
+
+#[test]
+fn the_writers_of_the_held_lock_case_step_off_from_one_meeting_point() {
+    // The barrier fault of #4892: the eight writers met the held lock as
+    // the runner happened to assemble them, so the wave that sits the
+    // bound to its end was a matter of luck, and the law passed only on a
+    // quiet machine. The case arranges the writers at one meeting point
+    // and lets the whole wave go together once all have come: let go when
+    // all are ready, so the law says one thing under load and unloaded
+    // alike.
+    let src = this_file();
+    let road = region(&src, STARVED_CASE, AFTER_STARVED_CASE);
+    let meeting = format!("struct {}", "Arrive");
+    assert!(
+        src.contains(&meeting) && road.contains("arrive.let_go("),
+        "the writers meet the held lock as the runner assembles them, not by arrangement"
+    );
 }

@@ -27,6 +27,7 @@ pub mod shipped;
 pub mod slice;
 pub mod stop;
 pub mod store;
+pub mod supervise;
 pub mod tidy;
 pub mod update;
 

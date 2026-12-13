@@ -51,6 +51,7 @@ interface outcome, grows
   outcome.git-remote = string
   outcome.happened-kind enum
   outcome.happened-retitled record
+  outcome.instance-words record
   outcome.item-name = string
   outcome.key-text = string
   outcome.login = string
@@ -323,6 +324,9 @@ outcome.happened-kind enum, appends
 outcome.happened-retitled record, closed
   outcome.happened-retitled.from: string
   outcome.happened-retitled.to: string
+outcome.instance-words record, closed
+  outcome.instance-words.owner: string
+  outcome.instance-words.name: string
 outcome.lost enum, closed
   outcome.lost.changed
   outcome.lost.gone
@@ -1173,6 +1177,7 @@ interface site, closed
   site.filter = outcome.filter
   site.git-remote = outcome.git-remote
   site.happened-kind = outcome.happened-kind
+  site.instance-words = outcome.instance-words
   site.item = outcome.item
   site.kind = outcome.kind
   site.login = outcome.login
@@ -1268,6 +1273,7 @@ interface site, closed
   site.code-host resource
   site.code-host-writes resource
   site.board resource
+  site.configure-instance: func(words: site.instance-words)
   site.realms: func() -> list<site.realm>
   site.meter: func() -> list<site.meter-row>
   site.mark-name: func(mark: site.mark) -> string

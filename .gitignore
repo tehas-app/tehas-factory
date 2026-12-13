@@ -35,3 +35,7 @@
 __pycache__/
 # What npm ci installs for the engine build (tools/engine/build.mjs).
 /tools/engine/node_modules/
+# What the adapter api's build recipe stages beside it for the host's
+# typed bindings: the copy of api/adapter with the naming of the instance
+# taken back out of it. Made on every build, never kept.
+/console/adapter-api/host-wit/
