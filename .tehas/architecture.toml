@@ -216,7 +216,7 @@ files = ["test/**/*.sh", "console/**/tests/**", "console/**/tests.rs", "console/
 allowed = [
   # the GitHub adapter's own tests, on its recordings (T4.2)
   "console/github/**",
-  # only the actions rows of a store made by tehas v0.30 to v0.32, '{\"gh\":[...]}', which schema_tests.rs gives to the migrate to prove the refusal of a store that old; the old shape is what it tests, and nothing runs gh
+  # only the actions rows of a store made by tehas v0.30 to v0.32, '{"gh":[...]}', which schema_tests.rs gives to the migrate to prove the refusal of a store that old; the old shape is what it tests, and nothing runs gh
   "console/store/tests/fixtures/store-v0.30.0.sql",
   "console/store/tests/fixtures/store-v0.30.1.sql",
   "console/store/tests/fixtures/store-v0.30.2.sql",
