@@ -48,7 +48,8 @@ fn not_installed() -> PathBuf {
 }
 
 /// A home where install.sh put the adapter host's program, as every
-/// release install does: the branch does not read this program.
+/// release install does. The branch takes the operator's road only where
+/// this program stands.
 fn installed() -> PathBuf {
     let home = temp("home");
     std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");

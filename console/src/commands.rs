@@ -638,7 +638,8 @@ mod tests {
     }
 
     /// A home as a release install leaves it, with the adapter host's
-    /// program put beside the console: the branch reads no program there.
+    /// program put beside the console: the operator's road is taken only
+    /// where this program stands.
     fn adapter_home(name: &str) -> std::path::PathBuf {
         let home = temp_home(name);
         std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
