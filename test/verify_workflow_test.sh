@@ -4,7 +4,6 @@
 # is the batch gate), it bounds what the runner keeps on disk, and it tiers the
 # gate: an ordinary pull request gets the changed run on the tehas runners,
 # the release batches' branches and a push the full one on the fast runners.
-# shellcheck disable=SC2016  # the assertions name the literal text of the workflow
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 
@@ -46,8 +45,7 @@ gate=$T/gate
 mkdir -p "$gate/scripts"
 cat >"$gate/scripts/verify.sh" <<'STUB'
 #!/usr/bin/env bash
-printf 'ran\n'
-printf '%s\n' "$@"
+printf '%s\n' ran "$@"
 STUB
 chmod 755 "$gate/scripts/verify.sh"
 
@@ -58,9 +56,7 @@ gate_call() { # EVENT HEAD_REF: what the step's body calls the gate with
 gate_runners() { # HEAD_REF: the runner group the runs-on line routes to
   local ref=$1 prefix
   while IFS= read -r prefix; do
-    case "$ref" in
-      "$prefix"*) echo speedlane; return ;;
-    esac
+    case "$ref" in "$prefix"*) echo speedlane; return ;; esac
   done < <(grep -o "startsWith(github\.head_ref, '[^']*')" <<<"$runs_line" |
     sed "s/.*'\([^']*\)'.*/\1/")
   echo tehas
@@ -71,9 +67,9 @@ t_eq "$(grep -m1 '^name: ' "$workflow")" "name: verify"
 t_contains "$step_block" "- name: scripts/verify.sh"
 
 t_case "the step reads the event, the head branch and the base from the environment"
-t_contains "$step_block" 'EVENT: ${{ github.event_name }}'
-t_contains "$step_block" 'HEAD_REF: ${{ github.head_ref }}'
-t_contains "$step_block" 'TEHAS_VERIFY_BASE: origin/${{ github.base_ref }}'
+t_contains "$step_block" "EVENT: \${{ github.event_name }}"
+t_contains "$step_block" "HEAD_REF: \${{ github.head_ref }}"
+t_contains "$step_block" "TEHAS_VERIFY_BASE: origin/\${{ github.base_ref }}"
 
 t_case "the route is the head branch, never the pull request title"
 t_eq "$runs_line" "    runs-on: \${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"tehas\"]') }}"
