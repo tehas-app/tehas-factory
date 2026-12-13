@@ -725,9 +725,10 @@ fn stage(target: &str, out: &Path) -> Result<Vec<PathBuf>, String> {
             .map(|(_, _, bin)| {
                 let to = dir.join(bin);
                 let from = debug.join(bin);
-                let _ = fs::remove_file(&to);
                 // A link where it can be, as testing::link_exe: no copy of a
-                // program of a hundred MiB for each run.
+                // program of a hundred MiB for each run. The run's root is
+                // new, so nothing stands at `to`; where something does, the
+                // link fails and the copy writes into it.
                 fs::hard_link(&from, &to)
                     .or_else(|_| fs::copy(&from, &to).map(|_| ()))
                     .map(|()| to)
