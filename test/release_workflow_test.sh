@@ -367,13 +367,13 @@ t_contains "$estep" '$tag =~ ^engine-[0-9a-f]{12}$'
 t_contains "$estep" 'echo "$sha  $dl/engine.wasm" | sha256sum -c -'
 t_contains "$estep" 'echo "$wit  $dl/engine.wasm.wit" | sha256sum -c -'
 t_case "the release verifies the provenance of an engine prerelease it carries"
-vstep=$(step 'the engine's provenance, when the pin names an engine prerelease')
-for want in 'gh attestation verify' '--signer-workflow tehas-app/tehas-factory/.github/workflows/engine.yml' '--source-ref refs/heads/main' '--source-digest' '--deny-self-hosted-runners' '^engine-[0-9a-f]{12}$' '^[0-9a-f]{40}$'; do
+vstep=$(step "the engine's provenance, when the pin names an engine prerelease")
+for want in '"$dir/gh" attestation verify' '--signer-workflow tehas-app/tehas-factory/.github/workflows/engine.yml' '--source-ref refs/heads/main' '--source-digest' '--deny-self-hosted-runners' '^engine-[0-9a-f]{12}$' '^[0-9a-f]{40}$'; do
   t_contains "$vstep" "$want"
 done
 t_case "a tehas release pin keeps today's checks alone: the step says so and calls no gh"
 mkdir -p "$T/eng/api/engine" "$T/eng/host" && printf 'tag=v1.0.0-beta.2\nsha256=%s\nwit_sha256=%s\n' "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" >"$T/eng/api/engine/pin" && printf '%s\n' GH_VERSION=2.106.1 GH_SHA256=beef >"$T/eng/host/versions.env"
-step 'the engine's provenance, when the pin names an engine prerelease' >"$T/engine-verify.sh"
+step "the engine's provenance, when the pin names an engine prerelease" >"$T/engine-verify.sh"
 t_stub gh 'exit 0'; t_stub curl 'exit 1'
 t_run "cd '$T/eng' && RUNNER_TEMP='$T/eng/rt' bash -eo pipefail '$T/engine-verify.sh'"
 t_eq "$t_rc $t_out" "0 v1.0.0-beta.2 is no engine prerelease tag: the pin's sums alone"
