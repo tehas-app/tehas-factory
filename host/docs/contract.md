@@ -2100,7 +2100,9 @@ names none.
 
 `flags.adapter-upstream` is `true` while `TEHAS_ADAPTER_UPSTREAM` is unset,
 empty, `direct` or a well formed upstream: naming an upstream never turns
-the feature off.
+the feature off. `flags.adapter-upstream` reports that this release has the
+feature, and `TEHAS_ADAPTER_UPSTREAM` says which upstream the adapter host
+speaks to.
 
 The mint port exists and the factory's own calls use it: with an
 upstream named, the token of a cycle, a planning turn or a session, the
@@ -2132,8 +2134,11 @@ factory asks.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
   a host name in lower case of 1 to 253 bytes, labels of 1 to 63, its last
   label neither all digits nor `0x` with only hex digits after it, so no IP
-  address in any spelling; a port from 1 to 65535 with no leading zero; and
-  nothing after it.
+  address in any spelling (the rule holds the shape, not the route:
+  `https://localhost` and `https://gw.localhost` are names it takes, and
+  many resolvers send them to the loopback address without a lookup; the
+  pins still bind the target); a port from 1 to 65535 with no leading
+  zero; and nothing after it.
 - `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
   upstream's server key, 64 lower case hex characters each, one space
   apart and never the same twice.
