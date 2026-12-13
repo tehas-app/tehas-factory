@@ -624,18 +624,6 @@ fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
     assert_eq!(w.drafts().len(), 1, "{:?}", w.drafts());
 }
 
-/// The host built served without the tool still refuses a call that names
-/// it, in the words the host has always used for a tool that is not there.
-#[test]
-fn a_host_built_without_the_tool_refuses_a_call_that_names_it() {
-    let w = World::new("served-no-tool-call");
-    let mut host = Live::on_path(&toolless_path(&w.dir), true).expect("built served");
-    // The tool's name comes from its one owner, as every caller takes it.
-    let d = host.run(tehas_github::host_gh(), &[], &w.dir);
-    assert!(!d.ok(), "{d:?}");
-    assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
-}
-
 /// Unserved, both lookups stay as they are: without the tool the host is
 /// refused before the run begins, and with it it is built as today. git is
 /// wanted on both paths: it runs every step of a run.
