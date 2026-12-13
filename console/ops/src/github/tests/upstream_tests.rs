@@ -2563,6 +2563,54 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
             "the line {line} stands unchanged: {after}"
         );
     }
+    // The same switch on a file whose lines end in CRLF and whose last
+    // line holds no newline: it names none of the three companions, so
+    // no line goes, nothing is said about them, and every byte of the
+    // file stands as it was, line ends included.
+    let quiet = fs::read_to_string(&inst)
+        .unwrap()
+        .replace('\n', "\r\n")
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
+    fs::write(&inst, &quiet).unwrap();
+    let (rc, all, _) = run.child_tail(" --upstream direct --force", &[]);
+    assert_eq!(rc, 0, "the direct run goes on over other line ends: {all:?}");
+    assert_eq!(
+        fs::read_to_string(&inst).unwrap(),
+        quiet,
+        "a file holding none of the three names keeps every byte"
+    );
+    for name in [
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "TEHAS_ADAPTER_UPSTREAM_CERT",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+    ] {
+        assert!(
+            !all.iter().any(|l| l.contains(name) && l.contains("taken out")),
+            "no line of {name} went, so none is said: {all:?}"
+        );
+    }
+    // A shell that sources the file reads `export` followed by a tab as
+    // an assignment too: such a line of a companion goes out with the
+    // run, as the plain one did above.
+    let mut tabbed = fs::read_to_string(&inst).unwrap();
+    if !tabbed.ends_with('\n') {
+        tabbed.push('\n');
+    }
+    tabbed.push_str(&format!("export\tTEHAS_ADAPTER_UPSTREAM_SPKI=\"{SETUP_PINS}\"\n"));
+    fs::write(&inst, &tabbed).unwrap();
+    let (rc, all, _) = run.child_tail(" --upstream direct --force", &[]);
+    assert_eq!(rc, 0, "the direct run goes on over a tabbed export: {all:?}");
+    let after = fs::read_to_string(&inst).unwrap();
+    assert!(
+        !after.lines().any(|l| l.contains("TEHAS_ADAPTER_UPSTREAM_SPKI")),
+        "the run took the tabbed export of the companion out: {after}"
+    );
+    assert!(
+        all.iter()
+            .any(|l| l.contains("TEHAS_ADAPTER_UPSTREAM_SPKI") && l.contains("taken out")),
+        "the going of the tabbed line is said: {all:?}"
+    );
 }
 
 /// The first install, on the upstream path, with an adapter host that
