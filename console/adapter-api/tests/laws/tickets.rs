@@ -160,6 +160,67 @@ fn tickets_a_ticket_names_its_target_as_targets_does() {
 }
 
 #[test]
+fn tickets_blocker_takes_the_tickets_it_blocks() {
+    for w in both() {
+        let k7 = w.key(7);
+        let w = w
+            .ticket(2, |t| {
+                t.title("waiting one").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(3, |t| {
+                t.title("waiting two").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(4, |t| t.title("free"))
+            .ticket(7, |t| t.title("the blocker"));
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::tickets::blocker_takes_the_tickets_it_blocks(
+            h.as_mut(),
+            &k7,
+            b(50),
+        ));
+    }
+}
+
+#[test]
+fn tickets_part_takes_the_parts_of_it() {
+    for w in both() {
+        let (k1, k2, k3) = (w.key(1), w.key(2), w.key(3));
+        let w = w
+            .ticket(2, |t| t.title("a part"))
+            .ticket(3, |t| t.title("another part"))
+            .ticket(4, |t| t.title("alone"))
+            .ticket(1, |t| {
+                t.title("the whole").part(k2.clone()).part(k3.clone())
+            });
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::tickets::part_takes_the_parts_of_it(
+            h.as_mut(),
+            &k1,
+            b(50),
+        ));
+    }
+}
+
+#[test]
+fn tickets_mention_takes_the_tickets_that_mention_it() {
+    for w in both() {
+        let (k2, k3, k7) = (w.key(2), w.key(3), w.key(7));
+        let w = w
+            .ticket(2, |t| t.title("names seven").mention(k7.clone()))
+            .ticket(3, |t| t.title("names seven too").mention(k7.clone()))
+            .ticket(4, |t| t.title("plain"))
+            .ticket(7, |t| t.title("the named"));
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::tickets::mention_takes_the_tickets_that_mention_it(
+            h.as_mut(),
+            &k7,
+            &[k2, k3],
+            b(50),
+        ));
+    }
+}
+
+#[test]
 fn tickets_a_parent_holds_its_parts_and_every_digest_answers_parent() {
     for w in both() {
         let w = w
