@@ -40,7 +40,7 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     "repo view" | "repo clone" | "label list" | "run view" | "run list" | "release view" | "release list" | "release download" | \
     "auth status" | "auth token" | "auth git-credential" | "auth setup-git" | "search "* | "--version "* | "version "*) write= ;;
   "api "*)
-    method='' fields='' graphql='' mutation='' take='' m='' r=''
+    method='' fields='' graphql='' mutation='' speak='' take='' m='' r=''
     # A field or a method counts in every shape it arrives, as the host's
     # Rust rule (console/github/src/gh_shim.rs) reads one: joined to its flag
     # by an equals sign or not, alone or inside a short cluster. A word gives
@@ -74,15 +74,15 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       -[fF]* | -[!-]*[fF]*) fields=1 ;;
       esac
       case $a in
-      graphql) graphql=1 ;;
-      *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) mutation=1 ;;
+      # A query verb or a mutation word speaks against a GET: the verb posts
+      # whatever it carries and the method never speaks for it.
+      graphql) graphql=1; speak=1 ;;
+      *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) mutation=1; speak=1 ;;
       esac
     done
     case $method in
-    # A GET reads only while no other fact speaks: a graphql ask posts what
-    # it carries, the method never speaks for it, and a mutation word is held
-    # back whatever the method says.
-    [Gg][Ee][Tt]) if [ -z "$graphql" ] && [ -z "$mutation" ]; then write=; fi ;;
+    # A GET reads only while no other fact speaks.
+    [Gg][Ee][Tt]) [ -z "$speak" ] && write= ;;
     "") if [ -n "$graphql" ]; then [ -n "$mutation" ] || write=; elif [ -z "$fields" ]; then write=; fi ;;
     esac
     ;;
