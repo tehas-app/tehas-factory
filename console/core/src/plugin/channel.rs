@@ -1014,7 +1014,9 @@ pub struct Allowed {
 /// law can drive the loop with its own small numbers and clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// How long one frame may take, from its first byte to its last.
+    /// How long one frame may take, from its first byte to its last:
+    /// every read past the first is armed with only the time this
+    /// deadline has left, so no frame leans on a fresh timeout per read.
     pub frame_deadline: Duration,
     /// How many frames the peer may send per second, on average.
     pub frames_per_sec: u32,
@@ -1114,8 +1116,10 @@ impl Meter {
 }
 
 /// The read of a served stream while a frame is on its way: the frame's
-/// deadline runs from its first byte, and a read that blocks past it is
-/// cut as a timeout.
+/// deadline runs from its first byte to its last. Before every read the
+/// arm is set to only the time the deadline has left, and after one the
+/// age is checked again: a frame that takes the whole deadline, in one
+/// read or in many, is cut as a timeout and never answered.
 struct Timed<'a, S> {
     stream: &'a mut S,
     meter: &'a mut Meter,
@@ -1125,15 +1129,25 @@ impl<S: Read> Read for Timed<'_, S> {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
         match self.meter.start {
             Some(start) => {
-                if self.meter.ticker.stand().saturating_duration_since(start)
+                let since = self.meter.ticker.stand().saturating_duration_since(start);
+                let Some(left) = self.meter.limits.frame_deadline.checked_sub(since) else {
+                    return Err(slow());
+                };
+                self.meter.ticker.arm(Some(left));
+                let read = self.stream.read(to).map_err(|e| match e.kind() {
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => slow(),
+                    _ => e,
+                })?;
+                if self
+                    .meter
+                    .ticker
+                    .stand()
+                    .saturating_duration_since(start)
                     > self.meter.limits.frame_deadline
                 {
                     return Err(slow());
                 }
-                self.stream.read(to).map_err(|e| match e.kind() {
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => slow(),
-                    _ => e,
-                })
+                Ok(read)
             }
             None => {
                 let read = self.stream.read(to)?;

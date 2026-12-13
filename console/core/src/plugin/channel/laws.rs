@@ -16,7 +16,8 @@ use crate::plugin::day::DayBook;
 use crate::testdir::TestDir;
 
 use super::{
-    read_frame, serve, serve_granted_on, Allowed, Answer, Bad, Broken, Call, Change, ChangeKind,
+    read_frame, serve, serve_granted, serve_granted_on, Allowed, Answer, Bad, Broken, Call,
+    Change, ChangeKind,
     Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits, Message, Reply, Request, Role,
     Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX,
     REASON_MAX, TEXT_MAX, VERSION,
@@ -1186,6 +1187,103 @@ fn a_pre_send_refusal_spends_nothing_of_the_run() {
         day.spent_today("calc", std::time::SystemTime::now()),
         0,
         "a refusal before the model spent the day"
+    );
+}
+
+/// Law: a frame's deadline runs from its first byte to its last, over a
+/// real socket with the real arm: a peer that writes the first byte,
+/// waits, writes more, waits again and writes the last byte is cut as
+/// slow and its frame never reaches the responder, though no single
+/// wait passes the deadline. The frame sent whole well inside the
+/// deadline is answered. The timings are loose on purpose: the law
+/// asserts the cut, never its instant.
+#[test]
+fn the_frame_deadline_cuts_a_frame_dribbled_past_its_last_byte() {
+    use std::os::unix::net::UnixStream;
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let limits = Limits {
+        frame_deadline: Duration::from_millis(300),
+        ..roomy()
+    };
+    let whole = frame(
+        Call::Files,
+        Request::Files {
+            rev: "HEAD".into(),
+        }
+        .encode()
+        .unwrap(),
+    );
+    // The dribbling peer: the first byte, a wait, the middle, a wait,
+    // the last byte. Each wait stands inside the 300 ms deadline; the
+    // frame does not.
+    let (mut peer, served) = UnixStream::pair().expect("a socket pair");
+    let dribbled = whole.clone();
+    let writer = std::thread::spawn(move || {
+        let (first, rest) = dribbled.split_at(1);
+        let (middle, last) = rest.split_at(rest.len() - 1);
+        let _ = peer.write_all(first);
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = peer.write_all(middle);
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = peer.write_all(last);
+    });
+    let (_d, day) = book("frame-deadline");
+    let mut served = served;
+    let ran = Cell::new(0usize);
+    let ended = serve_granted(
+        &mut served,
+        &allowed,
+        "calc",
+        &day,
+        &limits,
+        |_| None,
+        |_| {
+            ran.set(ran.get() + 1);
+            Reply::Answer(Answer::Paths(vec!["a.md".into()]))
+        },
+    );
+    writer.join().expect("the writer ends");
+    match ended {
+        Err(Broken::Io(e)) => assert_eq!(
+            (e.kind(), e.to_string().as_str()),
+            (io::ErrorKind::TimedOut, "slow")
+        ),
+        other => panic!("the dribbling peer was not cut: {other:?}"),
+    }
+    assert_eq!(ran.get(), 0, "the slow frame reached the responder");
+
+    // The frame sent whole, well inside the deadline, is answered.
+    let (mut peer, served) = UnixStream::pair().expect("a socket pair");
+    peer.set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("a wait on the answer");
+    let answer = std::thread::spawn(move || {
+        peer.write_all(&whole).expect("the whole frame goes");
+        peer.shutdown(std::net::Shutdown::Write)
+            .expect("the peer stops writing");
+        match read_frame(&mut peer) {
+            Ok(frame) => frame.body,
+            Err(e) => panic!("the whole frame was not answered: {e:?}"),
+        }
+    });
+    let (_d, day) = book("frame-whole");
+    let mut served = served;
+    let ended = serve_granted(
+        &mut served,
+        &allowed,
+        "calc",
+        &day,
+        &limits,
+        |_| None,
+        |_| Reply::Answer(Answer::Paths(vec!["a.md".into()])),
+    );
+    let answer = answer.join().expect("the reader ends");
+    assert!(matches!(ended, Ok(())), "{ended:?}");
+    assert_eq!(
+        Reply::decode(Call::Files, &answer),
+        Ok(Reply::Answer(Answer::Paths(vec!["a.md".into()])))
     );
 }
 
