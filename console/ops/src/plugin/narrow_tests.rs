@@ -304,6 +304,78 @@ fn a_link_target_longer_than_the_most_is_left_out() {
     );
 }
 
+/// The view a repository's `[plugin]` table makes and the core's answers
+/// to a run's `git.*` calls leave out the same paths.
+#[test]
+fn the_view_and_every_git_answer_leave_out_the_tables_paths() {
+    use tehas_core::plugin::{channel, gitcall};
+    let t = TestDir::new("narrow-tables");
+    let clone = t.join("clone");
+    fs::create_dir_all(&clone).unwrap();
+    git_in(&clone, &["init", "--quiet", "-b", "main"]);
+    put(&clone, "README.md", "read\n");
+    put(&clone, "src/a.rs", "fn a() {}\n");
+    symlink("README.md", clone.join("readme-link")).unwrap();
+    put(&clone, "config/prod/db.toml", "password = 1\n");
+    put(&clone, "config/dev/db.toml", "password = 2\n");
+    put(&clone, ".env", "SECRET=1\n");
+    put(
+        &clone,
+        "tehas.toml",
+        "[plugin]\nleft-out = [\"config/prod\"]\n",
+    );
+    git_in(&clone, &["add", "-A"]);
+    git_in(&clone, &["commit", "--quiet", "-m", "one"]);
+    let head = git_in(&clone, &["rev-parse", "HEAD"]);
+    let rules = narrow::repository_rules(&clone, &head).expect("the table of the run's commit");
+    assert_eq!(
+        rules.key(),
+        Rules::new(&["config/prod".to_string()]).unwrap().key()
+    );
+    let view = prepare(&clone, &head, &rules, &t.join("views")).unwrap();
+    let mut view_files: Vec<String> = listing(&view)
+        .into_iter()
+        .filter(|p| view.join(p).is_file())
+        .collect();
+    view_files.sort();
+    let request = channel::Request::Files {
+        rev: "HEAD".to_string(),
+    };
+    let mut listed = match gitcall::respond(&clone, &head, &rules, &request) {
+        channel::Reply::Answer(channel::Answer::Paths(p)) => p,
+        other => panic!("git.files answered {other:?}"),
+    };
+    listed.sort();
+    assert!(
+        view_files.iter().any(|p| p == "README.md"),
+        "{view_files:?}"
+    );
+    assert!(
+        view_files.iter().any(|p| p == "readme-link"),
+        "{view_files:?}"
+    );
+    assert_eq!(
+        view_files, listed,
+        "the view and the file answer leave out the same paths"
+    );
+    assert!(
+        !view_files
+            .iter()
+            .any(|p| p.starts_with("config/prod/") || p == ".env"),
+        "{view_files:?}"
+    );
+    let all = listing(&view);
+    assert!(all.iter().any(|p| p == "config"), "config stays: {all:?}");
+    assert!(
+        all.iter().any(|p| p == "config/dev"),
+        "its dev tree stays: {all:?}"
+    );
+    assert!(
+        !all.iter().any(|p| p == "config/prod"),
+        "its prod tree does not: {all:?}"
+    );
+}
+
 /// A commit that is no commit id shows quoted, escaped and cut.
 #[test]
 fn a_bad_commit_is_shown_cut() {

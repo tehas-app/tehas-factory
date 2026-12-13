@@ -297,7 +297,9 @@ pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
 kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/_v/<kit version>/vendor/solid.js`, so a view written in Solid JSX and
 compiled by its builder runs on the kit. The gate serves the kit to a plugin
-with a 2.x view granted, and to a v1 plugin that asks for it.
+with a 2.x view granted, and to a v1 plugin that asks for it. A 2.x view's
+entry is an HTML page in the plugin's `dist/view/`, and the page loads the
+view's scripts.
 
 A view's files are served at two paths: their plain path, and the same
 path under `/_v/<version>/`, where the version is a digest of the view's
@@ -396,6 +398,10 @@ on `TEHAS_PLUGIN_GATE_ADDR`, by default `TEHAS_HOST_ADDR`'s address on port
 8095, where the edge router reaches it. It ends with 78, and is not started
 again, when a setting or the App's client files are missing.
 [The gate of the views](/tools-control#the-gate-of-the-views) has the rest.
+A blessed plugin's vetted entry names its repository exactly as GitHub
+answers it, owner and name in the same case, so after a rename or a case
+change the plugin is not blessed, the reason naming both spellings, until
+the entry is written the new way.
 
 ### The plugins menu
 
@@ -447,6 +453,33 @@ release ships the feature.
 
 [Plugins' views](/edge#plugins-views) has the matcher, the one-level form
 and the cache rule as you write them.
+
+**A plugin's code.**
+
+- Vetting refuses `eval`, `Function` and `constructor` in a plugin's own
+  code, and in a listed library its code reaches, but for the one library
+  the rules let through with `Function` and `constructor` by the sha256 of
+  each of its files, before anything runs
+  ([the rules](/tools-control#tehas-plugin)).
+  What a parse cannot see, the engine that runs a plugin's driver refuses
+  at run time: there `Function`, the async, generator and async generator
+  function constructors and `eval` throw `code compiled from a string at
+  run time, which the engine refuses`, and the timers take no string. A
+  view runs in the browser, where its policy blocks code built from a
+  string.
+- A plugin that builds code from a string at run time, with `Function`,
+  `eval` or the like, now fails where it does so: ship that code as written
+  in the module instead. Vetting takes only a string literal as what
+  `import()` imports, as before. The engine's loader now also refuses, when
+  it loads a module, an `import()` of anything but a string literal or a
+  template literal with no substitution. Write each specifier as a string
+  literal. Code that never compiles a string runs as before, with two
+  changes: in strict code an assignment to a function's `constructor`, or
+  to `Function` or `eval`, now throws a `TypeError`, because those slots
+  are locked; and `toString` of the function constructors and of `eval`
+  gives the text of the function that throws.
+- A vendored library that compiles templates or expressions from strings
+  must be given a precompiled form, or an option that compiles nothing.
 
 ### What the check reads of a manifest
 
@@ -607,6 +640,12 @@ trigger word it does not know as unknown. Nothing fills `workOrder` yet.
 | `item.stableId` | The issue's own id on the site, which survives a move; 1 to 256 characters. |
 | `item.url` | Where the site itself holds the issue's page: `https`, with no user part and no space. |
 | `item.parentStableId` | The stable id of the issue this one is a part of. |
+
+A run with `viewer` has no `keep`, `record`, `issue:*` or `model` grant
+and no network words, `http` or `net:`, whatever else the plugin is
+granted, and its result goes only to the view that pressed. The rules are
+in the plugin API. Nothing wires them into a run yet: the press runner
+takes them up when it is built.
 
 ## Our own plugins: the vetted list
 

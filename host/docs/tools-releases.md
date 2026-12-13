@@ -352,6 +352,14 @@ installer of every release since 2.0 take it. Releases up to v2.1.0-beta.2
 also published `install`, the front and the plugin lists as files of their
 own, each signed; those releases keep them.
 
+The adapter's component is read by a job of its own: the job that
+downloads the github plugin's released asset, checks its hash and
+unpacks it holds only read access to the repository and waits in no
+approval queue, and hands the component to the release job as an
+artifact kept for a week. The release job checks that file against
+the pin's component hash before the pack, and the pack checks it
+again.
+
 The release is made as a draft and published only when every file is on it.
 Everything is fetched, checked and packed before then, and nothing is added
 to a release after it is published: a bad release is followed by a new
@@ -451,6 +459,26 @@ that stage is left as it is. The next version is still counted from the newest
 release, never from a prerelease, and the rest of the run (the changelog
 checks, the fragments, the polyfills, the pins and the release gate) is the
 same as for a release.
+
+A release candidate and a final take one more step before the tag, checked
+by hand: a green run of the whole chain in tehas-app/tehas-e2e, a private
+repository of the maintainers. That run installs signed releases only, so
+for a candidate the run that counts is on the last signed prerelease before
+it, whose tree differs from the candidate's only by the version words,
+`CHANGELOG.md` and the pinned tools that move with the release; before a
+final, the run is repeated on the signed candidate. On the main of
+tehas-app/tehas-e2e, `manifest.toml` names that release as `tag` under
+`[tehas]` and as `factory` under `[set]`, and has a `[[plugin]]` row for
+each entry of the release's `api/plugins-default`, under the same name: the
+row's `commit` is the entry's commit, and its `sha256` is the `asset-sha256`
+of the release's `api/adapter/component.pin`. The run of that set is green
+when it ends with one evidence line for each plugin,
+`evidence: chain step 13: factory <tag> industry <tag> obeya <tag> plugin <name> <tag> <sha256>`,
+naming that set, and skips no other step: the only steps it may skip, each
+on a line `evidence: chain step <n>: skipped: <reason>`, are 0, 4, 5 and 12.
+The chain runs by hand on a host today, so its evidence lines are in the
+tehas-e2e pull request that moved the manifest to that set, and a releaser
+reads them there. A candidate or a final without those lines is not tagged.
 
 `tehas update` passes over prereleases: a host installs one only when it is
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it
