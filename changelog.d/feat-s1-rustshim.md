@@ -6,3 +6,6 @@
   and an api ask carrying a long flag the rule cannot read, an
   abbreviation of a known flag included, decides as a write instead of
   reading.
+- A read-only host now answers api asks that only shape their answer (a
+  filter, a template, an age, paging, headers, silence), while any flag
+  the rule cannot read stays held back.

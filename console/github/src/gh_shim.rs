@@ -177,22 +177,48 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
     Some((kind, repo, number))
 }
 
-// The long flags the rule reads, exactly: the field, method and input forms,
-// with the value joined or not, and the repository. An abbreviation of one
-// is not on the list, and so is no long flag the rule reads.
+// The words gh reads as a boolean: the whole of what may stand after the
+// equals sign of a boolean flag.
+const BOOL_WORDS: [&str; 12] = [
+    "1", "0", "t", "f", "T", "F", "true", "false", "TRUE", "FALSE", "True", "False",
+];
+
+// The long flags the rule reads, exactly: the field, method and input forms
+// and the repository, with the value joined or not; and the api flags that
+// shape only the answer and never the request: the filter, the template and
+// the age, whose value cannot change the request, joined or not, and paging,
+// the answer headers and silence, which gh takes only with a word of the
+// list above. An abbreviation of any of them is not on the list, and so is
+// no long flag the rule reads.
 fn known_long(a: &str) -> bool {
     matches!(
         a,
-        "--field" | "--raw-field" | "--input" | "--method" | "--repo"
+        "--field"
+            | "--raw-field"
+            | "--input"
+            | "--method"
+            | "--repo"
+            | "--jq"
+            | "--template"
+            | "--cache"
+            | "--paginate"
+            | "--include"
+            | "--silent"
     ) || [
         "--field=",
         "--raw-field=",
         "--input=",
         "--method=",
         "--repo=",
+        "--jq=",
+        "--template=",
+        "--cache=",
     ]
     .iter()
     .any(|p| a.starts_with(p))
+        || ["--paginate=", "--include=", "--silent="]
+            .iter()
+            .any(|p| a.strip_prefix(p).is_some_and(|v| BOOL_WORDS.contains(&v)))
 }
 
 // -X, -f or -F as gh reads a word of short options: after any number of -i,
@@ -924,6 +950,125 @@ mod tests {
                 !reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
                 "{words:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_lookups_that_filter_their_answer_read() {
+        // The host's own account lookups ask a login for its id through the
+        // filter flag, the value separate or joined: what the filter holds
+        // cannot change the request.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["api", "users/octocat", "--jq", ".id"][..],
+            &["api", "users/octocat", "--jq=.id"],
+        ] {
+            assert_eq!(c(words), None, "{words:?}");
+            assert!(r(words), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn the_flags_that_only_shape_the_answer_read() {
+        // The api flags that shape the answer and nothing else: the filter,
+        // the template and the age carry a value, joined or not, and paging,
+        // the answer headers and silence take a word gh reads as a boolean.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["api", "repos/o/r", "--template", "t"][..],
+            &["api", "repos/o/r", "--template=t"],
+            &["api", "repos/o/r", "-t", "t"],
+            &["api", "repos/o/r", "-tt"],
+            &["api", "repos/o/r", "--cache", "30"],
+            &["api", "repos/o/r", "--cache=30"],
+            &["api", "repos/o/r", "--paginate"],
+            &["api", "repos/o/r", "--paginate=true"],
+            &["api", "repos/o/r", "--include"],
+            &["api", "repos/o/r", "--include=t"],
+            &["api", "repos/o/r", "-i"],
+            &["api", "repos/o/r", "--silent"],
+        ] {
+            assert_eq!(c(words), None, "{words:?}");
+            assert!(r(words), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_cluster_that_carries_nothing_stays_inert() {
+        // The short reader takes the method and the fields from the letters
+        // X, f and F after the i letters it skips, so a cluster carrying
+        // none of them says nothing, and one carrying a letter of its own
+        // decides as it does today.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(c(&["api", "-iq", ".id"]), None);
+        assert!(r(&["api", "-iq", ".id"]));
+        assert_eq!(c(&["api", "-if", "x"]), w("api POST", "", ""));
+        assert_eq!(
+            c(&["api", "-iXPOST", "repos/a/b"]),
+            w("api POST", "a/b", "")
+        );
+    }
+
+    #[test]
+    fn a_flag_shape_the_list_cannot_answer_stays_a_write() {
+        // What the list holds only as a shape: an attached value that is no
+        // word gh reads as a boolean, an abbreviation of a listed flag, the
+        // header flag, and the earlier unknown word. None is a flag gh would
+        // take, so what it carries cannot be told and the call is a write.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (words, repo, number) in [
+            (&["api", "repos/o/r", "--paginate=@-"][..], "o/r", ""),
+            (&["api", "repos/o/r", "--paginate=x"], "o/r", ""),
+            (&["api", "repos/o/r", "--include=@-"], "o/r", ""),
+            (&["api", "repos/o/r", "--silent=@-"], "o/r", ""),
+            (&["api", "repos/o/r", "--temp"], "o/r", ""),
+            (&["api", "repos/o/r", "--temp=x"], "o/r", ""),
+            (&["api", "repos/o/r", "--pag"], "o/r", ""),
+            (&["api", "repos/o/r", "--pag=1"], "o/r", ""),
+            (&["api", "repos/o/r", "--cach", "30"], "o/r", ""),
+            (&["api", "repos/o/r", "--silen"], "o/r", ""),
+            (&["api", "repos/o/r", "--header=Accept:x"], "o/r", ""),
+            (&["api", "repos/o/r", "--frobnicate=x"], "o/r", ""),
+        ] {
+            assert_eq!(c(words), w("api POST", repo, number), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+        // The short form of the header flag carries no letter the short
+        // reader takes, so the call reads as any inert short word does.
+        assert_eq!(c(&["api", "repos/o/r", "-H", "Accept:x"]), None);
+    }
+
+    #[test]
+    fn a_teller_behind_the_shaping_flags_still_tells() {
+        // A field or a mutation behind a flag that shapes the answer is
+        // still a write.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (words, repo, number) in [
+            (
+                &["api", "repos/x/y", "--paginate", "-f", "body=hi"][..],
+                "x/y",
+                "",
+            ),
+            (
+                &["api", "--jq", ".id", "graphql", "-f", "query=mutation{x}"],
+                "",
+                "",
+            ),
+            (
+                &[
+                    "api",
+                    "repos/o/r",
+                    "--paginate",
+                    "--silent",
+                    "--field",
+                    "body=hi",
+                ],
+                "o/r",
+                "",
+            ),
+        ] {
+            assert_eq!(c(words), w("api POST", repo, number), "{words:?}");
+            assert!(!r(words), "{words:?}");
         }
     }
 
