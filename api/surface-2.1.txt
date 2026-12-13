@@ -76,3 +76,4 @@ flag setup --upstream
 flag setup --upstream-cert
 flag setup --upstream-cert-key
 flag setup --upstream-spki
+flag dispatch --once
