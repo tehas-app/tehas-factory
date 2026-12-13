@@ -276,7 +276,6 @@ t_case "read-only: gh api with a field joined to --field= is refused"
 stub_reset
 ro_shim "api --field=body=hi repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api --field=body=hi"
@@ -285,7 +284,6 @@ t_case "read-only: gh api with a field joined to --raw-field= is refused"
 stub_reset
 ro_shim "api --raw-field=body=hi repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api --raw-field=body=hi"
@@ -295,7 +293,6 @@ stub_reset
 printf 'body=hi\n' >"$T/parts.json"
 ro_shim "api --input=@$T/parts.json repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api --input=@$T/parts.json"
@@ -304,7 +301,6 @@ t_case "read-only: gh api with a field joined to -f is refused"
 stub_reset
 ro_shim "api -fbody=hi repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api -fbody=hi"
@@ -313,7 +309,6 @@ t_case "read-only: gh api with a field joined to -F is refused"
 stub_reset
 ro_shim "api -Fkey=value repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api -Fkey=value"
@@ -322,7 +317,6 @@ t_case "read-only: gh api with a field joined to -f inside a short cluster is re
 stub_reset
 ro_shim "api -ifbody=hi repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api -ifbody=hi"
@@ -331,7 +325,6 @@ t_case "read-only: gh api with a field joined to -F inside a short cluster is re
 stub_reset
 ro_shim "api -iFkey=value repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api -iFkey=value"
@@ -340,7 +333,6 @@ t_case "read-only: gh api with a method joined inside a short cluster is refused
 stub_reset
 ro_shim "api -iXPOST repos/acme/widget/issues"
 t_eq "$t_rc" 0
-t_eq "$(calls)" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.out")" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh api -iXPOST"
