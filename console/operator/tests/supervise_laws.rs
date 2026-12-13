@@ -53,6 +53,9 @@ fn an_answer_without_the_three_lines_is_no_report() {
         "Result=failed\n",
         "NRestarts=7\nStartLimitBurst=5\n",
         "Result=failed\nNRestarts=seven\nStartLimitBurst=5\n",
+        // A garbled empty end names no end: it is no report, and must
+        // never read healthy and clear a standing alert.
+        "Result=\nNRestarts=7\nStartLimitBurst=5\n",
         "Result=failed\nNRestarts=7\nStartLimitBurst=\n",
         "Result=failed\nNRestarts=7\nStartLimitBurst=-1\n",
         "Result=failed\nNRestarts=-3\nStartLimitBurst=5\n",
@@ -101,6 +104,20 @@ fn the_start_limit_hit_and_the_units_own_count_are_the_crash_loop() {
     assert!(
         !supervise::crash_loop_at(&no_limit),
         "no limit named, no count derived from it"
+    );
+    // The count of restarts stands from whenever the unit last failed
+    // by itself, and only a manual restart of the unit clears it: a
+    // unit that reached its limit long ago and runs quiet today is not
+    // in a loop now. The count is read only of a unit whose last end
+    // was a failure end.
+    let old_latch = Report {
+        result: "success".to_string(),
+        restarts: 9,
+        burst: 5,
+    };
+    assert!(
+        !supervise::crash_loop_at(&old_latch),
+        "the count of a former run, of a unit that runs, is no crash loop"
     );
 }
 

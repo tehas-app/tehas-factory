@@ -49,7 +49,15 @@ pub fn report_of(text: &str) -> Option<Report> {
             continue;
         };
         match key {
-            "Result" => result = Some(value.to_string()),
+            // A garbled empty `Result=` is no answer: a report read off it
+            // would name no end, read healthy, and take away a standing
+            // alert the unit still deserves.
+            "Result" => {
+                if value.is_empty() {
+                    return None;
+                }
+                result = Some(value.to_string());
+            }
             "NRestarts" => restarts = value.parse::<u64>().ok(),
             "StartLimitBurst" => burst = value.parse::<u64>().ok(),
             _ => {}
@@ -63,11 +71,16 @@ pub fn report_of(text: &str) -> Option<Report> {
 }
 
 /// Whether the report is a crash loop: systemd named the start limit hit,
-/// or it has restarted the unit as many times as the unit's own limit
-/// allows. The limit comes from the report, which systemd reads from the
-/// unit, so the unit file stays the source of truth for the boundary.
+/// or the unit's last end was a failure and it has been restarted as many
+/// times as the unit's own limit allows. The limit comes from the report,
+/// which systemd reads from the unit, so the unit file stays the source of
+/// truth for the boundary. The count of restarts stands from whenever the
+/// unit last failed by itself until a hand restarts the unit, so it is read
+/// only of a unit whose last end was a failure: the latch of a former run
+/// says nothing of a unit that runs quiet today.
 pub fn crash_loop_at(report: &Report) -> bool {
-    report.result == "start-limit-hit" || (report.burst > 0 && report.restarts >= report.burst)
+    report.result == "start-limit-hit"
+        || (report.result == "failed" && report.burst > 0 && report.restarts >= report.burst)
 }
 
 /// Whether a record's name is an instance id: the eight lower case hex

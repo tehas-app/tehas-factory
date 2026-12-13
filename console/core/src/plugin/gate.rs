@@ -162,11 +162,16 @@ impl Held {
 
 /// The alert of the operator's crash loop, for the factory's owners: core
 /// runs on, and it names each issue a gate holds for want of an answer,
-/// once, in order.
+/// once, in the order first held. The renderer keeps that order: it names
+/// an issue where it first stands and never re-sorts what it reads, the
+/// way [`Held`] keeps it.
 pub fn crash_loop(held: &[u64]) -> String {
-    let mut issues = held.to_vec();
-    issues.sort_unstable();
-    issues.dedup();
+    let mut issues: Vec<u64> = Vec::new();
+    for issue in held {
+        if !issues.contains(issue) {
+            issues.push(*issue);
+        }
+    }
     let held = if issues.is_empty() {
         "No gate holds an issue.".to_string()
     } else {
@@ -443,7 +448,7 @@ mod tests {
         }
         assert_eq!(held.issues(), &[40, 12, 3]);
         let alert = crash_loop(held.issues());
-        assert!(alert.contains("Gates hold #3, #12, #40 until"), "{alert}");
+        assert!(alert.contains("Gates hold #40, #12, #3 until"), "{alert}");
     }
 
     /// A tracker nothing holds names no issue.
@@ -457,7 +462,7 @@ mod tests {
     #[test]
     fn the_crash_loop_alert_names_each_held_issue_once_in_order() {
         let alert = crash_loop(&[40, 12, 40, 3]);
-        assert!(alert.contains("Gates hold #3, #12, #40 until"), "{alert}");
+        assert!(alert.contains("Gates hold #40, #12, #3 until"), "{alert}");
         assert!(alert.contains("core runs on"), "{alert}");
         assert!(alert.starts_with("The plugin operator keeps crashing"));
         let none = crash_loop(&[]);
