@@ -41,7 +41,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-gate-${{ inputs.commit }}
+  group: release-proofs
   cancel-in-progress: false
 jobs:
   gate:
@@ -316,7 +316,8 @@ jobs:
     # and tag-release tags only a green run. A crate that gains a
     # #[cfg(kani)] module joins KANI_CRATES; test/kani_workflow_test.sh
     # checks it.
-    # [self-hosted, kani]: a runner of its own, since the proofs are long and
+    # [self-hosted, kani-shard-N]: shard N on the forge runner of its own label,
+    # a runner of its own, since the proofs are long and
     # heavy on memory and should not hold the speed lane. It keeps Kani
     # between runs (host/docs/operating.md, Registering a kani runner).
     # The harnesses are dealt over SHARDS jobs, one runner each when there
@@ -327,16 +328,16 @@ jobs:
     # commit that fails anyway.
     needs: [gate, build, names, properties]
     if: inputs.proofs
-    runs-on: [self-hosted, kani]
+    runs-on: [self-hosted, "kani-shard-${{ matrix.shard }}"]
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
     env:
       COMMIT: ${{ inputs.commit }}
       SHARD: ${{ matrix.shard }}
-      SHARDS: 3
+      SHARDS: 2
       KANI_JOBS: 4
       KANI_VERSION: 0.68.0
       # The sha256 of kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz, as
