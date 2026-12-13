@@ -193,19 +193,27 @@ impl DayBook {
         );
     }
 
-    /// What the day holds against one plugin: its settled tokens beside
-    /// its open holds. A book this tehas cannot read reads as all spent,
-    /// never as free.
+    /// What the day holds against one plugin, as the next write would
+    /// see it: the book rolled to `now` first, so its settled tokens
+    /// beside its open holds on the stored day, and on any other day
+    /// the open holds alone, the settled count having started again at
+    /// zero. A hold older than its stale margin counts whole here as at
+    /// the open that would charge it. A book this tehas cannot read
+    /// reads as all spent, never as free.
     pub fn spent_today(&self, plugin: &str, now: SystemTime) -> u64 {
         match self.read() {
-            Ok(kept) if kept.day == day_name(now) => {
-                let mut spent = kept.spent.get(plugin).copied().unwrap_or(0);
+            Ok(kept) => {
+                let rolled = kept.day != day_name(now);
+                let mut spent = if rolled {
+                    0
+                } else {
+                    kept.spent.get(plugin).copied().unwrap_or(0)
+                };
                 for hold in kept.holds.iter().filter(|h| h.plugin == plugin) {
                     spent = spent.saturating_add(hold.tokens);
                 }
                 spent
             }
-            Ok(_) => 0,
             Err(_) => u64::MAX,
         }
     }
