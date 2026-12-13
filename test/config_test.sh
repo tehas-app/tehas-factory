@@ -601,6 +601,16 @@ t_contains "$t_out" "tehas: TEHAS_GITHUB_APP_ID is not set: run tehas setup"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
+t_case "with an upstream named the load needs no TEHAS_GITHUB_APP_ID, and without one it still does"
+t_instance "${T_MINIMAL[@]:1}" "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org" "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
+t_run "$load; echo rc=\$?"
+t_eq "$t_out" "rc=0"
+t_instance "${T_MINIMAL[@]:1}"
+t_run "$load; echo rc=\$?"
+t_contains "$t_out" "tehas: TEHAS_GITHUB_APP_ID is not set: run tehas setup"
+t_contains "$t_out" "rc=78"
+t_instance "${T_MINIMAL[@]}"
+
 t_case "an old fixer name stops the load with 78 and names the new one"
 for old in TEHAS_FIXER_LOGIN=tehas-mill TEHAS_FIXER_MAX_PLAN_ANSWERS=1 TEHAS_FIXER_LOGIN=; do
   t_case "loading rejects $old"

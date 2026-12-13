@@ -64,6 +64,14 @@ pub mod config {
     pub const LATER: u8 = 75;
 }
 
+/// `console ids record`.
+pub mod ids {
+    /// With an upstream named, no token could be minted through it: the
+    /// same command may pass later, once the mint host answers. Every
+    /// other failure of the record keeps the common 78.
+    pub const NO_MINT: u8 = 75;
+}
+
 /// `tehas remote`, the runner commands of the feature `remote-runner`,
 /// still being built: while it builds every command of it ends 78. 0, 3
 /// (the attempt is not current: final, superseded or unknown), 64 and 78

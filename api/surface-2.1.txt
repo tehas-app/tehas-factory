@@ -76,5 +76,6 @@ flag setup --upstream
 flag setup --upstream-cert
 flag setup --upstream-cert-key
 flag setup --upstream-spki
+setting TEHAS_BOT_LOGIN
 setting TEHAS_LEAN
 field api.flags.lean

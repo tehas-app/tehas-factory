@@ -40,3 +40,4 @@ plugins
 adapter
 adapter-upstream
 lean
+adapter-upstream-login

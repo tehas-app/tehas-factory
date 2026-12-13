@@ -2051,7 +2051,11 @@ answer `millwright` for a run recorded under the old word. The `plan.json` of
 api`](/api#tehas-api) names it `millwright`.
 
 - **By default, it is the bot.** The millwright is the factory's GitHub App,
-  the login in `~/tehas/state/github/login`; it is not a setting. `tehasbot
+  the login in `~/tehas/state/github/login`; it is not a setting, except
+  `TEHAS_BOT_LOGIN` with an upstream named: then it is the bot's login, a
+  line the factory's manager writes and the load reads in place of
+  `state/github/login`, and it gives the bot and the millwright
+  ([adapter-upstream](/contract#adapter-upstream)). `tehasbot
   github-token --check` prints it (`acting as <slug>[bot]`), and so does
   `tehasbot github-token --login`. GitHub's REST API names an App with
   `[bot]` and its GraphQL API without, so tehas takes the two as one account,
@@ -2457,7 +2461,10 @@ most stop every command with 78; the exceptions are noted:
 - `TEHAS_CONTAINER_MEMORY`, `TEHAS_CYCLE_CPUS`, `TEHAS_CYCLE_CEILING`: the
   automatic cycle count is removed. `TEHAS_MAX_CYCLES` sets the count.
 - `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN`: the bot and the millwright are
-  the GitHub App's login, or the app `TEHAS_MILLWRIGHT_APP` names.
+  the GitHub App's login, or the app `TEHAS_MILLWRIGHT_APP` names, except
+  `TEHAS_BOT_LOGIN` with an upstream named: then it is the bot's login, a
+  line the factory's manager writes and the load reads in place of
+  `state/github/login` ([adapter-upstream](/contract#adapter-upstream)).
 - `TEHAS_GITHUB_APP_INSTALLATION`: the installation is looked up from
   `TEHAS_GITHUB_APP_ID`.
 - `TEHAS_REFRESH_CONFLICTS`, `TEHAS_REFRESH_EVERY`: nothing looks for
