@@ -351,7 +351,10 @@ fn writer(
     Writer {
         repo: settings.repo.clone(),
         home: home.to_path_buf(),
-        gh: "gh".into(),
+        // Where the site is the operator's the Writer carries no gh: the
+        // wiring opens the poll's handles on the operator's site and reads
+        // the word of the program on the built-in branch alone.
+        gh: gh_on_host.then(|| "gh".to_string()).unwrap_or_default(),
         docker: "docker".into(),
         calls: poll_calls(home, retry, gh_on_host),
         gh_on_host,
@@ -1442,8 +1445,12 @@ fn auto_finish_step(
         };
         if wants(&c, now) && read < PER_POLL {
             read += 1;
-            let path = format!("repos/{}/issues/{n}", settings.repo);
-            c.issue = src.calls.gh(&["api", &path]).ok();
+            c.issue = if src.gh_on_host {
+                let path = format!("repos/{}/issues/{n}", settings.repo);
+                src.calls.gh(&["api", &path]).ok()
+            } else {
+                auto_finish_issue(src, n)
+            };
             c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
                 Ok(v) => match crate::read::store::approval_shape(&v) {
                     Some(Value::Null) => Ok(None),
@@ -1457,6 +1464,31 @@ fn auto_finish_step(
     }
     let mut hands = finish_hands(home, settings, w);
     step(cases, now, &mut hands, settings);
+}
+
+/// The auto finish's read of one issue where the site is the operator's, on
+/// the tickets port as the start reads its approval (console/src/start.rs):
+/// the state and the marks spelled as label words, in the shape
+/// `auto_finish::verdict` reads. None where the number names no ticket, the
+/// site does not answer, or the poll holds no handle: the step then says the
+/// issue could not be read, as a failed gh read did.
+fn auto_finish_issue(src: &mut Sources, n: u64) -> Option<Value> {
+    let mark_name = src.mark_name;
+    let number = std::num::NonZeroU64::new(n)?;
+    let key = match src.tickets.as_mut()?.what_is(number).ok()? {
+        tehas_ports::Item::Ticket(key) => key,
+        tehas_ports::Item::Change(_) => return None,
+    };
+    let depth = tehas_ports::Depth::Cut { notes: 0 };
+    let issue = src.tickets.as_mut()?.ticket(&key, depth, None).ok()?;
+    let closed = issue.digest.state != tehas_ports::TicketState::Open;
+    let labels: Vec<Value> = issue
+        .digest
+        .marks
+        .iter()
+        .map(|m| json!({"name": mark_name(m)}))
+        .collect();
+    Some(json!({"state": if closed { "closed" } else { "open" }, "labels": labels}))
 }
 
 /// live/demand.json and health, as the poll's start writes them. A dry run
