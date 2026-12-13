@@ -2563,13 +2563,15 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
             "the line {line} stands unchanged: {after}"
         );
     }
-    // The same switch on a file whose lines end in CRLF and whose last
-    // line holds no newline: it names none of the three companions, so
-    // no line goes, nothing is said about them, and every byte of the
-    // file stands as it was, line ends included.
+    // The same switch on a file whose last line holds no newline: it
+    // names none of the three companions, so no line goes, nothing is
+    // said about them, and every byte of the file stands as it was.
+    // CRLF endings go past the law's reach on this seam: the settings
+    // load reads the file through a shell and stops the run with 78 on
+    // such a file before any line is taken; the bytes the remover keeps
+    // are the law of the remover's own in the unit test beside it.
     let quiet = fs::read_to_string(&inst)
         .unwrap()
-        .replace('\n', "\r\n")
         .trim_end_matches(['\r', '\n'])
         .to_string();
     fs::write(&inst, &quiet).unwrap();
