@@ -68,9 +68,10 @@ pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
 pub use files::{Files, Roots, WRITE_CAP};
 pub use hostfns::{add_fs, add_git, add_log, add_model};
 pub use imports::{Imports, HOST_CALLS};
-pub use limits::{Cause, Limits, MAX_TIME, MEMORY};
+pub use limits::{Limits, MAX_TIME, MEMORY};
 pub use lines::{Lines, LINE_MAX, TOTAL_MAX};
 pub use run::{Ended, Exports, Operator, RUNS};
+pub use tehas_core::plugin::door::Cause;
 
 use std::os::fd::AsFd;
 

@@ -33,7 +33,7 @@
 //! account file in.
 
 use std::collections::BTreeSet;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use tehas_core::plugin::gate;
+use tehas_core::plugin::door::{self, KIND_ASK};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
 use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
@@ -55,53 +55,22 @@ use wasmtime::component::Component;
 use wasmtime::Engine;
 
 use crate::channel::CoreChannel;
-use crate::files::{Files, Roots};
+use crate::files::Files;
 use crate::hostfns::{add_fs, add_git, add_log, add_model};
 use crate::imports::Imports;
-use crate::limits::{Cause, Limits};
+use crate::limits::Limits;
 use crate::lines::Lines;
-use crate::run::{Ended, Exports, Operator, RUNS};
+use crate::run::{Exports, Operator, RUNS};
 use crate::rundirs::RunDirs;
 
-/// The one version of the door's own frame. A frame of any other is
-/// refused.
-const VERSION: u8 = 1;
-
-/// The two frames of the door: the ask in, the answer out.
-const KIND_ASK: u8 = 1;
-const KIND_ANSWER: u8 = 2;
-
-/// The fixed head of a door frame: version, kind, key, call id and body
-/// length, eighteen bytes, the numbers little endian.
-const HEAD_LEN: usize = 18;
-
-/// The most bytes a door frame's body may hold: a whole component with
-/// room for the ask's every other part.
-const BODY_MAX: usize = 24 << 20;
-
-/// The largest component the door compiles. Past it the ask is refused:
-/// a dist module is held to its own bytes by the vetting, and 16 MiB
-/// leaves room past every vetted plugin.
-pub(crate) const COMPONENT_MAX: usize = 16 << 20;
-
-/// The longest plugin name and grant word.
-pub(crate) const NAME_MAX: usize = 64;
-
-/// The most grants one ask may carry: the manifest's whole asks list.
-pub(crate) const GRANTS_MAX: usize = 32;
-
-/// The longest ctx text: the schema's own room for the item's fields.
-pub(crate) const CTX_MAX: usize = 64 << 10;
-
-/// The longest path one ask names.
-pub(crate) const PATH_MAX: usize = 1024;
-
-/// The most bytes of a run's returned answer. A whole gate answer is
-/// under 1 KiB (`tehas_core::plugin::gate`); past this the run failed.
-const ANSWER_MAX_BYTES: usize = 64 << 10;
-
-/// The longest reason an answer may carry for the asker's log.
-const REASON_MAX: usize = 1 << 10;
+/// The door's wire — its ask and answer, frame readers and writer,
+/// refusals and endings — stands in `tehas_core::plugin::door`; the
+/// door re-exports it so the asker and the laws keep one reading of
+/// it beside the peer check and the run wiring the door keeps here.
+pub use tehas_core::plugin::door::{
+    read_answer, read_answer_at, write_ask, write_frame, Answer, Ask, Bad, Stopped, COMPONENT_MAX,
+    CTX_MAX, DOOR_REFUSALS, GRANTS_MAX, NAME_MAX, PATH_MAX, REFUSALS,
+};
 
 /// How long the door waits for a peer to write its whole ask before it
 /// drops the connection: the asker connects first and writes its whole
@@ -113,25 +82,6 @@ const ASK_WAIT: Duration = Duration::from_secs(30);
 /// program that starts the door gives it. Without it the door cannot
 /// check a peer's uid against anything, so it does not start.
 const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
-
-/// The reasons the peer check answers, each with its index on the wire.
-/// The words are for the asker's log and the operator's own; no reason
-/// ever reads as an answer.
-pub const REFUSALS: [&str; 4] = [
-    "the socket's peer names no process",
-    "the socket's peer is not the instance's login user",
-    "the socket's peer does not hold the instance's group",
-    "the socket's peer: the operator could not read its credentials",
-];
-
-/// The reasons the door answers an ask it never took, each with its index
-/// on the wire.
-pub const DOOR_REFUSALS: [&str; 4] = [
-    "the ask is not one the door carries",
-    "the door could not read the ask",
-    "the ask carried no channel for its calls",
-    "the ask's channel gift is no unix stream socket",
-];
 
 /// Who the peer of an ask's connection must be: the instance's login
 /// user, holding the instance's group. The uid is what the door's
@@ -262,426 +212,20 @@ fn group_of(group_text: &str, gid: u32) -> Option<String> {
     name
 }
 
-/// One ask of the door: everything the door needs to run one plugin once,
-/// and nothing of the answer's content. `key` and `id` tie the answer to
-/// this ask: the door echoes both, and the asker reads an answer only
-/// when both match.
-#[derive(Clone, Debug)]
-pub struct Ask {
-    /// The asker's own key for this ask: it ties the answer to the ask,
-    /// across an operator restart, so a reply left by an earlier ask
-    /// never reads as this ask's answer. The asker compares it, so it
-    /// stands where the asker can read it.
-    pub key: u64,
-    /// The call id within the ask: together with `key` it ties an answer
-    /// to this ask and no other, and the asker compares it likewise.
-    pub id: u32,
-    /// The plugin's name: the name its one run at a time is kept to.
-    pub(crate) plugin: String,
-    /// The run's grants, as the typed values core hands a run.
-    pub(crate) grants: Vec<Grant>,
-    /// The run's time, in milliseconds, as the manifest's `timeout`.
-    timeout_ms: u64,
-    /// The run's ctx, as api/plugin-ctx.schema.json gives it.
-    pub(crate) ctx: String,
-    /// The roots the asker gives: the narrow view core prepared, the
-    /// feed, the live files and the given files. The run's `/out` and
-    /// `/work` are built by the door and the plugin's kept files are the
-    /// door's to keep: none of them rides the wire.
-    pub(crate) roots: Roots,
-    /// The plugin's compiled component.
-    pub(crate) component: Vec<u8>,
-}
-
-impl Ask {
-    /// One ask whole: the plugin's name, the run's grants, time and
-    /// ctx, the asker's roots, and the component bytes to run. The
-    /// run's `out`, `work` and `state` are the door's own and are not
-    /// sent: the fields of the asker's roots that the wire drops are
-    /// ignored. The asker sets `key` and `id` on the ask itself: they
-    /// tie its answer.
-    pub fn new(
-        plugin: String,
-        grants: Vec<Grant>,
-        timeout_ms: u64,
-        ctx: String,
-        roots: Roots,
-        component: Vec<u8>,
-    ) -> Ask {
-        Ask {
-            key: 0,
-            id: 0,
-            plugin,
-            grants,
-            timeout_ms,
-            ctx,
-            roots,
-            component,
-        }
-    }
-
-    /// The bytes of this ask as one door frame.
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, &'static str> {
-        let mut body = Vec::new();
-        bounded(&mut body, &self.plugin, NAME_MAX)?;
-        if self.grants.len() > GRANTS_MAX {
-            return Err(DOOR_REFUSALS[0]);
-        }
-        body.extend_from_slice(&(self.grants.len() as u16).to_le_bytes());
-        for grant in &self.grants {
-            encode_grant(&mut body, grant)?;
-        }
-        body.extend_from_slice(&self.timeout_ms.to_le_bytes());
-        bounded32(&mut body, self.ctx.as_bytes(), CTX_MAX)?;
-        // The asker's roots give only product, feed, live and given: the
-        // run's /out and /work are built by the door and the plugin's
-        // kept files are the door's to keep, so those three leave the
-        // wire and no ask can name them.
-        opt_path(&mut body, self.roots.product.as_deref())?;
-        opt_path(&mut body, self.roots.feed.as_deref())?;
-        opt_path(&mut body, self.roots.live.as_deref())?;
-        opt_path(&mut body, self.roots.given.as_deref())?;
-        bounded32(&mut body, &self.component, COMPONENT_MAX)?;
-        Ok(frame(KIND_ASK, self.key, self.id, &body))
-    }
-
-    /// The ask of one door frame's body, every length read against its
-    /// cap before a byte of it is taken.
-    pub(crate) fn decode(body: &[u8]) -> Result<Ask, &'static str> {
-        let mut r = Reader::new(body);
-        let plugin = r.text(NAME_MAX)?;
-        let count = r.count(GRANTS_MAX)?;
-        let mut grants = Vec::with_capacity(count);
-        for _ in 0..count {
-            grants.push(decode_grant(&mut r)?);
-        }
-        let timeout_ms = r.u64()?;
-        let ctx = String::from_utf8(r.bytes(CTX_MAX)?).map_err(|_| DOOR_REFUSALS[0])?;
-        // The wire carries only the asker's four roots: the door builds
-        // the run's /out and /work and keeps the plugin's /state, so an
-        // ask names none of them and none of them reads back.
-        let roots = Roots {
-            product: r.path()?,
-            out: std::path::PathBuf::new(),
-            work: None,
-            state: None,
-            feed: r.path()?,
-            live: r.path()?,
-            given: r.path()?,
-        };
-        let component = r.bytes(COMPONENT_MAX)?;
-        if !r.at_end() {
-            return Err(DOOR_REFUSALS[0]);
-        }
-        Ok(Ask {
-            key: 0,
-            id: 0,
-            plugin,
-            grants,
-            timeout_ms,
-            ctx,
-            roots,
-            component,
-        })
-    }
-}
-
-/// The eight ways a run's typed grants ride the wire.
-const G_PRODUCT: u8 = 0;
-const G_HISTORY: u8 = 1;
-const G_KEEP: u8 = 2;
-const G_MODEL: u8 = 3;
-const G_FEED: u8 = 4;
-const G_LIVE: u8 = 5;
-const G_FILES: u8 = 6;
-const G_MODULE: u8 = 7;
-
-fn encode_grant(body: &mut Vec<u8>, grant: &Grant) -> Result<(), &'static str> {
-    match grant {
-        Grant::Product => body.push(G_PRODUCT),
-        Grant::History => body.push(G_HISTORY),
-        Grant::Keep => body.push(G_KEEP),
-        Grant::Model { tokens } => {
-            body.push(G_MODEL);
-            body.extend_from_slice(&tokens.to_le_bytes());
-        }
-        Grant::Feed(name) => {
-            body.push(G_FEED);
-            bounded(body, name.as_str(), NAME_MAX)?;
-        }
-        Grant::Live(live) => {
-            body.push(G_LIVE);
-            let at = Live::ALL
-                .iter()
-                .position(|l| l == live)
-                .ok_or(DOOR_REFUSALS[0])?;
-            body.push(at as u8);
-        }
-        Grant::Files { issues } => {
-            body.push(G_FILES);
-            body.extend_from_slice(&issues.to_le_bytes());
-        }
-        Grant::Module(name) => {
-            body.push(G_MODULE);
-            bounded(body, name.as_str(), NAME_MAX)?;
-        }
-    }
-    Ok(())
-}
-
-fn decode_grant(r: &mut Reader<'_>) -> Result<Grant, &'static str> {
-    let tag = r.u8()?;
-    let value = |r: &mut Reader<'_>| {
-        r.text(NAME_MAX)
-            .and_then(|name| GrantName::parse(&name).map_err(|_| DOOR_REFUSALS[0]))
-    };
-    match tag {
-        G_PRODUCT => Ok(Grant::Product),
-        G_HISTORY => Ok(Grant::History),
-        G_KEEP => Ok(Grant::Keep),
-        G_MODEL => Ok(Grant::Model { tokens: r.u32()? }),
-        G_FEED => Ok(Grant::Feed(value(r)?)),
-        G_LIVE => {
-            let at = r.u8()?;
-            let Some(live) = Live::ALL.get(usize::from(at)).copied() else {
-                return Err(DOOR_REFUSALS[0]);
-            };
-            Ok(Grant::Live(live))
-        }
-        G_FILES => Ok(Grant::Files { issues: r.u32()? }),
-        G_MODULE => Ok(Grant::Module(value(r)?)),
-        _ => Err(DOOR_REFUSALS[0]),
-    }
-}
-
-/// The door's answer of one ask. Every answer echoes its ask's `key` and
-/// `id`: the asker reads an answer only when both match its ask, so a
-/// reply left by an earlier ask is dropped, never kept.
-#[derive(Clone, Debug)]
-pub enum Answer {
-    /// The run returned these bytes.
-    Returned(Vec<u8>),
-    /// The peer is not the instance's. The reason is one of `REFUSALS`.
-    Peer(&'static str),
-    /// The door never took the ask. The reason is one of `DOOR_REFUSALS`.
-    Refused(&'static str),
-    /// Every run slot was taken, or the plugin already runs: the run did
-    /// not start.
-    Full,
-    /// The run passed its memory, time or fuel limit.
-    Trapped(Cause),
-    /// The run failed on its own: it did not compile, link or instantiate,
-    /// its driver answered an error, or its answer was past its bytes.
-    Failed(String),
-}
-
-impl Answer {
-    /// The answer a stopped run deserves.
-    fn of(stopped: &Stopped) -> Answer {
-        match stopped {
-            Stopped::Peer(why) => Answer::Peer(why),
-            Stopped::Refused(why) => Answer::Refused(why),
-            Stopped::Ended(Ended::Full) => Answer::Full,
-            Stopped::Ended(Ended::Trapped(cause)) => Answer::Trapped(*cause),
-            Stopped::Ended(Ended::Failed(e)) => Answer::Failed(format!("{e}")),
-            Stopped::Down => Answer::Refused(DOOR_REFUSALS[0]),
-            Stopped::Crashed => Answer::Refused(DOOR_REFUSALS[0]),
-            Stopped::Late => Answer::Refused(DOOR_REFUSALS[0]),
-        }
-    }
-
-    /// The bytes of this answer as one door frame of its ask.
-    pub fn encode(&self, key: u64, id: u32) -> Result<Vec<u8>, &'static str> {
-        let mut body = Vec::new();
-        match self {
-            Answer::Returned(bytes) => {
-                body.push(0);
-                bounded32(&mut body, bytes, ANSWER_MAX_BYTES)?;
-            }
-            Answer::Peer(why) => {
-                body.push(1);
-                body.push(index(&REFUSALS, why)?);
-            }
-            Answer::Refused(why) => {
-                body.push(2);
-                body.push(index(&DOOR_REFUSALS, why)?);
-            }
-            Answer::Full => body.push(3),
-            Answer::Trapped(cause) => {
-                body.push(4);
-                body.push(match cause {
-                    Cause::Memory => 0,
-                    Cause::Time => 1,
-                    Cause::Fuel => 2,
-                });
-            }
-            Answer::Failed(reason) => {
-                body.push(5);
-                bounded(&mut body, reason, REASON_MAX)?;
-            }
-        }
-        Ok(frame(KIND_ANSWER, key, id, &body))
-    }
-
-    /// The answer of one door frame's body.
-    fn decode(body: &[u8]) -> Result<Answer, &'static str> {
-        let mut r = Reader::new(body);
-        let answer = match r.u8()? {
-            0 => Answer::Returned(r.bytes(ANSWER_MAX_BYTES)?),
-            1 => Answer::Peer(r.at(&REFUSALS)?),
-            2 => Answer::Refused(r.at(&DOOR_REFUSALS)?),
-            3 => Answer::Full,
-            4 => Answer::Trapped(match r.u8()? {
-                0 => Cause::Memory,
-                1 => Cause::Time,
-                2 => Cause::Fuel,
-                _ => return Err(DOOR_REFUSALS[0]),
-            }),
-            5 => Answer::Failed(r.text(REASON_MAX)?),
-            _ => return Err(DOOR_REFUSALS[0]),
-        };
-        if !r.at_end() {
-            return Err(DOOR_REFUSALS[0]);
-        }
-        Ok(answer)
-    }
-}
-
-/// Why a run of the door never came back with its answer: the door's own
-/// endings beside the chain's. Every one of them holds the gate; none of
-/// them reads as an answer.
-#[derive(Debug)]
-pub enum Stopped {
-    /// The socket's peer is not the instance's (part 10.5). The reason
-    /// names why it is not.
-    Peer(&'static str),
-    /// The door took the connection and would not take the ask. The
-    /// reason says why.
-    Refused(&'static str),
-    /// The run ended other than with its answer (the chain's endings).
-    Ended(Ended),
-    /// The operator is not running: its socket is not there and nobody
-    /// is listening.
-    Down,
-    /// The operator stopped while the ask was asked: the connection
-    /// ended before a matching answer came, or an answer came cut short.
-    Crashed,
-    /// No answer came in the asker's time.
-    Late,
-}
-
-impl Stopped {
-    /// How a gate asking this run got no answer. Each way holds the act
-    /// (part 1.2, decisions 30 and 32); none reads as an answer.
-    pub fn no_answer(&self) -> gate::NoAnswer {
-        match self {
-            Stopped::Peer(_) => gate::NoAnswer::Down,
-            Stopped::Refused(_) => gate::NoAnswer::Down,
-            Stopped::Ended(ended) => ended.no_answer(),
-            Stopped::Down => gate::NoAnswer::Down,
-            Stopped::Crashed => gate::NoAnswer::Crashed,
-            Stopped::Late => gate::NoAnswer::Late,
-        }
-    }
-}
-
-/// Why reading a door frame ended: the peer is gone, the peer is quiet
-/// past its deadline, or the bytes are no frame of the door. None of the
-/// three ever reads as an answer.
-#[derive(Debug)]
-pub(crate) enum Bad {
-    Closed,
-    Wait,
-    Shape,
-}
-
-/// One door frame's head and body, written whole.
-fn frame(kind: u8, key: u64, id: u32, body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEAD_LEN + body.len());
-    out.push(VERSION);
-    out.push(kind);
-    out.extend_from_slice(&key.to_le_bytes());
-    out.extend_from_slice(&id.to_le_bytes());
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(body);
-    out
-}
-
-/// The head of the next frame: its version, kind, key, id and body.
-fn read_head(stream: &mut UnixStream) -> Result<(u8, u64, u32, usize), Bad> {
-    let mut head = [0u8; HEAD_LEN];
-    read_exact(stream, &mut head)?;
-    if head[0] != VERSION {
-        return Err(Bad::Shape);
-    }
-    let key = u64::from_le_bytes(head[2..10].try_into().expect("eight bytes"));
-    let id = u32::from_le_bytes(head[10..14].try_into().expect("four bytes"));
-    let len = u32::from_le_bytes(head[14..18].try_into().expect("four bytes")) as usize;
-    if len > BODY_MAX {
-        return Err(Bad::Shape);
-    }
-    Ok((head[1], key, id, len))
-}
-
-/// `buf` filled, or why the read ended: cut short, quiet, or faulting.
-fn read_exact(stream: &mut UnixStream, buf: &mut [u8]) -> Result<(), Bad> {
-    match stream.read_exact(buf) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(Bad::Closed),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(Bad::Wait),
-        Err(_) => Err(Bad::Closed),
-    }
-}
-
 /// The whole ask of the next connection, head and body. Err says why
 /// there is none: the peer closed, went quiet, or wrote no ask of the
 /// door.
 pub(crate) fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
-    let (kind, key, id, len) = read_head(stream)?;
+    let (kind, key, id, len) = door::read_head(stream)?;
     if kind != KIND_ASK {
         return Err(Bad::Shape);
     }
     let mut body = vec![0u8; len];
-    read_exact(stream, &mut body)?;
+    door::read_exact(stream, &mut body)?;
     let mut ask = Ask::decode(&body).map_err(|_| Bad::Shape)?;
     ask.key = key;
     ask.id = id;
     Ok(ask)
-}
-
-/// The whole answer of the next frame: its ask's key and id, and the
-/// answer. Err(Wait) says nothing came in time; Err(Shape) says what came
-/// is no answer of the door, and Err(Closed) that the stream ended before
-/// one came. An answer always carries its key and id: there is no answer
-/// without them, so nothing here reads as `None`.
-fn read_answer_at(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Bad> {
-    let (kind, key, id, len) = read_head(stream)?;
-    if kind != KIND_ANSWER {
-        return Err(Bad::Shape);
-    }
-    let mut body = vec![0u8; len];
-    read_exact(stream, &mut body)?;
-    let answer = Answer::decode(&body).map_err(|_| Bad::Shape)?;
-    Ok((key, id, answer))
-}
-
-/// The whole answer of the next frame, told as the asker's endings: what
-/// ended, went quiet or came unreadable is no answer, and none of the
-/// three ever reads as one.
-pub fn read_answer(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Stopped> {
-    read_answer_at(stream).map_err(stopped_of)
-}
-
-/// One frame out, whole.
-fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
-    stream.write_all(bytes)?;
-    stream.flush()
-}
-
-/// The asker's whole ask out, as one door frame. The run's channel
-/// follows it as a gift of the same stream, gifted by the asker itself.
-pub(crate) fn write_ask(stream: &mut UnixStream, ask: &Ask) -> io::Result<()> {
-    write_frame(stream, &ask.encode().map_err(io::Error::other)?)
 }
 
 /// The channel an ask gifted: the descriptor that rode with the byte.
@@ -730,148 +274,23 @@ fn channel_kind(fd: &OwnedFd) -> Result<(), &'static str> {
 
 /// The door's whole answer out, echoing its ask's key and id.
 fn write_answer(stream: &mut UnixStream, key: u64, id: u32, answer: &Answer) -> io::Result<()> {
-    write_frame(stream, &answer.encode(key, id).map_err(io::Error::other)?)
-}
-
-/// The bytes of one bounded text.
-fn bounded(body: &mut Vec<u8>, text: &str, max: usize) -> Result<(), &'static str> {
-    bounded16(body, text.as_bytes(), max)
-}
-
-fn bounded16(body: &mut Vec<u8>, bytes: &[u8], max: usize) -> Result<(), &'static str> {
-    if bytes.len() > max || bytes.len() > u16::MAX as usize {
-        return Err(DOOR_REFUSALS[0]);
-    }
-    body.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
-    body.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn bounded32(body: &mut Vec<u8>, bytes: &[u8], max: usize) -> Result<(), &'static str> {
-    if bytes.len() > max {
-        return Err(DOOR_REFUSALS[0]);
-    }
-    body.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    body.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn opt_path(body: &mut Vec<u8>, path: Option<&std::path::Path>) -> Result<(), &'static str> {
-    match path {
-        None => {
-            body.push(0);
-            Ok(())
-        }
-        Some(path) => {
-            body.push(1);
-            bounded(body, &path.to_string_lossy(), PATH_MAX)
-        }
-    }
-}
-
-fn index<const N: usize>(names: &[&'static str; N], why: &'static str) -> Result<u8, &'static str> {
-    names
-        .iter()
-        .position(|n| *n == why)
-        .map(|at| at as u8)
-        .ok_or(DOOR_REFUSALS[0])
-}
-
-/// A body being read, every length checked against its cap before a byte
-/// of it is taken.
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Reader<'a> {
-        Reader { bytes, at: 0 }
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
-        let end = self.at.checked_add(len).ok_or(DOOR_REFUSALS[0])?;
-        let slice = self.bytes.get(self.at..end).ok_or(DOOR_REFUSALS[0])?;
-        self.at = end;
-        Ok(slice)
-    }
-
-    fn u8(&mut self) -> Result<u8, &'static str> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16, &'static str> {
-        let four = self.take(2)?;
-        Ok(u16::from_le_bytes([four[0], four[1]]))
-    }
-
-    fn u32(&mut self) -> Result<u32, &'static str> {
-        let bytes: [u8; 4] = self.take(4)?.try_into().map_err(|_| DOOR_REFUSALS[0])?;
-        Ok(u32::from_le_bytes(bytes))
-    }
-
-    fn u64(&mut self) -> Result<u64, &'static str> {
-        let bytes: [u8; 8] = self.take(8)?.try_into().map_err(|_| DOOR_REFUSALS[0])?;
-        Ok(u64::from_le_bytes(bytes))
-    }
-
-    /// A count over its cap is refused before anything is reserved.
-    fn count(&mut self, max: usize) -> Result<usize, &'static str> {
-        let at = self.u16()? as usize;
-        if at > max {
-            return Err(DOOR_REFUSALS[0]);
-        }
-        Ok(at)
-    }
-
-    fn bytes(&mut self, max: usize) -> Result<Vec<u8>, &'static str> {
-        let len = self.u32()? as usize;
-        if len > max {
-            return Err(DOOR_REFUSALS[0]);
-        }
-        Ok(self.take(len)?.to_vec())
-    }
-
-    fn text(&mut self, max: usize) -> Result<String, &'static str> {
-        let len = self.u16()? as usize;
-        if len > max {
-            return Err(DOOR_REFUSALS[0]);
-        }
-        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| DOOR_REFUSALS[0])
-    }
-
-    fn path(&mut self) -> Result<Option<std::path::PathBuf>, &'static str> {
-        match self.u8()? {
-            0 => Ok(None),
-            1 => Ok(Some(std::path::PathBuf::from(self.text(PATH_MAX)?))),
-            _ => Err(DOOR_REFUSALS[0]),
-        }
-    }
-
-    fn at(&mut self, names: &[&'static str]) -> Result<&'static str, &'static str> {
-        let at = self.u8()? as usize;
-        names.get(at).copied().ok_or(DOOR_REFUSALS[0])
-    }
-
-    fn at_end(&self) -> bool {
-        self.at == self.bytes.len()
-    }
+    door::write_frame(stream, &answer.encode(key, id).map_err(io::Error::other)?)
 }
 
 /// A fresh set of run directories under the operator's directory `op`,
 /// named by the door's own run count. A name that stands was left by an
 /// earlier door that died mid-run: it is tried again with the next
 /// number, a bounded few times, and never entered.
-fn made_dirs(made: &AtomicU64, op: &Path, plugin: &str) -> Result<RunDirs, Ended> {
+fn made_dirs(made: &AtomicU64, op: &Path, plugin: &str) -> Result<RunDirs, crate::run::Ended> {
     for _ in 0..8 {
         let run = made.fetch_add(1, Ordering::Relaxed);
         match RunDirs::fresh(op, plugin, run, false) {
             Ok(dirs) => return Ok(dirs),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Ended::Failed(e.into())),
+            Err(e) => return Err(crate::run::Ended::Failed(e.into())),
         }
     }
-    Err(Ended::Failed(wasmtime::Error::msg(
+    Err(crate::run::Ended::Failed(wasmtime::Error::msg(
         "the operator's runs directory holds no free name for a run",
     )))
 }
@@ -1152,15 +571,20 @@ impl Service {
     ) -> Result<R, Stopped> {
         let _held = self
             .take_plugin(&ask.plugin)
-            .ok_or(Stopped::Ended(Ended::Full))?;
-        let grants = Grants::new(ask.grants.iter().cloned());
+            .ok_or(Stopped::Ended(door::Ended::Full))?;
+        let grants = Grants::new(
+            ask.grants
+                .iter()
+                .map(door_grant)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Stopped::Refused)?,
+        );
         let _ctx = Ctx::read(&ask.ctx).map_err(|why| {
-            Stopped::Ended(Ended::Failed(wasmtime::Error::msg(format!(
+            failed(wasmtime::Error::msg(format!(
                 "the ctx is no ctx of this api: {why}"
-            ))))
+            )))
         })?;
-        let component = Component::new(self.engine(), &ask.component)
-            .map_err(|e| Stopped::Ended(Ended::Failed(e)))?;
+        let component = Component::new(self.engine(), &ask.component).map_err(failed)?;
         let budget = Budget::new(&grants);
         let mut imports = Imports::new(&self.operator);
         add_fs(&mut imports).map_err(failed)?;
@@ -1173,28 +597,29 @@ impl Service {
         self.started.fetch_add(1, Ordering::Relaxed);
         let op = self.op.clone();
         let plugin = ask.plugin.clone();
-        let feed = ask.roots.feed.clone();
-        let product = ask.roots.product.clone();
-        let live = ask.roots.live.clone();
-        let given = ask.roots.given.clone();
+        let feed = ask.feed.clone();
+        let product = ask.product.clone();
+        let live = ask.live.clone();
+        let given = ask.given.clone();
         let made = &self.made;
         self.operator
             .run_made(
                 &component,
                 &imports,
                 limits,
-                || -> Result<Host<Bundle>, Ended> {
+                || -> Result<Host<Bundle>, crate::run::Ended> {
                     let mut dirs = made_dirs(made, &op, &plugin)?;
                     if let Some(source) = feed.as_deref() {
                         dirs.place_feeds(source, &grants)
-                            .map_err(|e| Ended::Failed(e.into()))?;
+                            .map_err(|e| crate::run::Ended::Failed(e.into()))?;
                     }
                     let mut roots = dirs.roots();
                     roots.product = product;
                     roots.live = live;
                     roots.given = given;
                     roots.state = Some(
-                        RunDirs::plugin_state(&op, &plugin).map_err(|e| Ended::Failed(e.into()))?,
+                        RunDirs::plugin_state(&op, &plugin)
+                            .map_err(|e| crate::run::Ended::Failed(e.into()))?,
                     );
                     let bundle = Bundle {
                         files: Files::new(roots, budget.clone()),
@@ -1206,7 +631,7 @@ impl Service {
                 },
                 body,
             )
-            .map_err(Stopped::Ended)
+            .map_err(stopped_of_ended)
     }
 
     /// One ask as the asker's `drive` asks it: the run of the ask's
@@ -1218,12 +643,12 @@ impl Service {
             exports.drive(&ctx)
         })?;
         match answer {
-            Ok(text) if text.len() <= ANSWER_MAX_BYTES => Ok(text.into_bytes()),
-            Ok(_) => Err(Stopped::Ended(Ended::Failed(wasmtime::Error::msg(
+            Ok(text) if text.len() <= door::ANSWER_MAX_BYTES => Ok(text.into_bytes()),
+            Ok(_) => Err(failed(wasmtime::Error::msg(
                 "the run's answer is past its bytes",
-            )))),
-            Err(e) => Err(Stopped::Ended(Ended::Failed(wasmtime::Error::msg(
-                format!("the driver answered its own error: {e:?}"),
+            ))),
+            Err(e) => Err(failed(wasmtime::Error::msg(format!(
+                "the driver answered its own error: {e:?}"
             )))),
         }
     }
@@ -1351,8 +776,48 @@ impl Drop for PluginGuard<'_> {
     }
 }
 
+/// The operator's endings of a run, as the door's wire tells them: a
+/// failed run rides the wire as its words, the one place a wasmtime
+/// error becomes text on the door's side of it.
+fn ended_of(e: crate::run::Ended) -> door::Ended {
+    match e {
+        crate::run::Ended::Full => door::Ended::Full,
+        crate::run::Ended::Trapped(cause) => door::Ended::Trapped(cause),
+        crate::run::Ended::Failed(e) => door::Ended::Failed(format!("{e}")),
+    }
+}
+
+/// The ending a run that never came back with its answer deserves.
+fn stopped_of_ended(e: crate::run::Ended) -> Stopped {
+    Stopped::Ended(ended_of(e))
+}
+
 fn failed(e: wasmtime::Error) -> Stopped {
-    Stopped::Ended(Ended::Failed(e))
+    stopped_of_ended(crate::run::Ended::Failed(e))
+}
+
+/// The operator's typed grant a wire grant carries: the one turning,
+/// which judges the names the wire carries as text. A name no grant
+/// spells is an ask the door does not carry.
+fn door_grant(g: &door::Grant) -> Result<Grant, &'static str> {
+    match g {
+        door::Grant::Product => Ok(Grant::Product),
+        door::Grant::History => Ok(Grant::History),
+        door::Grant::Keep => Ok(Grant::Keep),
+        door::Grant::Model { tokens } => Ok(Grant::Model { tokens: *tokens }),
+        door::Grant::Feed(name) => Ok(Grant::Feed(
+            GrantName::parse(name).map_err(|_| DOOR_REFUSALS[0])?,
+        )),
+        door::Grant::Live(at) => Live::ALL
+            .get(usize::from(*at))
+            .copied()
+            .map(Grant::Live)
+            .ok_or(DOOR_REFUSALS[0]),
+        door::Grant::Files { issues } => Ok(Grant::Files { issues: *issues }),
+        door::Grant::Module(name) => Ok(Grant::Module(
+            GrantName::parse(name).map_err(|_| DOOR_REFUSALS[0])?,
+        )),
+    }
 }
 
 /// The door's listener: the socket opened for it and handed as this
@@ -1521,15 +986,6 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
         ),
         listener,
     ))
-}
-
-/// The asker's read endings, as `read_answer` reports them: gone, quiet,
-/// or unreadable. Each is no answer, and the asker names which.
-fn stopped_of(bad: Bad) -> Stopped {
-    match bad {
-        Bad::Closed | Bad::Shape => Stopped::Crashed,
-        Bad::Wait => Stopped::Late,
-    }
 }
 
 #[cfg(test)]
@@ -1845,7 +1301,6 @@ mod tests {
             Vec::new(),
             30_000,
             r#"{"trigger":"gate"}"#.to_string(),
-            Roots::new(""),
             Vec::new(),
         );
         ask.key = 7;
