@@ -12,7 +12,7 @@ Interactive shells get the environment from `~/tehas/env.sh`; a non-interactive
 There are two commands on `PATH`, both in `~/tehas/bin`:
 
 ```
-tehas dispatch [--dry-run|--soon]  # one poll of the issue queue by hand, or ask for one soon
+tehas dispatch [--dry-run|--once|--soon]  # one poll of the issue queue by hand, or ask for one soon
 tehas work <issue> [--restart] [--driver lean|classic]   # one cycle for an issue, by hand
 tehas plan <issue> ...           # one turn of a planning session, by hand
 tehas dev [<name>]               # an interactive session on the host, by hand
