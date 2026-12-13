@@ -1361,12 +1361,16 @@ fn the_answer_to_a_late_frame_is_written_under_the_whole_deadline() {
     assert!(matches!(ended, Ok(())), "the served end failed: {ended:?}");
 }
 
-/// Law: the read half of the frame deadline rule stands on its own: a
-/// peer that sends the first byte and then says nothing is cut at about
-/// the deadline, not later, because the read after the first byte is
-/// armed with only the time the deadline has left. The cut frame never
-/// reaches the responder. Real socket, real arm; the law asserts the
-/// cut and its neighbourhood, never the instant.
+/// Law: the read of a frame is armed before it starts with only the
+/// time the deadline has left, and that re-arm is what holds it: a peer
+/// writes the first byte, one more byte sixty percent into the deadline,
+/// and then says nothing, and the cut comes before the deadline plus a
+/// grace of 150 ms. Without the re-arm every blocked read waits the
+/// whole deadline afresh from its own start, the second byte lands
+/// inside its first wait, and the silence past it is cut a further whole
+/// deadline later: this law stands red then. The cut frame never reaches
+/// the responder. Real socket, real arm; the law asserts the cut and its
+/// neighbourhood, never the instant.
 #[test]
 fn a_peer_silent_after_the_first_byte_is_cut_at_the_deadline() {
     use std::os::unix::net::UnixStream;
@@ -1376,11 +1380,15 @@ fn a_peer_silent_after_the_first_byte_is_cut_at_the_deadline() {
         git: true,
         tokens: None,
     };
-    let deadline = Duration::from_millis(300);
+    let deadline = Duration::from_millis(500);
     let limits = Limits {
         frame_deadline: deadline,
         ..roomy()
     };
+    let whole = frame(
+        Call::Files,
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
+    );
     let (peer, served) = UnixStream::pair().expect("a socket pair");
     let (_d, day) = book("first-byte-silent");
     let ran = Arc::new(AtomicUsize::new(0));
@@ -1405,6 +1413,9 @@ fn a_peer_silent_after_the_first_byte_is_cut_at_the_deadline() {
     let mut peer = peer;
     peer.write_all(b"\0").expect("the first byte goes");
     let since = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    peer.write_all(&whole[1..2])
+        .expect("one more byte goes");
     let ended = match received.recv_timeout(deadline + Duration::from_secs(5)) {
         Ok(ended) => ended,
         Err(_) => {
@@ -1422,7 +1433,7 @@ fn a_peer_silent_after_the_first_byte_is_cut_at_the_deadline() {
         other => panic!("the silent peer was not cut as slow: {other:?}"),
     }
     assert!(
-        cut > deadline / 2 && cut < deadline + Duration::from_secs(3),
+        cut > deadline / 2 && cut < deadline + Duration::from_millis(150),
         "the cut came at {cut:?}, not at about the deadline"
     );
     assert_eq!(
