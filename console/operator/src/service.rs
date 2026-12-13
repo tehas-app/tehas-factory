@@ -102,8 +102,9 @@ const ANSWER_MAX_BYTES: usize = 64 << 10;
 const REASON_MAX: usize = 1 << 10;
 
 /// How long the door waits for a peer to write its whole ask before it
-/// drops the connection: the asker wrote it before it connected, so only
-/// a peer that stopped talking reaches this.
+/// drops the connection: the asker connects first and writes its whole
+/// ask as soon as it has connected, so only a peer that stopped talking
+/// waits this long.
 const ASK_WAIT: Duration = Duration::from_secs(30);
 
 /// The environment variable naming the instance's login user, which the
@@ -716,10 +717,10 @@ fn channel_kind(fd: &OwnedFd) -> Result<(), &'static str> {
         return Err(DOOR_REFUSALS[3]);
     }
     let kind = rustix::net::sockopt::socket_type(fd).map_err(|_| DOOR_REFUSALS[3])?;
-    // The kernel keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` in the same
-    // word as the socket's kind; only the kind itself answers here.
-    let base = rustix::net::SocketType::from_raw(kind.as_raw() & !(0o2000000 | 0o400));
-    if base != rustix::net::SocketType::STREAM {
+    // `getsockopt(SO_TYPE)` answers the socket's kind alone: the kernel
+    // keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` as flags of the open file,
+    // never in that kind.
+    if kind != rustix::net::SocketType::STREAM {
         return Err(DOOR_REFUSALS[3]);
     }
     Ok(())
@@ -1372,10 +1373,10 @@ fn listener_from_stdin() -> Result<UnixListener, String> {
     }
     let kind = rustix::net::sockopt::socket_type(&given)
         .map_err(|e| format!("the door's standard input is no socket: {e}"))?;
-    // The kernel keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` in the same word
-    // as the socket's kind; only the kind itself answers here.
-    let base = rustix::net::SocketType::from_raw(kind.as_raw() & !(0o2000000 | 0o400));
-    if base != rustix::net::SocketType::STREAM {
+    // `getsockopt(SO_TYPE)` answers the socket's kind alone: the kernel
+    // keeps `SOCK_CLOEXEC` and `SOCK_NONBLOCK` as flags of the open file,
+    // never in that kind.
+    if kind != rustix::net::SocketType::STREAM {
         return Err(format!(
             "the door's standard input is no stream socket: {kind:?}"
         ));
@@ -1451,7 +1452,7 @@ fn operator_dir(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
 /// bootstrap makes it: a directory owned by this door's own uid, standing
 /// at 0700, judged with the link not followed. Err names why it is not;
 /// the door starts on nothing else.
-pub fn check_operator_dir(dir: &std::path::Path) -> Result<(), String> {
+fn check_operator_dir(dir: &std::path::Path) -> Result<(), String> {
     let shown = dir.display();
     let stat = rustix::fs::statat(rustix::fs::CWD, dir, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|e| format!("the operator's directory {shown} does not read: {e}"))?;
