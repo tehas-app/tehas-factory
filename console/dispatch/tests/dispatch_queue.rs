@@ -527,6 +527,49 @@ fn a_push_fault_older_than_ten_minutes_and_a_probe_that_is_refused_holds_and_ren
     );
 }
 
+/// With an upstream named the login that renews the fault is the line the
+/// load exported: the file under the home answers no bot of its own accord,
+/// as it answers none to the load and the accounts.
+#[test]
+fn the_login_that_renews_the_fault_of_an_upstream_run_is_the_line_the_load_exported() {
+    let w = World::new("queue-probe-bad-upstream-bot");
+    // The manager has written the line: the instance names the upstream and
+    // gives the bot login the load exports in place of the file.
+    w.slots(
+        3,
+        &[
+            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+            "TEHAS_ADAPTER_UPSTREAM_SPKI=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            &format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", w.t().join("adapter.crt").display()),
+            &format!(
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}",
+                w.t().join("adapter.key").display()
+            ),
+            "TEHAS_BOT_LOGIN=acme-gateway[bot]",
+        ],
+    );
+    w.ready(&[7, 8]);
+    push_fault(&w, &iso_ago("-1 hour"));
+    w.env(
+        "TEHAS_PUSH_PROBE_CMD",
+        &w.t().join("bin/probe-bad").to_string_lossy(),
+    );
+    w.stub(
+        "probe-bad",
+        &format!("printf '%s\\n' '{DENIED}' >&2\nexit 1"),
+    );
+    w.home_file("state/github/login", "old-app[bot]\n");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let f = fault(&w);
+    assert_eq!(
+        f["login"].as_str().unwrap(),
+        "acme-gateway[bot]",
+        "the line the load exported renews the fault, not the file of its own accord: {}",
+        f["login"]
+    );
+}
+
 #[test]
 fn a_push_fault_younger_than_ten_minutes_asks_no_probe_and_starts_nothing() {
     let w = World::new("queue-probe-young");
