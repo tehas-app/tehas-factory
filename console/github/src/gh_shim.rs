@@ -11,7 +11,12 @@
 //! gh's exit status, and 403 or 429 when gh's error stream says so, else `-`.
 //! Nothing else reaches the line: not the token, not a body, not a field value.
 //! `gh api graphql` always posts, so it is told by the operation at the start
-//! of its query: a mutation is a write of kind `api POST` (#792).
+//! of its query: a mutation is a write of kind `api POST` (#792). The ask is
+//! the bare word `graphql` wherever it stands among the call's words: a
+//! method word before or after it hides nothing, and only a word the call
+//! carries as a flag's value says nothing. A long flag this does not
+//! know, an abbreviation of a known one included, is a write too: what it
+//! carries cannot be told, so the call decides as a write.
 //!
 //! On a read-only instance (TEHAS_READ_ONLY=1, #608) only the calls [`reads`]
 //! knows run; every other one, a write or a command it does not know, is
@@ -69,19 +74,40 @@ pub(crate) fn classify(args: &[String]) -> Option<Write> {
 
 // gh decides its own method: -X wins, a call with fields and no method posts,
 // a call with neither is a read. graphql always posts, so the first word of
-// its document says everything (#792). The document is the value of the field
-// named query as -f gives it: -F gives a variable, which is no document.
+// its document says everything (#792): the ask is the bare word graphql
+// wherever it stands, and a method word before or after it changes nothing
+// of that; only the word a flag carries as its value says nothing. The document is the value of the field named query as -f gives
+// it: -F gives a variable, which is no document. A long flag the rule does
+// not know, an abbreviation of a known one included, decides as a write:
+// what it carries cannot be told.
 fn api(args: &[String]) -> Option<(String, String, String)> {
     let mut path = "";
     let mut method = String::new();
     let mut repo = String::new();
     let mut fields = false;
     let mut graphql = false;
+    let mut unknown = false;
     let mut query = "";
     let mut prev = "";
     for a in args {
         let a = a.as_str();
         let given = matches!(prev, "-f" | "--field" | "--raw-field");
+        // The word is a flag's value when the word before it names a flag
+        // that takes one: as a value it says nothing of its own.
+        let as_value = matches!(
+            prev,
+            "-R" | "--repo"
+                | "-X"
+                | "--method"
+                | "-f"
+                | "--field"
+                | "-F"
+                | "--raw-field"
+                | "--input"
+                | "--jq"
+                | "--template"
+                | "--cache"
+        ) || short_takes_value(prev);
         match prev {
             "-R" | "--repo" => repo = a.to_string(),
             "-X" | "--method" => method = a.to_string(),
@@ -105,8 +131,8 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
             method = m.to_string();
         } else if let Some(r) = a.strip_prefix("-R=").or_else(|| a.strip_prefix("--repo=")) {
             repo = r.to_string();
-        } else if a == "graphql" {
-            graphql = args.get(1).is_some_and(|s| s == "graphql");
+        } else if a == "graphql" && !as_value {
+            graphql = true;
         } else if matches!(a, "--field" | "--raw-field" | "--input") {
             fields = true;
         } else if let Some(v) = ["--field=", "--raw-field=", "--input="]
@@ -120,6 +146,8 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
             {
                 query = q;
             }
+        } else if a.starts_with("--") && !as_value && !known_long(a) {
+            unknown = true;
         } else if let Some(q) = a.strip_prefix("query=") {
             if given {
                 query = q;
@@ -130,6 +158,13 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
         {
             path = a;
         }
+    }
+    if unknown {
+        let (path_repo, number) = from_path(path);
+        if repo.is_empty() {
+            repo = path_repo;
+        }
+        return Some(("api POST".to_string(), repo, number));
     }
     if graphql {
         return mutation(query).then(|| ("api POST".to_string(), repo, String::new()));
@@ -144,6 +179,61 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
         repo = path_repo;
     }
     Some((kind, repo, number))
+}
+
+// The words gh reads as a boolean: the whole of what may stand after the
+// equals sign of a boolean flag.
+const BOOL_WORDS: [&str; 12] = [
+    "1", "0", "t", "f", "T", "F", "true", "false", "TRUE", "FALSE", "True", "False",
+];
+
+// The long flags the rule reads, exactly: the field, method and input forms
+// and the repository, with the value joined or not; and the api flags that
+// shape only the answer and never the request: the filter, the template and
+// the age, whose value cannot change the request, joined or not, and paging,
+// the answer headers and silence, which gh takes only with a word of the
+// list above. An abbreviation of any of them is not on the list, and so is
+// no long flag the rule reads.
+fn known_long(a: &str) -> bool {
+    matches!(
+        a,
+        "--field"
+            | "--raw-field"
+            | "--input"
+            | "--method"
+            | "--repo"
+            | "--jq"
+            | "--template"
+            | "--cache"
+            | "--paginate"
+            | "--include"
+            | "--silent"
+    ) || [
+        "--field=",
+        "--raw-field=",
+        "--input=",
+        "--method=",
+        "--repo=",
+        "--jq=",
+        "--template=",
+        "--cache=",
+    ]
+    .iter()
+    .any(|p| a.starts_with(p))
+        || ["--paginate=", "--include=", "--silent="]
+            .iter()
+            .any(|p| a.strip_prefix(p).is_some_and(|v| BOOL_WORDS.contains(&v)))
+}
+
+// A short word of the filter or the template family that takes its value
+// from the next word: one letter after the i letters, q or t, and nothing
+// else in the word. Such a flag carries the word that stands behind it,
+// whatever that word spells.
+fn short_takes_value(a: &str) -> bool {
+    match a.strip_prefix('-').filter(|r| !r.starts_with('-')) {
+        Some(rest) => matches!(rest.trim_start_matches('i'), "q" | "t"),
+        None => false,
+    }
 }
 
 // -X, -f or -F as gh reads a word of short options: after any number of -i,
@@ -262,7 +352,8 @@ pub(crate) fn line(at: i64, w: &Write, rc: i32, marker: &str) -> String {
 /// Whether a call only reads, as a read-only instance (#608) lets it run: a
 /// short list, the same as host/sandbox/gh-shim, and anything else counts as
 /// a write, so a command gh adds later is refused too. `gh api` reads with
-/// `-X GET`, with no method and no field, or as a graphql query.
+/// `-X GET`, with no method, no field and no long flag this cannot read, or
+/// as a graphql query that names no mutation.
 pub(crate) fn reads(args: &[String]) -> bool {
     let a = |k: usize| args.get(k).map(String::as_str).unwrap_or("");
     match (a(0), a(1)) {
@@ -802,6 +893,316 @@ mod tests {
             let query = format!("query={q}");
             assert_eq!(c(&["api", "graphql", "-f", &query]), w("api POST", "", ""), "{q}");
         }
+    }
+
+    #[test]
+    fn a_mutation_is_a_write_behind_the_method_words_too() {
+        // The graphql ask is told by its word wherever it stands: a method
+        // word ahead of it must not hide a mutation.
+        for words in [
+            &["api", "-XGET", "graphql", "-f", "query=mutation { a }"][..],
+            &["api", "-XGET", "graphql", "-fquery=mutation { a }"],
+            &["api", "-XGET", "graphql", "--field=query=mutation { a }"],
+            &[
+                "api",
+                "-XGET",
+                "graphql",
+                "--raw-field=query=mutation { a }",
+            ],
+            &["api", "-X", "GET", "graphql", "-f", "query=mutation { a }"],
+            &["api", "--method=GET", "graphql", "-fquery=mutation { a }"],
+        ] {
+            assert_eq!(c(words), w("api POST", "", ""), "{words:?}");
+            assert!(
+                !reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                "{words:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_graphql_query_reads_whatever_the_method_words_say() {
+        // The decision of a graphql ask is its document alone: method words
+        // before or after the ask say nothing of it, and each word of the
+        // document is read whole.
+        for words in [
+            &["api", "-X", "POST", "graphql", "-f", "query=query { a }"][..],
+            &["api", "-XPOST", "graphql", "-fquery=query { a }"],
+            &["api", "graphql", "-X", "POST", "-f", "query=query { a }"],
+            &[
+                "api",
+                "--method=DELETE",
+                "graphql",
+                "--field=query=query { a }",
+            ],
+            &["api", "-XGET", "graphql", "-f", "query=mutations { x }"],
+        ] {
+            assert_eq!(c(words), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_flag_the_rule_cannot_read_is_a_write() {
+        // A long flag the rule does not know, an abbreviation of a known one
+        // included, decides as a write: the rule cannot tell what it carries.
+        for (words, repo, number) in [
+            (&["api", "repos/o/r", "--frobnicate=x"][..], "o/r", ""),
+            (&["api", "repos/o/r", "--frobnicate"], "o/r", ""),
+            (&["api", "--meth=POST", "repos/a/b"], "a/b", ""),
+            (
+                &["api", "repos/o/r/issues/7/comments", "--inp=file"],
+                "o/r",
+                "7",
+            ),
+            (
+                &["api", "repos/o/r/issues/7/comments", "--raw-fi=field=a"],
+                "o/r",
+                "7",
+            ),
+        ] {
+            assert_eq!(c(words), w("api POST", repo, number), "{words:?}");
+            assert!(
+                !reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                "{words:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lookups_that_filter_their_answer_read() {
+        // The host's own account lookups ask a login for its id through the
+        // filter flag, the value separate or joined: what the filter holds
+        // cannot change the request.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["api", "users/octocat", "--jq", ".id"][..],
+            &["api", "users/octocat", "--jq=.id"],
+        ] {
+            assert_eq!(c(words), None, "{words:?}");
+            assert!(r(words), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn the_flags_that_only_shape_the_answer_read() {
+        // The api flags that shape the answer and nothing else: the filter,
+        // the template and the age carry a value, joined or not, and paging,
+        // the answer headers and silence take a word gh reads as a boolean.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["api", "repos/o/r", "--template", "t"][..],
+            &["api", "repos/o/r", "--template=t"],
+            &["api", "repos/o/r", "-t", "t"],
+            &["api", "repos/o/r", "-tt"],
+            &["api", "repos/o/r", "--cache", "30"],
+            &["api", "repos/o/r", "--cache=30"],
+            &["api", "repos/o/r", "--paginate"],
+            &["api", "repos/o/r", "--paginate=true"],
+            &["api", "repos/o/r", "--include"],
+            &["api", "repos/o/r", "--include=t"],
+            &["api", "repos/o/r", "-i"],
+            &["api", "repos/o/r", "--silent"],
+        ] {
+            assert_eq!(c(words), None, "{words:?}");
+            assert!(r(words), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_cluster_that_carries_nothing_stays_inert() {
+        // The short reader takes the method and the fields from the letters
+        // X, f and F after the i letters it skips, so a cluster carrying
+        // none of them says nothing, and one carrying a letter of its own
+        // decides as it does today.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(c(&["api", "-iq", ".id"]), None);
+        assert!(r(&["api", "-iq", ".id"]));
+        assert_eq!(c(&["api", "-if", "x"]), w("api POST", "", ""));
+        assert_eq!(
+            c(&["api", "-iXPOST", "repos/a/b"]),
+            w("api POST", "a/b", "")
+        );
+    }
+
+    #[test]
+    fn a_flag_shape_the_list_cannot_answer_stays_a_write() {
+        // What the list holds only as a shape: an attached value that is no
+        // word gh reads as a boolean, an abbreviation of a listed flag, the
+        // header flag, and the earlier unknown word. None is a flag gh would
+        // take, so what it carries cannot be told and the call is a write.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (words, repo, number) in [
+            (&["api", "repos/o/r", "--paginate=@-"][..], "o/r", ""),
+            (&["api", "repos/o/r", "--paginate=x"], "o/r", ""),
+            (&["api", "repos/o/r", "--include=@-"], "o/r", ""),
+            (&["api", "repos/o/r", "--silent=@-"], "o/r", ""),
+            (&["api", "repos/o/r", "--temp"], "o/r", ""),
+            (&["api", "repos/o/r", "--temp=x"], "o/r", ""),
+            (&["api", "repos/o/r", "--pag"], "o/r", ""),
+            (&["api", "repos/o/r", "--pag=1"], "o/r", ""),
+            (&["api", "repos/o/r", "--cach", "30"], "o/r", ""),
+            (&["api", "repos/o/r", "--silen"], "o/r", ""),
+            (&["api", "repos/o/r", "--header=Accept:x"], "o/r", ""),
+            (&["api", "repos/o/r", "--frobnicate=x"], "o/r", ""),
+        ] {
+            assert_eq!(c(words), w("api POST", repo, number), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+        // The short form of the header flag carries no letter the short
+        // reader takes, so the call reads as any inert short word does.
+        assert_eq!(c(&["api", "repos/o/r", "-H", "Accept:x"]), None);
+    }
+
+    #[test]
+    fn a_teller_behind_the_shaping_flags_still_tells() {
+        // A field or a mutation behind a flag that shapes the answer is
+        // still a write.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (words, repo, number) in [
+            (
+                &["api", "repos/x/y", "--paginate", "-f", "body=hi"][..],
+                "x/y",
+                "",
+            ),
+            (
+                &["api", "--jq", ".id", "graphql", "-f", "query=mutation{x}"],
+                "",
+                "",
+            ),
+            (
+                &[
+                    "api",
+                    "repos/o/r",
+                    "--paginate",
+                    "--silent",
+                    "--field",
+                    "body=hi",
+                ],
+                "o/r",
+                "",
+            ),
+        ] {
+            assert_eq!(c(words), w("api POST", repo, number), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_graphql_word_a_flag_carries_as_its_value_says_nothing_of_its_own() {
+        // The word after a flag that takes its value from the next word is
+        // carried by that flag and says nothing of its own: a filter, a
+        // template or an age asked for the word graphql is a shaped read,
+        // and the field and method words beside it decide the call.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (words, repo) in [
+            (
+                &["api", "repos/o/r", "--jq", "graphql", "-f", "body=x"][..],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "--template", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "--cache", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "-q", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "-t", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "-iq", "graphql", "-f", "body=x"],
+                "o/r",
+            ),
+            (
+                &["api", "repos/o/r", "--jq", "graphql", "--method", "POST"],
+                "o/r",
+            ),
+        ] {
+            assert_eq!(c(words), w("api POST", repo, ""), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+        // The same shaped asks keep answering, and a method word beside
+        // them names the kind as it does without the value word.
+        assert_eq!(c(&["api", "repos/o/r", "--jq", "graphql"]), None);
+        assert_eq!(c(&["api", "repos/o/r", "--template", "graphql"]), None);
+        assert_eq!(c(&["api", "repos/o/r", "--cache", "graphql"]), None);
+        assert_eq!(c(&["api", "repos/o/r", "-q", "graphql"]), None);
+        assert_eq!(
+            c(&["api", "repos/o/r", "--jq", "graphql", "--method", "GET"]),
+            w("api GET", "o/r", "")
+        );
+        assert_eq!(
+            c(&["api", "repos/o/r", "-q", "graphql", "-X", "GET"]),
+            w("api GET", "o/r", "")
+        );
+        assert!(r(&["api", "repos/o/r", "--jq", "graphql"]));
+        assert!(r(&[
+            "api",
+            "repos/o/r",
+            "--jq",
+            "graphql",
+            "--method",
+            "GET"
+        ]));
+    }
+
+    #[test]
+    fn the_known_shapes_keep_answering() {
+        // The reads the rule keeps answer as they do today, the exact field,
+        // method and input forms classify as they do today, and the read safe
+        // list stands.
+        assert_eq!(c(&["api", "repos/o/r"]), None);
+        assert_eq!(
+            c(&["api", "-X", "GET", "repos/o/r/issues"]),
+            w("api GET", "o/r", "")
+        );
+        assert_eq!(
+            c(&["api", "--method=GET", "repos/a/b"]),
+            w("api GET", "a/b", "")
+        );
+        assert_eq!(
+            c(&["api", "--method", "GET", "repos/a/b"]),
+            w("api GET", "a/b", "")
+        );
+        for words in [
+            &["api", "repos/o/r/issues/7/comments", "-f", "body=x"][..],
+            &[
+                "api",
+                "repos/o/r/issues/7/comments",
+                "-fquery=mutation { a }",
+            ],
+            &["api", "repos/o/r/issues/7/comments", "--field=body=x"],
+            &["api", "repos/o/r/issues/7/comments", "--raw-field=body=x"],
+            &["api", "repos/o/r/issues/7/comments", "--input=file"],
+            &["api", "-R", "x/y", "-X", "POST", "repos/o/r"],
+        ] {
+            assert!(
+                !reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                "{words:?}"
+            );
+        }
+        for words in [
+            &["api", "repos/o/r"][..],
+            &["api", "-X", "GET", "repos/o/r/issues"],
+            &["api", "graphql", "-f", "query=query { viewer { login } }"],
+        ] {
+            assert!(
+                reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
+                "{words:?}"
+            );
+        }
+        // The mutation word keeps its whole word law wherever it stands.
+        assert_eq!(c(&["api", "graphql", "-f", "query=mutations { x }"]), None);
+        assert_eq!(
+            c(&["api", "graphql", "-f", "query=mutation { x }"]),
+            w("api POST", "", "")
+        );
     }
 
     #[test]
