@@ -2134,13 +2134,21 @@ factory asks.
   apart and never the same twice.
 - `TEHAS_ADAPTER_UPSTREAM_CERT` is the absolute path of the client
   certificate the adapter host presents to the upstream; an empty value
-  is the same as unset, and any other value stops every command with exit
-  78, naming the setting.
+  is the same as unset, and a value that is not an absolute path stops
+  every command with exit 78, naming the setting.
 - `TEHAS_ADAPTER_UPSTREAM_CERT_KEY` is the absolute path of that
-  certificate's key; an empty value is the same as unset, and any other
-  value stops every command with exit 78, naming the setting.
+  certificate's key; an empty value is the same as unset, and a value
+  that is not an absolute path stops every command with exit 78, naming
+  the setting. Each `/` part of the path is one or more ASCII letters,
+  digits, dots, dashes and underscores, and the value holds no `..`
+  anywhere, so a path with a space, an empty part, a double slash or a
+  bare `/` is refused.
 - An upstream named without its pins stops every command with exit 78,
   naming both settings.
+- Pins with no upstream named stop every command with exit 78, naming
+  both settings: an unset, empty or `direct` `TEHAS_ADAPTER_UPSTREAM`
+  names no upstream, and an empty `TEHAS_ADAPTER_UPSTREAM_SPKI` is the
+  same as unset.
 - An upstream named without `TEHAS_ADAPTER_UPSTREAM_CERT` or
   `TEHAS_ADAPTER_UPSTREAM_CERT_KEY` stops every command with exit 78,
   naming the upstream and the missing setting. With no upstream named,
