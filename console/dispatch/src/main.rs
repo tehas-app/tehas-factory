@@ -1011,6 +1011,147 @@ mod tests {
         drop(served);
     }
 
+    /// The upstream rows of the preflight's stop (#4441): with the
+    /// upstream named, the poll is on the upstream path (the stamping
+    /// lender, not the direct one), and every form of a host that does
+    /// not answer stops it there: a directory set but empty, one of
+    /// unreadable bytes, one the poll may not enter, one with no socket
+    /// bound, and one bound but silent. Each stop names its reason, the
+    /// preflight asks the realm question alone, and the live host in
+    /// another directory is never reached and writes nothing.
+    #[test]
+    fn the_upstream_path_stops_before_any_write_when_the_host_does_not_answer() {
+        // A live host sits in another directory: none of the rows below
+        // reaches it, so nothing is sent to it and nothing is written.
+        let world = Arc::new(world());
+        let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+        let named = (tehas_core::features::TEST_VAR, "adapter");
+        let up = ("TEHAS_ADAPTER_UPSTREAM", "https://127.0.0.1");
+        let home = installed();
+        let Err(why) = preflight(&lookup(&[named, up, (SOCK_DIR, "")]), &home) else {
+            panic!("a poll ran with an empty socket directory to ask");
+        };
+        assert!(why.contains(SOCK_DIR), "{why}");
+        assert!(
+            why.contains("is set but empty"),
+            "{why} names the empty setting"
+        );
+
+        // Set to bytes that are no text: the named reason, never direct.
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
+            .to_string_lossy()
+            .into_owned();
+        let Err(why) = preflight(&lookup(&[named, up, (SOCK_DIR, odd.as_str())]), &home) else {
+            panic!("a poll ran on a socket directory of unreadable bytes");
+        };
+        assert!(
+            why.contains("is not readable as text"),
+            "{why} names the unreadable bytes"
+        );
+
+        // A directory the poll may not enter, and one with nothing bound:
+        // both are a host that does not answer, and the words name the
+        // socket it could not reach. Root enters any directory: there the
+        // stop is the same, for no socket is bound.
+        use std::os::unix::fs::PermissionsExt as _;
+        let denied = temp("denied");
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000))
+            .expect("the mode is set");
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, denied.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a poll ran where its bytes may not enter");
+        };
+        assert!(
+            why.contains(Socket::Dispatch.name()),
+            "{why} names the socket"
+        );
+        let _ = std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::remove_dir_all(&denied);
+
+        let empty = temp("empty");
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, empty.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a poll ran where nothing listens");
+        };
+        assert!(
+            why.contains(Socket::Dispatch.name()),
+            "{why} names the socket"
+        );
+
+        // Bound but silent: the realm question goes out and nothing comes
+        // back. The stop names it, and the bytes the host took show the
+        // preflight asked the realm question alone: no handle of the
+        // poll's own was named, no read and no write port asked at all.
+        let (broken, got) = broken_host();
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, broken.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a silent host answered as an operator on the upstream path");
+        };
+        assert!(why.contains("realm"), "{why} names the refused question");
+        let asked = String::from_utf8_lossy(&got.lock().unwrap()).to_string();
+        assert!(asked.contains("realms"), "the preflight asked it: {asked}");
+        for word in [
+            "ticket-writes",
+            "blueprint-writes",
+            "code-host-writes",
+            "tickets",
+            "blueprints",
+            "code-host",
+            "identity",
+            "board",
+        ] {
+            assert!(!asked.contains(word), "the stop asked {word}: {asked}");
+        }
+
+        // Nothing reached the live host and nothing was written anywhere.
+        assert_eq!(world.sent(), 0, "no byte of the poll reached the host");
+        assert!(world.wrote().is_empty());
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&broken);
+        let _ = std::fs::remove_dir_all(&home);
+        drop(served);
+    }
+
+    /// The stamp and the stop answer for one another (#4441): with the
+    /// upstream named the lender is the stamping one, its stamp Some; and
+    /// with a stamp to keep, a host that does not answer is a stop, never
+    /// the direct path. `Ok` from the preflight below would be the poll
+    /// reading GitHub directly, which the upstream path forbids.
+    #[test]
+    fn a_named_upstream_that_does_not_answer_is_a_stop_never_the_direct_path() {
+        let up = ("TEHAS_ADAPTER_UPSTREAM", "https://127.0.0.1");
+        assert!(
+            dispatch_lender(&lookup(&[up])).is_some(),
+            "an upstream named makes the stamping lender"
+        );
+        assert!(
+            dispatch_lender(&lookup(&[("TEHAS_ADAPTER_UPSTREAM", "")])).is_none(),
+            "no upstream named lends no stamp: that path is the direct one"
+        );
+        let named = (tehas_core::features::TEST_VAR, "adapter");
+        let home = installed();
+        let empty = temp("empty");
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, empty.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a stamp with a host that does not answer ran direct");
+        };
+        assert!(
+            why.contains(Socket::Dispatch.name()),
+            "{why} names the host it could not reach"
+        );
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The built-in maker stays the built-in maker: it counts every call of
     /// its gh into the poll's cost, which on the seam is the host's meter
     /// alone. The counter of a made site is at nothing until a call runs.
