@@ -6,10 +6,21 @@
 //! set may squat on the operator's disk past the end of its invocation.
 
 use std::fs;
+use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicU64;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tehas_operator::rundirs::sweep_stale_sets;
+// made_dirs is the door's own name maker, driven here as the next ask
+// of a plugin would reach it after the door's start sweep.
+use tehas_operator::service::cred_of;
+use tehas_operator::service::made_dirs;
 use tehas_operator::{Files, Roots, RUN_TOTAL};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
@@ -254,4 +265,132 @@ fn the_sweep_takes_stale_sets_and_reports_what_it_cannot_take() {
         quiet.is_empty(),
         "a runs directory not there was reported: {quiet:?}"
     );
+}
+
+/// This process's uid, as the door reads a peer's: the login user the
+/// door's program is told to admit.
+fn login_uid() -> u32 {
+    let (_ours, theirs) = UnixStream::pair().expect("a connection");
+    cred_of(&theirs).expect("the kernel reads its peer").uid
+}
+
+/// The door's own program, started the way its command is started: the
+/// listening socket handed on its standard input, the login user named
+/// to it. The law waits until the door answers a connect, which is
+/// past the sweep of the door's start.
+fn start_door(keep: &Path) -> Child {
+    let sock = keep.join("var/sock/op.sock");
+    fs::create_dir_all(sock.parent().expect("a sock directory")).expect("the sock directory");
+    let op = keep.join("var/op");
+    fs::create_dir_all(&op).expect("the operator's directory");
+    fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("the door's own 0700");
+    let listener = UnixListener::bind(&sock).expect("the door's socket");
+    let door = Command::new(env!("CARGO_BIN_EXE_tehas-operator"))
+        .arg("service")
+        .stdin(Stdio::from(OwnedFd::from(
+            listener.try_clone().expect("the law keeps its own end"),
+        )))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .env("TEHAS_OPERATOR_LOGIN_UID", login_uid().to_string())
+        .spawn()
+        .expect("the door's program starts");
+    drop(listener);
+    // A bound socket lets a connect in before the door ever accepts:
+    // the law waits for the door's own answer to a call, which is only
+    // possible once its serve loop runs, past the sweep of its start.
+    let start = Instant::now();
+    loop {
+        match UnixStream::connect(&sock) {
+            Ok(mut asker) => {
+                let _ = asker.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = asker.write_all(b"these are no door frame at all");
+                if tehas_operator::service::read_answer(&mut asker).is_ok() {
+                    break;
+                }
+            }
+            Err(_) => {}
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the door never answered on its socket"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    door
+}
+
+/// The pair the sweep belongs to: a stale `runs/<plugin>_<n>` set, the
+/// door restarts, and the next ask of that plugin finds a free name.
+/// The door's program sweeps when it starts, and the door's name
+/// counter starts again at zero with it: with the stale names gone the
+/// next run of the plugin is made at once, and the stale bytes are off
+/// the operator's disk.
+#[test]
+fn the_door_start_sweeps_stale_sets_and_the_next_ask_finds_a_name() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let op = keep.path().join("var/op");
+    let runs = op.join("runs");
+    // The sets a killed door left: eight of them, as many names as the
+    // run's name maker tries before it answers that none is free.
+    for n in 0..8 {
+        fs::create_dir_all(runs.join(format!("plugh_{n}/out"))).expect("a stale set");
+        fs::write(runs.join(format!("plugh_{n}/out/left")), b"stale").expect("stale bytes");
+    }
+    let mut door = start_door(keep.path());
+    // The door listens: its start is past the sweep, and the stale
+    // sets are gone.
+    let start = Instant::now();
+    while fs::read_dir(&runs).is_ok_and(|d| d.count() > 0) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the door start swept nothing away: the stale sets stand"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    // The ask finds a free name: the new door names each run from
+    // zero, and with the stale names gone the next run of the plugin
+    // is made at once.
+    let made = AtomicU64::new(0);
+    let dirs = made_dirs(&made, &op, "plugh")
+        .expect("the next ask of the plugin finds a free name after the door start");
+    assert_eq!(
+        dirs.path()
+            .file_name()
+            .expect("a set name")
+            .to_str()
+            .expect("a name"),
+        "plugh_0",
+        "the ask after a door start did not land on the next free name"
+    );
+    drop(dirs);
+    let _ = door.kill();
+}
+
+/// A set the sweep cannot take never stops the door from starting: the
+/// door listens over it, the set stands where it is, and the sweep
+/// says which one it could not take.
+#[test]
+fn a_set_the_sweep_cannot_take_never_stops_the_door_from_starting() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let runs = keep.path().join("var/op/runs");
+    fs::create_dir_all(runs.join("held_0/inside")).expect("the held set");
+    fs::set_permissions(runs.join("held_0"), fs::Permissions::from_mode(0o000))
+        .expect("the shut mode");
+    let mut door = start_door(keep.path());
+    // The door listened (start_door waited for it) over a set it could
+    // not take, and that set stands.
+    assert!(
+        runs.join("held_0").exists(),
+        "the door start removed a set by force"
+    );
+    let _ = door.kill();
+    let out = door.wait_with_output().expect("the door ended");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        why.contains("held_0"),
+        "the sweep did not report the set it could not take: {why}"
+    );
+    fs::set_permissions(runs.join("held_0"), fs::Permissions::from_mode(0o700))
+        .expect("open the held set");
 }
