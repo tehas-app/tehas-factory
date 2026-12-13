@@ -218,6 +218,15 @@ ro_shim() { # <args...>
   t_run "$shim $* >'$T/shim.out' 2>'$T/shim.err'"
   T_ENV=()
 }
+# The hold of a refused call: the words go to the shim, no call reaches the
+# recording fake, and the caller is answered 0 with the words it would have been.
+refused() { # <words...>
+  stub_reset
+  ro_shim "$@"
+  t_eq "$t_rc" 0
+  t_eq "$(seen)" ""
+  t_eq "$(cat "$T/shim.err")" "read-only: would gh $1 $2"
+}
 
 t_case "read-only: the reads a cycle makes still reach gh"
 for call in "issue view 7 --json body" "pr list --head feature/issue-7" "pr view 12" "api repos/acme/widget/issues/7/comments" \
@@ -268,6 +277,201 @@ Branch: feature/issue-7
 The body.
 Two lines."
 t_eq "$(git -C "$T/ws" status --porcelain)" ""
+
+# A field or a method written joined to its flag is still a field or a method:
+# each case below runs the shim under the read-only environment against a fake
+# gh that records its calls, and a refused call must leave the record empty.
+t_case "read-only: an api ask with a field joined to --field= is refused"
+refused api --field=body=hi repos/acme/widget/issues
+
+t_case "read-only: an api ask with a field joined to --raw-field= is refused"
+refused api --raw-field=body=hi repos/acme/widget/issues
+
+t_case "read-only: an api ask with an input joined to --input= is refused"
+printf 'body=hi\n' >"$T/parts.json"
+refused api --input=@"$T"/parts.json repos/acme/widget/issues
+
+t_case "read-only: an api ask with a field joined to -f is refused"
+refused api -fbody=hi repos/acme/widget/issues
+
+t_case "read-only: an api ask with a field joined to -F is refused"
+refused api -Fkey=value repos/acme/widget/issues
+
+t_case "read-only: an api ask with a field joined to -f inside a short cluster is refused"
+refused api -ifbody=hi repos/acme/widget/issues
+
+t_case "read-only: an api ask with a field joined to -F inside a short cluster is refused"
+refused api -iFkey=value repos/acme/widget/issues
+
+t_case "read-only: an api ask with a method joined inside a short cluster is refused"
+refused api -iXPOST repos/acme/widget/issues
+
+# The method of a word stands at its flag position and nowhere else, and a GET
+# beside a graphql ask or a mutation word is held back as a write.
+
+t_case "read-only: an api ask with a cluster of a field flag and X gives no method to the next word"
+refused api -fX GET repos/acme/widget/issues
+
+t_case "read-only: an api ask whose field value ends in X gives no method to the next word"
+refused api -Fname=X GET repos/acme/widget/issues
+
+t_case "read-only: an api ask with a field first in a cluster ending in X gives no method to the next word"
+refused api -fiX GET repos/acme/widget/issues
+
+t_case "read-only: a graphql ask carries a mutation beside a plain GET"
+refused api graphql -X GET -f a mutation query
+
+t_case "read-only: an api ask with a method joined after a field flag is still a field"
+refused api -fX=GET repos/acme/widget/issues
+
+t_case "read-only: an api ask whose field value holds an X is no method word"
+refused api -Fbody=XGET repos/acme/widget/issues
+
+t_case "read-only: an api ask with a long field whose value holds an X is no method word"
+refused api --field=aX=GET repos/acme/widget/issues
+
+t_case "read-only: an api ask whose input name holds an X is no method word"
+refused api --input=bodyXGET repos/acme/widget/issues
+refused api --input=@bodyXGET repos/acme/widget/issues
+
+t_case "read-only: a graphql ask carries a mutation beside a joined GET"
+refused api graphql -XGET -f 'query=mutation{x}'
+
+# A long flag the rule cannot read is invisible to it: a call that carries one
+# decides as if the flag were absent and is answered. It must be held back as a
+# write. The read safe list of long words a read may carry is the host rule's
+# list: six words, three of them taking any attached value and three taking a
+# boolean. A header word reaches no call site of the api command, so it stays
+# unknown, so a write.
+
+t_case "read-only: a long flag the rule cannot read is held back as a write"
+refused api --frobnicate=x repos/acme/widget/issues
+refused api --frobnicate repos/acme/widget/issues
+refused api --meth=POST repos/acme/widget/issues
+refused api --inp=file repos/acme/widget/issues
+refused api --raw-fi=field=a repos/acme/widget/issues
+
+t_case "read-only: the long flags a read may carry keep answering"
+for call in "api --jq repos/acme/widget/issues" "api --template repos/acme/widget/issues" \
+  "api --cache repos/acme/widget/issues" "api --paginate repos/acme/widget/issues" \
+  "api --include repos/acme/widget/issues" "api --silent repos/acme/widget/issues" \
+  "api --jq .id repos/acme/widget/issues" "api --cache 30 repos/acme/widget/issues" \
+  "api --jq=.id repos/acme/widget/issues" "api --template=t repos/acme/widget/issues" \
+  "api --cache=@30 repos/acme/widget/issues" "api -i repos/acme/widget/issues" \
+  "api --paginate -X GET repos/acme/widget/issues"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
+for flag in --paginate --include --silent; do
+  for word in 1 0 t f T F true false TRUE FALSE True False; do
+    stub_reset
+    answer 1 "the answer" "" 0
+    ro_shim "api $flag=$word repos/acme/widget/issues"
+    t_eq "$t_rc" 0
+    t_eq "$(cat "$T/shim.out")" "the answer"
+    t_eq "$(calls)" 1
+  done
+done
+
+t_case "read-only: a boolean flag with a word no boolean parser takes is held back as a write"
+refused api --paginate=@- repos/acme/widget/issues
+refused api --include=x repos/acme/widget/issues
+refused api --silent=yes repos/acme/widget/issues
+
+t_case "read-only: a value flag with any value attached still reads"
+for call in "api --jq=@-.id repos/acme/widget/issues" "api --cache=@30 repos/acme/widget/issues"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
+
+t_case "read-only: a header word beside a plain endpoint read is held back as a write"
+refused api -H Accept:x repos/acme/widget/issues
+refused api --header=Accept:x repos/acme/widget/issues
+
+t_case "read-only: a field cluster beside a new read flag is still a write"
+refused api --paginate -f body=hi repos/acme/widget/issues
+
+t_case "read-only: a graphql word a flag carries as its value says nothing of its own"
+# The word after a flag that takes its value from the next word is that
+# flag's value: a filter, a template or an age asked for the word graphql
+# is a shaped read, not a graphql ask. It wakes no graphql rule, and the
+# field and method words around it decide the call.
+refused api --jq graphql -f body=x repos/acme/widget/issues
+refused api --template graphql -f body=x repos/acme/widget/issues
+refused api --cache graphql -f body=x repos/acme/widget/issues
+refused api -q graphql -f body=x repos/acme/widget/issues
+refused api -t graphql -f body=x repos/acme/widget/issues
+refused api -iq graphql -f body=x repos/acme/widget/issues
+refused api --jq graphql --method POST repos/acme/widget/issues
+
+t_case "read-only: a graphql word that is a flag's value keeps the read a read"
+for call in "api --jq graphql repos/acme/widget/issues" "api --template graphql repos/acme/widget/issues" \
+  "api --cache graphql repos/acme/widget/issues" "api -q graphql repos/acme/widget/issues" \
+  "api --jq graphql -X GET repos/acme/widget/issues" "api -q graphql -X GET repos/acme/widget/issues"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
+
+t_case "read-only: a graphql query from a file or standard input is a write"
+# The query text decides a graphql ask only where the check can read it. An
+# input flag, or a field carrying the at-file form or a bare dash, carries
+# the query where the check cannot see it, so such an ask is held back as
+# the write it may be; a GET does not speak for a query the check cannot
+# read, and a plain query beside an input flag does not make the file speak.
+refused api graphql --input q.json
+refused api graphql --input=q.json
+refused api graphql --input -
+refused api graphql -f query=@evil.graphql
+refused api graphql -F query=@evil.graphql
+refused api graphql --field query=@evil.graphql
+refused api graphql --field=query=@evil.graphql
+refused api graphql --raw-field query=@-
+refused api graphql -f query=-
+refused api graphql -if query=@evil.graphql
+refused api graphql --input q.json -f 'query=query { viewer { login } }'
+refused api graphql -f query=@evil.graphql -X GET repos/acme/widget
+# The variable flag carries no query: what stands after it names a variable,
+# so the ask holds no document the check can read and stays a write.
+refused api graphql -F 'query=query { viewer { login } }'
+refused api graphql -Fquery='query=query { viewer { login } }'
+# The last assignment is what gh sends: a query the check can read that a
+# later assignment takes the at sign or the bare dash in is a write, in
+# every form a field arrives, the variable flag included.
+refused api graphql -f 'query=query { viewer { login } }' -f query=@evil.graphql
+refused api graphql -f 'query=query { viewer { login } }' -f query=-
+refused api graphql -f 'query=query { viewer { login } }' --field=query=@evil.graphql
+refused api graphql -f 'query=query { viewer { login } }' -F query=@evil.graphql
+refused api graphql -f 'query=query { viewer { login } }' -Fquery=@evil.graphql
+# A long word the check cannot read blocks the read grant as well: no call
+# carries a word the check cannot account for, GET or graphql.
+refused api -X GET repos/acme/widget --hostname=evil.example
+refused api graphql -f 'query=query { viewer { login } }' --fi=query=@evil.graphql
+
+t_case "read-only: a graphql query given plain still answers as a read"
+for call in "api graphql -f query=query { viewer { login } }" \
+  "api graphql --field query=query { viewer { login } }" \
+  "api graphql --raw-field=query=query { viewer { login } }" \
+  "api graphql -f query=query { viewer { login } } --paginate" \
+  "api graphql -f query=@evil.graphql -f query=query { viewer { login } }"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
 
 t_case "without read-only a write goes to gh as before"
 stub_reset

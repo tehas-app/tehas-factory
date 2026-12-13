@@ -10,7 +10,7 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use super::manifest::{is_chat, ABOUT_MAX, CHATS};
+use super::manifest::{is_chat, ABOUT_MAX, CHATS, GONE_CHAT};
 
 /// The most bytes of one skill's file, its frontmatter included, and of
 /// the text a chat gets of it. The same as the chats' total of 8192 bytes,
@@ -27,6 +27,10 @@ pub struct File {
     /// The frontmatter's `chats`: one or more, or none when it has no
     /// `chats`, and then the skill shows in no chat.
     pub chats: Vec<String>,
+    /// The names of `chats` left out because they name a chat 2.1 drops,
+    /// [`GONE_CHAT`]: the skill is read without them, and the check says
+    /// they are ignored. Deprecated for removal in v3.0, with the name.
+    pub ignored: Vec<String>,
     /// What a chat gets: the file after its frontmatter, its headings
     /// moved down to start at `###`.
     pub text: String,
@@ -49,14 +53,19 @@ pub fn read(bytes: &[u8]) -> Result<File, String> {
         return Err("a control character other than a newline".to_string());
     }
     let (front, body) = split(s)?;
-    let (about, chats) = fields(front)?;
+    let (about, chats, ignored) = fields(front)?;
     let text = text(body)?;
     if text.len() > BYTES_MAX {
         return Err(format!(
             "over {BYTES_MAX} bytes once its headings start at ###"
         ));
     }
-    Ok(File { about, chats, text })
+    Ok(File {
+        about,
+        chats,
+        ignored,
+        text,
+    })
 }
 
 /// The frontmatter and the text after it. The first line is `---`, and the
@@ -83,9 +92,9 @@ fn split(s: &str) -> Result<(&str, &str), String> {
 /// refused. This is #3371's fallback until its two conditions for "no chats
 /// means every chat" are built: `tehas plugin review` printing each skill's
 /// chat set, and a signed entry that may only narrow it.
-fn fields(front: &str) -> Result<(String, Vec<String>), String> {
+fn fields(front: &str) -> Result<(String, Vec<String>, Vec<String>), String> {
     let mut about: Option<String> = None;
-    let mut chats: Option<Vec<String>> = None;
+    let mut chats: Option<(Vec<String>, Vec<String>)> = None;
     let mut lines = front.lines().peekable();
     while let Some(line) = lines.next() {
         // YAML reads `key:value` as one plain scalar, not a key.
@@ -143,7 +152,7 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
                     items
                 } else {
                     return Err(
-                        "frontmatter.chats: expected a list of chats, such as [obeya, wizard]"
+                        "frontmatter.chats: expected a list of chats, such as [obeya, assistant]"
                             .to_string(),
                     );
                 };
@@ -158,17 +167,27 @@ fn fields(front: &str) -> Result<(String, Vec<String>), String> {
         }
     }
     let about = about.ok_or("frontmatter.description is missing")?;
-    let chats = chats.unwrap_or_default();
-    Ok((about, chats))
+    let (chats, ignored) = chats.unwrap_or_default();
+    Ok((about, chats, ignored))
 }
 
-/// One or more chat hosts ([`is_chat`]), each once.
-fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
+/// One or more chat hosts ([`is_chat`]), each once, and apart from them
+/// each [`GONE_CHAT`] the list still names. An upgrade from 2.0 keeps a
+/// plugin whose skill lists the wizard: the name is ignored, not refused.
+/// Deprecated for removal in v3.0, when the name is refused as any other.
+fn chat_list(items: &[&str]) -> Result<(Vec<String>, Vec<String>), String> {
     if items.is_empty() {
         return Err("frontmatter.chats: expected at least one chat".to_string());
     }
     let mut got: Vec<String> = Vec::new();
+    let mut ignored: Vec<String> = Vec::new();
     for c in items {
+        if *c == GONE_CHAT {
+            if !ignored.iter().any(|g| g == c) {
+                ignored.push(c.to_string());
+            }
+            continue;
+        }
         if !is_chat(c) {
             return Err(format!(
                 "frontmatter.chats: {} is not a chat: one of {} or an annex name",
@@ -184,7 +203,7 @@ fn chat_list(items: &[&str]) -> Result<Vec<String>, String> {
         }
         got.push(c.to_string());
     }
-    Ok(got)
+    Ok((got, ignored))
 }
 
 /// A value as YAML reads it, when that is the text as written: quoted with
@@ -1430,14 +1449,15 @@ mod tests {
     #[test]
     fn the_frontmatter_says_the_about_and_the_chats() {
         let f = read(
-            b"---\ndescription: Interview the person\nchats: [obeya, wizard]\n---\n### Grill\n",
+            b"---\ndescription: Interview the person\nchats: [obeya, assistant]\n---\n### Grill\n",
         )
         .unwrap();
         assert_eq!(
             f,
             File {
                 about: "Interview the person".into(),
-                chats: vec!["obeya".into(), "wizard".into()],
+                chats: vec!["obeya".into(), "assistant".into()],
+                ignored: Vec::new(),
                 text: "### Grill\n".into(),
             }
         );
@@ -1497,15 +1517,15 @@ mod tests {
             ("---\ndescription: \"a\\nb\"\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
             ("---\ndescription: x\nname: grill\n---\nAsk.\n", "frontmatter.name: not read: a skill's frontmatter holds description and chats"),
             ("---\ndescription: x\n# note\n---\nAsk.\n", "frontmatter: \"# note\" is not a key: value line"),
-            ("---\ndescription: x\nchats: [Slack]\n---\nAsk.\n", "frontmatter.chats: \"Slack\" is not a chat: one of wizard, assistant, plugin or an annex name"),
-            ("---\ndescription: x\nchats: [slack_]\n---\nAsk.\n", "frontmatter.chats: \"slack_\" is not a chat: one of wizard, assistant, plugin or an annex name"),
-            ("---\ndescription: x\nchats: [annex]\n---\nAsk.\n", "frontmatter.chats: \"annex\" is not a chat: one of wizard, assistant, plugin or an annex name"),
+            ("---\ndescription: x\nchats: [Slack]\n---\nAsk.\n", "frontmatter.chats: \"Slack\" is not a chat: one of assistant, plugin or an annex name"),
+            ("---\ndescription: x\nchats: [slack_]\n---\nAsk.\n", "frontmatter.chats: \"slack_\" is not a chat: one of assistant, plugin or an annex name"),
+            ("---\ndescription: x\nchats: [annex]\n---\nAsk.\n", "frontmatter.chats: \"annex\" is not a chat: one of assistant, plugin or an annex name"),
             ("---\ndescription: x\nchats: [obeya, obeya]\n---\nAsk.\n", "frontmatter.chats: obeya is there twice"),
             ("---\ndescription: x\nchats: []\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
             ("---\ndescription: x\nchats:\n---\nAsk.\n", "frontmatter.chats: expected at least one chat"),
-            ("---\ndescription: x\nchats: obeya\n---\nAsk.\n", "frontmatter.chats: expected a list of chats, such as [obeya, wizard]"),
-            ("---\ndescription: x\nchats: [obeya]\nchats: [wizard]\n---\nAsk.\n", "frontmatter.chats: there twice"),
-            ("---\ndescription: x\nchats: [obeya,, wizard]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
+            ("---\ndescription: x\nchats: obeya\n---\nAsk.\n", "frontmatter.chats: expected a list of chats, such as [obeya, assistant]"),
+            ("---\ndescription: x\nchats: [obeya]\nchats: [plugin]\n---\nAsk.\n", "frontmatter.chats: there twice"),
+            ("---\ndescription: x\nchats: [obeya,, plugin]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
             ("---\ndescription: x\nchats: [, obeya]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
             ("---\ndescription: x\nchats: [obeya,]\n---\nAsk.\n", "frontmatter.chats: an empty item"),
         ];
