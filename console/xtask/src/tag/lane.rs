@@ -654,7 +654,10 @@ mod tests {
             tehas_core::plugin::vetted::Word::Vetted,
             "the shipped entry of a final release is vetted"
         );
-        assert!(d.entry.blessed, "the shipped entry of a final release is blessed");
+        assert!(
+            d.entry.blessed,
+            "the shipped entry of a final release is blessed"
+        );
     }
 
     /// The release binds the default entry's repository: the release

@@ -816,7 +816,10 @@ fn a_recorded_release_document_makes_pin_and_entry_one_release() {
     moved.component = "e".repeat(64);
     let why = release_routes_sha256(&pin_of(&moved), &entry_of(&doc), &doc.component)
         .expect_err("a pin of another component than the entry names");
-    assert!(why.contains("names another component than its adapter pin"), "{why}");
+    assert!(
+        why.contains("names another component than its adapter pin"),
+        "{why}"
+    );
     let why = release_routes_sha256(&pin_of(&doc), &entry_of(&doc), &"a".repeat(64))
         .expect_err("an installed component that is not the document's");
     assert!(why.contains("not the one this release pins"), "{why}");
