@@ -2012,34 +2012,38 @@ fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
     )
 }
 
-/// A tickets handle for a read a person waits on, on the branch the
-/// instance holds: where an adapter host exists for `home`
-/// (`tehas_core::features::adapter_installed_in`, the half the poll's
-/// callers check too) and `adapter_sock_dir` names its socket directory
-/// from the environment or the plugin part's drop in, the operator's site
-/// over the console's own caller socket, asked as the factory by `caller`;
-/// `Err` with the reason when there is no handle: a drop in that names no
-/// usable directory, a host that is down or silent, an unreadable project
-/// pin, or a site that serves no tickets port. The caller refuses on an
-/// `Err` and asks GitHub no other way. Where no adapter host is installed
-/// and on for the home, or neither name gives a directory, `direct` is the
-/// handle, as on a host before the plugin part and as the poll reads; on
-/// the adapter branch it never runs, so no runner of gh is made there.
+/// The operator's site of the instance the settings `lookup` and `home`
+/// name, the three answers a caller of the adapter host acts on:
+/// `Ok(Some(site))` names the operator's site, over the console's own
+/// caller socket, at the socket directory this instance's operator is
+/// asked at, `Ok(None)` means this instance has no adapter host to ask and
+/// the caller reads GitHub directly, as the poll's callers do, and `Err`
+/// is the line naming what stands in the way, so a person can act on it.
 /// `pin` is the project's id on record as the caller read it, which the
-/// site holds its writes to.
-pub fn operator_tickets(
+/// site holds its writes to. The rule is the one the reads follow: the gh
+/// stub of the suites and a lab build keeps its callers on the gh of their
+/// own PATH, whatever the host holds, as every other caller of the adapter
+/// host does there; the adapter host is taken only where it is installed
+/// and on for this home (`tehas_core::features::adapter_installed_in`, the
+/// half the poll's callers check through `adapter_host_in` before them),
+/// so a host with no adapter program reads GitHub directly whatever a
+/// drop in names; and the socket directory is the one `adapter_sock_dir`
+/// settles, from the environment or the plugin part's drop in, its
+/// refusals passing through in the drop in's own words. A caller refuses
+/// on an `Err` and asks GitHub no other way; on `Ok(None)` its own handle
+/// of the direct path answers, and on the adapter branch no runner of gh
+/// is made.
+pub fn operator_site_in(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
-    caller: &'static str,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
-    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
-) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
     // The suites and a lab build keep their callers on the gh of their own
-    // PATH: under the gh stub the direct handle answers, whatever the host
+    // PATH: under the gh stub the direct path answers, whatever the host
     // holds, as every other caller of the adapter host does there.
     let get = |name: &str| lookup(name).unwrap_or_default();
     if tehas_core::features::gh_stub_in(&get) {
-        return Ok(direct());
+        return Ok(None);
     }
     // The branch is the poll's rule with the directory settled the
     // helper's way: the adapter host is taken only where it is installed
@@ -2047,20 +2051,43 @@ pub fn operator_tickets(
     // adapter_host_in before them. Where no host is installed, the caller
     // reads GitHub directly whatever a drop in names, as the poll does.
     if !tehas_core::features::adapter_installed_in(lookup, home) {
-        return Ok(direct());
+        return Ok(None);
     }
     match adapter_sock_dir(lookup)? {
-        // The instance has an adapter host: the read asks its operator,
-        // and the caller's maker of a gh handle never runs.
-        Some(dir) => {
+        // The instance has an adapter host: the caller asks its operator,
+        // and no runner of the direct path is made behind this answer.
+        Some(dir) => operator_site(lookup, home, &dir, pin).map(Some),
+        // The plugin part never ran for this instance: the caller reads
+        // GitHub directly, as the poll's callers do.
+        None => Ok(None),
+    }
+}
+
+/// A tickets handle for a read a person waits on, on the branch the
+/// instance holds: the operator's site where `operator_site_in` settles
+/// one, asked as the factory by `caller`; `Err` with the reason when there
+/// is no handle, the refusal in the words `operator_site_in` gives, or the
+/// answer of a site that serves no tickets port. The caller refuses on an
+/// `Err` and asks GitHub no other way. Where `operator_site_in` answers no
+/// site, `direct` is the handle, as on a host before the plugin part and
+/// as the poll reads; on the adapter branch it never runs, so no runner of
+/// gh is made there.
+pub fn operator_tickets(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    caller: &'static str,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
+) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+    match operator_site_in(lookup, home, pin)? {
+        // The read asks the operator's site, and the caller's maker of a
+        // gh handle never runs.
+        Some(site) => {
             use tehas_ports::{Actor, Caller, Scope};
-            let site = operator_site(lookup, home, &dir, pin)?;
             site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
                 .map_err(|_| "no site serves the tickets port".to_string())
         }
-        // The plugin part never ran for this instance: the caller reads
-        // GitHub directly, as the poll's callers do.
         None => Ok(direct()),
     }
 }

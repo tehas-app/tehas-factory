@@ -7,7 +7,7 @@
 //! evidence. The counter of the caller's maker pins the rule that the
 //! adapter branch runs no built-in handle, gh runner included.
 
-use super::super::operator_tickets;
+use super::super::{operator_site_in, operator_tickets};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -610,4 +610,104 @@ fn an_unreadable_project_pin_is_said_by_name() {
     assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The settle of the operator's site answers `Ok(None)`, the direct path's
+/// answer, wherever the caller reads GitHub directly: under the gh stub,
+/// whatever the host holds and whatever a drop in names; where install.sh
+/// left no adapter host's program, whatever a drop in names; and where
+/// neither the environment nor a drop in names a directory.
+#[test]
+fn the_settle_answers_no_site_where_the_caller_reads_directly() {
+    // Under the gh stub the caller stays on the gh of its own PATH, even
+    // beside an installed adapter host and a drop in naming a directory.
+    let person = person_home("stubnone");
+    plant_drop_in(
+        &person,
+        "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=/var/lib/tehas/x/sock\n",
+    );
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(tehas_core::features::GH_STUB_VAR, "1"),
+        home_pair(&person),
+    ];
+    let home = installed();
+    assert!(
+        matches!(
+            operator_site_in(&lookup(&pairs), Some(&home), Ok(None)),
+            Ok(None)
+        ),
+        "the gh stub keeps the caller on its own gh"
+    );
+    // No adapter host's program in the home: the drop in alone is no
+    // evidence, and the caller reads GitHub directly.
+    let none_home = not_installed();
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        home_pair(&person),
+    ];
+    assert!(
+        matches!(
+            operator_site_in(&lookup(&pairs), Some(&none_home), Ok(None)),
+            Ok(None)
+        ),
+        "a host with no adapter program has no operator to ask"
+    );
+    let _ = std::fs::remove_dir_all(&none_home);
+    // The adapter host stands in the home, but neither the environment nor
+    // a drop in names a directory: there is no operator to ask there.
+    let bare = person_home("nobadir");
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        home_pair(&bare),
+    ];
+    assert!(
+        matches!(
+            operator_site_in(&lookup(&pairs), Some(&home), Ok(None)),
+            Ok(None)
+        ),
+        "no directory named is no operator to ask"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+/// The settle passes the drop in's refusal through in the drop in's own
+/// words: the file it stands in, the setting it should hold, the directory
+/// the units take there, and which of the two it lacks.
+#[test]
+fn the_settle_passes_the_drop_in_refusal_through() {
+    let person = person_home("passthrough");
+    let path = plant_drop_in(&person, "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n");
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        home_pair(&person),
+    ];
+    let home = installed();
+    let Err(why) = operator_site_in(&lookup(&pairs), Some(&home), Ok(None)) else {
+        panic!("a drop in that names a blank directory is refused");
+    };
+    assert!(
+        why.contains(tehas_core::features::ADAPTER_SOCK_VAR),
+        "the line names the setting the file should hold: {why}"
+    );
+    assert!(
+        why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
+        "the line names the drop in that stands in the way: {why}"
+    );
+    assert!(
+        why.contains("names a blank TEHAS_ADAPTER_SOCK_DIR"),
+        "the line says what the file lacks: {why}"
+    );
+    assert!(
+        why.contains("/var/lib/tehas/<id>/sock"),
+        "the line names the directory the units take there: {why}"
+    );
+    assert!(
+        why.contains(&path.display().to_string()),
+        "the line names the file itself: {why}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&person);
 }
