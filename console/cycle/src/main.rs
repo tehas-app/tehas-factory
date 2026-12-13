@@ -658,6 +658,16 @@ fn writes(
     Ok(writes)
 }
 
+/// The host a finish run asks, from a `PATH` value: the two lookups decide
+/// on whether the preflight kept the operator's site. Where it did, the
+/// finish builds its host and asks its ports with the tool not on the path,
+/// and a call that names the tool is refused by the host itself; the push
+/// keeps the host's git credential either way. Where it did not, both
+/// lookups and every run stay as they are.
+fn finish_host(path: &str) -> Result<finish::Live, String> {
+    finish::Live::on_path(path, served())
+}
+
 /// What a finish asks of the code host, from the GitHub adapter's site acting
 /// as the factory's account, its gh the host's own under the finish's bound.
 /// On the adapter branch the handles come from the operator's site
@@ -1022,7 +1032,7 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
         }
     };
     ports_start(&plan.home);
-    let mut host = match finish::Live::new() {
+    let mut host = match finish_host(&std::env::var("PATH").unwrap_or_default()) {
         Ok(host) => host,
         Err(e) => fail(e),
     };
@@ -1560,6 +1570,43 @@ mod tests {
         drop(served);
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&installed_home);
+    }
+
+    /// The finish's host follows the verb's preflight: served, the lookups
+    /// build it with the tool not on the path; direct, they refuse the run
+    /// before it begins, as they do today.
+    #[test]
+    fn the_finish_host_follows_the_verb_preflight() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        // A path of one directory holding git and no gh: what the lookups ask.
+        let dir = temp("finishhost");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("the directory is made");
+        let git = std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .map(|d| PathBuf::from(d).join("git"))
+            .find(|p| p.is_file())
+            .expect("git is on PATH");
+        std::os::unix::fs::symlink(&git, bin.join("git")).expect("git stands in the directory");
+        let path = bin.display().to_string();
+        let home = installed();
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, sock) = served.env();
+        preflight(&lookup(&[NAMED, (name, sock.to_str().unwrap())]), &home)
+            .expect("the operator answers");
+        assert!(super::served());
+        super::finish_host(&path).expect("served, the finish builds its host without the tool");
+        // Direct: the lookup refuses the run before it begins, as today.
+        clear();
+        let why = super::finish_host(&path).expect_err("direct, the tool is wanted");
+        assert!(why.contains("gh is not on PATH"), "{why}");
+        clear();
+        drop(served);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

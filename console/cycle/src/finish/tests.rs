@@ -598,6 +598,61 @@ fn the_work_a_stopped_cycle_left_is_pushed_and_opened_as_a_draft() {
     assert!(!h.calls.iter().any(|(p, _)| p == "gh"), "{:?}", h.calls);
 }
 
+/// A directory holding `git` and nothing else, as a `PATH`: the path a case
+/// asks the finish's lookups with when the tool is meant not to stand.
+fn toolless_path(dir: &Path) -> String {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(git_program(), bin.join("git")).unwrap();
+    bin.display().to_string()
+}
+
+/// Served, the finish builds its host and asks its ports with the tool not
+/// on the path: the rebase, the count of the open pull requests and the
+/// draft all cross, and the tool runs nowhere.
+#[test]
+fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
+    let w = World::new("served-no-tool");
+    w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
+    let mut host = Live::on_path(&toolless_path(&w.dir), true)
+        .expect("served, the tool's absence is no refusal");
+    let mut ports = w.ports();
+    let got = finish(&w.plan(), &mut host, &mut ports);
+    assert_eq!(got.why, "", "the run refused: {}", got.why);
+    assert_eq!(got.url, w.draft_link(), "the draft did not cross the ports");
+    assert!(w.remote_has("finish/issue-7"), "the branch was not pushed");
+    assert_eq!(w.drafts().len(), 1, "{:?}", w.drafts());
+}
+
+/// The host built served without the tool still refuses a call that names
+/// it, in the words the host has always used for a tool that is not there.
+#[test]
+fn a_host_built_without_the_tool_refuses_a_call_that_names_it() {
+    let w = World::new("served-no-tool-call");
+    let mut host = Live::on_path(&toolless_path(&w.dir), true).expect("built served");
+    let d = host.run("gh", &[], &w.dir);
+    assert!(!d.ok(), "{d:?}");
+    assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
+}
+
+/// Unserved, both lookups stay as they are: without the tool the host is
+/// refused before the run begins, and with it it is built as today. git is
+/// wanted on both paths: it runs every step of a run.
+#[test]
+fn the_unserved_lookups_stay_as_they_are() {
+    let w = World::new("lookups");
+    let path = toolless_path(&w.dir);
+    let why = Live::on_path(&path, false).expect_err("unserved, the tool is wanted");
+    assert_eq!(why, "gh is not on PATH");
+    tehas_core::testing::stub_gh(w.dir.join("bin"), "exit 0").unwrap();
+    Live::on_path(&path, false).expect("with the tool, built as today");
+    let bare = w.dir.join("bare");
+    fs::create_dir_all(&bare).unwrap();
+    let why =
+        Live::on_path(&bare.display().to_string(), true).expect_err("git is wanted served too");
+    assert_eq!(why, "git is not on PATH");
+}
+
 #[test]
 fn a_shallow_workspace_is_rebased_onto_a_default_branch_that_moved_past_its_depth() {
     let w = World::new("shallow");
