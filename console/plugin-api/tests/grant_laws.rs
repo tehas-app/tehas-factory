@@ -3,6 +3,7 @@
 //! imports on a stub of every port. The stub answers everything and writes
 //! down each call, so a law can say a refused call reached no port.
 
+use tehas_core::plugin::channel::Allowed;
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Host as _, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::git::{Change, Commit, Host as GitHost, TreeEntry};
 use tehas_plugin_api::bindings::tehas::plugin::log::Host as LogHost;
@@ -1007,4 +1008,45 @@ fn a_viewer_run_has_no_keep_and_no_model() {
         }
         assert_eq!(h.ports().calls.len(), 20, "{ctx:?}");
     }
+}
+
+/// Law: a run's grants read across to core's own check of the frame:
+/// `git` when `product` or `history` is granted, the token budget when
+/// `model:` is; and the viewer half is `for_ctx` followed by the
+/// conversion: a run narrowed for a viewer converts with no model
+/// whatever it was granted, the narrowing being the one thing that
+/// holds the context rule.
+#[test]
+fn grants_read_across_and_for_ctx_narrows_the_viewer_first() {
+    assert_eq!(
+        Allowed::from(&Grants::new([])),
+        Allowed {
+            git: false,
+            tokens: None,
+        }
+    );
+    assert_eq!(
+        Allowed::from(&Grants::new([Grant::History])),
+        Allowed {
+            git: true,
+            tokens: None,
+        }
+    );
+    assert_eq!(
+        Allowed::from(&Grants::new([Grant::Product, Grant::Model { tokens: 100 }])),
+        Allowed {
+            git: true,
+            tokens: Some(100),
+        }
+    );
+    let viewer = Ctx::pressed("octocat", true).expect("a pressed ctx");
+    let grants = Grants::new([Grant::Product, Grant::Model { tokens: 100 }]).for_ctx(&viewer);
+    assert_eq!(
+        Allowed::from(&grants),
+        Allowed {
+            git: true,
+            tokens: None,
+        },
+        "a viewer kept its model"
+    );
 }

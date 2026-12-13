@@ -22,6 +22,7 @@ use std::fmt;
 
 use crate::bindings::tehas::plugin::types::Error;
 use crate::ctx::Ctx;
+use tehas_core::plugin::channel::Allowed;
 
 /// The longest path or revision a call may pass.
 const TEXT_MAX: usize = 4096;
@@ -220,6 +221,21 @@ impl Grants {
             Root::Live(Some(l)) => granted(self.live.contains(l), &format!("live:{}", l.word())),
             Root::Given(_) if write => read_only("/given"),
             Root::Given(_) => granted(self.files.is_some(), "files:<n>"),
+        }
+    }
+}
+
+/// A run's grants read across to the core's side of the run's socket:
+/// the git calls run on a product or history grant, and a chat on the
+/// model grant. This reads the grants as given and does not apply the
+/// context rule: the caller passes grants already narrowed with
+/// `Grants::for_ctx`, and a viewer's grants must be narrowed there
+/// first, so a viewer's read-across gives no model to the core side.
+impl From<&Grants> for Allowed {
+    fn from(g: &Grants) -> Allowed {
+        Allowed {
+            git: g.product || g.history,
+            tokens: g.model,
         }
     }
 }
