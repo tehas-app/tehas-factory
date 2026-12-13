@@ -708,10 +708,9 @@ where the adapter host is installed and on for the instance's home, the
 half the poll's callers gate on too: without the installed program the
 read goes to GitHub directly whatever the drop in names. A host that has
 neither reads GitHub directly, as the poll does: `libexec/tehas-adapter`
-is in every release install and is no evidence of an adapter host on its
-own. Where the read
-has no site, the command names that and records nothing; it never asks
-GitHub another way.
+is in every release install and is no evidence of an adapter host on its own.
+Where the read has no site, the command names that and records nothing; it
+never asks GitHub another way.
 
 Nothing starts at once and nothing passes a hold. The next poll starts the
 issue under the rules every start passes: the slots and the limit, a pause or
