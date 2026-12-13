@@ -521,7 +521,7 @@ mod tests {
             .lines()
             .find_map(|l| {
                 let rest = l.trim().strip_prefix("needs: [")?;
-                Some(rest.strip_suffix(']')?)
+                rest.strip_suffix(']')
             })
             .into_iter()
             .flat_map(|s| s.split(','))
