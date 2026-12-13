@@ -71,7 +71,7 @@ pub fn main(words: &[OsString]) -> u8 {
             return 1;
         }
     }
-    if !reads(&args) {
+    if !container_reads(&args) {
         // Told by its first two words, as the shell shim told it: what a
         // cycle's log has always shown. Said on standard error only: the
         // host's read-only log is the host's, and no container writes it.
@@ -125,6 +125,27 @@ pub fn main(words: &[OsString]) -> u8 {
     let _ = io::stdout().write_all(&out.stdout);
     let _ = io::stderr().write_all(&out.stderr);
     u8::try_from(code(&out)).unwrap_or(1)
+}
+
+/// The host's read rule ([`reads`]), held tighter for an `api` call the way
+/// the shell shim held it (tehas-app/tehas-factory#4879): a short word whose
+/// first letter after the i's is not q, t, X, f or F is a flag the rule does not
+/// read, the header flag among them, so the call counts as a write. No call
+/// site of the host passes one to the api command.
+fn container_reads(args: &[String]) -> bool {
+    let unread = |a: &String| {
+        let Some(r) = a.strip_prefix('-') else {
+            return false;
+        };
+        if r.is_empty() || r.starts_with('-') {
+            return false;
+        }
+        !matches!(
+            r.trim_start_matches('i').chars().next(),
+            None | Some('q' | 't' | 'X' | 'f' | 'F')
+        )
+    };
+    reads(args) && !(args.first().is_some_and(|a| a == "api") && args[1..].iter().any(unread))
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -331,6 +352,31 @@ mod tests {
 
     fn s(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn a_short_flag_the_rule_does_not_read_is_a_write_in_the_container() {
+        assert!(!container_reads(&s(&[
+            "api",
+            "-H",
+            "Accept:x",
+            "repos/o/r/issues"
+        ])));
+        assert!(!container_reads(&s(&[
+            "api",
+            "-iH",
+            "Accept:x",
+            "repos/o/r/issues"
+        ])));
+        assert!(container_reads(&s(&["api", "-i", "repos/o/r/issues"])));
+        assert!(container_reads(&s(&[
+            "api",
+            "-q",
+            ".x",
+            "repos/o/r/issues"
+        ])));
+        assert!(container_reads(&s(&["api", "-XGET", "repos/o/r/issues"])));
+        assert!(container_reads(&s(&["issue", "view", "1", "-R", "o/r"])));
     }
 
     #[test]
