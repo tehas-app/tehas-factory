@@ -133,6 +133,33 @@ fn read(bytes: &[u8]) -> Option<GateAnswer> {
     serde_json::from_slice(bytes).ok()
 }
 
+/// The issues a gate holds for want of an answer, kept where the hold is
+/// decided. A holder that decides to hold an act records the issue the act
+/// stands on with [`Held::hold`]: each held issue stands once, in the
+/// order first held, and [`Held::issues`] reads them for the crash loop
+/// alert to quote. [`crash_loop`] is the one renderer of that alert; the
+/// tracker renders nothing itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    issues: Vec<u64>,
+}
+
+impl Held {
+    /// Record that a gate holds an act of the issue. An issue already held
+    /// stands where it was first held: a second hold records nothing.
+    pub fn hold(&mut self, issue: u64) {
+        if !self.issues.contains(&issue) {
+            self.issues.push(issue);
+        }
+    }
+
+    /// The held issues, in the order first held: what [`crash_loop`]
+    /// quotes.
+    pub fn issues(&self) -> &[u64] {
+        &self.issues
+    }
+}
+
 /// The alert of the operator's crash loop, for the factory's owners: core
 /// runs on, and it names each issue a gate holds for want of an answer,
 /// once, in order.
@@ -404,6 +431,27 @@ mod tests {
             allowed += usize::from(gate == Gated::Allow);
         }
         assert!(allowed > 0, "no mutant was an allow: the law tests nothing");
+    }
+
+    /// The tracker records a held issue once, in the order first held, and
+    /// `crash_loop` quotes what it reads.
+    #[test]
+    fn a_held_issue_stands_once_in_the_order_first_held() {
+        let mut held = Held::default();
+        for issue in [40u64, 12, 40, 3, 12] {
+            held.hold(issue);
+        }
+        assert_eq!(held.issues(), &[40, 12, 3]);
+        let alert = crash_loop(held.issues());
+        assert!(alert.contains("Gates hold #3, #12, #40 until"), "{alert}");
+    }
+
+    /// A tracker nothing holds names no issue.
+    #[test]
+    fn a_tracker_nothing_holds_names_no_issue() {
+        let held = Held::default();
+        assert!(held.issues().is_empty());
+        assert!(crash_loop(held.issues()).ends_with("No gate holds an issue."));
     }
 
     #[test]
