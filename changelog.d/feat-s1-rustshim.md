@@ -18,3 +18,7 @@
   sign or from standard input with a bare dash is text the rule cannot
   read, and such an ask is held back as a write. The variable flag
   carries no document at all, so what stands behind it is no query.
+- An ask that assigns its query twice is read by the host only as the
+  assignment that stands last, and an assignment through the variable flag
+  holds the ask back as a write in every form it joins, the value written
+  joined to the flag itself included.
