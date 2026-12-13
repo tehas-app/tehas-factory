@@ -43,13 +43,22 @@ fresh() {
   g clone --quiet "$origin" "$work"
   mkdir -p "$work/scripts"
   cp "$T_ROOT/scripts/tag-release.sh" "$T_ROOT/scripts/tag-deploy.sh" "$work/scripts/"
+  # The final gate is the release gate on the speed lane: this gh answers a
+  # green run with the proofs on the head of the remote, so a case that
+  # reaches the gate passes it and runs no gate of its own. The cases of
+  # the lane section stub gh over it and answer otherwise.
+  t_stub gh 'case "$1 $2" in
+  "run list")
+    c=$(git -C "$T/origin.git" rev-parse "main^{commit}")
+    printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" ;;
+esac'
 }
 tags() { git -C "$origin" tag --list | sort -V | tr '\n' ' '; }
 
 t_case "a head that carries the newest tag is left as it is"
 fresh
 g -C "$work" fetch --quiet --tags --force origin
-t_run "$work/scripts/tag-release.sh --local-gate"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 0
 t_eq "$(tail -n 1 <<<"$t_out")" v0.1.0
 t_contains "$t_out" "already v0.1.0"
@@ -57,46 +66,49 @@ t_eq "$(tags)" "v0.1.0 "
 
 t_case "a new commit is tagged with the next patch and the tag is pushed"
 commit second
-t_run "$work/scripts/tag-release.sh --local-gate 2>/dev/null"
+t_run "$work/scripts/tag-release.sh 2>/dev/null"
 t_eq "$t_rc" 0
 t_eq "$t_out" v0.1.1
 t_eq "$(tags)" "v0.1.0 v0.1.1 "
 t_eq "$(head_of v0.1.1)" "$(head_of)"
 t_eq "$(git -C "$origin" cat-file -t v0.1.1)" tag
 t_eq "$(git -C "$origin" tag -l --format='%(contents:subject)' v0.1.1)" "Release v0.1.1 - second"
-t_eq "$(t_calls verify)" ran
+# A final takes the release gate: the gh stub was asked, no gate ran here.
+t_contains "$(t_calls gh)" "run list --workflow release-gate.yml"
+t_eq "$(t_calls verify)" ""
 t_eq "$(git -C "$work" worktree list | wc -l)" 1
 
-t_case "a failed gate makes no tag"
+t_case "a failed local gate on an alpha makes no tag"
 commit broken
 echo 1 >"$T/verify_rc"
-t_run "$work/scripts/tag-release.sh --local-gate"
+t_run "$work/scripts/tag-release.sh --pre alpha --local-gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "the gate failed"
 t_eq "$(tags)" "v0.1.0 v0.1.1 "
 t_eq "$(git -C "$work" worktree list | wc -l)" 1
 
-t_case "--no-verify skips the gate, --message names the release"
-rm -f "$T/calls/verify"
-t_run "$work/scripts/tag-release.sh --no-verify --message 'by hand' 2>/dev/null"
+t_case "--no-verify skips the gate for a beta, --message names the release"
+rm -f "$T/calls/verify" "$T/calls/gh"
+t_run "$work/scripts/tag-release.sh --pre beta --no-verify --message 'by hand' 2>/dev/null"
 rm -f "$T/verify_rc"
-t_eq "$t_out" v0.1.2
+t_eq "$t_out" v0.1.2-beta.1
 t_eq "$(t_calls verify)" ""
-t_eq "$(git -C "$origin" tag -l --format='%(contents:subject)' v0.1.2)" "Release v0.1.2 - by hand"
+t_eq "$(t_calls gh)" ""
+t_eq "$(git -C "$origin" tag -l --format='%(contents:subject)' v0.1.2-beta.1)" "Release v0.1.2-beta.1 - by hand"
 
 t_case "it tags the remote's head, not the checkout's"
 commit third
 g -C "$work" checkout --quiet -b elsewhere v0.1.0
-t_run "$work/scripts/tag-release.sh --local-gate 2>/dev/null"
-t_eq "$t_out" v0.1.3
-t_eq "$(head_of v0.1.3)" "$(head_of)"
+t_run "$work/scripts/tag-release.sh 2>/dev/null"
+t_eq "$t_out" v0.1.2
+t_eq "$(head_of v0.1.2)" "$(head_of)"
 
 t_case "--minor and --major reset the parts below them"
 commit fourth
-t_run "$work/scripts/tag-release.sh --local-gate --minor 2>/dev/null"
+t_run "$work/scripts/tag-release.sh --minor 2>/dev/null"
 t_eq "$t_out" v0.2.0
 commit fifth
-t_run "$work/scripts/tag-release.sh --local-gate --major 2>/dev/null"
+t_run "$work/scripts/tag-release.sh --major 2>/dev/null"
 t_eq "$t_out" v1.0.0
 
 t_case "--dry-run names the tag and makes none"
@@ -116,7 +128,7 @@ g -C "$T/up" tag v0.9.0
 g -C "$T/up" push --quiet origin v0.9.0
 g -C "$T/up" checkout --quiet main
 commit second
-t_run "$work/scripts/tag-release.sh --local-gate"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "v0.9.0 is not on main"
 t_eq "$(tags)" "v0.1.0 v0.9.0 "
@@ -126,7 +138,7 @@ fresh
 commit second
 printf '#!/bin/sh\nexit 1\n' >"$origin/hooks/pre-receive"
 chmod +x "$origin/hooks/pre-receive"
-t_run "$work/scripts/tag-release.sh --local-gate"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "pushing v0.1.1 to origin failed"
 t_eq "$(git -C "$work" tag --list v0.1.1)" ""
@@ -141,21 +153,21 @@ changelog() {
 t_case "no Adopter action under Unreleased makes no tag and says what is missing"
 fresh
 changelog '# Changelog\n\n## Unreleased\n\n### Changes\n\n- a change\n'
-t_run "$work/scripts/tag-release.sh --no-verify"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" '"### Adopter action" heading'
 t_eq "$(tags)" "v0.1.0 "
 
 t_case "an Adopter action heading with nothing under it is not one"
 changelog '# Changelog\n\n## Unreleased\n\n### Adopter action\n\n## v0.1.0 (2026-01-01)\n\n### Adopter action\n\nNone.\n'
-t_run "$work/scripts/tag-release.sh --no-verify"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "Unreleased section of CHANGELOG.md needs"
 t_eq "$(tags)" "v0.1.0 "
 
 t_case "an Adopter action over no changes makes no tag and names the empty section"
 changelog '# Changelog\n\n## Unreleased\n\n### Adopter action\n\nNone.\n\n## v0.1.0 (2026-01-01)\n\n### Changes\n\n- a\n\n### Adopter action\n\nNone.\n'
-t_run "$work/scripts/tag-release.sh --no-verify"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "Unreleased section of CHANGELOG.md lists no changes"
 t_eq "$(tags)" "v0.1.0 "
@@ -174,7 +186,7 @@ t_lacks "$t_out" "would tag"
 
 t_case "a changelog with no section for the release makes no tag"
 changelog '# Changelog\n\n## v0.1.0 (2026-01-01)\n\n### Adopter action\n\nNone.\n'
-t_run "$work/scripts/tag-release.sh --no-verify"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "no section for v0.1.1 or Unreleased"
 t_eq "$(tags)" "v0.1.0 "
@@ -182,14 +194,14 @@ t_eq "$(tags)" "v0.1.0 "
 t_case "a head with no CHANGELOG.md makes no tag"
 g -C "$T/up" rm --quiet CHANGELOG.md
 commit "no changelog"
-t_run "$work/scripts/tag-release.sh --no-verify"
+t_run "$work/scripts/tag-release.sh"
 t_eq "$t_rc" 1
 t_contains "$t_out" "has no CHANGELOG.md"
 t_eq "$(tags)" "v0.1.0 "
 
 t_case "the section already renamed to the release's tag counts, and is what tags"
 changelog '# Changelog\n\n## Unreleased\n\n## v0.1.1 (2026-10-21)\n\n### Changes\n\n- a\n\n### Adopter action\n\nSet TEHAS_X.\n'
-t_run "$work/scripts/tag-release.sh --no-verify 2>/dev/null"
+t_run "$work/scripts/tag-release.sh 2>/dev/null"
 t_eq "$t_rc" 0
 t_eq "$t_out" v0.1.1
 t_eq "$(tags)" "v0.1.0 v0.1.1 "
@@ -314,17 +326,51 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "cannot start release-gate.yml"
 t_eq "$(tags)" "v0.1.0 "
 
-t_case "--local-gate runs the gate here and asks no release gate; --no-verify asks neither"
+t_case "an alpha and a beta still take --local-gate and --no-verify, and ask no release gate"
 lane
-t_run "$work/scripts/tag-release.sh --local-gate 2>/dev/null"
-t_eq "$t_out" v0.1.1
+t_run "$work/scripts/tag-release.sh --pre alpha --local-gate 2>/dev/null"
+t_eq "$t_out" v0.1.1-alpha.1
 t_eq "$(t_calls verify)" ran
 t_eq "$(t_calls gh)" ""
 commit third
-t_run "$work/scripts/tag-release.sh --no-verify 2>/dev/null"
-t_eq "$t_out" v0.1.2
+t_run "$work/scripts/tag-release.sh --pre beta --no-verify 2>/dev/null"
+t_eq "$t_out" v0.1.1-beta.1
 t_eq "$(t_calls verify)" ran
 t_eq "$(t_calls gh)" ""
+T_ENV=()
+
+t_case "a final and a release candidate are refused both options that skip the proofs, touching nothing"
+fresh
+commit second
+# The refusal is in the reading of the options: it ends 64 before any call,
+# names the option, says std4 §7's reason, and touches nothing.
+refused() {
+  t_run "$work/scripts/tag-release.sh $1"
+  t_eq "$t_rc" 64
+  t_contains "$t_out" "$2 is refused for a release candidate or a final"
+  t_contains "$t_out" "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included"
+}
+refused --local-gate --local-gate
+refused --no-verify --no-verify
+refused "--pre rc --local-gate" --local-gate
+refused "--pre rc --no-verify" --no-verify
+t_eq "$(t_calls verify)" ""
+t_eq "$(t_calls gh)" ""
+t_eq "$(tags)" "v0.1.0 "
+
+t_case "an alpha asks the release gate without the proofs; a release candidate asks with them"
+lane
+c=$(head_of)
+echo "[$(gate_run 7 "$c" completed success)]" >"$T/runs.started"
+t_run "$work/scripts/tag-release.sh --pre alpha --gate-wait 1"
+t_eq "$t_rc" 0
+t_contains "$(t_calls gh)" "workflow run release-gate.yml --ref main -f commit=$c -f proofs=false"
+commit third
+c=$(head_of)
+echo "[$(gate_run 8 "$c" completed success)]" >"$T/runs.started"
+t_run "$work/scripts/tag-release.sh --pre rc --gate-wait 1"
+t_eq "$t_rc" 0
+t_contains "$(t_calls gh)" "workflow run release-gate.yml --ref main -f commit=$c -f proofs=true"
 T_ENV=()
 
 # The host: the update's status from $T/ssh_rc, its checkout's commit from
