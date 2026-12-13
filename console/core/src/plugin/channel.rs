@@ -42,7 +42,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::grammar::is_hex;
 use crate::plugin::day::DayBook;
@@ -1163,14 +1163,14 @@ impl<S: Read> Read for Timed<'_, S> {
     }
 }
 
-/// The first hold key of a served socket: this process, told apart from
-/// its own later sockets by the time the socket was taken.
-fn first_key() -> u64 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.subsec_nanos())
-        .unwrap_or(0);
-    (u64::from(std::process::id()) << 32) | u64::from(nanos)
+/// The next hold key: the process id in the high 32 bits and a process
+/// wide counter in the low 32, every served chat taking the next value.
+/// Two served sockets of this process can never share a key, and a key
+/// of another process is told apart by its id.
+fn next_key() -> u64 {
+    static CHATS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let at = CHATS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    (u64::from(std::process::id()) << 32) | u64::from(at)
 }
 
 /// The bytes an answer costs the run's read pool.
@@ -1284,7 +1284,6 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
     };
     let mut pool = limits.read_max;
     let mut left = allowed.tokens;
-    let mut key = first_key();
     loop {
         meter.begin();
         let frame = match read_frame(&mut Timed {
@@ -1342,8 +1341,7 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
                     continue;
                 }
                 left = left.map(|remaining| remaining.saturating_sub(asked));
-                let hold = key;
-                key = key.wrapping_add(1);
+                let hold = next_key();
                 if let Err(refusal) = day.reserve(plugin, grant, hold, held, SystemTime::now()) {
                     settle_left(&mut left, asked, 0);
                     let reply = Reply::Failure(ErrorName::Budget, format!("model.chat: {refusal}"));

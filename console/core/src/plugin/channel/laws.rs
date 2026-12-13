@@ -18,7 +18,8 @@ use crate::testdir::TestDir;
 use super::{
     read_frame, serve, serve_granted, serve_granted_on, Allowed, Answer, Bad, Broken, Call,
     Change, ChangeKind,
-    Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits, Message, Reply, Request, Role,
+    Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits, Message, Reply, Request,
+    Role, next_key,
     Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX, MESSAGES_MAX, PROMPT_MAX,
     REASON_MAX, TEXT_MAX, VERSION,
 };
@@ -1187,6 +1188,20 @@ fn a_pre_send_refusal_spends_nothing_of_the_run() {
         day.spent_today("calc", std::time::SystemTime::now()),
         0,
         "a refusal before the model spent the day"
+    );
+}
+
+/// Law: the hold keys of one process never meet: each served chat takes
+/// a fresh one, so two served sockets cannot reserve under one key.
+#[test]
+fn served_hold_keys_are_always_fresh() {
+    let first = next_key();
+    let second = next_key();
+    assert_ne!(first, second, "one key stood twice in this process");
+    assert_eq!(
+        first >> 32,
+        u64::from(std::process::id()),
+        "the key does not name this process"
     );
 }
 
