@@ -614,18 +614,11 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     github::give_session_tokens("tehas plan")?;
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
-    // The run's writes, with the parts of the branch given once: the
-    // settle of the operator's site itself runs only where a write is
-    // about to happen, on the notices and on the filing. The turn's reads
-    // stay on gh, the issue text and the label events: they need only
-    // issue read, so a turn reads one way and writes the other, by design.
-    let host_lookup = tehas_core::features::env_lookup;
-    let writes = Branch::of_the_host(&host_lookup);
     if w.brief.is_empty() && chose_update(&w.keep, &w.answer) {
         return Ok(update_issue(w));
     }
     if w.brief.is_empty() && chose_file(&w.keep, &w.answer) {
-        return Ok(file_plan_on(w, &writes));
+        return Ok(file_plan(w));
     }
 
     // The bot's identity is the tehas user's own.
@@ -686,6 +679,13 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
 
     let mut new = String::new();
     if give {
+        // The run's writes, with the parts of the branch given once: the
+        // settle of the operator's site itself runs only where a write is
+        // about to happen, on each notice. The turn's reads stay on gh,
+        // the issue text and the label events: they need only issue read,
+        // so a turn reads one way and writes the other, by design.
+        let host_lookup = tehas_core::features::env_lookup;
+        let writes = Branch::of_the_host(&host_lookup);
         if w.brief.is_empty() {
             new = reply_images(w, &images, &writes)?;
         } else {
