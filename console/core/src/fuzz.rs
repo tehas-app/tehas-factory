@@ -4,11 +4,10 @@
 //! the origins of 10.1's vetting and the admin `frame:` words, the reader
 //! of a gate answer, and the page and JavaScript readers of vetting. Each
 //! body holds the property of its reader, so the target, the corpus and
-//! the law have one owner: also the core's served end of a run's socket,
-//! and the core's day of model tokens. The default-off `fuzzing` feature
-//! names this
-//! module for the fuzz workspace, and `test` for the corpora: a build for
-//! shipping leaves it out.
+//! the law have one owner. The surface also covers the core's served end
+//! of a run's socket, and the core's day of model tokens. The default-off
+//! `fuzzing` feature names this module for the fuzz workspace, and `test`
+//! for the corpora: a build for shipping leaves it out.
 
 use serde_json::Value;
 
@@ -303,7 +302,7 @@ pub fn door_serve(bytes: &[u8]) {
 /// driven as a run's door would drive it. Two bytes make one operation:
 /// a reserve, a settle of a held call, a step of the clock, a reopen of
 /// the book. The day of a plugin never passes its cap of 50 grants, and
-/// a reopened book reads the same day as the handle that wrote it.
+/// a reopened book never reads past it.
 pub fn day_book(bytes: &[u8]) {
     use crate::home::Home;
     use crate::plugin::day::DayBook;

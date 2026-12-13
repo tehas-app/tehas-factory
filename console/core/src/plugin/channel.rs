@@ -1018,7 +1018,9 @@ pub struct Limits {
     /// every read past the first is armed with only the time this
     /// deadline has left, so no frame leans on a fresh timeout per read.
     pub frame_deadline: Duration,
-    /// How many frames the peer may send per second, on average.
+    /// The hard cap on the frames in any one second: a sliding
+    /// one-second window, and the stream is cut past it. Not an
+    /// average: a burst over the cap is a flood at once.
     pub frames_per_sec: u32,
     /// How many frames the peer may send over one socket.
     pub frames_max: u32,

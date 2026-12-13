@@ -227,8 +227,10 @@ impl Grants {
 
 /// A run's grants read across to the core's side of the run's socket:
 /// the git calls run on a product or history grant, and a chat on the
-/// model grant. The context rule is applied by `Grants::for_ctx` before
-/// the read-across, so a viewer's grants give no model to the core side.
+/// model grant. This reads the grants as given and does not apply the
+/// context rule: the caller passes grants already narrowed with
+/// `Grants::for_ctx`, and a viewer's grants must be narrowed there
+/// first, so a viewer's read-across gives no model to the core side.
 impl From<&Grants> for Allowed {
     fn from(g: &Grants) -> Allowed {
         Allowed {

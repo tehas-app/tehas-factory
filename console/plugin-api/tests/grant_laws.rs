@@ -1012,10 +1012,12 @@ fn a_viewer_run_has_no_keep_and_no_model() {
 
 /// Law: a run's grants read across to core's own check of the frame:
 /// `git` when `product` or `history` is granted, the token budget when
-/// `model:` is, and the context rule holds the way `for_ctx` holds it:
-/// a viewer context converts with no model whatever it was granted.
+/// `model:` is; and the viewer half is `for_ctx` followed by the
+/// conversion: a run narrowed for a viewer converts with no model
+/// whatever it was granted, the narrowing being the one thing that
+/// holds the context rule.
 #[test]
-fn grants_read_across_to_the_core_side_checks() {
+fn grants_read_across_and_for_ctx_narrows_the_viewer_first() {
     assert_eq!(
         Allowed::from(&Grants::new([])),
         Allowed {

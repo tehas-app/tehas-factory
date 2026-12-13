@@ -397,10 +397,11 @@ fn clean_the_run(run: &Path, sentinel: &Path) {
 
 /// The body of the `run_clean` target: the bytes decode to a tree inside
 /// a run directory, with links out to the sentinel, directories the owner
-/// cannot read or write, a fifo, a socket and a hardlink, and chains past
-/// the depth and the entry counts the cleaning walks; then the cleaning
-/// runs. Either the run directory is gone or the cleaning reports what
-/// stopped it, the sentinel is untouched, and the walk never loops.
+/// cannot read or write, a fifo, a socket and a hardlink, and chains at
+/// most 8 levels deep and at most `BUILD_DIRS_MAX` directories; then the
+/// cleaning runs. Either the run directory is gone or the cleaning
+/// reports what stopped it, the sentinel is untouched, and the walk never
+/// loops.
 pub fn run_clean(data: &[u8]) {
     let keep = scratch("run-clean");
     let root = keep.join("root");

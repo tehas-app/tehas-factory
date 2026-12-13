@@ -5,9 +5,8 @@
 # and the fixed corpora under `corpora/` run in CI as ordinary tests
 # inside the console workspace (the `corpora` module at the foot of
 # `src/fuzz.rs` in `core`, `plugin-api`, `plugin` and `operator`), so a
-# crash or a
-# parse that accepts what the spec refuses fails the gate without a
-# campaign.
+# crash or a parse that accepts what the spec refuses fails the gate
+# without a campaign.
 [workspace]
 # Its own root: nothing above claims it.
 
