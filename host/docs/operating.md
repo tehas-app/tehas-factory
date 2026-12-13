@@ -2565,10 +2565,12 @@ Two things run there:
   run with `proofs=false`, titled `release-gate <commit> without proofs`,
   and such a run gates only an alpha or a beta. A release candidate or a
   release needs a run with both.
-- **Express batches.** `verify.yml` runs a pull request whose title starts
-  with `Express Lane` on `[self-hosted, speedlane]`. Every other pull request
-  into main or a `release/` branch, and every push to them, runs where it
-  always has. A pull request onto another branch runs no gate.
+- **Express batches.** `verify.yml` runs a pull request whose head branch
+  starts with `choo-choore-` or `epic-express-` on `[self-hosted, speedlane]`,
+  with its full gate. Every other pull request into main or a `release/`
+  branch runs on `[self-hosted, tehas]` with only the checks the change can
+  affect, and every push to them runs the full gate where it always has. A
+  pull request onto another branch runs no gate.
 
 ### How a release is gated and tagged
 

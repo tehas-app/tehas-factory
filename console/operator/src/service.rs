@@ -280,8 +280,11 @@ fn write_answer(stream: &mut UnixStream, key: u64, id: u32, answer: &Answer) -> 
 /// A fresh set of run directories under the operator's directory `op`,
 /// named by the door's own run count. A name that stands was left by an
 /// earlier door that died mid-run: it is tried again with the next
-/// number, a bounded few times, and never entered.
-fn made_dirs(made: &AtomicU64, op: &Path, plugin: &str) -> Result<RunDirs, crate::run::Ended> {
+/// number, a bounded few times, and never entered. The door's start
+/// sweep has usually taken such leftovers already, so the first name is
+/// free. Public for the laws, which drive the next ask's name the way
+/// the door's run start does.
+pub fn made_dirs(made: &AtomicU64, op: &Path, plugin: &str) -> Result<RunDirs, crate::run::Ended> {
     for _ in 0..8 {
         let run = made.fetch_add(1, Ordering::Relaxed);
         match RunDirs::fresh(op, plugin, run, false) {
@@ -976,6 +979,23 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
             group_gid
         )
     })?;
+    // The sets a killed or crashed run left under runs/ go now, once,
+    // before the door takes its first ask: a stale set must not squat
+    // on the operator's disk, and its name must not keep a later ask of
+    // that plugin from a free name, since the door's name counter
+    // starts again at zero with it. A set the sweep cannot take is
+    // reported the way the cleaning reports and stands: the door starts
+    // either way.
+    let mut reports = Vec::new();
+    let swept = crate::rundirs::sweep_stale_sets(&op.join("runs"), &mut |why| reports.push(why));
+    for why in reports {
+        eprintln!("tehas-operator: {why}");
+    }
+    if swept > 0 {
+        eprintln!(
+            "tehas-operator: the sweep took {swept} stale run sets from the operator's runs directory"
+        );
+    }
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
     Ok((
         Service::new(

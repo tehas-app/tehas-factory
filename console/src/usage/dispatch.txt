@@ -18,6 +18,10 @@ run.
 Usage:
   tehas dispatch               one poll
   tehas dispatch --dry-run     say what a poll would do, change nothing
+  tehas dispatch --once        one poll, and the command exits: the single
+                               pass under the name a release's control run
+                               asks the dispatcher by, for every rule the
+                               same poll as no argument
   tehas dispatch --soon        ask for a poll and return at once: it writes
                                $TEHAS_HOME/state/dispatch.again, and
                                tehas-dispatch.path starts the poll as its
