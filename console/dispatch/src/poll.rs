@@ -1775,6 +1775,50 @@ mod tests {
         assert!(adopt_login(&home, &named).is_none(), "a named bot stays");
     }
 
+    /// With an upstream named the load is the one answer for who the bot
+    /// is, and it keeps the file's login to the shape of an App: a login
+    /// the load refused is adopted by no poll either, so the poll's
+    /// settings and the environment of what it starts hold no login the
+    /// load would refuse. A login of the App's shape is still adopted,
+    /// as the one a mint wrote after the load.
+    #[test]
+    fn the_poll_adopts_no_login_the_load_refused_by_shape() {
+        struct Upstream(Option<std::ffi::OsString>);
+        impl Upstream {
+            fn name(it: &str) -> Upstream {
+                let kept = std::env::var_os("TEHAS_ADAPTER_UPSTREAM");
+                std::env::set_var("TEHAS_ADAPTER_UPSTREAM", it);
+                Upstream(kept)
+            }
+        }
+        impl Drop for Upstream {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("TEHAS_ADAPTER_UPSTREAM", v),
+                    None => std::env::remove_var("TEHAS_ADAPTER_UPSTREAM"),
+                }
+            }
+        }
+        let _env = Logins::take();
+        let _up = Upstream::name("https://adapter.example.org");
+        let home = home_of("adopt-shape");
+        let none = Settings::parse(&json!({}));
+        std::fs::create_dir_all(Home::new(&*home).token_dir(tehas_core::home::TokenDir::App))
+            .unwrap();
+        // A login login_of accepts and the load's App shape refuses: no
+        // poll takes it as its bot.
+        std::fs::write(Home::new(&*home).state(State::BotLogin), "a--b[bot]\n").unwrap();
+        assert!(
+            adopt_login(&home, &none).is_none(),
+            "a login the load refused by shape is not adopted"
+        );
+        // The login of a mint that wrote the file after the load, of the
+        // App's shape, stands as the poll's bot.
+        std::fs::write(Home::new(&*home).state(State::BotLogin), "acme-app[bot]\n").unwrap();
+        let got = adopt_login(&home, &none).expect("a login of the App's shape is adopted");
+        assert_eq!(got.bot_login, "acme-app[bot]");
+    }
+
     /// A scratch home of this test, with `live/` in it.
     fn home_of(name: &str) -> tehas_core::testdir::TestDir {
         let dir = tehas_core::testdir::TestDir::new(&format!("poll-{name}"));

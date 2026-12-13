@@ -1692,6 +1692,30 @@ fn pending_runs_the_labels_step_once_and_clears_the_record() {
     assert_eq!(h.owed_steps(), "");
 }
 
+/// With an upstream named the owed labels step makes no labels, says why
+/// in setup's words, and is done; the direct factory above still runs them.
+#[test]
+fn an_upstream_factory_s_owed_labels_step_makes_no_labels_and_is_done() {
+    let mut h = host("labels-upstream", 0, "");
+    let mut lines = MINIMAL.to_vec();
+    lines.extend([
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI=\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100\"",
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+    ]);
+    h.instance_with(&lines);
+    h.record(&["labels"]);
+    let r = h.update(&["--pending"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "labels: no labels made: with an upstream named this release leaves the labels out; industry create and upgrade make the labels",
+    );
+    assert_eq!(h.calls("tehas"), "", "no tehas labels was run");
+    assert_eq!(h.owed_steps(), "", "the step is done");
+}
+
 #[test]
 fn the_labels_step_runs_after_the_other_steps_and_a_failing_one_keeps_it_owed() {
     let h = host("labels-last", 0, "");

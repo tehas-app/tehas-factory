@@ -656,7 +656,13 @@ removed fails the install.
 One thing it does besides copying, on a real run only: the product checkout's
 `origin/HEAD` is refreshed, so the commands know the default branch without
 asking the network. To pin another branch, set `TEHAS_BRANCH`. If the
-repository's default branch changes later, run `install.sh` again.
+repository's default branch changes later, run `install.sh` again. With an
+upstream named, this ask runs with `HOME` at the run's own directory under
+`state` and with a clean environment: no netrc, gitconfig, askpass program
+or ssh agent of the person's reaches it, on every path that runs
+`install.sh`, `tehas update` included. When that home does not stand yet,
+the ask is skipped with a `WARN` and the person is told to set
+`TEHAS_BRANCH`.
 
 ### Updating tehas
 

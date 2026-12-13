@@ -462,7 +462,9 @@ line is one of three:
     `TEHAS_WORK_MEMORY`, `TEHAS_DISPATCHER`, `TEHAS_THEME`, `TEHAS_LAYOUT`,
     `TEHAS_LOW_GATE`, `TEHAS_LOW_GATE_WAIT`, `TEHAS_PRIORITY_FIELD`;
   - a `setting` row of `api/renames-1.0.tsv`, which names the key that
-    replaced it or why it went;
+    replaced it or why it went, save `TEHAS_BOT_LOGIN` with an upstream
+    named: the line the factory's manager writes, `<slug>[bot]`, is then
+    read, not refused ([adapter-upstream](#adapter-upstream));
   - a value for a setting of a feature still being built, which names the
     feature.
 
@@ -2097,13 +2099,31 @@ names none.
 empty, `direct` or a well formed upstream: naming an upstream never turns
 the feature off.
 
-In this release no part of tehas speaks to an upstream yet. The adapter
-host's unit carries the four when `bootstrap.sh` writes them on it; the
-host then loads them when it starts, the certificate and its key as
-systemd credentials, stops with exit 78 when one is missing or
-malformed, and sends nothing to an upstream.
+The mint port exists and the factory's own calls use it: with an
+upstream named, the token of a cycle, a planning turn or a session, the
+token of the host's gh and git through the shim, and the ones `console
+ids record` and the `tehas setup` project pin read with are all minted
+through the upstream. The other asks of `tehasbot github-token`,
+`--check`, `--access`, `--release` and `--login`, stop there with 78:
+the App is asked nothing on the upstream path. Where no adapter host
+answers at the setup, the setup defers the project pin and the ids
+record to the first `tehas update`: the update records the project pin
+first, asked of GitHub only when none is on record, and the ids record
+after it, both through the mint, and a mint or a pin read it cannot get
+stops the update with 78 on a line of its own, the state unchanged. A
+person's command reaches the mint port through the socket directory
+named in `~/.config/tehas/adapter-sock.env`, the file `bootstrap.sh
+plugins` writes for it. A `TEHAS_ADAPTER_SOCK_DIR` set but empty, or
+holding bytes that are no text, stops the command with 78 as a bad
+setting does, naming the name: the setting is wrong, and no host is
+missing. The adapter host's unit carries the four when `bootstrap.sh`
+writes them on it; the host then loads them when it starts, the
+certificate and its key as systemd credentials, stops with exit 78 when
+one is missing or malformed, and sends nothing to an upstream until the
+factory asks.
 
-- `tehas api --json` has the word `adapter-upstream` in `features`.
+- `tehas api --json` has the words `adapter-upstream` and
+  `adapter-upstream-login` in `features`.
 - A value of a shape its row refuses stops every command with exit 78 and
   names the setting.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
@@ -2128,7 +2148,43 @@ malformed, and sends nothing to an upstream.
   naming the upstream and the missing setting. With no upstream named,
   either of the two without the other stops every command with exit 78,
   naming both.
-- This release still needs `TEHAS_GITHUB_APP_ID` with an upstream named.
+- With an upstream named the load needs no `TEHAS_GITHUB_APP_ID`: the tokens
+  named above are minted through the upstream, asked of the adapter host
+  through the mint port. With no upstream named it is still needed, and
+  nothing else about the App path changes on the upstream one. An upstream
+  `tehas setup` run takes the same hygiene as the App one, and goes further:
+  every token and credential setting of the person's in the environment and
+  in gh's and git's own config is dropped before any gh or git child of the
+  run starts, the run names those children an empty netrc so `~/.netrc` is
+  not read, and its gh and git children and the git children of its
+  checkout get a HOME of the run's own, an empty directory of mode 0700
+  under the state
+  directory with a link at the name refused, so those children read no home
+  of the person's, no `~/.netrc` of theirs and no git or gh config of
+  theirs, and gh and git over https ask only the factory's shim, so both
+  fail rather than use a login of the person's without the token minted
+  through the upstream. A run whose shim is still missing after its first
+  install stops with exit 1, naming the file. Neither the run, the first
+  install of `install.sh` nor `tehas update` makes labels on `TEHAS_REPO`:
+  with an upstream named this release leaves the labels out, and industry
+  create and upgrade make the labels. The run and the update say their skip,
+  and `install.sh` says it when its first install ends well.
+- The word `adapter-upstream-login` says the load reads a `TEHAS_BOT_LOGIN`
+  line of instance.env when an upstream is named: its value must be
+  `<slug>[bot]`, the slug letters, digits and single hyphens, up to 39, and
+  it gives the bot's and the millwright's login in place of
+  `state/github/login`, where `TEHAS_MILLWRIGHT_APP` still wins for the
+  millwright. A value of another shape stops every command with exit 78,
+  naming the setting and never echoing the value. With an upstream named
+  and no line, `state/github/login` answers only when its non-empty
+  first line holds a login of that shape, and a command's load then
+  says on stderr that the factory acts as the login the App wrote to
+  that file until its manager writes the line. Any other non-empty
+  first line gives the factory no bot and nothing is refused for it: a
+  command's load then says on stderr that the file holds no App login
+  and that the factory acts as no bot until its manager writes the
+  line, naming the setting and the file and never the value. An absent
+  file, and one whose first line is empty, stay quiet.
 - The hosts the adapter's egress refuses and each plugin's origin are
   [adapter-egress](#adapter-egress), still being built.
 - `bootstrap.sh root` and `plugins`, and the release installer, take
