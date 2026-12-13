@@ -4289,6 +4289,7 @@ dependencies = [
 name = "tehas-gh"
 version = "0.1.0"
 dependencies = [
+ "tehas-core",
  "tehas-github",
 ]
 

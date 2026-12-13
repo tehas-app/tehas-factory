@@ -37,6 +37,13 @@
 //!                                     stopped the cycle, and
 //!                                     the next poll (src/after.rs). A flag
 //!                                     with nothing to say may be left out
+//!   tehas-cycle gh-port <gh's words>  one gh call of the gh wrapper's table
+//!                                     (an issue view, comment, create or
+//!                                     edit of TEHAS_REPO) made through the
+//!                                     operator's site, printed as gh prints
+//!                                     it (src/gh_port.rs); 75 with nothing
+//!                                     sent where the port did not take it,
+//!                                     and the wrapper runs gh
 //!   tehas-cycle last-attempt <issue> <result.json> <workspace>
 //!                                     the issue as GitHub's REST API answers
 //!                                     it on standard input: what a cycle
@@ -248,7 +255,8 @@
 //! the record of its failed GitHub step, is not on record; 1 what it reads could not be
 //! read, said on standard error, or run could not exec, or `clock check` said
 //! `stalled`, or `finish` refused, or a caps or runner verb said no as above;
-//! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 64 an argument
+//! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 75 gh-port: the port did not take the call
+//! and nothing was sent; 64 an argument
 //! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
 //! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
 //! cannot be read, or a work, cycle, report or finish verb whose operator's
@@ -319,6 +327,7 @@ fn main() {
         ["index", branch, base, "--before-cycle"] => {
             index_verb(&home, || index::main(branch, base, true))
         }
+        ["gh-port", ..] => gh_port_verb(&home, &args[1..]),
         ["sandbox", ..] => match sandbox::main(&args[1..]) {
             Some(status) => std::process::exit(status),
             None => wrong(&args),
@@ -606,6 +615,41 @@ fn ports_start(home: &Path) {
     if let Err(why) = preflight(&tehas_core::features::env_lookup, home) {
         stop(&format!("the adapter is not reachable: {why}"));
     }
+}
+
+/// `gh-port <gh's words>` (#4860): one call of the gh wrapper's table made
+/// through the operator's site, as `tehas_cycle::gh_port` says. Nothing is
+/// sent, and the answer is `NOT_TAKEN` so the wrapper runs the real gh,
+/// when the words are no shape, name another repository than TEHAS_REPO,
+/// or the operator's adapter does not serve this host's ports.
+fn gh_port_verb(home: &Path, words: &[String]) -> ! {
+    use tehas_cycle::gh_port::{answer, NOT_TAKEN};
+    use tehas_ports::{Actor, Caller, Scope, Site};
+    let fallback = |why: &str| -> ! {
+        eprintln!("tehas-gh: the port did not take the call ({why}); gh makes it");
+        std::process::exit(NOT_TAKEN)
+    };
+    let Some(shape) = tehas_github::gh_shapes::shape(words) else {
+        fallback("not a call of the table")
+    };
+    let own = std::env::var("TEHAS_REPO").unwrap_or_default();
+    if own.is_empty() || shape.repo() != Some(own.as_str()) {
+        fallback("not this factory's repository")
+    }
+    if let Err(why) = preflight(&tehas_core::features::env_lookup, home) {
+        fallback(&format!("the adapter is not reachable: {why}"))
+    }
+    let Some(site) = OPERATOR.lock().unwrap().clone() else {
+        fallback("the adapter host does not serve this host")
+    };
+    let mut w = match site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("gh-port")) {
+        Ok(w) => w,
+        Err(e) => fallback(e.line()),
+    };
+    let s = answer(&shape, &mut *w);
+    tehas_core::out!("{}", s.out);
+    eprint!("{}", s.err);
+    std::process::exit(s.rc)
 }
 
 /// Whether the verb's preflight kept the operator's site, which then serves

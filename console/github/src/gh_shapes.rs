@@ -93,6 +93,18 @@ pub enum Shape {
     },
 }
 
+impl Shape {
+    /// The `--repo` the call gave, if any.
+    pub fn repo(&self) -> Option<&str> {
+        match self {
+            Shape::View { repo, .. }
+            | Shape::Comment { repo, .. }
+            | Shape::Open { repo, .. }
+            | Shape::Edit { repo, .. } => repo.as_deref(),
+        }
+    }
+}
+
 /// A flag the table reads, by its long name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flag {
@@ -282,6 +294,34 @@ pub fn shape(args: &[String]) -> Option<Shape> {
     }
 }
 
+/// Whether the host's wrapper hands a call to the port (`tehas-cycle
+/// gh-port`) before gh: a shape of the table, its body not on standard
+/// input (gh's alone: a fallback must find it unread), its `--repo` the
+/// factory's own TEHAS_REPO, and the operator's adapter host serving this
+/// home. On a read-only instance only a view: a write stays on gh's path,
+/// where the read-only rule refuses it.
+pub fn routed(
+    args: &[String],
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    read_only: bool,
+) -> bool {
+    let Some(s) = shape(args) else {
+        return false;
+    };
+    let stdin = match &s {
+        Shape::Comment { body, .. } | Shape::Open { body, .. } => *body == Body::Stdin,
+        Shape::Edit { body, .. } => body.as_ref() == Some(&Body::Stdin),
+        Shape::View { .. } => false,
+    };
+    let own = lookup("TEHAS_REPO").unwrap_or_default();
+    !stdin
+        && !own.is_empty()
+        && s.repo() == Some(own.as_str())
+        && (!read_only || matches!(s, Shape::View { .. }))
+        && tehas_core::features::adapter_host_in(lookup, home)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +484,65 @@ mod tests {
         ] {
             assert_eq!(s(words), None, "{words}");
         }
+    }
+    #[test]
+    fn only_a_shape_of_the_factory_s_repo_on_a_served_home_is_routed() {
+        let home = std::env::temp_dir().join(format!("ghr-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("libexec")).unwrap();
+        std::fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
+        let served = |name: &str| match name {
+            "TEHAS_REPO" => Some("o/r".to_string()),
+            "TEHAS_ADAPTER_SOCK_DIR" => Some("/run/x".to_string()),
+            _ => None,
+        };
+        let w = |words: &str| words.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(routed(
+            &w("issue view 1 --json title -R o/r"),
+            &served,
+            Some(&home),
+            false
+        ));
+        assert!(routed(
+            &w("issue view 1 --json title -R o/r"),
+            &served,
+            Some(&home),
+            true
+        ));
+        assert!(routed(
+            &w("issue comment 1 --body b -R o/r"),
+            &served,
+            Some(&home),
+            false
+        ));
+        // No adapter host: never routed, whatever the call.
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!routed(
+            &w("issue view 1 --json title -R o/r"),
+            &served,
+            Some(&home),
+            false
+        ));
+        let none = |_: &str| None;
+        assert!(!routed(
+            &w("issue view 1 --json title -R o/r"),
+            &none,
+            None,
+            false
+        ));
+        // Another repository, no --repo, stdin, or a write when read-only:
+        // never routed, before the adapter host is asked.
+        std::fs::create_dir_all(home.join("libexec")).unwrap();
+        std::fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
+        for (words, ro) in [
+            ("issue view 1 --json title -R x/y", false),
+            ("issue view 1 --json title", false),
+            ("issue comment 1 -F - -R o/r", false),
+            ("issue edit 1 -F - -R o/r", false),
+            ("issue comment 1 --body b -R o/r", true),
+            ("issue list -R o/r", false),
+        ] {
+            assert!(!routed(&w(words), &served, Some(&home), ro), "{words}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
