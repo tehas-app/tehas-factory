@@ -723,11 +723,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             // mark's flat case words pass through unread; a lone text
             // answer crosses as one pointer to the pair of its pointer
             // and length, as the site's own plain answers do.
-            assert_eq!(
-                export.results.len(),
-                1,
-                "a lone text crosses as its place"
-            );
+            assert_eq!(export.results.len(), 1, "a lone text crosses as its place");
             let pair = NAMING_COUNT + 8;
             writeln!(
                 funcs,
@@ -1097,12 +1093,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         // naming kind built from it still carries the recording export,
         // which a host may name through or not, and an extra export is
         // the one thing a component may always carry.
-        writeln!(
-            funcs,
-            "{}",
-            naming_export(site_name, "i32 i32 i32 i32")
-        )
-        .unwrap();
+        writeln!(funcs, "{}", naming_export(site_name, "i32 i32 i32 i32")).unwrap();
     }
     format!(
         "(module\n\
@@ -1157,9 +1148,28 @@ pub fn component_built_before(kind: Kind) -> Vec<u8> {
         fs::write(old.join(file), text).expect("the unnamed wit is written");
     }
     let mut resolve = Resolve::new();
-    let (package, _) = resolve
-        .push_dir(&old.0)
-        .expect("the unnamed wit resolves");
+    let (package, _) = resolve.push_dir(&old.0).expect("the unnamed wit resolves");
+    // The strip worked: the world taken for the build names no naming,
+    // neither the site's function nor the outcome's record. Were the
+    // wit's words ever to part from the constants above without this
+    // law noticing, the build would still be a build of the naming, and
+    // the law below would pass on a copy that never lacked the export.
+    for (_, iface) in resolve.interfaces.iter() {
+        assert!(
+            !iface
+                .functions
+                .iter()
+                .any(|(_, f)| f.name == "configure-instance"),
+            "the stripped world still names the site its words"
+        );
+        assert!(
+            !iface
+                .types
+                .iter()
+                .any(|(_, t)| resolve.types[*t].name.as_deref() == Some("instance-words")),
+            "the stripped world still carries the words of an instance"
+        );
+    }
     let world: WorldId = resolve
         .select_world(&[package], Some("adapter"))
         .expect("the adapter world");
