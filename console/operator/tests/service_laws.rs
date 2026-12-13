@@ -21,13 +21,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
+use tehas_core::plugin::door::{Ended, Grant};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_operator::ask::{ask, connect, gate_of};
 use tehas_operator::service::{
     self, accepts, Answer as DoorAnswer, Ask, Cred, Peer, Service, Stopped, DOOR_REFUSALS, REFUSALS,
 };
-use tehas_operator::{Ended, Operator, Roots};
-use tehas_plugin_api::grant::Grant;
+use tehas_operator::Operator;
 
 /// The probe: it imports every port the door links, exports each again,
 /// and its driver asks `git.head` before answering the gate allow, so a
@@ -176,7 +176,6 @@ fn law_ask(plugin: &str, key: u64) -> Ask {
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         CTX.to_string(),
-        Roots::new(""),
         PROBE.as_bytes().to_vec(),
     );
     a.key = key;
@@ -1000,7 +999,6 @@ fn an_ask_that_cannot_be_encoded_ends_at_once() {
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         "c".repeat(1 << 20),
-        Roots::new(""),
         PROBE.as_bytes().to_vec(),
     );
     a.key = 40;
@@ -1039,7 +1037,6 @@ fn an_ask_whose_write_is_refused_ends_at_once() {
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         CTX.to_string(),
-        Roots::new(""),
         vec![0u8; 8 << 20],
     );
     a.key = 41;

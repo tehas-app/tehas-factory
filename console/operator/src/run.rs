@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use tehas_core::plugin::door::Cause;
 use tehas_core::plugin::gate::NoAnswer;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::ctx::Ctx;
@@ -19,7 +20,7 @@ use wasmtime::{Config, Engine, Store, Trap};
 
 use crate::deadline;
 use crate::imports::{interface, Imports};
-use crate::limits::{over_count, Cause, Limits, Memory, MAX_TIME};
+use crate::limits::{over_count, Limits, Memory, MAX_TIME};
 use crate::slots::{Slot, Slots};
 
 /// Runs at once by default: 8 runs at the 128 MiB cap are 1 GiB, half of
