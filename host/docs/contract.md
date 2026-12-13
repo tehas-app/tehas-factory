@@ -2129,8 +2129,11 @@ factory asks.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
   a host name in lower case of 1 to 253 bytes, labels of 1 to 63, its last
   label neither all digits nor `0x` with only hex digits after it, so no IP
-  address in any spelling; a port from 1 to 65535 with no leading zero; and
-  nothing after it.
+  address in any spelling (the rule holds the shape, not the route:
+  `https://localhost` and `https://gw.localhost` are names it takes, and
+  many resolvers send them to the loopback address without a lookup; the
+  pins still bind the target); a port from 1 to 65535 with no leading
+  zero; and nothing after it.
 - `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
   upstream's server key, 64 lower case hex characters each, one space
   apart and never the same twice.
