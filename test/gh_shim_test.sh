@@ -442,6 +442,10 @@ refused api graphql -f query=-
 refused api graphql -if query=@evil.graphql
 refused api graphql --input q.json -f 'query=query { viewer { login } }'
 refused api graphql -f query=@evil.graphql -X GET repos/acme/widget
+# The variable flag carries no query: what stands after it names a variable,
+# so the ask holds no document the check can read and stays a write.
+refused api graphql -F 'query=query { viewer { login } }'
+refused api graphql -Fquery='query=query { viewer { login } }'
 
 t_case "read-only: a graphql query given plain still answers as a read"
 for call in "api graphql -f query=query { viewer { login } }" \
