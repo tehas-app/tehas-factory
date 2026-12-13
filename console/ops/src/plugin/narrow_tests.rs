@@ -250,9 +250,11 @@ fn the_view_has_no_other_bits() {
         }
     }
     let name = view.file_name().unwrap().to_string_lossy().into_owned();
+    let mut whole = vec![name.clone()];
+    whole.extend(listing(&view).iter().map(|p| format!("{name}/{p}")));
     assert_eq!(
         listing(&root),
-        vec![name],
+        whole,
         "a work directory is left beside the view"
     );
 }
@@ -270,7 +272,10 @@ fn other_groups() -> Vec<String> {
             .collect()
     };
     let primary = names(&["-gn"]).pop().unwrap_or_default();
-    names(&["-Gn"]).into_iter().filter(|g| *g != primary).collect()
+    names(&["-Gn"])
+        .into_iter()
+        .filter(|g| *g != primary)
+        .collect()
 }
 
 #[test]
@@ -336,7 +341,10 @@ fn refused_root(t: &TestDir, mode: u32) {
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
     let why = prepare(&clone, &head, &no_rules(), &root).unwrap_err();
-    assert!(!why.is_empty(), "a root of {mode:o} is refused without a reason");
+    assert!(
+        !why.is_empty(),
+        "a root of {mode:o} is refused without a reason"
+    );
     assert!(
         listing(&root).is_empty(),
         "something was written under a refused root"
