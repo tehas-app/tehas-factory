@@ -432,8 +432,11 @@ mod tests {
     /// The state a swap leaves behind: the name the look judged a
     /// directory is a link to a directory outside the run, standing at
     /// 0755 with a file of its own. The step after the look reports a
-    /// non directory, and what it leads to is never chmodded nor
-    /// entered: the outside directory keeps its mode and its file.
+    /// non directory and reaches neither a chmod nor an entry past the
+    /// link: the outside directory keeps its mode and its file. (The
+    /// one step that still chmods a name it has not opened, the shut
+    /// directory's branch above, states its own residual where it
+    /// stands.)
     #[test]
     fn the_writable_open_meets_a_swapped_link_at_the_open() {
         let keep = tempfile::tempdir().expect("a place for the parent and the outside");
