@@ -43,6 +43,11 @@ const EXAMPLES: &[(&str, &str, bool)] = &[
     (UPSTREAM, concat!("https://", "169.254", ".169.0xfe"), false),
     (UPSTREAM, "https://0xgw.example.org", true),
     (UPSTREAM, "https://gw.0xg", true),
+    // Resolvers send these names to the loopback address without a
+    // lookup: the rule holds the shape, not the route, and the pins
+    // still bind the target.
+    (UPSTREAM, "https://localhost", true),
+    (UPSTREAM, "https://gw.localhost", true),
     (UPSTREAM, "https://upstream.test:0", false),
     (UPSTREAM, "https://upstream.test:65536", false),
     (UPSTREAM, "https://upstream.test:+1", false),
