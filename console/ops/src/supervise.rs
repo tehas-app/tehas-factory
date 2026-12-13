@@ -75,16 +75,16 @@ pub fn supervise(
 /// The step as `tehasbot health` runs it: the instance directory is the
 /// setting of that name, the records are where the instance's bootstrap
 /// wrote them, and the reader of systemd is the one the health report
-/// itself asks. The tracker it quotes is the gate module's: with the door
-/// not yet asked by any host program, nothing fills it, so the alert of
-/// this step says core runs on and names no issue; the naming of held
-/// issues arrives with the wiring that fills the tracker.
+/// itself asks. The tracker it quotes is the gate's kept book, written by
+/// the poll: what the polls held for want of an answer stands there, and
+/// a book that does not read names no issue.
 pub fn from_env(home: &Path, systemd: &Path, records: &Path, now: i64) {
     let Some(instance) = env::var_os(INSTANCE_DIR_ENV) else {
         return;
     };
     let instance = PathBuf::from(instance);
-    supervise(home, &instance, records, systemd, &Held::default(), now);
+    let (held, _) = gate::read_book_file(home);
+    supervise(home, &instance, records, systemd, &held, now);
 }
 
 #[cfg(test)]
@@ -354,6 +354,73 @@ mod tests {
             "no unit, no loop to raise"
         );
         assert!(messages(w.home.path()).is_empty(), "nothing was written");
+    }
+
+    /// The health step reads the gate's kept book: the alert of a detected
+    /// crash loop names the issues the kept book holds, once, in the
+    /// order the book keeps them.
+    #[test]
+    fn the_health_step_names_the_kept_held_issues_in_the_crash_loop_alert() {
+        let w = world();
+        let ask = stub(
+            w.home.path(),
+            SYSTEMCTL_BIN,
+            &format!("printf '%s' '{IN_LOOP}'"),
+        );
+        let entries = vec![
+            gate::HeldEntry {
+                issue: 40,
+                plugin: "guard".to_string(),
+                text: "plugin guard unavailable: the plugin operator is not running".to_string(),
+            },
+            gate::HeldEntry {
+                issue: 12,
+                plugin: "other".to_string(),
+                text: "plugin other unavailable: no answer in the gate's time".to_string(),
+            },
+            gate::HeldEntry {
+                issue: 3,
+                plugin: "guard".to_string(),
+                text: "plugin guard unavailable: the plugin operator is not running".to_string(),
+            },
+        ];
+        gate::write_book(w.home.path(), &entries).expect("the kept book is there");
+        env::set_var(INSTANCE_DIR_ENV, &w.instance);
+        from_env(w.home.path(), &ask, &w.records, NOW);
+        env::remove_var(INSTANCE_DIR_ENV);
+        let list = messages(w.home.path());
+        assert_eq!(list.len(), 1, "the loop raised one alert: {list:?}");
+        assert!(
+            list[0].text.contains("Gates hold #40, #12, #3 until"),
+            "the kept issues are named, in the book's order: {}",
+            list[0].text
+        );
+    }
+
+    /// An unreadable book raises the empty alert only: the loop is said,
+    /// and no issue is named of a book that does not read.
+    #[test]
+    fn an_unreadable_book_raises_the_empty_alert_only() {
+        let w = world();
+        let ask = stub(
+            w.home.path(),
+            SYSTEMCTL_BIN,
+            &format!("printf '%s' '{IN_LOOP}'"),
+        );
+        let book = Home::new(w.home.path()).state(State::GateHeld);
+        fs::create_dir_all(book.parent().expect("the state directory"))
+            .expect("the state directory");
+        fs::write(&book, b"{\"held\": [{\"issue\": 40").expect("a torn book stands");
+        env::set_var(INSTANCE_DIR_ENV, &w.instance);
+        from_env(w.home.path(), &ask, &w.records, NOW);
+        env::remove_var(INSTANCE_DIR_ENV);
+        let list = messages(w.home.path());
+        assert_eq!(list.len(), 1, "the loop is raised: {list:?}");
+        assert!(
+            list[0].text.ends_with("No gate holds an issue."),
+            "no issue is named of a book that does not read: {}",
+            list[0].text
+        );
     }
 
     /// A tracker nothing holds raises the empty alert: the loop is said,

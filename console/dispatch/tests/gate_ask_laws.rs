@@ -15,14 +15,15 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::plugin::door::{
     read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
 };
 use tehas_core::plugin::exec::fake::{ok, Fake};
-use tehas_core::plugin::gate::{Gated, NoAnswer};
+use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
-use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
+use tehas_dispatch::gatestep::{book_report, keep, poll_the_gate_with, GateHold, GateStep};
 use tehas_dispatch::Settings;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -384,4 +385,57 @@ fn a_pin_without_the_cycle_started_hook_never_meets_the_door() {
         "a pin without the point never connects the door"
     );
     assert!(door.asks.lock().expect("the asks").is_empty());
+}
+
+/// The held start enters the report's held book, where the parked holds
+/// stand: its why is the gate's, its text the plugin's unavailability, and
+/// its clear the person's lift word. And the kept book beside the gate
+/// code keeps what the poll held, once, across ticks.
+#[test]
+fn the_poll_writes_a_gate_hold_into_the_held_book_of_the_report() {
+    let door = a_door("gate-report", Script::None);
+    let mut x = a_fake(&manifest_of(true));
+    let home = TestDir::new("gate-report");
+    let mut d = Decision {
+        actions: vec![start(40)],
+        report: Some(Report::default()),
+        ..Default::default()
+    };
+    let settings = Settings::parse(&json!({}));
+    let v = vars(&door.dir, true);
+    let step = poll_the_gate_with(
+        home.path(),
+        &settings,
+        &d,
+        1_700_000_000,
+        &|k| v.get(k).cloned().unwrap_or_default(),
+        &mut x,
+    );
+    assert_eq!(step.held.len(), 1, "the door is down: the start is held");
+    book_report(&mut d, &step);
+    let report = d.report.as_ref().expect("the poll's report");
+    assert_eq!(
+        report.held,
+        vec![ReportHeld {
+            issue: 40,
+            why: HELD_GATE,
+            text: format!("plugin {PLUGIN} unavailable: {}", NoAnswer::Down.reason()),
+            clear: "`tehas phase lift 40`".to_string(),
+        }],
+        "the held book of the report names the gate's hold"
+    );
+    // The kept book beside the gate code keeps it too, and keeps it once.
+    keep(home.path(), &step);
+    let (held, entries) = gate::read_book_file(home.path());
+    assert_eq!(held.issues(), &[40], "the kept book holds the issue");
+    assert_eq!(entries.len(), 1, "one entry for one issue");
+    assert_eq!(entries[0].plugin, PLUGIN);
+    keep(home.path(), &step);
+    let (again, entries) = gate::read_book_file(home.path());
+    assert_eq!(
+        again.issues(),
+        &[40],
+        "a tick that holds it again books nothing new"
+    );
+    assert_eq!(entries.len(), 1, "and no second entry");
 }

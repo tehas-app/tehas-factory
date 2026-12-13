@@ -59,6 +59,9 @@ pub enum State {
     EgressLock,
     /// The mark of a host's first install.
     FirstInstall,
+    /// The gate's kept book: the issues a gate holds for want of an
+    /// answer, `plugin` and `text` beside each (`plugin::gate`).
+    GateHeld,
     /// The recent failures of GitHub calls.
     GithubFailures,
     /// The log of the writes made to GitHub.
@@ -163,6 +166,7 @@ impl State {
             State::DispatchTaken => "state/dispatch.taken",
             State::EgressLock => "state/egress.lock",
             State::FirstInstall => "state/first-install",
+            State::GateHeld => "state/gate-held.json",
             State::GithubFailures => "state/github-failures",
             State::GithubWrites => "state/github-writes.log",
             State::HostMessages => "state/host-messages.json",
@@ -512,6 +516,7 @@ mod tests {
             (State::DispatchTaken, "/h/state/dispatch.taken"),
             (State::EgressLock, "/h/state/egress.lock"),
             (State::FirstInstall, "/h/state/first-install"),
+            (State::GateHeld, "/h/state/gate-held.json"),
             (State::GithubFailures, "/h/state/github-failures"),
             (State::GithubWrites, "/h/state/github-writes.log"),
             (State::HostMessages, "/h/state/host-messages.json"),

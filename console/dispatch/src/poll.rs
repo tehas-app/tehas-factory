@@ -1035,6 +1035,14 @@ fn body(
     for l in crate::gatestep::said(&gate) {
         say(&l);
     }
+    // What the gate holds is booked twice over: in the kept book beside
+    // the gate code, which the health step reads for the crash loop alert,
+    // and in the report's held book, beside the parked holds, where the
+    // person reads the lift word. A dry poll writes neither.
+    if !dry {
+        crate::gatestep::keep(home, &gate);
+        crate::gatestep::book_report(&mut d, &gate);
+    }
     end.gh = src.calls.gh_count;
     end.tidy = d.tidy;
     w.host.bot = d.bot.clone();
