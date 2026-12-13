@@ -1,6 +1,6 @@
 //! `tehas-cycle gh-port`: one gh call of the wrapper's table answered by
 //! the blueprints port (#4860). The host's gh wrapper (`tehas-gh host`)
-//! runs it for a call whose shape is in `tehas_github::gh_shapes` and whose
+//! runs it for a call whose shape is in the wrapper's table and whose
 //! `--repo` is the factory's own, only where the operator's adapter host
 //! serves the ports; the verb opens the operator's site as the cycle's
 //! other verbs do, makes the one port call, and prints what gh prints: the
@@ -22,9 +22,9 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::path::PathBuf;
 
 use tehas_core::text::has_marker;
-use tehas_github::gh_shapes::{Body as GhBody, Field, Shape};
 use tehas_ports::{
     Blueprint, BlueprintNo, BlueprintWrites, Body, Depth, MarkerEdit, NewBlueprint, Outcome,
     Refusal, Sent,
@@ -33,6 +33,59 @@ use tehas_ports::{
 /// The port did not take the call and nothing was sent: the wrapper runs
 /// the real gh. EX_TEMPFAIL.
 pub const NOT_TAKEN: i32 = 75;
+
+/// A text of a call: given whole, or a file to read. The program's wiring
+/// reads gh's words into it; standard input is gh's alone and never here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Text {
+    Given(String),
+    File(PathBuf),
+}
+
+/// What a view prints of the issue, by gh's name for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Number,
+    Title,
+    Body,
+    State,
+    Url,
+}
+
+impl Shown {
+    fn key(self) -> &'static str {
+        match self {
+            Shown::Number => "number",
+            Shown::Title => "title",
+            Shown::Body => "body",
+            Shown::State => "state",
+            Shown::Url => "url",
+        }
+    }
+}
+
+/// One call of the wrapper's table, in tehas's terms, as the program's
+/// wiring reads it from gh's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    View {
+        no: BlueprintNo,
+        shown: Vec<Shown>,
+    },
+    Comment {
+        no: BlueprintNo,
+        body: Text,
+    },
+    Open {
+        title: String,
+        body: Text,
+    },
+    Edit {
+        no: BlueprintNo,
+        title: Option<String>,
+        body: Option<Text>,
+    },
+}
 
 /// What the verb prints and its status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,13 +135,12 @@ fn write_failed(what: &str, e: &Outcome) -> Said {
     }
 }
 
-/// The text of a body, read from where gh would read it. Standard input is
-/// not the wrapper's to route: it is gh's alone, so a call with it never
-/// comes here, and is read as no body if it does.
-fn text_of(body: &GhBody) -> Option<String> {
+/// The text of a body, read from where gh would read it, at most the
+/// relay's bound.
+fn text_of(body: &Text) -> Option<String> {
     match body {
-        GhBody::Text(t) => Some(t.clone()),
-        GhBody::File(path) => {
+        Text::Given(t) => Some(t.clone()),
+        Text::File(path) => {
             let mut s = String::new();
             std::fs::File::open(path)
                 .ok()?
@@ -97,56 +149,51 @@ fn text_of(body: &GhBody) -> Option<String> {
                 .ok()?;
             (s.len() as u64 <= crate::relay::MAX_BODY).then_some(s)
         }
-        GhBody::Stdin => None,
     }
-}
-
-fn no_of(n: std::num::NonZeroU64) -> BlueprintNo {
-    BlueprintNo::new(n.get()).expect("a number above zero")
 }
 
 /// The fields asked, as gh writes them: one JSON object, its keys sorted,
 /// on one line. None when a field asked is not in what the port read: the
 /// body as the site holds it, our markers in it, which gh shows.
-pub fn view_json(b: &Blueprint, fields: &[Field]) -> Option<String> {
+pub fn view_json(b: &Blueprint, shown: &[Shown]) -> Option<String> {
     let mut o = BTreeMap::new();
-    for f in fields {
+    for f in shown {
         let v = match f {
-            Field::Number => serde_json::Value::from(b.no.get()),
-            Field::Title => serde_json::Value::from(b.title.clone()),
-            Field::Body => serde_json::Value::from(b.raw.clone()?),
-            Field::State => serde_json::Value::from(if b.open { "OPEN" } else { "CLOSED" }),
-            Field::Url => serde_json::Value::from(b.link.as_str()),
+            Shown::Number => serde_json::Value::from(b.no.get()),
+            Shown::Title => serde_json::Value::from(b.title.clone()),
+            Shown::Body => serde_json::Value::from(b.raw.clone()?),
+            Shown::State => serde_json::Value::from(if b.open { "OPEN" } else { "CLOSED" }),
+            Shown::Url => serde_json::Value::from(b.link.as_str()),
         };
-        o.insert(f.name(), v);
+        o.insert(f.key(), v);
     }
     Some(format!("{}\n", serde_json::to_string(&o).ok()?))
 }
 
-/// One shape answered through `w`.
-pub fn answer(shape: &Shape, w: &mut dyn BlueprintWrites) -> Said {
-    match shape {
-        Shape::View { no, fields, .. } => match w.blueprint(no_of(*no), Depth::Cut { notes: 0 }) {
-            Ok(b) => match view_json(&b, fields) {
+/// One call answered through `w`.
+pub fn answer(ask: &Ask, w: &mut dyn BlueprintWrites) -> Said {
+    match ask {
+        Ask::View { no, shown } => match w.blueprint(*no, Depth::Cut { notes: 0 }) {
+            Ok(b) => match view_json(&b, shown) {
                 Some(out) => said(out),
                 None => not_taken("the port gave no body as the site holds it"),
             },
-            Err(Outcome::NotFound) => failed(&format!("no issue #{no} in this repository")),
+            Err(Outcome::NotFound) => failed(&format!("no issue #{} in this repository", no.get())),
             Err(e) => not_taken(e.line()),
         },
-        Shape::Comment { no, body, .. } => {
+        Ask::Comment { no, body } => {
             let Some(text) = text_of(body) else {
                 return not_taken("the body could not be read");
             };
             if has_marker(&text) {
                 return not_taken("the body holds a tehas marker");
             }
-            match w.comment(no_of(*no), &text, &[]) {
+            match w.comment(*no, &text, &[]) {
                 Ok(p) => said(format!("{}\n", p.link.as_str())),
                 Err(e) => write_failed("comment", &e),
             }
         }
-        Shape::Open { title, body, .. } => {
+        Ask::Open { title, body } => {
             let Some(text) = text_of(body) else {
                 return not_taken("the body could not be read");
             };
@@ -163,9 +210,7 @@ pub fn answer(shape: &Shape, w: &mut dyn BlueprintWrites) -> Said {
                 Err(e) => write_failed("create the issue", &e),
             }
         }
-        Shape::Edit {
-            no, title, body, ..
-        } => {
+        Ask::Edit { no, title, body } => {
             let text = match body {
                 Some(b) => match text_of(b) {
                     Some(t) => Some(t),
@@ -176,15 +221,15 @@ pub fn answer(shape: &Shape, w: &mut dyn BlueprintWrites) -> Said {
             if title.as_deref().is_some_and(has_marker) || text.as_deref().is_some_and(has_marker) {
                 return not_taken("the text holds a tehas marker");
             }
-            let read = match w.blueprint(no_of(*no), Depth::Cut { notes: 0 }) {
+            let read = match w.blueprint(*no, Depth::Cut { notes: 0 }) {
                 Ok(b) => b,
                 Err(Outcome::NotFound) => {
-                    return failed(&format!("no issue #{no} in this repository"))
+                    return failed(&format!("no issue #{} in this repository", no.get()))
                 }
                 Err(e) => return not_taken(e.line()),
             };
             match w.edit(
-                no_of(*no),
+                *no,
                 title.as_deref(),
                 text.as_deref(),
                 &MarkerEdit::default(),
@@ -192,7 +237,8 @@ pub fn answer(shape: &Shape, w: &mut dyn BlueprintWrites) -> Said {
             ) {
                 Ok(link) => said(format!("{}\n", link.as_str())),
                 Err(Outcome::Conflict(_)) => failed(&format!(
-                    "#{no} changed after it was read, and was not edited: read it again"
+                    "#{} changed after it was read, and was not edited: read it again",
+                    no.get()
                 )),
                 Err(e) => write_failed("edit the issue", &e),
             }
@@ -206,9 +252,15 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Actor, Caller, Scope, Site};
 
-    fn shape(words: &str) -> Shape {
-        let args: Vec<String> = words.split(' ').map(String::from).collect();
-        tehas_github::gh_shapes::shape(&args).expect("a shape")
+    fn no(n: u64) -> BlueprintNo {
+        BlueprintNo::new(n).expect("a number above zero")
+    }
+
+    fn open(title: &str, body: &str) -> Ask {
+        Ask::Open {
+            title: title.into(),
+            body: Text::Given(body.into()),
+        }
     }
 
     fn handle(site: &FakeSite) -> Box<dyn BlueprintWrites> {
@@ -221,40 +273,50 @@ mod tests {
         let w = World::new();
         let site = FakeSite::new(&w);
         let mut h = handle(&site);
-        let made = answer(&shape("issue create --title T --body B"), &mut *h);
+        let made = answer(&open("T", "B"), &mut *h);
         assert_eq!(made.rc, 0, "{made:?}");
         assert!(
             made.out.starts_with("https://") && made.out.ends_with('\n'),
             "{made:?}"
         );
-        let no = made
+        let n = made
             .out
             .trim_end()
             .rsplit('/')
             .next()
             .and_then(|n| n.parse::<u64>().ok())
             .expect("the link ends in the number");
-        let c = answer(&shape(&format!("issue comment {no} --body hi")), &mut *h);
+        let c = answer(
+            &Ask::Comment {
+                no: no(n),
+                body: Text::Given("hi".into()),
+            },
+            &mut *h,
+        );
         assert_eq!(c.rc, 0, "{c:?}");
-        let e = answer(&shape(&format!("issue edit {no} --title T2")), &mut *h);
+        let e = answer(
+            &Ask::Edit {
+                no: no(n),
+                title: Some("T2".into()),
+                body: None,
+            },
+            &mut *h,
+        );
         assert_eq!(e.rc, 0, "{e:?}");
         let b = h
-            .blueprint(BlueprintNo::new(no).unwrap(), Depth::Cut { notes: 1 })
+            .blueprint(no(n), Depth::Cut { notes: 1 })
             .expect("the fake reads it");
         assert_eq!(b.title, "T2");
     }
 
     #[test]
-    fn a_text_with_a_marker_is_left_to_gh_with_nothing_sent() {
+    fn a_text_with_a_marker_in_any_case_is_left_to_gh_with_nothing_sent() {
         let w = World::new();
         let site = FakeSite::new(&w);
         let mut h = handle(&site);
-        for words in [
-            "issue create --title T --body <!--tehas:x-->",
-            "issue create --title <!--tehas:x--> --body B",
-        ] {
-            let s = answer(&shape(words), &mut *h);
-            assert_eq!(s.rc, NOT_TAKEN, "{words}: {s:?}");
+        for ask in [open("T", "<!--TEHAS:x-->"), open("<!--TEHAS:x-->", "B")] {
+            let s = answer(&ask, &mut *h);
+            assert_eq!(s.rc, NOT_TAKEN, "{ask:?}: {s:?}");
         }
     }
 
@@ -264,7 +326,10 @@ mod tests {
         let site = FakeSite::new(&w);
         let mut h = handle(&site);
         let s = answer(
-            &shape("issue comment 1 -F /nonexistent/tehas-gh-port-body"),
+            &Ask::Comment {
+                no: no(1),
+                body: Text::File("/nonexistent/tehas-gh-port-body".into()),
+            },
             &mut *h,
         );
         assert_eq!(s.rc, NOT_TAKEN, "{s:?}");
@@ -275,7 +340,13 @@ mod tests {
         let w = World::new();
         let site = FakeSite::new(&w);
         let mut h = handle(&site);
-        let s = answer(&shape("issue view 999 --json title"), &mut *h);
+        let s = answer(
+            &Ask::View {
+                no: no(999),
+                shown: vec![Shown::Title],
+            },
+            &mut *h,
+        );
         assert_eq!(s.rc, 1, "{s:?}");
     }
 
@@ -284,16 +355,26 @@ mod tests {
         let w = World::new();
         let site = FakeSite::new(&w);
         let mut h = handle(&site);
-        let made = answer(&shape("issue create --title T --body B"), &mut *h);
-        let no = made.out.trim_end().rsplit('/').next().unwrap().to_string();
+        let made = answer(&open("T", "B"), &mut *h);
+        let n: u64 = made
+            .out
+            .trim_end()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
         let s = answer(
-            &shape(&format!("issue view {no} --json title,state,number")),
+            &Ask::View {
+                no: no(n),
+                shown: vec![Shown::Title, Shown::State, Shown::Number],
+            },
             &mut *h,
         );
         assert_eq!(s.rc, 0, "{s:?}");
         assert_eq!(
             s.out,
-            format!("{{\"number\":{no},\"state\":\"OPEN\",\"title\":\"T\"}}\n")
+            format!("{{\"number\":{n},\"state\":\"OPEN\",\"title\":\"T\"}}\n")
         );
     }
 }

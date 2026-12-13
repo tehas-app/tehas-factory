@@ -646,10 +646,60 @@ fn gh_port_verb(home: &Path, words: &[String]) -> ! {
         Ok(w) => w,
         Err(e) => fallback(e.line()),
     };
-    let s = answer(&shape, &mut *w);
+    let Some(ask) = ask_of(&shape) else {
+        fallback("a body on standard input")
+    };
+    let s = answer(&ask, &mut *w);
     tehas_core::out!("{}", s.out);
     eprint!("{}", s.err);
     std::process::exit(s.rc)
+}
+
+/// A call of the gh wrapper's table in tehas's terms, for `gh_port`: the
+/// wiring is the one place that reads the GitHub adapter's shapes. None for
+/// a body on standard input, which is gh's alone.
+fn ask_of(shape: &tehas_github::gh_shapes::Shape) -> Option<tehas_cycle::gh_port::Ask> {
+    use tehas_cycle::gh_port::{Ask, Shown, Text};
+    use tehas_github::gh_shapes::{Body, Field, Shape};
+    let no = |n: std::num::NonZeroU64| tehas_ports::BlueprintNo::new(n.get());
+    let text = |b: &Body| match b {
+        Body::Text(t) => Some(Text::Given(t.clone())),
+        Body::File(p) => Some(Text::File(p.clone())),
+        Body::Stdin => None,
+    };
+    Some(match shape {
+        Shape::View { no: n, fields, .. } => Ask::View {
+            no: no(*n)?,
+            shown: fields
+                .iter()
+                .map(|f| match f {
+                    Field::Number => Shown::Number,
+                    Field::Title => Shown::Title,
+                    Field::Body => Shown::Body,
+                    Field::State => Shown::State,
+                    Field::Url => Shown::Url,
+                })
+                .collect(),
+        },
+        Shape::Comment { no: n, body, .. } => Ask::Comment {
+            no: no(*n)?,
+            body: text(body)?,
+        },
+        Shape::Open { title, body, .. } => Ask::Open {
+            title: title.clone(),
+            body: text(body)?,
+        },
+        Shape::Edit {
+            no: n, title, body, ..
+        } => Ask::Edit {
+            no: no(*n)?,
+            title: title.clone(),
+            body: match body {
+                Some(b) => Some(text(b)?),
+                None => None,
+            },
+        },
+    })
 }
 
 /// Whether the verb's preflight kept the operator's site, which then serves
