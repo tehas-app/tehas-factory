@@ -259,7 +259,9 @@ refused refresh leaves the view before in place. The run's files reach
 the view by another route: the host's `output` message keys its `files`
 by each file's name relative to `/out`, so a driver that writes
 `/out/host.json` is read by the view as `files["host.json"]`, and a
-file at `/out/sub/a.json` as `files["sub/a.json"]`. The refresh reads
+file at `/out/sub/a.json` as `files["sub/a.json"]`; as with the view it
+builds, tehas leaves the run's `/out/_tehas` out of `files`. The
+refresh reads
 a page of at most
 512 KiB, and a larger page is not read and the gate answers 404 for it;
 it reads at most 16 MiB of pages in all, in the order of their names,
