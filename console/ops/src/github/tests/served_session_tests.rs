@@ -1,13 +1,13 @@
 //! The laws of the session's token on the branch that keeps the operator's
 //! site (tehas-factory #4884): the development start and the plan start ask
 //! the GitHub adapter, the container's name holds the answer unchanged, a
-//! refused grant and an answer whose expiry is not ahead each stop the
-//! session with named words and put nothing in the environment, a host that
-//! cannot be reached stops it too, and where no adapter host stands the
-//! direct helper pair runs and the environment reads the same. The served
-//! path answers on the ports' fake; the fake GitHub beside every law counts
-//! what the App path would have asked: on the served branch it is nothing,
-//! on the direct branch it is the pair.
+//! refused grant, an answer that holds no token and an answer whose expiry
+//! is not ahead each stop the session with named words and put nothing in
+//! the environment, a host that cannot be reached stops it too, and where
+//! no adapter host stands the direct helper pair runs and the environment
+//! reads the same. The served path answers on the ports' fake; the fake
+//! GitHub beside every law counts what the App path would have asked: on
+//! the served branch it is nothing, on the direct branch it is the pair.
 
 use super::super::{
     clear_law_now, clear_the_session_site, give_session_tokens, hold_the_session_site, set_law_now,
@@ -17,7 +17,7 @@ use std::fs;
 use std::sync::Arc;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World};
 use tehas_ports::Refusal;
 
 /// The secret the direct path's fake mints, and the word the ports' fake
@@ -148,6 +148,22 @@ fn the_child_gives_a_served_session() {
             Op::Identity(IdentityOp::Token),
             Fault::Refused(Refusal::Unsupported),
         ))),
+        Ok("empty") => {
+            // The store answers before any mint, so the site hands out the
+            // credential it was seeded with: the empty text, ahead of time.
+            let store = Arc::new(MemoryTokens::new(world.clock()));
+            store.seed(
+                tehas_ports::Covers::Site(tehas_ports::SiteId::new(
+                    world.project().as_str(),
+                )),
+                tehas_ports::Scope::Session,
+                tehas_ports::Token::new(
+                    tehas_ports::Secret::new(""),
+                    tehas_ports::At::new(WORLD_NOW + 3600),
+                ),
+            );
+            hold_the_session_site(Arc::new(FakeSite::new(&world).with_tokens(store)));
+        }
         _ => {}
     }
     if let Ok(now) = std::env::var("TEHAS_LAW_NOW") {
@@ -330,6 +346,48 @@ fn a_served_expired_answer_is_the_refusal_it_is() {
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App was asked after an expired answer"
+        );
+    });
+}
+
+/// An answer that holds no token is the stop it must be, not a token of
+/// the empty text: the command exits non-zero, one line names the session's
+/// token and the answer's lack, nothing stands kept beside the mount, and
+/// neither environment name is touched.
+#[test]
+fn a_served_answer_that_holds_no_token_stops_the_session_and_keeps_nothing() {
+    let d = TestDir::new("gh-served-no-token");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::served(&d, &app.key);
+        // The seeded answer's expiry rides ahead of the law's clock: what
+        // the answer lacks is the token itself, not its time.
+        let (rc, out, err) = give_in_child("empty", Some(WORLD_NOW));
+        assert_ne!(rc, 0, "an answer holding no token let the session through");
+        assert_eq!(
+            child_out(&out),
+            vec![format!("rc={rc} gh={STALE_APP} cycle={STALE_CYCLE}")],
+            "the answer with no token put something in the environment"
+        );
+        let err = String::from_utf8_lossy(&err).to_string();
+        assert!(
+            err.contains("the session's token was not granted by the adapter"),
+            "{err}"
+        );
+        assert!(
+            err.contains("its answer held no token"),
+            "the empty answer is not refused for holding no token: {err}"
+        );
+        assert!(
+            !session_dir(&d).join("token").exists(),
+            "the answer with no token was kept beside the mount"
+        );
+        for secret in [MINTED_ONCE, APP_MINT, STALE_APP, STALE_CYCLE] {
+            assert!(!err.contains(secret), "a line carries a token: {err}");
+        }
+        assert!(
+            f.hits.lock().unwrap().is_empty(),
+            "the App was asked after an answer that held no token"
         );
     });
 }
