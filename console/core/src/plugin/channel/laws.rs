@@ -1445,6 +1445,105 @@ fn a_peer_silent_after_the_first_byte_is_cut_at_the_deadline() {
     let _ = served.join();
 }
 
+/// A stream that hands out at most three bytes at a time and steps the
+/// shared clock on its first `steps` reads, then holds the clock still:
+/// the peer that dribbles the frame out and stops the clock beside its
+/// last byte, so that read starts with the deadline spent whole.
+struct LastByte {
+    input: Cursor<Vec<u8>>,
+    output: Vec<u8>,
+    clock: Clock,
+    steps: usize,
+}
+
+impl Read for LastByte {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        if self.steps > 0 {
+            self.clock.tick();
+            self.steps -= 1;
+        }
+        let n = to.len().min(3);
+        self.input.read(&mut to[..n])
+    }
+}
+
+impl Write for LastByte {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.output.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Law: a left of nothing counts as past the deadline: the read that
+/// starts with the clock standing at exactly the frame deadline since
+/// the frame's first byte cuts the frame as slow before it touches the
+/// stream, and the frame is never answered. The test ticker stands for
+/// the socket: its clock steps by a fixed slice on every read but the
+/// last, which stands still, so one read starts with the deadline spent
+/// whole while the age check after that read, which only rules a passed
+/// deadline, lets it stand. Deleting the zero-left cut lets that read
+/// deliver its bytes, the frame comes whole, and this law stands red.
+#[test]
+fn a_frame_due_exactly_at_a_read_is_cut_before_that_read() {
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let whole = frame(
+        Call::Files,
+        Request::Files { rev: "HEAD".into() }.encode().unwrap(),
+    );
+    let step = Duration::from_millis(250);
+    // The frame costs one read per slice of three: four for the head,
+    // as many for the body. Every read but the last steps the clock, so
+    // the last starts one step short of all of them and the first byte
+    // was read after the first step: the deadline equals what is spent
+    // at it, exactly.
+    let reads = HEADER_LEN.div_ceil(3) + (whole.len() - HEADER_LEN).div_ceil(3);
+    let deadline = step * (reads as u32 - 2);
+    let limits = Limits {
+        frame_deadline: deadline,
+        ..roomy()
+    };
+    let clock = Clock::stepping(step);
+    let mut dribbled = LastByte {
+        input: Cursor::new(whole),
+        output: Vec::new(),
+        clock: clock.clone(),
+        steps: reads - 1,
+    };
+    let (_d, day) = book("zero-left");
+    let ran = Cell::new(0usize);
+    let ended = serve_granted_on(
+        &mut dribbled,
+        &allowed,
+        "calc",
+        &day,
+        &limits,
+        ServeDriver::new(Ticker::new(move || clock.now(), |_| {}), |_| None),
+        |_| {
+            ran.set(ran.get() + 1);
+            Reply::Answer(Answer::Paths(vec!["a.md".into()]))
+        },
+    );
+    match ended {
+        Err(Broken::Io(e)) => assert_eq!(
+            (e.kind(), e.to_string().as_str()),
+            (io::ErrorKind::TimedOut, "slow")
+        ),
+        other => panic!("the frame due at a read was not cut: {other:?}"),
+    }
+    assert_eq!(
+        ran.get(),
+        0,
+        "a frame cut before its last read reached the responder"
+    );
+    assert!(dribbled.output.is_empty(), "the cut frame was answered");
+}
+
 /// Law: the age check after a read rules too: a frame whose last byte
 /// lands with the deadline already passed is cut as slow and never
 /// answered, so a frame is not let through by a read that returned
