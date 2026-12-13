@@ -26,18 +26,24 @@
 //!
 //! No open under a root follows a link or crosses a mount, at any step
 //! or in any race, whether it serves a read, a write, a listing, a
-//! stat or the walks that count and clean: every open is made by
-//! handle from the root's own descriptor, with openat2 refusing
-//! anything the root does not hold beneath it, no link at any step,
-//! no magic link and no mount crossing, and a per part walk with
-//! O_NOFOLLOW where the kernel lacks it, every step and the last part
-//! judged by mount identity. Every open adds O_NONBLOCK and
-//! O_CLOEXEC, and the kind of an entry is judged on the open handle,
-//! never on an earlier look: only a regular file is read, only a
-//! directory is listed and entered, a write judges what its own open
-//! found, a stat judges on an O_PATH handle that attaches to nothing,
-//! and a device, fifo or socket is refused, never opened for reading
-//! and never waited on.
+//! stat or the walk that counts `/state` (the cleaning of the run
+//! directories lives in `rundirs`, under laws of its own): every open
+//! is made by handle from the root's own descriptor, with openat2
+//! refusing anything the root does not hold beneath it, no link at
+//! any step, no magic link and no mount crossing, and a per part walk
+//! with O_NOFOLLOW where the kernel lacks it, every step and the last
+//! part judged by mount identity. Every open adds O_NONBLOCK and
+//! O_CLOEXEC, so no open of this port ever waits. The read and the
+//! stat judge their entry on an `O_PATH` handle that attaches to
+//! nothing, the read opening for bytes only what that handle itself
+//! says is a regular file; a write judges what its own open found.
+//! The count of a `/state` write is the one open that asks only
+//! whether the last part stands there, opened read only with
+//! O_NONBLOCK: a fifo or a device opens with it, and it judges
+//! nothing. A listing judges the kind of its directory and of what it
+//! holds on a look that follows no link, so a mount point under a
+//! root answers an empty directory: its kind comes from the look, the
+//! open of the directory meets the mount and the listing skips it.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -728,15 +734,18 @@ impl Fs for Files {
             return Err(missing(format!("no file {path}")));
         };
         // The kind and the size are judged on an `O_PATH` handle, as
-        // the read judges its entry: the open attaches to nothing, so
-        // a fifo whose writer stands blocked in its open stays blocked
-        // and a device is never entered for reading. Where that open
-        // refuses, the answer is its refusal: the name is not looked
-        // up again, and a stat never answers what stands across a
-        // mount or at the end of a link the walk would not take. The
-        // one entry every open refuses to follow and the fakes still
-        // name is a link at the last part: the look, which follows no
-        // link, says that one.
+        // the read judges its entry: the open adds O_NOFOLLOW to
+        // O_PATH, so it attaches to the entry itself and to nothing
+        // else. A fifo whose writer stands blocked in its open stays
+        // blocked, a device is never entered for reading, and a link
+        // at the last part is met by this same open: the handle
+        // attaches to the link itself, and its stat gives the kind
+        // the fakes name for a link. Where that open refuses, the
+        // name is looked up once, with the link not followed, and
+        // only a link answers there; anything else is `missing`. A
+        // stat never answers what stands across a mount: openat2
+        // refuses the last part reached across a mount, and so does
+        // the mount check of the walk that stands in for it.
         let judged = match open_entry(&root, &parts, OFlags::PATH) {
             Ok(handle) => rfs::fstat(&handle).ok(),
             Err(_) => match look(&root, &parts) {

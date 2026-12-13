@@ -1,15 +1,20 @@
 //! The run directories of the operator: the directories one invocation
 //! of a plugin runs between. Each run gets a fresh set under the
-//! operator's own var directory, made new and standing at 0700, and they
-//! are gone when the invocation returns, on every path it ends by. The
-//! cleaning walks the tree by handle from the run's own directory: it
-//! follows no link out of it, enters no directory that stands on
-//! another mount (a mount point and what it holds stay where they
-//! are, and the refusal is an error of the cleaning), enters no
-//! device, fifo or socket, and
-//! stops with a report past its bounds rather than looping. A plugin's
-//! kept files stand apart, in their own directory under the operator's
-//! var directory, between the runs of that plugin.
+//! operator's own var directory, made new and standing at 0700, and
+//! they are gone when the invocation returns, on every path it ends
+//! by, save that a mount found under the run is left standing with the
+//! run's set and the cleaning reports it. The cleaning walks the tree
+//! by handle from the run's own directory: it opens and unlinks
+//! nothing a link leads to (the one chmod made by a name the step has
+//! not opened states its own residual where it stands), enters no
+//! directory that stands on another mount (a mount point and what it
+//! holds stay where they are, and the refusal is an error of the
+//! cleaning; only the root of a mounted directory its owner cannot
+//! read is made 0700 on the other mount before the refusal, and what
+//! it holds is untouched), enters no device, fifo or socket, and stops
+//! with a report past its bounds rather than looping. A plugin's kept
+//! files stand apart, in their own directory under the operator's var
+//! directory, between the runs of that plugin.
 
 use std::ffi::CStr;
 use std::io;
@@ -60,7 +65,8 @@ const DIR_FLAGS: OFlags = OFlags::empty()
 
 /// One run's directories. The set is made new by [`RunDirs::fresh`] and
 /// taken away when the value is dropped, which is when the invocation
-/// returns on any path it ends by.
+/// returns on any path it ends by, save that a mount found under the
+/// run is left standing with the set and the cleaning reports it.
 pub struct RunDirs {
     /// Where the set stands: `<op>/runs/<plugin>_<run>`.
     base: PathBuf,
@@ -261,13 +267,16 @@ fn clean(base: &Path) -> io::Result<()> {
 /// the entry is opened beneath the parent's handle with the link not
 /// followed and judged by mount identity, so the walk enters its own
 /// mount only: a directory mounted under the run stands where it was
-/// made, contents and mode untouched, and the refusal is reported as
-/// an error of the cleaning. The opened descriptor is made writable
-/// for its owner by `fchmod`, so the walk reaches it by handle alone.
-/// A run that left a directory unreadable or shut still means to have
-/// it gone, and the owner may always make it writable under its own
-/// directory; a directory the owner cannot read at all is made
-/// writable by a chmod the kernel reaches by name, whose residual the
+/// made and what it holds is untouched, and the refusal is reported as
+/// an error of the cleaning; the one thing this step can still reach
+/// on the other mount is the mode of a mounted directory whose root
+/// its owner cannot read, which the by-name chmod of the branch below
+/// makes 0700 before the refusal. The opened descriptor is made
+/// writable for its owner by `fchmod`, so the walk reaches it by
+/// handle alone. A run that left a directory unreadable or shut still
+/// means to have it gone, and the owner may always make it writable
+/// under its own directory; a directory the owner cannot read at all
+/// is made writable by a chmod that goes by name, whose residual the
 /// branch states. An entry swapped for a link between the look and
 /// here is met at the open, which follows nothing: it answers `ELOOP`
 /// or `ENOTDIR`, and the caller takes the entry as the non directory
@@ -277,19 +286,22 @@ fn open_writable_dir<Fd: AsFd>(dir: &Fd, name: &CStr) -> io::Result<OwnedFd> {
         Ok(opened) => opened,
         Err(rustix::io::Errno::ACCESS) => {
             // A directory the owner cannot read at all opens only
-            // after a chmod the kernel reaches by name. The look
-            // again, with the link not followed, says it still is a
-            // directory; the open that follows the chmod answers
-            // `ENOTDIR` or `ELOOP` for a name swapped in since, and
-            // the caller takes the entry as the non directory it is
-            // and never follows it. The kernel is asked for the chmod
-            // with the link not followed first; where it answers that
-            // it cannot (EOPNOTSUPP, the value ENOTSUP shares on
-            // Linux), the chmod goes by name as before. The residual
-            // is plain: on a kernel without a no follow chmod, for a
+            // after a chmod that goes by name. The look again, with
+            // the link not followed, says it still is a directory;
+            // the open that follows the chmod answers `ENOTDIR` or
+            // `ELOOP` for a name swapped in since, and the caller
+            // takes the entry as the non directory it is and never
+            // follows it. The chmod with the link not followed is
+            // asked first, but rustix's linux_raw backend (1.1.6)
+            // refuses it itself as `OPNOTSUPP`, the value `ENOTSUP`
+            // shares on Linux, without the request ever reaching the
+            // kernel, so the chmod goes by name on every kernel. The
+            // residual is plain and holds on every kernel: for a
             // directory its owner cannot read, a name swapped for a
             // link between the look and the chmod has the link's
-            // target made 0700.
+            // target made 0700. Only the operator's own user or root
+            // can make that swap: the set stands under the operator's
+            // var directory at 0700.
             match rfs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
                     let nofollow = rfs::chmodat(
@@ -315,8 +327,11 @@ fn open_writable_dir<Fd: AsFd>(dir: &Fd, name: &CStr) -> io::Result<OwnedFd> {
         Err(e) => return Err(e.into()),
     };
     // The walk enters its own mount only, judged by the same rule the
-    // opens of the `fs` port hold to. The check runs before the chmod,
-    // so a mount the walk will not enter keeps its mode too.
+    // opens of the `fs` port hold to. The check runs before the
+    // fchmod that follows, so a mount the walk will not enter keeps
+    // its mode; a mounted directory the owner could not read has
+    // already been made 0700 by the branch's own chmod above, and
+    // what it holds is untouched.
     stays_on_root(&mount_of(dir)?, &mount_of(&opened)?).map_err(io::Error::from)?;
     // The chmod rides the opened descriptor: it can reach no target a
     // name leads to. A failure here leaves the entry as it stands; the
@@ -477,12 +492,14 @@ mod tests {
     }
 
     /// A directory mounted from elsewhere is no directory of the run:
-    /// the writable open refuses the crossing before it enters or
-    /// chmods anything, and the walk reports it as an error of the
-    /// cleaning. (Making a mount without privilege is what the host
-    /// will not give; the law of the whole cleaning with a mount
-    /// stands in `rundir_laws.rs`, and both say so when the host
-    /// refuses to mount.)
+    /// the writable open refuses the crossing before it enters, and
+    /// before any chmod for a mounted root its owner can read (the
+    /// root the owner cannot read is made 0700 by the branch's own
+    /// chmod before the refusal, as that branch states), and the walk
+    /// reports it as an error of the cleaning. (Making a mount without
+    /// privilege is what the host will not give; the law of the whole
+    /// cleaning with a mount stands in `rundir_laws.rs`, and both say
+    /// so when the host refuses to mount.)
     #[test]
     fn the_cleaning_refuses_a_directory_on_another_mount() {
         let keep = tempfile::tempdir().expect("a place for the parent and the outside");
