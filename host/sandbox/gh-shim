@@ -40,22 +40,31 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     "repo view" | "repo clone" | "label list" | "run view" | "run list" | "release view" | "release list" | "release download" | \
     "auth status" | "auth token" | "auth git-credential" | "auth setup-git" | "search "* | "--version "* | "version "*) write= ;;
   "api "*)
-    method='' fields='' graphql='' mutation='' prev='' m=''
+    method='' fields='' graphql='' mutation='' take='' m='' r=''
     # A field or a method counts in every shape it arrives, as the host's
     # Rust rule (console/github/src/gh_shim.rs) reads one: joined to its flag
-    # by an equals sign or not, alone or inside a short cluster. Where the
-    # shell cannot tell a flag letter from the value it carries, the word
-    # counts as a write.
+    # by an equals sign or not, alone or inside a short cluster. A word gives
+    # a method only when X stands at its flag position: the word begins with
+    # a single dash, then only the i's the host's short reader skips (none of
+    # them takes a value), then X. What follows the X, a leading = let go, is
+    # the method; a lone X takes the word that follows. A word that merely
+    # carries an X in its value is no method. Where the shell cannot tell a
+    # flag letter from the value it carries, the word counts as a write.
     for a in "$@"; do
-      # -X and --method as their own word, and a short cluster that ends in
-      # X: gh reads the method from the word that follows.
-      case $prev in -X | --method | -[!-]*[X]) method=$a ;; esac
+      # The word that follows a bare -X or --method is its method.
+      if [ -n "$take" ]; then method=$a take=''; fi
       case $a in
+      --method) take=1 ;;
       --method=*) method=${a#--method=} ;;
-      # X inside a short word, with something after it: what follows the X,
-      # a leading = let go, is the method. A lone -X is left to the word
-      # that follows it above.
-      -*[X]?*) m=${a#*X}; m=${m#=}; [ -n "$m" ] && method=$m ;;
+      -[!-]*)
+        r=${a#-}
+        while [ "$r" != "${r#i}" ]; do r=${r#i}; done
+        case $r in
+        X | X=) take=1 ;;
+        X=*) m=${r#X=}; [ -n "$m" ] && method=$m ;;
+        X?*) m=${r#X}; [ -n "$m" ] && method=$m ;;
+        esac
+        ;;
       esac
       case $a in
       -f | -F | --field | --raw-field | --input | --field=* | --raw-field=* | --input=*) fields=1 ;;
@@ -68,10 +77,12 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       graphql) graphql=1 ;;
       *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) mutation=1 ;;
       esac
-      prev=$a
     done
     case $method in
-    [Gg][Ee][Tt]) write= ;;
+    # A GET reads only while no other fact speaks: a graphql ask posts what
+    # it carries, the method never speaks for it, and a mutation word is held
+    # back whatever the method says.
+    [Gg][Ee][Tt]) if [ -z "$graphql" ] && [ -z "$mutation" ]; then write=; fi ;;
     "") if [ -n "$graphql" ]; then [ -n "$mutation" ] || write=; elif [ -z "$fields" ]; then write=; fi ;;
     esac
     ;;
