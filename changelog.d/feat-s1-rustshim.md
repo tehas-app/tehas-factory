@@ -12,3 +12,9 @@
 - The word graphql speaks as the ask itself only where the call carries it
   as its own word: as the value of the filter, the template or the age it
   says nothing, and a field or method word beside it decides the call.
+- A graphql ask now reads only when the host can read its document: a
+  query given plain after its flag word that names no mutation. A
+  document carried by an input flag, asked for from a file with an at
+  sign or from standard input with a bare dash is text the rule cannot
+  read, and such an ask is held back as a write. The variable flag
+  carries no document at all, so what stands behind it is no query.
