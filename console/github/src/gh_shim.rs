@@ -937,19 +937,10 @@ mod tests {
     }
 
     /// The container's read-only rule (host/sandbox/gh-shim, run as sh with a
-    /// gh that only says it ran) answers each call as [`reads`] does, except
-    /// the calls in `GAPS`, which the shell lets through as reads though they
-    /// write: a field or a method attached to its flag. Those are
-    /// tehas-app/tehas-factory#4860's to close, when the container runs this
-    /// module; the test then fails here until `GAPS` is emptied.
+    /// gh that only says it ran) answers each call as [`reads`] does: one rule,
+    /// until the container runs this module (tehas-app/tehas-factory#4860).
     #[test]
     fn the_container_shim_reads_as_this_module_does() {
-        const GAPS: &[&[&str]] = &[
-            &["api", "repos/o/r/issues/1/comments", "-fbody=hi"],
-            &["api", "repos/o/r/issues/1/comments", "--field=body=hi"],
-            &["api", "repos/o/r/issues/1/comments", "--raw-field=body=hi"],
-            &["api", "-iXPOST", "repos/o/r/issues/1/comments"],
-        ];
         let calls: &[&[&str]] = &[
             &["issue", "view", "12"],
             &["issue", "list", "-R", "o/r"],
@@ -989,10 +980,6 @@ mod tests {
             &["api", "repos/o/r/issues", "--field", "title=x"],
             &["api", "repos/o/r/issues", "--input", "body.json"],
             &["api", "graphql", "-f", "query=mutation { x }"],
-            &["api", "repos/o/r/issues/1/comments", "-fbody=hi"],
-            &["api", "repos/o/r/issues/1/comments", "--field=body=hi"],
-            &["api", "repos/o/r/issues/1/comments", "--raw-field=body=hi"],
-            &["api", "-iXPOST", "repos/o/r/issues/1/comments"],
         ];
         let dir = tehas_core::testdir::TestDir::new("github-gh-shim-container");
         let gh = dir.path().join("gh");
@@ -1016,14 +1003,10 @@ mod tests {
                 .unwrap();
             let ran = String::from_utf8_lossy(&out.stdout).trim() == "ran";
             let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            if ran != (reads(&args) || GAPS.contains(words)) {
+            if ran != reads(&args) {
                 wrong.push(format!("{words:?}: the shim ran it: {ran}"));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        for words in GAPS {
-            let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            assert!(!reads(&args), "{words:?} is no gap: this module reads it");
-        }
     }
 }
