@@ -411,11 +411,6 @@ impl ForTheChildren {
         self.saved.push((name.to_string(), env::var_os(name)));
         env::set_var(name, value);
     }
-    /// Hold the name's value for the restore without changing it: for a
-    /// name another call of the record may set on the process.
-    fn save(&mut self, name: &str) {
-        self.saved.push((name.to_string(), env::var_os(name)));
-    }
 }
 
 impl Drop for ForTheChildren {
@@ -452,6 +447,17 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
         return Ended::Status(code);
     }
     let upstream = crate::github::names_upstream();
+    // The socket directory is the host's word for the login user,
+    // written beside the credential file: an update run from a command
+    // that did not start from a login shell finds it there, as env.sh
+    // exports it for one that did. It is the person's own word, not a
+    // credential: it goes to the process before the guard and stays, so
+    // the update's later children (the finisher's `tehasbot
+    // github-token --cycle`) find the mint port as they did before the
+    // guard existed.
+    if upstream {
+        crate::github::give_the_process_the_adapter_socket();
+    }
     // The names the record gives its children live on the process only
     // for the record's length: the gh the record runs sees them, and
     // the process holds the person's own again when the record ends, so
@@ -460,13 +466,6 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
     // update spawns install.sh in the same process.
     let mut children = upstream.then(ForTheChildren::new);
     if let Some(children) = children.as_mut() {
-        // The socket directory is the host's word for the login user,
-        // written beside the credential file: an update run from a
-        // command that did not start from a login shell finds it there,
-        // as env.sh exports it for one that did. Its value goes with
-        // the guard: the record's mint asks with it, the process forgets.
-        children.save(crate::github::ADAPTER_SOCK_NAME);
-        crate::github::give_the_process_the_adapter_socket();
         // The record acts as the factory, not as the person who ran the
         // update: no token, host or stored config of theirs reaches the
         // gh the ids are asked through, which gets a config directory
