@@ -384,22 +384,18 @@ Each release of tehas from v2.1.0-beta.3 carries the engine the pin names
 inside its tarball. The release workflow downloads
 `tehas-engine-<sha256>.wasm` and `tehas-engine-<sha256>.wit` from the
 release the pin names, over its public URL and with no credentials, and
-checks each against the pin's sha256 before the pack takes it. The pack
-checks both again against `api/engine/pin` in the tagged tree and puts them
-at `libexec/engine/engine.wasm` and `libexec/engine/engine.wasm.wit`, under
-the tarball's one signature. The names are fixed; the sha256 is in the pin
-alone. A pin that is malformed, that names the release being made, or whose
-files do not match stops the release before anything is published. The
-release only carries the engine: nothing in tehas installs or loads it yet.
-
-v2.1.0-beta.2 is the one published copy of the engine the pin names now, as
-files of their own beside its tarball. The separate engine prerelease no
-longer exists. The engine was built by
-`.github/workflows/engine.yml` for the tag `engine-componentize-js-0.23.0`,
-at the commit the pin names; the tag and the commit are the build's
-provenance, not a place to fetch the engine from. v2.1.0-beta.2 and its three
-engine assets are never deleted while `api/engine/pin` on any supported branch
-names it.
+checks each against the pin's sha256 before the pack takes it. When the pin
+names an engine prerelease, the release fetches `gh` at its pinned version
+and verifies each of the two files against the engine workflow's build
+provenance itself, with the whole command below: a host trusts these bytes,
+so the release verifies their provenance itself, and not only whoever moves
+the pin. The pack checks both again against `api/engine/pin` in the tagged
+tree and puts them at `libexec/engine/engine.wasm` and
+`libexec/engine/engine.wasm.wit`, under the tarball's one signature. The
+names are fixed; the sha256 is in the pin alone. A pin that is malformed,
+that names the release being made, or whose files do not match stops the
+release before anything is published. The release only carries the engine:
+nothing in tehas installs or loads it yet.
 
 `.github/workflows/engine.yml` builds the engine for the `engine` world of
 `api/engine/engine.wit`, which stands in the plugin world's place: the engine
@@ -419,15 +415,67 @@ world's driver, jco's script-loader and one parse of the shape
 that changes what the engine is built from builds it, checks it, and
 publishes nothing.
 
-The provenance that exists today is only what the former tag run of
-`.github/workflows/engine.yml` made, for the tag `engine-componentize-js-0.23.0`.
-The workflow now builds and checks pull requests and publishes nothing, and no
-workflow can make new attested bytes until tehas-app/tehas-factory#4734 lands a
-publish path: moving the pin today can only name an engine release that is
-already published, and the command below verifies the bytes that run made.
+New engine bytes come from a run of `.github/workflows/engine.yml` on
+GitHub, started by hand at the tip of `main`: never from a pull request
+head, which builds and checks and publishes nothing, and never from the
+release run, because builds are not reproducible and a release never builds
+the engine. An admin of the repository starts it, and the first step of the
+build job refuses a run whose ref is not `refs/heads/main`, whose commit is
+not the tip of `main` as GitHub reads it now, whose actor is empty or reads
+as a bot, or whose actor is not an admin. A person approves the publish:
+the last job waits in the `engine` environment until a person approves the
+run, as the release of tehas does.
 
-Whoever moves the pin checks the engine's provenance first, with the whole
-command and the build tag and commit its provenance names:
+What proves the bytes is SLSA build provenance that the run's attest job
+makes for the three files at `refs/heads/main`, on a GitHub-hosted runner:
+SLSA v1.1 Build Level 2 provenance or better, what std4 asks of a release
+workflow a host trusts. Whoever moves the pin verifies it, and the release
+run verifies it again for every engine prerelease it carries, each file
+with the whole command (a shorter one accepts provenance from any workflow
+of the repository on any ref):
+
+```
+gh attestation verify tehas-engine-<sha256>.wasm --repo tehas-app/tehas-factory \
+  --signer-workflow tehas-app/tehas-factory/.github/workflows/engine.yml \
+  --source-ref refs/heads/main --source-digest <commit> \
+  --deny-self-hosted-runners
+```
+
+and the same for the `.wit`. A saved attestation bundle verifies offline:
+add `--bundle <file>`.
+
+Before the first release that carries them, the bytes live in the public
+prerelease the run itself publishes: `engine-<sha12>`, its tag naming the
+first twelve characters of the engine's own sha256, its three assets the
+engine, its `.sha256` sidecar and its `.wit` listing, each with its
+provenance. It is a prerelease and never the latest release, so `tehas
+update` never lists it, and the environment approval above is the human
+step. The repository settings check holds the shape the publish needs: an
+active tag ruleset covers `refs/tags/engine-*`, restricts their update and
+deletion, and lets the workflow create a new tag at a commit of the default
+branch, and the `engine` environment exists, waits for a person to approve
+(its protection rules name who), admits only `main` by a deployment branch
+policy of its own, and admits no tag policy. The owner turns the
+environment on with an approval requirement and no secret, and the owner's
+`--bypass` run of `scripts/check-repo-settings.py` fails when it holds a
+secret.
+
+Whoever moves the pin checks the engine's provenance first, with the
+command above and the build commit its provenance names, and then checks
+that the release the pin names lists the component and its `.wit` with the
+pinned sha256s. The sha256 on a release page is only as good as that page:
+the operator trusts the engine through the sha256 it pins, which a change
+made by a person sets. A change to the engine's WIT moves `wit_sha256` in
+its own change and leaves the pin naming an older engine until the pin
+moves. The operator reads no pin yet; once it loads the engine, it checks
+it by its sha256 and its imports, never by `wit_sha256` alone.
+
+The bytes the pin names today are the legacy case: what `v2.1.0-beta.2`
+carries as files of their own beside its tarball, built by the former tag
+run of `.github/workflows/engine.yml` for the tag
+`engine-componentize-js-0.23.0`. Their provenance names that tag and
+commit, and whoever moves the pin verifies them by hand, since the release
+run's own check runs for the engine prerelease shape alone:
 
 ```
 gh attestation verify tehas-engine-<sha256>.wasm --repo tehas-app/tehas-factory \
@@ -436,16 +484,11 @@ gh attestation verify tehas-engine-<sha256>.wasm --repo tehas-app/tehas-factory 
   --deny-self-hosted-runners
 ```
 
-and the same for the `.wit`. With `--repo` alone it accepts provenance that
-any workflow of the repository made on any ref. A saved attestation bundle
-verifies offline: add `--bundle <file>`. They then check that the release the
-pin names lists the component and its `.wit` with the pinned sha256s. The
-sha256 on a release page is only as good as that page: the operator trusts
-the engine through the sha256 it pins, which a reviewed change sets. A change
-to the engine's WIT moves `wit_sha256` in its own change and leaves the pin
-naming an older engine until the pin moves. The operator reads no pin yet;
-once it loads the engine, it checks it by its sha256 and its imports, never
-by `wit_sha256` alone.
+The old bytes are kept while any supported branch's `api/engine/pin` names
+them, and only then may the prerelease that carries them be deleted:
+`v2.1.0-beta.2` and its three engine assets stand while any supported
+branch's pin names it, and an `engine-<sha12>` prerelease stands while any
+supported branch's pin names it.
 
 ### Prereleases
 
