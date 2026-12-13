@@ -1,8 +1,10 @@
 //! The service door: every ask of a plugin run passes through it (plugin
 //! spec 10.5 and 10.10, floating part 1.2). The door listens on the
 //! socket it is given on its standard input, the way a systemd
-//! `StandardInput=socket` unit hands one; no unit starts the door yet,
-//! and no host program asks it. It
+//! `StandardInput=socket` unit hands one. Its unit starts the command;
+//! until an instance's socket hands the door its standard input, the door
+//! stops on that setting and the unit stays stopped. No host program
+//! asks the door yet. It
 //! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
 //! links the run's four ports `fs`, `log`, `git` and `model`, and the

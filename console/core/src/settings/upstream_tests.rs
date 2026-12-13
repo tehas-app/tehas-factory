@@ -180,4 +180,9 @@ pub(super) const EXAMPLES: &[(&str, &str, bool)] = &[
     // A label that only starts like a hex number is a name.
     (UPSTREAM, "https://0xgw.example.org", true),
     (UPSTREAM, "https://gw.0xg", true),
+    // Resolvers send these names to the loopback address without a
+    // lookup: the rule holds the shape, not the route, and the pins
+    // still bind the target.
+    (UPSTREAM, "https://localhost", true),
+    (UPSTREAM, "https://gw.localhost", true),
 ];
