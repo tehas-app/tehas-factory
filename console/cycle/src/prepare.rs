@@ -1712,16 +1712,30 @@ pub(crate) mod tests {
     /// The tests that call `push_fault` read and set the process's
     /// `TEHAS_CYCLE_ATTEMPT`, `TEHAS_FAULT_CALLS` and `TEHAS_REPO`: one at a time,
     /// or a test that removes the attempt ends another's record for it.
-    static FAULT_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The lock is the one the whole crate holds its tests of the
+    /// process environment against ([`crate::testenv`]), so a case of
+    /// another file cannot move a name under this guard. One name of
+    /// it, the one every helper of this module locks: the law compares
+    /// handles, so a helper that drifted to a lock of its own would
+    /// show.
+    fn env_mutex() -> &'static std::sync::Mutex<()> {
+        crate::testenv::handle()
+    }
 
     fn fault_env() -> std::sync::MutexGuard<'static, ()> {
-        FAULT_ENV.lock().unwrap_or_else(|e| e.into_inner())
+        env_mutex().lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The lock the fault cases hold the process environment against,
     /// for the law that names the one lock every case shares.
     pub(crate) fn fault_handle() -> &'static std::sync::Mutex<()> {
-        &FAULT_ENV
+        env_mutex()
+    }
+
+    /// The lock the bot answer cases hold their two names against, for
+    /// the same law.
+    pub(crate) fn bot_handle() -> &'static std::sync::Mutex<()> {
+        env_mutex()
     }
 
     #[test]
@@ -2431,9 +2445,19 @@ pub(crate) mod tests {
         kept: Vec<(&'static str, Option<std::ffi::OsString>)>,
     }
 
+    fn bot_guard() -> std::sync::MutexGuard<'static, ()> {
+        env_mutex().lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The bot cases' hold on the shared guard, for the law that
+    /// proves it blocks behind the lock the other cases take.
+    pub(crate) fn bot_take() -> std::sync::MutexGuard<'static, ()> {
+        bot_guard()
+    }
+
     impl BotEnv {
         fn set(upstream: Option<&str>, bot: Option<&str>) -> BotEnv {
-            let lock = FAULT_ENV.lock().unwrap_or_else(|e| e.into_inner());
+            let lock = bot_guard();
             let names = ["TEHAS_ADAPTER_UPSTREAM", "TEHAS_BOT_LOGIN"];
             let kept = names
                 .iter()

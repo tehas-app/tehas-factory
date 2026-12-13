@@ -114,18 +114,43 @@ fn env_moves_without_the_guard(path: &str) -> Vec<String> {
     offenders
 }
 
-/// The fault guard and the token guard are the one lock: the process
-/// environment is held against a single mutex, so no case of one file
-/// moves a name under a guard the cases of the other do not see.
+/// The fault guard, the bot guard and the token guard are the one
+/// lock: the process environment is held against a single mutex, so no
+/// case of one file moves a name under a guard the cases of the others
+/// do not see.
 #[test]
-fn the_fault_guard_and_the_token_guard_are_the_one_lock() {
+fn the_fault_guard_and_the_bot_guard_and_the_token_guard_are_the_one_lock() {
+    let fault = crate::prepare::tests::fault_handle();
+    let bot = crate::prepare::tests::bot_handle();
+    let token = crate::work::tests::token_handle();
     assert!(
-        std::ptr::eq(
-            crate::prepare::tests::fault_handle(),
-            crate::work::tests::token_handle()
-        ),
-        "the process environment stands against one lock, not two"
+        std::ptr::eq(fault, token) && std::ptr::eq(bot, token),
+        "the process environment stands against one lock, not three"
     );
+}
+
+/// The bot guard blocks behind the shared lock: while one case holds
+/// the guard, the bot cases cannot reach their two names, and they
+/// reach them the moment the guard is let go. A case that set its
+/// names under a lock of its own would answer here at once, and the
+/// law would say so.
+#[test]
+fn the_bot_guard_blocks_behind_the_shared_lock() {
+    let held = hold();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let taker = std::thread::spawn(move || {
+        let _bot = crate::prepare::tests::bot_take();
+        let _ = tx.send(());
+    });
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "the bot cases moved the environment while the shared guard was held"
+    );
+    drop(held);
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the bot cases take the shared guard when it is let go");
+    let _ = taker.join();
 }
 
 /// Every case that moves the process environment holds the guard: no
