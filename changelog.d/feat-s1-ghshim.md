@@ -10,3 +10,7 @@
 - The word graphql speaks against a GET only as the ask itself: carried as the
   value of the filter, the template or the age it says nothing, and a field or
   method word beside it decides the call.
+- A container gh api graphql ask whose query comes from an input flag, from
+  standard input or from a field value beginning with an at sign is held
+  back as a write, as the check cannot read it; only a query given plain
+  that names no mutation answers as a read.
