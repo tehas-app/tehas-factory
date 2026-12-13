@@ -1417,10 +1417,7 @@ fn a_search_route_with_a_key_the_rule_cannot_hold_never_begins() {
         ("sort", Type::Text(20)),
         ("order", Type::Text(20)),
     ] {
-        assert!(
-            gate().begin(with(extra), soon(), None).is_ok(),
-            "{extra:?}"
-        );
+        assert!(gate().begin(with(extra), soon(), None).is_ok(), "{extra:?}");
     }
 }
 

@@ -525,9 +525,7 @@ fn unheld(r: &Route) -> Option<&'static str> {
         );
     }
     let held = |(n, (k, ty)): (usize, &(String, String))| {
-        (k == "q"
-            || order_words(k, ty)
-            || !(free_text(ty) || k.eq_ignore_ascii_case("q")))
+        (k == "q" || order_words(k, ty) || !(free_text(ty) || k.eq_ignore_ascii_case("q")))
             && !r.keys[..n].iter().any(|(j, _)| j == k)
     };
     if segments.iter().any(|s| names(s, "search")) && !r.keys.iter().enumerate().all(held) {

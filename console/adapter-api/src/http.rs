@@ -504,7 +504,9 @@ fn unheld(
     let Some(repo) = repository else {
         return Some(Rule::Query);
     };
-    let asked = query.iter().any(|(k, v)| k == "q" && one_repository(v, repo));
+    let asked = query
+        .iter()
+        .any(|(k, v)| k == "q" && one_repository(v, repo));
     let held = asked
         && query.iter().all(|(k, v)| {
             let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);

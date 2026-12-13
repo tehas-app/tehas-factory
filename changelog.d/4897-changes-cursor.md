@@ -9,4 +9,4 @@
   `order`, are held to their words: the time it was made or last
   changed, and up or down. A search that names no repository, or
   another, is refused, so the read never leaves the instance. Part of
-  #4897.
+  tehas-app/tehas-factory#4897.
