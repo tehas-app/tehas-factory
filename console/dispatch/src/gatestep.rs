@@ -74,6 +74,9 @@ pub struct GateStep {
     /// The starts the plugin's own answer refused: the action's index and
     /// the text of the refusal.
     pub refused: Vec<(usize, String)>,
+    /// The issues whose start went because the person's lift stood for it:
+    /// the kept book spends each lift once it has carried a start.
+    pub spent: Vec<u64>,
 }
 
 impl GateStep {
@@ -123,6 +126,7 @@ pub fn poll_the_gate_with(
             proceed: starts.iter().map(|(i, _)| *i).collect(),
             held: Vec::new(),
             refused: Vec::new(),
+            spent: Vec::new(),
         };
     }
     // The plugins pinned for this instance. Pins nothing sane names gate
@@ -144,14 +148,29 @@ pub fn poll_the_gate_with(
             proceed: starts.iter().map(|(i, _)| *i).collect(),
             held: Vec::new(),
             refused: Vec::new(),
+            spent: Vec::new(),
         };
     }
     let sock = PathBuf::from(get(features::ADAPTER_SOCK_VAR));
+    // The person's lifts that stand in the kept book, read once for the
+    // tick: a lifted issue goes by without the door being asked at all,
+    // which is how the lift always works, with the operator down or not.
+    let lifted: Vec<u64> = gate::read_book_file(home)
+        .1
+        .into_iter()
+        .filter(|e| e.lifted)
+        .map(|e| e.issue)
+        .collect();
     // One ask per issue and plugin per tick: the same issue asked twice by
     // two starts of one tick is asked once.
     let mut asked: HashMap<(String, u64), Gated> = HashMap::new();
     let mut step = GateStep::default();
     for (i, issue) in &starts {
+        if lifted.contains(issue) {
+            step.proceed.push(*i);
+            step.spent.push(*issue);
+            continue;
+        }
         let mut held: Option<(String, String)> = None;
         let mut refused: Option<String> = None;
         for (pin, m) in &gated {
@@ -374,6 +393,9 @@ pub fn book_report(d: &mut Decision, step: &GateStep) {
 /// issue again books nothing new.
 pub fn keep(home: &Path, step: &GateStep) {
     let (mut held, mut entries) = gate::read_book_file(home);
+    for issue in &step.spent {
+        gate::spend_lifted(&mut entries, *issue);
+    }
     for h in &step.held {
         gate::keep(&mut held, &mut entries, h.issue, &h.plugin, &h.text);
     }

@@ -439,3 +439,92 @@ fn the_poll_writes_a_gate_hold_into_the_held_book_of_the_report() {
     );
     assert_eq!(entries.len(), 1, "and no second entry");
 }
+
+/// The gate step of one poll's starts in a given home: the same reading of
+/// the host's environment and git, with the kept book of the law standing
+/// in that home.
+fn the_gate_in(home: &Path, actions: Vec<Action>, door: &Door, on: bool, x: &mut Fake) -> GateStep {
+    let settings = Settings::parse(&json!({}));
+    let d = Decision {
+        actions,
+        ..Default::default()
+    };
+    let v = vars(&door.dir, on);
+    poll_the_gate_with(
+        home,
+        &settings,
+        &d,
+        1_700_000_000,
+        &|k| v.get(k).cloned().unwrap_or_default(),
+        x,
+    )
+}
+
+/// The person's lift always works, with the operator down or not (part
+/// 1.2): a lifted issue is not asked of the door again, its start
+/// proceeds while the door stays down, and nothing books it anew that
+/// tick.
+#[test]
+fn the_persons_lift_lets_the_start_proceed_with_the_door_down() {
+    let home = TestDir::new("gate-lift-proceed");
+    let (mut held, mut entries) = gate::read_book_file(home.path());
+    gate::keep(
+        &mut held,
+        &mut entries,
+        7,
+        PLUGIN,
+        "plugin guard unavailable: the plugin operator is not running",
+    );
+    assert!(gate::lift(&mut entries, 7), "the lift marks the standing hold");
+    gate::write_book(home.path(), &entries).expect("the book is written");
+    let door = a_door("lift-down", Script::None);
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "the lift carries the start");
+    assert!(step.held.is_empty(), "a lifted issue holds nothing");
+    assert!(step.refused.is_empty());
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "the lift spares the door the ask altogether"
+    );
+    let (_, entries) = gate::read_book_file(home.path());
+    assert!(
+        entries.iter().any(|e| e.issue == 7 && e.lifted),
+        "the lift of a start not yet carried stands"
+    );
+}
+
+/// The lift is spent once it has carried a start: the next tick with the
+/// door still down asks again, and no answer books the hold anew.
+#[test]
+fn a_lift_carries_the_start_once_and_the_next_tick_holds_again() {
+    let home = TestDir::new("gate-lift-spent");
+    let (mut held, mut entries) = gate::read_book_file(home.path());
+    gate::keep(
+        &mut held,
+        &mut entries,
+        7,
+        PLUGIN,
+        "plugin guard unavailable: the plugin operator is not running",
+    );
+    assert!(gate::lift(&mut entries, 7));
+    gate::write_book(home.path(), &entries).expect("the book is written");
+    let door = a_door("lift-next", Script::None);
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "the lift carries the first start");
+    keep(home.path(), &step);
+    let (_, entries) = gate::read_book_file(home.path());
+    assert!(
+        entries.iter().all(|e| e.issue != 7),
+        "the lift that carried its start is spent"
+    );
+    let step = the_gate_in(home.path(), vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.held.len(), 1, "the next tick holds again on no answer");
+    assert_eq!(step.held[0].issue, 7, "and names the same issue");
+    keep(home.path(), &step);
+    let (held, entries) = gate::read_book_file(home.path());
+    assert_eq!(held.issues(), &[7], "and books it for the health step");
+    assert_eq!(entries.len(), 1, "once, as ever");
+}

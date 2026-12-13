@@ -372,16 +372,19 @@ mod tests {
                 issue: 40,
                 plugin: "guard".to_string(),
                 text: "plugin guard unavailable: the plugin operator is not running".to_string(),
+                lifted: false,
             },
             gate::HeldEntry {
                 issue: 12,
                 plugin: "other".to_string(),
                 text: "plugin other unavailable: no answer in the gate's time".to_string(),
+                lifted: false,
             },
             gate::HeldEntry {
                 issue: 3,
                 plugin: "guard".to_string(),
                 text: "plugin guard unavailable: the plugin operator is not running".to_string(),
+                lifted: false,
             },
         ];
         gate::write_book(w.home.path(), &entries).expect("the kept book is there");
