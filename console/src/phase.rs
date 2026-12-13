@@ -31,16 +31,19 @@ pub fn main(given: &[String]) -> u8 {
     }
 }
 
-/// Take the issue out of the kept book, rewriting the book without it.
-/// Nothing holds it: nothing moves, and the command says so.
+/// Mark the issue's entry in the kept book lifted: the entry stands, but
+/// it names no hold, and the next poll lets the start by with the door
+/// never asked, so the lift works with the operator down or not. The lift
+/// is spent once it has carried its start, and a later no-answer may book
+/// the issue again. Nothing stands to lift: nothing moves, and the command
+/// says so.
 fn lift(home: &Path, issue: u64) -> u8 {
-    let (held, entries) = gate::read_book_file(home);
-    if !held.issues().contains(&issue) {
+    let (_held, mut entries) = gate::read_book_file(home);
+    if !gate::lift(&mut entries, issue) {
         tehas_core::outln!("nothing holds #{issue}");
         return 0;
     }
-    let kept: Vec<gate::HeldEntry> = entries.into_iter().filter(|e| e.issue != issue).collect();
-    if gate::write_book(home, &kept).is_err() {
+    if gate::write_book(home, &entries).is_err() {
         eprintln!("tehas phase: the kept book could not be written");
         return 1;
     }
