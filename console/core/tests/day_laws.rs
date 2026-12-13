@@ -172,6 +172,39 @@ fn a_day_roll_keeps_the_holds_still_open() {
     );
 }
 
+/// Law: a read of the day across a roll sees what the next write would:
+/// a chat reserved before midnight and still open just after it shows
+/// in `spent_today` before any write has rolled the book, and a reserve
+/// that the open hold makes too big is refused: the read and the
+/// reserve agree. What a settled chat of the old day left does not
+/// stand into the new one: the settled count starts again at zero.
+#[test]
+fn spent_today_reads_the_open_holds_across_a_roll() {
+    let (_d, h) = home("day-roll-read");
+    let late = UNIX_EPOCH + Duration::from_secs(DAY_START + 86_399);
+    let next = late + Duration::from_secs(1);
+    let book = DayBook::open_at(&h, late);
+    // The grant of 2 makes the day 100: two chats hold 95, and one
+    // settled chat of 5 spends the old day whole beside them.
+    assert!(book.reserve("calc", 2, 1, 55, late).is_ok());
+    assert!(book.reserve("calc", 2, 2, 40, late).is_ok());
+    assert!(book.reserve("calc", 2, 3, 5, late).is_ok());
+    book.settle("calc", 3, 5, late);
+    // Just after midnight, before any write has rolled the book: the
+    // open holds show, and yesterday's settled 5 does not stand in.
+    assert_eq!(
+        book.spent_today("calc", next),
+        95,
+        "the read lost the holds open across the roll"
+    );
+    // A reserve that the holds make too big is refused: the day reads
+    // full to the reserve too, the two agreeing.
+    assert!(
+        book.reserve("calc", 2, 4, 6, next).is_err(),
+        "the read saw the holds and the reserve did not"
+    );
+}
+
 /// Law: a hold older than the longest model call plus a minute of margin
 /// is charged whole when the book is next opened, and a charge never
 /// gives anything back. A hold within the margin is still a hold and
