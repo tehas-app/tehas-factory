@@ -1228,7 +1228,8 @@ plugin_apply() { # <user>
   esac
   install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
   while read -r d owner group mode; do
-    [ -d "$d" ] || mkdir "$d" || die "could not make $d"
+    # 700 at birth, so no moment has a fresh directory readable by others.
+    [ -d "$d" ] || mkdir -m 700 "$d" || die "could not make $d"
     uid=$(passwd_of "$owner" | cut -d: -f3)
     gid=$(group_of "$group" | cut -d: -f3)
     o=$(owner_of "$d")
