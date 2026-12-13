@@ -212,6 +212,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "blockers" => blockers::main(rest),
         "preview" => preview::print(rest),
         "start" => start::main(rest, start_tickets),
+        "phase" => crate::phase::main(rest),
         "answer" => answer::main(rest),
         "question" => question::main(rest),
         "pause" => flag(pause_words(rest)),
@@ -472,6 +473,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "dev" => dev::USAGE,
         "plugin" => include_str!("usage/plugin.txt"),
         "pause" => include_str!("usage/pause.txt"),
+        "phase" => include_str!("usage/phase.txt"),
         "plan" => include_str!("usage/plan.txt"),
         "preview" => include_str!("usage/preview.txt"),
         // The dispatcher's own text, which `tehasbot refresh --help` prints.
