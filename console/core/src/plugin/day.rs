@@ -282,18 +282,18 @@ fn unreadable() -> DayRefusal {
 }
 
 /// Bring the counts to `now`: the UTC date, and the holds gone stale by
-/// it. A day that is not today starts the counts afresh, and a hold
-/// older than [`STALE`] is charged whole. True when anything changed.
+/// it. A day that is not today starts the spent counts again at zero and
+/// keeps the holds still open: a chat open across the roll counts
+/// against the new day while it is open, and its settle charges the new
+/// day; a stale hold is still charged whole at the next open, now to the
+/// new day. A hold older than [`STALE`] is charged whole. True when
+/// anything changed.
 fn roll(kept: &mut Kept, now: SystemTime) -> bool {
     let today = day_name(now);
-    if kept.day != today {
-        *kept = Kept {
-            version: VERSION,
-            day: today,
-            spent: BTreeMap::new(),
-            holds: Vec::new(),
-        };
-        return true;
+    let rolled = kept.day != today;
+    if rolled {
+        kept.day = today;
+        kept.spent = BTreeMap::new();
     }
     let now = secs(now);
     let stale = STALE.as_secs();
@@ -310,7 +310,7 @@ fn roll(kept: &mut Kept, now: SystemTime) -> bool {
     for (plugin, tokens) in charged {
         *kept.spent.entry(plugin).or_insert(0) += tokens;
     }
-    kept.holds.len() != before
+    rolled || kept.holds.len() != before
 }
 
 fn secs(now: SystemTime) -> u64 {

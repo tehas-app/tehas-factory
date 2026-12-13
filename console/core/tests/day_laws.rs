@@ -118,6 +118,9 @@ fn a_day_rolls_over_at_the_boundary() {
         book.reserve("calc", 2, 2, 1, last_second).is_err(),
         "the day passed"
     );
+    // Close yesterday's chat: a hold still open stands into the new
+    // day, which is what a_day_roll_keeps_the_holds_still_open holds.
+    book.settle("calc", 1, 100, last_second);
     let next = last_second + Duration::from_secs(1);
     assert_eq!(
         book.spent_today("calc", next),
@@ -127,6 +130,45 @@ fn a_day_rolls_over_at_the_boundary() {
     assert!(
         book.reserve("calc", 2, 3, 100, next).is_ok(),
         "the new day is not whole"
+    );
+}
+
+/// Law: a roll keeps the holds still open: a chat reserved before
+/// midnight and not yet settled counts against the new day's cap while
+/// it is open, and its settle charges the new day. The spent counts
+/// start again at zero, and what yesterday settled does not bind the
+/// new day.
+#[test]
+fn a_day_roll_keeps_the_holds_still_open() {
+    let (_d, h) = home("day-roll-holds");
+    let late = UNIX_EPOCH + Duration::from_secs(DAY_START + 86_399);
+    let next = late + Duration::from_secs(1);
+    let book = DayBook::open_at(&h, late);
+    // The grant of 2 makes the day 100: one reserve of 100 fills it.
+    assert!(
+        book.reserve("calc", 2, 1, 100, late).is_ok(),
+        "the day of 100 fits"
+    );
+    // On the new day the open hold still counts against the cap.
+    assert!(
+        book.reserve("calc", 2, 2, 1, next).is_err(),
+        "the open hold did not count against the new day"
+    );
+    // Its settle charges the new day, not the old day's zero.
+    book.settle("calc", 1, 40, next);
+    assert_eq!(
+        book.spent_today("calc", next),
+        40,
+        "the settle charged neither day"
+    );
+    // The rest of the new day stands: of its 100, 40 are spent.
+    assert!(
+        book.reserve("calc", 2, 3, 60, next).is_ok(),
+        "the new day came up short"
+    );
+    assert!(
+        book.reserve("calc", 2, 4, 1, next).is_err(),
+        "the new day had room"
     );
 }
 
