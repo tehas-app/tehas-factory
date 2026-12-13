@@ -316,18 +316,28 @@ elif [ -n "$cargo_pid" ]; then
   [ "$rc" = 0 ] || sed -n '/^---- /,/^test result:/p' "$tmp/cargo" |
     head -n 200 | sed 's/^/      /'
   report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
+  tests_rc=$rc
   find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left.top" 2>&1
   cp "$tmp/left.top" "$tmp/left"
-  rc=0
+  rc=0 why=
   if [ -s "$tmp/left.top" ]; then
-    rc=1
     # The TestDir names under a leftover root name the test that left it
     # (issue 3682). Dump the tree so the log says who made the root.
     while IFS= read -r dir; do
       find "$dir" -maxdepth 3 >>"$tmp/left" 2>&1
     done <"$tmp/left.top"
+    # After a passing run a leftover is a leak. After a failing one a test
+    # that panicked or was killed left it, and the failure is already named.
+    if [ "$tests_rc" = 0 ]; then
+      rc=1
+    else
+      why="the tests failed, so a test that died may have left it; the log names it"
+    fi
   fi
-  report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left"
+  report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left" "$why"
+  # Its space back now, not at the exit: on a runner whose /tmp is memory the
+  # steps after this one build in what the leftovers held.
+  rm -rf "$cargo_tmp"
 else
   echo "FAIL  $cargo_step (cargo is not installed)"
   failed=1
