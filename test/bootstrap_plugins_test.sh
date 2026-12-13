@@ -80,7 +80,7 @@ t_eq "$t_rc:$(cat "$etc/tehas/instances/$a"):$(ls -A "$T/bob/.config")" "0:$T/sr
 t_eq "$(getent_db passwd "tehas-ad-$a" 5)" "tehas ad $a"
 t_eq "$(getent_db passwd "tehas-op-$a" 7)" /usr/sbin/nologin
 t_eq "$(getent_db group "tehas-$a" 4)" alice
-t_eq "$(owner "$var/tehas/$a/view")" "1001 $(gid "tehas-op-$a") 750"
+t_eq "$(owner "$var/tehas/$a/view")" "1001 $(gid "tehas-op-$a") 2750"
 t_eq "$(owner "$var/tehas/$a/sock")" "$(uid "tehas-ad-$a") $(gid "tehas-$a") 2750"
 t_eq "$(owner "$var/tehas/$a/fetch")" "0 $(gid "tehas-$a") 770"
 t_eq "$(owner "$var/tehas/$a/staged")" "$(uid "tehas-ad-$a") $(gid "tehas-$a") 750"
@@ -200,7 +200,7 @@ for order in "alice bob" "bob alice"; do
   t_eq "$(cut -d: -f1 "$db/passwd" | sort | uniq -d)" ""
   t_eq "$(cut -d: -f1,3 "$db/group" | sort -t: -k2 | cut -d: -f2 | uniq -d)" ""
   t_eq "$(getent_db group "tehas-$b" 4)" bob
-  t_eq "$(owner "$var/tehas/$b/view")" "1002 $(gid "tehas-op-$b") 750"
+  t_eq "$(owner "$var/tehas/$b/view")" "1002 $(gid "tehas-op-$b") 2750"
   t_eq "$(find "$etc/systemd/system" -type f | wc -l)" 8
   t_eq "$(cat "$etc/tehas/instances/$b")" "$T/srv/a-3p"
 done
@@ -330,6 +330,7 @@ for how in "fail-alice:0:bob:bob:1:tehas-cycle@,tehas-dispatch,tehas-mcp,tehas-p
   t_run "cd $T && T_HOW=${how%%:*} \$(PATH=/usr/bin:/bin command -v timeout) 25 $bootstrap plugins bob --repo acme/widget </dev/zero"
   t_fast 25000
   t_eq "$t_rc:$(getent_db group "tehas-$a" 4):$(grep -v '^#' "$etc/sudoers.d/tehas-$a" | cut -d' ' -f1 | sort -u):$(grep -c "alice is no longer in the group tehas-$a; its programs that run now keep the group tehas-$a until they end, and with it $var/tehas/$a/fetch and $var/tehas/$a/staged; loginctl terminate-user alice ends its user manager, user@1001.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$a that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$a -perm -2000 -user alice -print); bootstrap ends none of them" <<<"$t_out"):$(cd "$T/alice/.config/systemd/user" && printf '%s\n' */* | cut -d. -f1 | paste -sd,):$(grep -c "^bootstrap: left " <<<"$t_out"):$(grep -cF -e "bootstrap: removed the drop ins tehas-adapter.conf of the instance $a from ~/.config/systemd/user of alice; a daemon-reload of alice's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are alice's to do" -e "bootstrap: left $T/alice/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf of alice: bootstrap.sh did not write it for the instance $a, or alice cannot remove it" -e "bootstrap: could not clear the drop ins of alice as alice; remove by hand, as alice, each tehas-adapter.conf in tehas-dispatch.service.d tehas-cycle@.service.d tehas-mcp.service.d tehas-plugin-gate.service.d under ~/.config/systemd/user of alice that names $var/tehas/$a/sock, then a daemon-reload of alice's user manager" <<<"$t_out"):$(find "$T/bob/.config/systemd/user" -name tehas-adapter.conf | wc -l):$(grep -l usersown "$T"/bob/.config/systemd/user/*/tehas-adapter.conf | wc -l):$(ls "$T"/stdin-* 2>/dev/null):$(cat "$T/at-hang" 2>/dev/null)" "${how#*:}"
+  t_eq "$(owner "$var/tehas/$a/view")" "1002 $(gid "tehas-op-$a") 2750" # the re-run raises the view planted at 750 to the setgid mode
 done
 
 t_case "the pointer is read as the user, trimmed as the settings trim it, and only from a regular file"
