@@ -187,6 +187,9 @@ pub enum Kind {
     /// once, as [`Kind::Ask`] does, and answers the empty outbound for the
     /// host to send.
     Sink,
+    /// The freeing kind: the tickets destructor counts each handle it
+    /// frees, and `[method]tickets.count` answers that count, one digit.
+    Freed,
     /// The paging kind: `[method]tickets.list` asks the host's `http`
     /// again and again, whatever it answers, until the epoch cuts it.
     Pages,
@@ -588,7 +591,16 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         if !matches!(resolve.types[*resource].kind, TypeDefKind::Resource) {
             continue;
         }
-        if name == "tickets" && matches!(kind, Kind::LoopIn("dtor")) {
+        if name == "tickets" && matches!(kind, Kind::Freed) {
+            // The digit `count` answers, one more for each handle freed.
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#[dtor]{name}\") (param i32)\n\
+                 \x20 (i32.store8 (i32.const {DATA})\n\
+                 \x20   (i32.add (i32.load8_u (i32.const {DATA})) (i32.const 1))))"
+            )
+            .unwrap();
+        } else if name == "tickets" && matches!(kind, Kind::LoopIn("dtor")) {
             writeln!(
                 funcs,
                 "(func (export \"{site_name}#[dtor]{name}\") (param i32) (loop $l (br $l)))"
@@ -787,6 +799,25 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                  \x20 (local $a i32) (local $r i32)\n\
                  \x20 (local.set $a (call $alloc (i32.const {anssize})))\n\
                  \x20 (call $http {args})\n\
+                 \x20 (local.set $r (call $alloc (i32.const {size})))\n\
+                 \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
+                 \x20 (i32.store offset={at} (local.get $r) (i32.const {DATA}))\n\
+                 \x20 (i32.store offset={len_at} (local.get $r) (i32.const 1))\n\
+                 \x20 (local.get $r))",
+                f.name,
+            )
+            .unwrap();
+            continue;
+        }
+        if f.name == "[method]tickets.count" && matches!(kind, Kind::Freed) {
+            // The count of handles the destructor freed, the digit held
+            // in the module's own data from `0`.
+            let (size, at, len_at) =
+                string_result(resolve, &sizes, f.result.as_ref().expect("an answer"));
+            writeln!(data, "(data (i32.const {DATA}) \"0\")").unwrap();
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
                  \x20 (local.set $r (call $alloc (i32.const {size})))\n\
                  \x20 (memory.fill (local.get $r) (i32.const 0) (i32.const {size}))\n\
                  \x20 (i32.store offset={at} (local.get $r) (i32.const {DATA}))\n\

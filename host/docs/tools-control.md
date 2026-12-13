@@ -489,8 +489,9 @@ certain:
   shows; it keeps no other rule of the plugin's own code. One library is
   reviewed by hand and let through with `Function` and `constructor`, by
   the sha256 of its file: elkjs 0.11.0's and 0.9.3's `lib/elk.bundled.js`
-  as npm publishes them, generated output whose `Function` a view's
-  policy still blocks and a driver runs under its grants. Each is held to
+  as npm publishes them, generated output that names `Function` but
+  builds no code from a string with it; in a view the policy blocks such
+  code, and in a driver the engine refuses it at run time. Each is held to
   its imports and `eval` as any library, and a file of any other sha256 is
   not let through.
   A listed file nothing of the plugin's reaches, such as a library's own

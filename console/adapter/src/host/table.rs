@@ -24,6 +24,102 @@ use tehas_core::plugin::dist::{self, operations, routes};
 /// the sha256 of each persisted operation, by its name.
 const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
 
+/// The plugin the adapter's component is released by: the github plugin,
+/// whose routes the host loads and whose entry holds the hash.
+const ADAPTER_PLUGIN: &str = "github";
+
+/// The release's default entries, compiled in as the corpus is: the
+/// vetted entry the release ships for the adapter's plugin.
+const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+
+/// The release's pin of the adapter's plugin release, compiled in: the
+/// tag and the commit of the component the release installs beside the
+/// host's program.
+const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin");
+
+/// How the host holds the installed plugin's routes file.
+enum Held {
+    /// The release's own: the routes hash of the default entry it ships
+    /// for the adapter's plugin holds the file, and the component beside
+    /// it is held to the sha256 the release's pin names. The instance's
+    /// own vetted entry sits in the state store the host's unit hides
+    /// from it (10.5), so the release's entry is the host's source.
+    Release,
+    /// A hash a law gives of its own, beside a table of its own.
+    #[cfg(test)]
+    Hash(String),
+    /// A pin and default entries a law gives of its own, as the release
+    /// ships them: the component holds and the routes hold run on these
+    /// words, beside a component and a table of the law's. Reachable
+    /// from a law alone.
+    #[cfg(test)]
+    Pinned { pin: String, defaults: Vec<u8> },
+    /// No hash: a law's table standing for a file of another release,
+    /// where the hold is not the subject. Reachable from a law alone.
+    #[cfg(test)]
+    None,
+}
+
+/// The name the vetted entry gives the adapter's WebAssembly module.
+const ADAPTER_WASM: &str = "dist/wasm/adapter.wasm";
+
+/// The routes hash the host holds the installed routes file to, from the
+/// release's own entry: why the adapter is held when the release itself
+/// gives the host nothing to hold. `pin` is the release's
+/// `api/adapter/component.pin` and `defaults` its `api/plugins-default`:
+/// the host passes its own compiled-in copies, and a law its own.
+/// `component_sha` is the sha256 of the installed component's own
+/// bytes. The checks run in this order: the release's pin and its
+/// default entry are one release (another commit or version, or a
+/// component the entry does not name, holds the adapter: a build that
+/// ships them apart is refused); the installed component is the release's
+/// pinned one (another holds the adapter, whatever bytes it reads as);
+/// and the routes file is the entry's (its hash is given back for
+/// `Table::load` to hold the file to). An entry of no routes hash holds
+/// the adapter too, and the table is never loaded.
+fn release_routes_sha256(
+    pin: &str,
+    defaults: &[u8],
+    component_sha: &str,
+) -> Result<String, String> {
+    let pinned = tehas_core::features::AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = tehas_core::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    let of = read
+        .entries
+        .iter()
+        .find(|d| d.plugin == ADAPTER_PLUGIN)
+        .ok_or("the release's default entries name no entry of the adapter's plugin")?;
+    let entry = &of.entry;
+    if entry.commit != pinned.commit {
+        return Err(
+            "the release's adapter pin and its default entry name another commit".to_string(),
+        );
+    }
+    if pinned.tag.strip_prefix('v') != Some(entry.version.as_str()) {
+        return Err(
+            "the release's adapter pin and its default entry name another version".to_string(),
+        );
+    }
+    let wasm = entry
+        .wasm
+        .get(ADAPTER_WASM)
+        .ok_or(format!("the release's default entry names no {ADAPTER_WASM}"))?;
+    if wasm.sha256 != pinned.component {
+        return Err(
+            "the release's default entry names another component than its adapter pin".to_string(),
+        );
+    }
+    if component_sha != pinned.component {
+        return Err("the component's sha256 is not the one this release pins".to_string());
+    }
+    entry
+        .routes_sha256
+        .clone()
+        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())
+}
+
 /// The cap of a persisted operation's body: the schema states none, so
 /// the host sets it.
 const PERSISTED_BODY: u32 = 20480;
