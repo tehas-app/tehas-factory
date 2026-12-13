@@ -1016,7 +1016,10 @@ pub struct Allowed {
 pub struct Limits {
     /// How long one frame may take, from its first byte to its last:
     /// every read past the first is armed with only the time this
-    /// deadline has left, so no frame leans on a fresh timeout per read.
+    /// deadline has left, so no frame leans on a fresh timeout per
+    /// read, and the answer to a frame that came in time is written
+    /// under the whole deadline, armed once more when the frame is
+    /// whole.
     pub frame_deadline: Duration,
     /// The hard cap on the frames in any one second: a sliding
     /// one-second window, and the stream is cut past it. Not an
@@ -1051,8 +1054,9 @@ fn flooded() -> Broken {
 
 /// The clock of the served loop and the peer's arm for it: `stand` says
 /// where the clock stands; `arm` sets how long a blocked read waits
-/// before the frame is cut, and None leaves it waiting. The laws give
-/// their own, so no law waits on a real ten seconds.
+/// before the frame is cut and, once the frame is whole, how long the
+/// write of its answer may block, and None leaves it waiting. The laws
+/// give their own, so no law waits on a real ten seconds.
 pub(crate) struct Ticker {
     now: Box<dyn FnMut() -> Instant>,
     arm: Box<dyn FnMut(Option<Duration>)>,
@@ -1143,9 +1147,13 @@ impl Meter {
 
 /// The read of a served stream while a frame is on its way: the frame's
 /// deadline runs from its first byte to its last. Before every read the
-/// arm is set to only the time the deadline has left, and after one the
-/// age is checked again: a frame that takes the whole deadline, in one
-/// read or in many, is cut as a timeout and never answered.
+/// arm is set to only the time the deadline has left, a left of nothing
+/// counts as past the deadline, and after one the age is checked again:
+/// a frame that takes the whole deadline, in one read or in many, is
+/// cut as a timeout and never answered. The write of the answer is not
+/// under this rule: the loop re-arms the whole deadline once the frame
+/// is whole and before the reply is written, so the frame's last read
+/// leaves nothing of the deadline to the answer.
 struct Timed<'a, S> {
     stream: &'a mut S,
     meter: &'a mut Meter,
@@ -1159,6 +1167,9 @@ impl<S: Read> Read for Timed<'_, S> {
                 let Some(left) = self.meter.limits.frame_deadline.checked_sub(since) else {
                     return Err(slow());
                 };
+                if left.is_zero() {
+                    return Err(slow());
+                }
                 self.meter.ticker.arm(Some(left));
                 let read = self.stream.read(to).map_err(|e| match e.kind() {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => slow(),
@@ -1319,6 +1330,9 @@ pub(crate) fn serve_granted_on<S: Read + Write>(
             Err(e) => return Err(e),
         };
         meter.frame_done()?;
+        // The frame is whole: the answer is written under the whole
+        // frame deadline, not under what the frame's last read left.
+        meter.ticker.arm(Some(limits.frame_deadline));
         let request = match Request::decode(frame.call, &frame.body) {
             Ok(request) => request,
             Err(bad) => {
