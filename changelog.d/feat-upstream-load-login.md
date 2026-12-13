@@ -22,7 +22,8 @@
   only the factory's shim, so both fail closed without the token minted
   through the upstream; a run that finds no shim installed stops, naming
   the missing file. git answers no 401 with the person's netrc login (the
-  run names a netrc it cannot open), and gh gets an empty config directory
+  run names the empty `/dev/null` as the netrc and a HOME of the run's
+  own), and gh gets an empty config directory
   of the run's own under `state/gh-config`. Neither the run nor the
   first install of `install.sh` makes labels there, and each says the skip:
   with an upstream named this release leaves the labels out, and industry

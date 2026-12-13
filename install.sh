@@ -1368,7 +1368,7 @@ first_install() {
   fi
   rm -f "$first_owed"
   if [ -n "$no_labels" ]; then
-    echo "first install: enabled ${units[*]}, no labels made here: with an upstream named this release leaves the labels out. industry create and upgrade make the labels"
+    echo "first install: enabled ${units[*]}, no labels made here: with an upstream named this release leaves the labels out; industry create and upgrade make the labels"
   else
     echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
   fi

@@ -2569,8 +2569,10 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
 /// refuses at first: install.sh runs twice, and each run's record ends
 /// 75, the first refused, the second held off by the refusal minute the
 /// first left. The setup then forgets that minute, asks the mint for the
-/// pin afresh, and records it, ending 0. That the real install.sh goes
-/// on after both records is the law of console/tests/setup_first_install.rs.
+/// pin afresh, and records it, ending 0. The law checks that refusal
+/// minute alone: the install here is a stub. That the real install.sh
+/// goes on after both records is the law of
+/// console/tests/setup_first_install.rs.
 #[test]
 fn the_setup_run_forgets_the_refusal_of_its_installs_before_the_pin() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());

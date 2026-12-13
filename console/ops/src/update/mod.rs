@@ -560,7 +560,8 @@ fn gate(asked: &Asked) -> u8 {
 /// path keeps its own ending: the record's line is the whole of it. On
 /// the upstream path one mint serves both: the pin goes on record first,
 /// asked of GitHub only when none is on record, and the ids only after
-/// it, so a stop leaves neither. A mint that cannot be had is 78 with its
+/// it, so a pin that cannot be had stops the update before any id is
+/// written. A mint that cannot be had is 78 with its
 /// own line naming the mint, never the 75 the command may pass on: the
 /// deferral was the setup's word for a host that was not up yet, and an
 /// update that cannot reach the host has nothing to move on.

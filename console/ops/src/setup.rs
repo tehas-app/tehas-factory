@@ -1870,7 +1870,7 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
 /// go too, so git reads no askpass, no insteadOf and no extra header of
 /// the person's, sees no agent, and answers no 401 with the person's
 /// netrc login. Against that the run names two places: `NETRC=/dev/null`,
-/// a netrc file no child can open for the ones that read that name, and
+/// an empty netrc for the ones that read that name, and
 /// a HOME of the run's own, an empty directory under the run's state made
 /// by the same rule as the gh config directory, so the netrc at
 /// `$HOME/.netrc` that curl reads by other routes is the run's empty one
@@ -1913,8 +1913,8 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     vars.set("GIT_CONFIG_GLOBAL", "/dev/null");
     vars.set("GIT_CONFIG_NOSYSTEM", "1");
     // git's curl can answer a 401 with a netrc login of its own accord,
-    // before any helper is asked: the run names a netrc no child can
-    // open, and a home with no file for the routes that read $HOME.
+    // before any helper is asked: the run names the empty /dev/null as
+    // the netrc, and a home with no file for the routes that read $HOME.
     vars.set("NETRC", "/dev/null");
     let home_text = vars.text("TEHAS_HOME");
     let home_dir = Path::new(&home_text);
@@ -4508,10 +4508,9 @@ mod tests {
         assert!(!marker.exists(), "the upstream run never ran the labels");
         let said = said_lines();
         assert!(
-            said.iter().any(|l| l.contains("no labels")
-                && l.contains("leaves the labels out")
-                && l.contains("industry create and upgrade make the labels")
-                && l.contains("industry create and upgrade make the labels")),
+            said.iter().any(|l| {
+                l.contains("no labels") && l.contains(crate::setup::LABELS_LEFT_OUT)
+            }),
             "the skip and its reason are said in one plain line: {said:?}"
         );
         // The direct path runs the command as ever.
