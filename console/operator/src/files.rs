@@ -612,12 +612,13 @@ impl Files {
                     }
                 }
             }
-            let (used, entries) = dir_bytes(dir, self.state_entries, "/state").map_err(|why| match why {
-                CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
-                CountFail::Io(why) => Error::Unavailable(format!(
-                    "{path}: the operator could not count /state: {why}"
-                )),
-            })?;
+            let (used, entries) =
+                dir_bytes(dir, self.state_entries, "/state").map_err(|why| match why {
+                    CountFail::Past(why) => Error::TooLarge(format!("{path}: {why}")),
+                    CountFail::Io(why) => Error::Unavailable(format!(
+                        "{path}: the operator could not count /state: {why}"
+                    )),
+                })?;
             let used = used.saturating_sub(replaces);
             let adds = adds.unwrap_or(0);
             if used.saturating_add(data.len()) > self.state_total {

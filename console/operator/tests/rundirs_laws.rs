@@ -187,7 +187,10 @@ fn a_write_builds_no_tree_the_cleaning_cannot_walk() {
         match files.write(&path(&p), b"x".to_vec()) {
             Ok(()) => built += 1,
             Err(Error::TooLarge(why)) => {
-                assert!(why.contains("entries"), "the refusal named no entry bound: {why}");
+                assert!(
+                    why.contains("entries"),
+                    "the refusal named no entry bound: {why}"
+                );
                 refusal = Some(j);
                 break;
             }

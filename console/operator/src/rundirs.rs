@@ -263,9 +263,11 @@ pub fn sweep_stale_sets(runs: &Path, report: &mut dyn FnMut(String)) -> usize {
         if name.to_bytes() == b"." || name.to_bytes() == b".." {
             continue;
         }
-        names.push(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
-            name.to_bytes().to_vec(),
-        ));
+        names.push(
+            <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+                name.to_bytes().to_vec(),
+            ),
+        );
     }
     // Oldest name first, so the sets of a long crash go in the order a
     // person would read them in the report.
