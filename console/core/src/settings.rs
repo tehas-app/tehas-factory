@@ -104,6 +104,25 @@ pub fn bot_login(home: &Path) -> Option<String> {
     login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)
 }
 
+/// The login a poll adopts as its bot when its settings name none: with an
+/// upstream named, the environment's line when it answers, and with no line
+/// at all the file a mint of this poll wrote after the load answered. Both
+/// answers are kept to the shape of an App, so the poll adopts no login the
+/// load would have refused: a line of no shape adopts nothing, file or not,
+/// and a file of no shape answers none. Without an upstream the file
+/// answers as ever and the environment's line stands aside.
+pub fn adoptable_login(home: &Path) -> Option<String> {
+    if load::names_upstream(&env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default()) {
+        let line = env::var("TEHAS_BOT_LOGIN").unwrap_or_default();
+        if !line.is_empty() {
+            return load::bot_login_shape(&line).then_some(line);
+        }
+        let login = login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)?;
+        return load::bot_login_shape(&login).then_some(login);
+    }
+    login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)
+}
+
 /// tehas_checkout: the product checkout is a clone of TEHAS_REPO. Err is the
 /// line for standard error.
 pub fn checkout() -> Result<(), String> {
@@ -526,5 +545,66 @@ mod tests {
         assert_eq!(bot_login(d.path()), None, "no file answers none");
         write_file_login(d.path(), "old-app[bot]");
         assert_eq!(bot_login(d.path()).as_deref(), Some("old-app[bot]"));
+    }
+
+    /// With an upstream named and a line in the environment, the line is
+    /// the adoption answer too, and of the App's shape only: a line the
+    /// load would refuse by shape adopts nothing, file or not.
+    #[test]
+    fn the_adoption_answers_the_line_and_refuses_a_line_of_no_shape() {
+        let _env = BotEnv::set(
+            Some("https://adapter.example.org"),
+            Some("acme-gateway[bot]"),
+        );
+        let d = crate::testdir::TestDir::new("adopt-line");
+        write_file_login(d.path(), "old-app[bot]");
+        assert_eq!(
+            adoptable_login(d.path()).as_deref(),
+            Some("acme-gateway[bot]"),
+            "the line the load carries is the adoption answer"
+        );
+        env::set_var("TEHAS_BOT_LOGIN", "a--b[bot]");
+        assert_eq!(
+            adoptable_login(d.path()),
+            None,
+            "a line of no App's shape adopts nothing, file or not"
+        );
+    }
+
+    /// With an upstream named and no line at all, the file a mint of this
+    /// poll wrote after the load answers, kept to the shape of an App: no
+    /// poll adopts a login the load would have refused by shape.
+    #[test]
+    fn the_adoption_takes_a_shaped_file_when_no_line_answers() {
+        let _env = BotEnv::set(Some("https://adapter.example.org"), None);
+        let d = crate::testdir::TestDir::new("adopt-file");
+        assert_eq!(adoptable_login(d.path()), None, "no file and no line");
+        write_file_login(d.path(), "a--b[bot]");
+        assert_eq!(
+            adoptable_login(d.path()),
+            None,
+            "a file the load would refuse by shape is not adopted"
+        );
+        write_file_login(d.path(), "acme-app[bot]");
+        assert_eq!(
+            adoptable_login(d.path()).as_deref(),
+            Some("acme-app[bot]"),
+            "the login of a mint that wrote the file after the load is adopted"
+        );
+    }
+
+    /// Without an upstream the file answers the adoption as ever, and the
+    /// environment's line stands aside, as it does for the shared answer.
+    #[test]
+    fn the_adoption_without_an_upstream_keeps_to_the_file() {
+        let _env = BotEnv::set(None, Some("other[bot]"));
+        let d = crate::testdir::TestDir::new("adopt-no-upstream");
+        assert_eq!(adoptable_login(d.path()), None, "no file answers none");
+        write_file_login(d.path(), "old-app[bot]");
+        assert_eq!(
+            adoptable_login(d.path()).as_deref(),
+            Some("old-app[bot]"),
+            "without an upstream the file answers, line aside"
+        );
     }
 }
