@@ -53,6 +53,25 @@ use tehas_core::plugin::vetted::{
 /// gives one.
 pub type Host<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
+/// What the host holds of a plugin when the switch opens: the list and
+/// the defaults as the host holds them, the pins and the grants the
+/// factory gave, and the release's [`Blessing`] source. The one bundle
+/// [`which`] takes, so the case's every input arrives at the seam in one
+/// hand and the gate's path keeps its inputs few.
+#[derive(Clone, Debug)]
+pub struct Held {
+    /// The vetted list as the host holds it.
+    pub list: VettedList,
+    /// The release defaults as the host holds them.
+    pub defaults: Defaults,
+    /// The pins the host keeps, by plugin.
+    pub pins: BTreeMap<String, Option<Pin>>,
+    /// The grants the factory gave the plugin.
+    pub grants_given: Vec<String>,
+    /// The release's blessed list, the source of the mark.
+    pub blessing: Blessing,
+}
+
 /// The repository the plugin's entries name: the vetted entry of the
 /// list first, the release's default entries beside it. 4.1's one
 /// repository per plugin makes them one; should they ever disagree, the
@@ -82,22 +101,18 @@ fn named<'a>(list: &'a VettedList, defaults: &'a Defaults, plugin: &str) -> Opti
 /// the host holds no entry to name a repository, when it cannot ask the
 /// code host, or when the answer it gets does not read: the seam then
 /// says not blessed, and a guess is never an answer.
-pub fn answer(
-    list: &VettedList,
-    defaults: &Defaults,
-    plugin: &str,
-    host: &Host<'_>,
-) -> Option<RepositoryAnswer> {
-    let asked = named(list, defaults, plugin)?;
+pub fn answer(held: &Held, plugin: &str, host: &Host<'_>) -> Option<RepositoryAnswer> {
+    let asked = named(&held.list, &held.defaults, plugin)?;
     let text = host(asked)?;
     RepositoryAnswer::from_code_host(asked, &text).ok()
 }
 
 /// The gate's decision of which entry runs (4.1, the one rule read at
 /// the seam): the case is built by [`WhichCase::with_blessing`], the
-/// only constructor, from the list and the defaults as the host holds
-/// them, the pins and the grants the factory gave, the release's
-/// [`Blessing`] source, and the code host's [`RepositoryAnswer`] for the
+/// only constructor, from [`Held`] — the list and the defaults as the
+/// host holds them, the pins and the grants the factory gave, the
+/// release's [`Blessing`] source — and the code host's
+/// [`RepositoryAnswer`] for the
 /// repository the entries name — or none, when the host cannot ask. This
 /// is the only place in the gate a case is built, and the only way the
 /// decision of [`which_entry`] is reached: `blessed` is set by the
@@ -106,26 +121,22 @@ pub fn answer(
 /// this module does not compile. `revoked`, `supports` and `accepted`
 /// are the core's inputs, as the rule takes them.
 pub fn which(
-    list: &VettedList,
-    defaults: &Defaults,
+    held: &Held,
     plugin: &str,
-    pins: &BTreeMap<String, Option<Pin>>,
-    grants_given: &[String],
-    blessing: &Blessing,
     host: &Host<'_>,
     revoked: &dyn Fn(&str, &str) -> bool,
     supports: &dyn Fn(&Policy) -> bool,
     accepted: &AcceptedRecord,
 ) -> Result<Running, HoldReason> {
-    let repository = answer(list, defaults, plugin, host);
+    let repository = answer(held, plugin, host);
     let case = WhichCase::with_blessing(
-        list,
-        defaults,
+        &held.list,
+        &held.defaults,
         plugin,
         repository.as_ref(),
-        pins,
-        grants_given,
-        blessing,
+        &held.pins,
+        &held.grants_given,
+        &held.blessing,
     );
     which_entry(&case, revoked, supports, accepted)
 }

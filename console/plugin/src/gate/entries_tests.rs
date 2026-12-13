@@ -101,22 +101,24 @@ fn grants() -> Vec<String> {
     ["view", "menu"].iter().map(|w| w.to_string()).collect()
 }
 
-/// The decision at the gate path, on the fixture world: no revocations,
-/// a host that supports every world.
-fn run_at_gate(
-    list: &VettedList,
-    defaults: &Defaults,
-    host: &Host<'_>,
-) -> Result<Running, HoldReason> {
-    let pins = BTreeMap::new();
-    let given = grants();
-    which(
+/// What the host holds of the fixture plugin: list, defaults, no pins,
+/// the grants the factory gave and the release's source.
+fn held(list: VettedList, defaults: Defaults, blessing: Blessing) -> Held {
+    Held {
         list,
         defaults,
+        pins: BTreeMap::new(),
+        grants_given: grants(),
+        blessing,
+    }
+}
+
+/// The decision at the gate path for the fixture plugin: no revocations,
+/// a host that supports every world.
+fn run_at_gate(held: &Held, host: &Host<'_>) -> Result<Running, HoldReason> {
+    which(
+        held,
         "review",
-        &pins,
-        &given,
-        &blessing(),
         host,
         &|_, _| false,
         &|_| true,
@@ -135,21 +137,21 @@ fn run_at_gate(
 #[test]
 fn no_hand_built_case_reaches_the_gate_decision() {
     let (list, defaults) = world(true);
+    let h = held(list, defaults, blessing());
     // The one way in: the gate asks the code host, the seam answers,
     // and the blessed path runs the release default.
-    let run = run_at_gate(&list, &defaults, &|asked| {
-        Some(code_host_json(asked, BLESSED_ID))
-    })
-    .expect("the default runs");
+    let run = run_at_gate(&h, &|asked| Some(code_host_json(asked, BLESSED_ID)))
+        .expect("the default runs");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     // The written marks decide nothing on their own: with the same
     // world and no code host answer the ordinary list entry runs.
-    let run = run_at_gate(&list, &defaults, &|_| None).expect("the list entry runs");
+    let run = run_at_gate(&h, &|_| None).expect("the list entry runs");
     assert_eq!(run.source, EntrySource::List);
     // An unmarked plugin reaches the same decision through the same
     // seam and is never blessed however the host reads the code host.
     let (plain, plain_defaults) = world(false);
-    let run = run_at_gate(&plain, &plain_defaults, &|asked| {
+    let plain_held = held(plain, plain_defaults, blessing());
+    let run = run_at_gate(&plain_held, &|asked| {
         Some(code_host_json(asked, BLESSED_ID))
     })
     .expect("the list entry runs");
@@ -170,7 +172,12 @@ fn the_gate_passes_the_id_the_code_host_answers_for_the_repository_the_entries_n
         asked.borrow_mut().push(name.to_string());
         Some(code_host_json(name, "777777777"))
     };
-    let answer = answer(&list, &defaults, "review", &host).expect("the answer reads");
+    let h = held(
+        list,
+        defaults,
+        Blessing::from_list("777777777").expect("fixture"),
+    );
+    let answer = answer(&h, "review", &host).expect("the answer reads");
     assert_eq!(answer.asked(), REVIEW_REPO);
     assert_eq!(
         answer.id(),
@@ -185,22 +192,7 @@ fn the_gate_passes_the_id_the_code_host_answers_for_the_repository_the_entries_n
     // The decision on the same world runs the blessed path: the release
     // default, which no ordinary path would prefer. The release's list
     // names this id; no entry text does.
-    let blessing = Blessing::from_list("777777777").expect("fixture");
-    let pins = BTreeMap::new();
-    let given = grants();
-    let run = which(
-        &list,
-        &defaults,
-        "review",
-        &pins,
-        &given,
-        &blessing,
-        &host,
-        &|_, _| false,
-        &|_| true,
-        &AcceptedRecord::initial(),
-    )
-    .expect("the default runs");
+    let run = run_at_gate(&h, &host).expect("the default runs");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     assert_eq!(
         &*asked.borrow(),
@@ -218,16 +210,15 @@ fn the_gate_passes_the_id_the_code_host_answers_for_the_repository_the_entries_n
 #[test]
 fn an_entry_naming_one_repository_with_the_id_of_another_is_not_blessed() {
     let (list, defaults) = world(true);
+    let h = held(list, defaults, blessing());
     // A number the release names for no repository: the mark is taken
     // for nobody, and the ordinary list entry runs.
-    let run = run_at_gate(&list, &defaults, &|asked| {
-        Some(code_host_json(asked, OTHER_ID))
-    })
-    .expect("the list entry runs");
+    let run = run_at_gate(&h, &|asked| Some(code_host_json(asked, OTHER_ID)))
+        .expect("the list entry runs");
     assert_eq!(run.source, EntrySource::List);
     // The blessed number answered for another repository: the answer is
     // no answer for this one, and the same ordinary path runs.
-    let run = run_at_gate(&list, &defaults, &|_| {
+    let run = run_at_gate(&h, &|_| {
         Some(code_host_json("someone-else/plugin-review", BLESSED_ID))
     })
     .expect("the list entry runs");
@@ -235,7 +226,7 @@ fn an_entry_naming_one_repository_with_the_id_of_another_is_not_blessed() {
     // The node_id carrying the blessed id is no id: only the numeric
     // answer, beside the code host's own name for the asked repository,
     // reaches the seam.
-    let run = run_at_gate(&list, &defaults, &|asked| {
+    let run = run_at_gate(&h, &|asked| {
         Some(format!(
             "{{\"id\":1,\"node_id\":\"{BLESSED_ID}\",\"full_name\":\"{asked}\"}}"
         ))
@@ -252,7 +243,8 @@ fn an_entry_naming_one_repository_with_the_id_of_another_is_not_blessed() {
 #[test]
 fn a_host_that_cannot_ask_the_code_host_passes_none_and_the_seam_says_not_blessed() {
     let (list, defaults) = world(true);
-    let run = run_at_gate(&list, &defaults, &|_| None).expect("the list entry runs");
+    let h = held(list, defaults, blessing());
+    let run = run_at_gate(&h, &|_| None).expect("the list entry runs");
     assert_eq!(run.source, EntrySource::List);
     for broken in [
         "",
@@ -261,7 +253,7 @@ fn a_host_that_cannot_ask_the_code_host_passes_none_and_the_seam_says_not_blesse
         &format!("{{\"id\":{BLESSED_ID}}}"),
     ] {
         let text = broken.to_string();
-        let run = run_at_gate(&list, &defaults, &|_| Some(text.clone()))
+        let run = run_at_gate(&h, &|_| Some(text.clone()))
             .unwrap_or_else(|_| panic!("{broken:?}: the host holds an entry"));
         assert_eq!(run.source, EntrySource::List, "{broken:?} is no answer");
     }
@@ -278,15 +270,10 @@ fn with_no_entry_there_is_no_repository_to_ask_for() {
         *asked.borrow_mut() += 1;
         Some("{}".to_string())
     };
-    let pins = BTreeMap::new();
-    let given = grants();
+    let h = held(list, defaults, blessing());
     let out = which(
-        &list,
-        &defaults,
+        &h,
         "other",
-        &pins,
-        &given,
-        &blessing(),
         &host,
         &|_, _| false,
         &|_| true,
