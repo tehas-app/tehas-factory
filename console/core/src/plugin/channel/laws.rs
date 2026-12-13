@@ -1296,6 +1296,207 @@ fn the_frame_deadline_cuts_a_frame_dribbled_past_its_last_byte() {
     );
 }
 
+/// Law: the reply to a frame that arrived inside its deadline is
+/// written under the whole deadline, not under what the frame's last
+/// read left: a peer that sends the first byte, waits most of a second
+/// deadline, sends the rest, and starts reading 500 ms later receives
+/// an answer of about 800 KB whole. An answer bigger than the socket
+/// buffer cannot survive a write armed with the two hundred or so
+/// milliseconds such a frame leaves, so this law stands red while the
+/// write takes the frame's left time. Over a real socket with the real
+/// arm; the timings are loose on purpose.
+#[test]
+fn the_answer_to_a_late_frame_is_written_under_the_whole_deadline() {
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let limits = Limits {
+        frame_deadline: Duration::from_secs(1),
+        ..roomy()
+    };
+    let whole = frame(
+        Call::Files,
+        Request::Files {
+            rev: "HEAD".into(),
+        }
+        .encode()
+        .unwrap(),
+    );
+    let paths: Vec<String> = (0..8000)
+        .map(|at| format!("dir{at:05}/{}", "x".repeat(94)))
+        .collect();
+    let answer = Reply::Answer(Answer::Paths(paths));
+    let want = answer.clone();
+    let (mut peer, served) = UnixStream::pair().expect("a socket pair");
+    let (_d, day) = book("late-answer");
+    let (done, received) = mpsc::channel();
+    let served = std::thread::spawn(move || {
+        let mut served = served;
+        let ended = serve_granted(
+            &mut served,
+            &allowed,
+            "calc",
+            &day,
+            &limits,
+            |_| None,
+            |_| answer.clone(),
+        );
+        let _ = done.send(ended);
+    });
+    peer.write_all(&whole[..1]).expect("the first byte goes");
+    std::thread::sleep(Duration::from_millis(800));
+    peer.write_all(&whole[1..]).expect("the rest goes");
+    std::thread::sleep(Duration::from_millis(500));
+    peer.set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("a wait on the answer");
+    let got = read_frame(&mut peer);
+    peer.shutdown(std::net::Shutdown::Write)
+        .expect("the peer stops writing");
+    let ended = received.recv().expect("the served end reports");
+    let _ = served.join();
+    let body = match got {
+        Ok(frame) => frame.body,
+        Err(e) => panic!("the late answer did not come back whole: {e:?}"),
+    };
+    assert_eq!(Reply::decode(Call::Files, &body), Ok(want));
+    assert!(matches!(ended, Ok(())), "the served end failed: {ended:?}");
+}
+
+/// Law: the read half of the frame deadline rule stands on its own: a
+/// peer that sends the first byte and then says nothing is cut at about
+/// the deadline, not later, because the read after the first byte is
+/// armed with only the time the deadline has left. The cut frame never
+/// reaches the responder. Real socket, real arm; the law asserts the
+/// cut and its neighbourhood, never the instant.
+#[test]
+fn a_peer_silent_after_the_first_byte_is_cut_at_the_deadline() {
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let deadline = Duration::from_millis(300);
+    let limits = Limits {
+        frame_deadline: deadline,
+        ..roomy()
+    };
+    let (peer, served) = UnixStream::pair().expect("a socket pair");
+    let (_d, day) = book("first-byte-silent");
+    let ran = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ran);
+    let (done, received) = mpsc::channel();
+    let served = std::thread::spawn(move || {
+        let mut served = served;
+        let ended = serve_granted(
+            &mut served,
+            &allowed,
+            "calc",
+            &day,
+            &limits,
+            |_| None,
+            |_| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                Reply::Answer(Answer::Paths(vec!["a.md".into()]))
+            },
+        );
+        let _ = done.send(ended);
+    });
+    let mut peer = peer;
+    peer.write_all(b"\0").expect("the first byte goes");
+    let since = Instant::now();
+    let ended = match received.recv_timeout(deadline + Duration::from_secs(5)) {
+        Ok(ended) => ended,
+        Err(_) => {
+            drop(peer);
+            let _ = served.join();
+            panic!("the silent peer was never cut: the frame outlived its deadline");
+        }
+    };
+    let cut = since.elapsed();
+    match &ended {
+        Err(Broken::Io(e)) => assert_eq!(
+            (e.kind(), e.to_string().as_str()),
+            (io::ErrorKind::TimedOut, "slow")
+        ),
+        other => panic!("the silent peer was not cut as slow: {other:?}"),
+    }
+    assert!(
+        cut > deadline / 2 && cut < deadline + Duration::from_secs(3),
+        "the cut came at {cut:?}, not at about the deadline"
+    );
+    assert_eq!(
+        ran.load(Ordering::Relaxed),
+        0,
+        "the cut frame reached the responder"
+    );
+    drop(peer);
+    let _ = served.join();
+}
+
+/// Law: the age check after a read rules too: a frame whose last byte
+/// lands with the deadline already passed is cut as slow and never
+/// answered, so a frame is not let through by a read that returned
+/// while the clock ran past the deadline beside it. The test clock
+/// stands for the socket here: a real socket cannot make one read
+/// return past its own armed timeout.
+#[test]
+fn a_frame_whose_last_byte_lands_past_the_deadline_is_cut_not_answered() {
+    let allowed = Allowed {
+        git: true,
+        tokens: None,
+    };
+    let limits = Limits {
+        frame_deadline: Duration::from_millis(2200),
+        ..roomy()
+    };
+    let whole = frame(
+        Call::Files,
+        Request::Files {
+            rev: "HEAD".into(),
+        }
+        .encode()
+        .unwrap(),
+    );
+    let clock = Clock::stepping(Duration::from_millis(400));
+    let mut stalled = Stalled {
+        input: Cursor::new(whole),
+        output: Vec::new(),
+        clock: clock.clone(),
+    };
+    let (_d, day) = book("last-byte-late");
+    let ran = Cell::new(0usize);
+    let ended = serve_granted_on(
+        &mut stalled,
+        &allowed,
+        "calc",
+        &day,
+        &limits,
+        Driver::new(Ticker::new(move || clock.now(), |_| {}), |_| None),
+        |_| {
+            ran.set(ran.get() + 1);
+            Reply::Answer(Answer::Paths(vec!["a.md".into()]))
+        },
+    );
+    match ended {
+        Err(Broken::Io(e)) => assert_eq!(
+            (e.kind(), e.to_string().as_str()),
+            (io::ErrorKind::TimedOut, "slow")
+        ),
+        other => panic!("the late frame was not cut: {other:?}"),
+    }
+    assert_eq!(
+        ran.get(),
+        0,
+        "a frame past its deadline reached the responder"
+    );
+    assert!(stalled.output.is_empty(), "the late frame was answered");
+}
+
 /// Law: core keeps its own read pool for the run: git answers are
 /// charged to it as they go, an answer past the pool is refused
 /// `budget` and never reaches the peer, and a pool once spent answers
