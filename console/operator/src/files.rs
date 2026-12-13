@@ -534,8 +534,12 @@ impl Files {
                 .state
                 .as_deref()
                 .expect("a state path has its place");
+            // A write that would cross a mount is refused with the
+            // answer a read of the same path gives: the open refuses
+            // the crossing and the name reads as nothing there.
             let adds = missing_below(&root, parents, last).map_err(|e| match e {
                 e if e == rustix::io::Errno::LOOP => refused(format!("{path} is a link")),
+                e if e == rustix::io::Errno::XDEV => missing(format!("no file {path}")),
                 e => unavailable(path)(e.into()),
             })?;
             // The file already stands: judge its size on the open
@@ -584,6 +588,9 @@ impl Files {
             Err(e) if e == rustix::io::Errno::LOOP => {
                 return Err(refused(format!("{path} is a link")))
             }
+            Err(e) if e == rustix::io::Errno::XDEV => {
+                return Err(missing(format!("no file {path}")))
+            }
             Err(e) => return Err(unavailable(path)(e.into())),
         };
         let parent = opened.last().map_or(root.as_fd(), |dir| dir.as_fd());
@@ -591,6 +598,7 @@ impl Files {
             let (fd, fresh) = open_write(&parent, last).map_err(|e| match e {
                 e if e == rustix::io::Errno::LOOP => refused(format!("{path} is a link")),
                 e if e == rustix::io::Errno::ISDIR => refused(format!("{path} is a directory")),
+                e if e == rustix::io::Errno::XDEV => missing(format!("no file {path}")),
                 e => unavailable(path)(e.into()),
             })?;
             if !fresh {
@@ -933,9 +941,10 @@ fn open_root(path: &Path, make: bool) -> rustix::io::Result<OwnedFd> {
 }
 
 /// Opens the directory at `parts` under the open `root`, following no
-/// link at any step: openat2 with the whole path where the kernel has
-/// it, else the walk one `openat` at a time with `O_NOFOLLOW`. The
-/// empty chain is the root itself.
+/// link and crossing no mount at any step: openat2 with the whole path
+/// where the kernel has it, else the walk one part at a time, every
+/// part by the rule of [`open_part`]. The empty chain is the root
+/// itself.
 fn open_dirs<Fd: AsFd>(root: &Fd, parts: &[String]) -> rustix::io::Result<OwnedFd> {
     if parts.is_empty() {
         return rfs::openat(root, ".", DIR_FLAGS, Mode::empty());
@@ -956,12 +965,38 @@ fn open_dirs<Fd: AsFd>(root: &Fd, parts: &[String]) -> rustix::io::Result<OwnedF
         }
     }
     let mut here = rfs::openat(root, ".", DIR_FLAGS, Mode::empty())?;
-    let root_mount = mount_of(&here)?;
     for part in parts {
-        here = rfs::openat(&here, part.as_str(), DIR_FLAGS, Mode::empty())?;
-        stays_on_root(&root_mount, &mount_of(&here)?)?;
+        here = open_part(&here, part.as_str(), DIR_FLAGS, Mode::empty())?;
     }
     Ok(here)
+}
+
+/// Opens the entry named `name` under the open `dir`, read or written:
+/// where the kernel has openat2 the open goes through it with
+/// [`resolve_all`], and under the forced walk, or where the kernel
+/// lacks openat2 or a policy refuses it, the plain `openat` stands in
+/// and the opened entry is judged by mount identity against the
+/// directory it was opened from. The walk has itself kept that
+/// directory on the root's own mount, so the same rule answers for
+/// every step from the root down. One open of one part serves every
+/// call of this port: no write opens by a path, and no read of the
+/// same name meets a weaker rule.
+fn open_part<Fd: AsFd>(
+    dir: &Fd,
+    name: &str,
+    flags: OFlags,
+    mode: Mode,
+) -> rustix::io::Result<OwnedFd> {
+    if !FORCE_WALK.load(Ordering::Relaxed) {
+        match rfs::openat2(dir, name, flags, mode, resolve_all()) {
+            Ok(fd) => return Ok(fd),
+            Err(rustix::io::Errno::NOSYS) | Err(rustix::io::Errno::PERM) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let opened = rfs::openat(dir, name, flags, mode)?;
+    stays_on_root(&mount_of(dir)?, &mount_of(&opened)?)?;
+    Ok(opened)
 }
 
 /// What mount an opened descriptor stands on, as the fallback walk
@@ -1036,20 +1071,10 @@ fn open_entry<Fd: AsFd>(root: &Fd, parts: &[String], flags: OFlags) -> rustix::i
     };
     let parent = open_dirs(root, parents)?;
     let flags = flags.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
-    if !FORCE_WALK.load(Ordering::Relaxed) {
-        match rfs::openat2(&parent, last.as_str(), flags, Mode::empty(), resolve_all()) {
-            Ok(fd) => return Ok(fd),
-            Err(rustix::io::Errno::NOSYS) | Err(rustix::io::Errno::PERM) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let opened = rfs::openat(&parent, last.as_str(), flags, Mode::empty())?;
-    // The last part is judged by the walk like every step before it:
-    // an entry reached across a mount is what openat2 with NO_XDEV
-    // refuses, so the plain open that stands in for it must refuse it
-    // too.
-    stays_on_root(&mount_of(root)?, &mount_of(&opened)?)?;
-    Ok(opened)
+    // The last part is opened by the rule that opens every step: an
+    // entry reached across a mount is what openat2 with NO_XDEV
+    // refuses, so the open that stands in for it must refuse it too.
+    open_part(&parent, last.as_str(), flags, Mode::empty())
 }
 
 /// What stands at `parts` under the open `root`, its own link not
@@ -1083,22 +1108,22 @@ fn kind_of_stat(stat: &rfs::Stat) -> Kind {
     }
 }
 
-/// Opens the file at `last` in the open `parent` for the write: the
-/// handle it writes through is the handle the write judges, created
-/// with `O_CREAT` and `O_EXCL` where nothing stands and taken as it
-/// stands where something does. The second field says whether this
-/// write made the file new.
+/// Opens the file at `last` in the open `parent` for the write, by the
+/// same open as the read's last part: the handle it writes through is
+/// the handle the write judges, created with `O_CREAT` and `O_EXCL`
+/// where nothing stands and taken as it stands where something does.
+/// The second field says whether this write made the file new.
 fn open_write<Fd: AsFd>(parent: &Fd, last: &str) -> rustix::io::Result<(OwnedFd, bool)> {
     let plain = OFlags::WRONLY
         .union(OFlags::NOFOLLOW)
         .union(OFlags::NONBLOCK)
         .union(OFlags::CLOEXEC);
     for _ in 0..2 {
-        match rfs::openat(parent, last, plain, Mode::empty()) {
+        match open_part(parent, last, plain, Mode::empty()) {
             Ok(fd) => return Ok((fd, false)),
             Err(rustix::io::Errno::NOENT) => {
                 let create = plain.union(OFlags::CREATE).union(OFlags::EXCL);
-                match rfs::openat(parent, last, create, Mode::from_bits_retain(0o666)) {
+                match open_part(parent, last, create, Mode::from_bits_retain(0o666)) {
                     Ok(fd) => return Ok((fd, true)),
                     // Something stood there after all: take it as it
                     // stands, the way the first open would have.
@@ -1130,7 +1155,11 @@ fn dirs_for_write<Fd: AsFd>(
         let at = opened
             .last()
             .map_or_else(|| root.as_fd(), |dir| dir.as_fd());
-        let opened_here = match rfs::openat(at, part.as_str(), DIR_FLAGS, Mode::empty()) {
+        // Each part opens by [`open_part`], the write's own step of the
+        // walk that follows no link and crosses no mount: a part that
+        // stands on another mount is refused before it is entered, as
+        // the read refuses it.
+        let opened_here = match open_part(&at, part.as_str(), DIR_FLAGS, Mode::empty()) {
             Ok(fd) => fd,
             Err(rustix::io::Errno::NOENT) => {
                 let mut made_here = false;
@@ -1145,7 +1174,7 @@ fn dirs_for_write<Fd: AsFd>(
                         return Err(e);
                     }
                 }
-                match rfs::openat(at, part.as_str(), DIR_FLAGS, Mode::empty()) {
+                match open_part(&at, part.as_str(), DIR_FLAGS, Mode::empty()) {
                     Ok(fd) => fd,
                     Err(e) => {
                         // The name this step made is not in `opened` yet.
@@ -1185,8 +1214,10 @@ fn undo_made<Fd: AsFd>(root: &Fd, parts: &[String], opened: &[OwnedFd], first_ma
 /// How many entries below the open `root` a write of `last` in `parents`
 /// would add: the directories not there yet and the file itself, or
 /// None when the file already stands. The walk opens one part at a time
-/// with `O_NOFOLLOW`, so a link on the way answers `ELOOP` here as it
-/// does at the write itself, before anything is made.
+/// by [`open_part`], so a link on the way answers `ELOOP` and a part
+/// standing on another mount answers `EXDEV` here, as they do at the
+/// write itself, before anything is made: the count never enters a
+/// directory the write itself would refuse.
 fn missing_below<Fd: AsFd>(
     root: &Fd,
     parents: &[String],
@@ -1194,7 +1225,7 @@ fn missing_below<Fd: AsFd>(
 ) -> rustix::io::Result<Option<usize>> {
     let mut here = open_dirs(root, &[])?;
     for (depth, part) in parents.iter().enumerate() {
-        match rfs::openat(&here, part.as_str(), DIR_FLAGS, Mode::empty()) {
+        match open_part(&here, part.as_str(), DIR_FLAGS, Mode::empty()) {
             Ok(next) => here = next,
             Err(rustix::io::Errno::NOENT) => {
                 // This directory and every one below it, plus the file.
@@ -1207,7 +1238,7 @@ fn missing_below<Fd: AsFd>(
         .union(OFlags::NOFOLLOW)
         .union(OFlags::NONBLOCK)
         .union(OFlags::CLOEXEC);
-    match rfs::openat(&here, last, file, Mode::empty()) {
+    match open_part(&here, last, file, Mode::empty()) {
         Ok(_) => Ok(None),
         Err(rustix::io::Errno::NOENT) => Ok(Some(1)),
         Err(e) => Err(e),

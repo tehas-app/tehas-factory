@@ -216,6 +216,95 @@ fn a_mount_between_the_parts_is_refused_by_the_walk_too() {
     }
 }
 
+/// A file bind mounted over the last part of a written path: openat2
+/// refuses the crossing with NO_XDEV and the forced walk refuses it by
+/// mount identity, so the write never reaches the file outside. It
+/// answers the refusal a read of the same path answers. Making the
+/// mount without privilege is what the host may refuse: when it does,
+/// the law says so.
+#[test]
+fn a_bind_mount_over_a_written_last_part_is_refused_by_the_write_too() {
+    let world = World::new();
+    let from = world.keep.path().join("write-side");
+    fs::write(&from, OUTSIDE).expect("a file on the other side");
+    let at = world.out().join("a/b/w");
+    fs::write(&at, b"the real file").expect("the file the mount covers");
+    if let Err(e) = rustix::mount::mount_bind(from.as_os_str(), at.as_os_str()) {
+        eprintln!(
+            "skipped: the host refused an unprivileged mount ({e}); \
+             the write's mount check stands with the walk's laws in src"
+        );
+        return;
+    }
+    let mut files = world.files();
+    let read = files.read(&ask("/out/a/b/w"));
+    let plain = files.write(&ask("/out/a/b/w"), b"probe".to_vec());
+    let forced = walk_on(|| {
+        let mut files = world.files();
+        files.write(&ask("/out/a/b/w"), b"probe".to_vec())
+    });
+    let _ = rustix::mount::unmount(at.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+    for (mode, answer) in [("openat2", plain), ("the walk", forced)] {
+        match answer {
+            Ok(()) => panic!(
+                "the write crossed a mount under {mode} and overwrote the file outside"
+            ),
+            Err(Error::Missing(_)) => {}
+            Err(why) => {
+                panic!("the write answered the mount crossing under {mode} otherwise: {why:?}")
+            }
+        }
+    }
+    assert!(
+        matches!(read, Err(Error::Missing(_))),
+        "the write did not answer the crossing as a read of the path does: read {read:?}"
+    );
+    assert_eq!(
+        fs::read(&from).expect("the file outside stands"),
+        OUTSIDE,
+        "a write came through the mount"
+    );
+}
+
+/// A directory bind mounted midway of a written path: the write refuses
+/// at the mount as the read does, in both modes, and makes nothing
+/// outside. Making the mount without privilege is what the host may
+/// refuse: when it does, the law says so.
+#[test]
+fn a_bind_mount_behind_a_written_middle_part_is_refused_by_the_write_too() {
+    let world = World::new();
+    let from = world.keep.path().join("write-under");
+    fs::create_dir_all(&from).expect("the other side");
+    let at = world.out().join("a/m");
+    fs::create_dir_all(&at).expect("the mount point");
+    if let Err(e) = rustix::mount::mount_bind(from.as_os_str(), at.as_os_str()) {
+        eprintln!(
+            "skipped: the host refused an unprivileged mount ({e}); \
+             the write's mount check stands with the walk's laws in src"
+        );
+        return;
+    }
+    let plain = world.files().write(&ask("/out/a/m/new.txt"), b"probe".to_vec());
+    let forced = walk_on(|| {
+        let mut files = world.files();
+        files.write(&ask("/out/a/m/new.txt"), b"probe".to_vec())
+    });
+    let _ = rustix::mount::unmount(at.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+    for (mode, answer) in [("openat2", plain), ("the walk", forced)] {
+        match answer {
+            Ok(()) => panic!("the write crossed a mount under {mode} and made a file outside"),
+            Err(Error::Missing(_)) => {}
+            Err(why) => {
+                panic!("the write answered the mount crossing under {mode} otherwise: {why:?}")
+            }
+        }
+    }
+    assert!(
+        !from.join("new.txt").exists(),
+        "a write made a file on another mount"
+    );
+}
+
 /// The laws that force the walk answer one at a time: the switch is one
 /// for the whole process, so each law holds this lock across its whole
 /// call and none answers while another has the walk forced.
