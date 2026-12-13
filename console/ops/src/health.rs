@@ -42,6 +42,7 @@ use crate::host_message;
 use crate::jq::{first, obj, J, NULL};
 use crate::mcp::{liveness, Liveness};
 use crate::store::{self, bounded, merged, Refusal};
+use crate::supervise;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -480,6 +481,10 @@ pub fn loaded() -> u8 {
         .ok()
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| POLL_BUDGET.to_string());
+    // The operator's crash loop is the factory's word to keep, not a fault
+    // of this report: the alert goes up when systemd has given up on the
+    // unit, and the report is made whatever the read answers.
+    supervise::from_env(Path::new(&home), time::now());
     run_with(
         Path::new(&home),
         budget,
