@@ -1731,6 +1731,170 @@ fn is_repository_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// One owner, one slash and one name, as a code host names a repository:
+/// each part non empty, of ASCII letters, digits, `-`, `_` and `.` only,
+/// and neither part `.` nor `..`.
+fn is_owner_and_name(s: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    match s.split_once('/') {
+        Some((owner, name)) => part(owner) && part(name),
+        None => false,
+    }
+}
+
+/// The code host's answer for one repository: the repository asked for,
+/// owner and name as the caller asked it, which is also the code host's
+/// own name for it, and the numeric repository id the code host answered
+/// for it as `id`. [`RepositoryAnswer::from_code_host`] is the only way
+/// to build one, and it ties the id to the repository asked and to the
+/// code host's own name for it. The type does not prove where the text
+/// came from: the gate call site carries the duty that the answer it
+/// passes is its own read of the code host, for the repository the
+/// vetted entry names. A field by field build does not compile:
+///
+/// ```compile_fail,E0451
+/// use tehas_core::plugin::vetted::RepositoryAnswer;
+///
+/// let hand_built = RepositoryAnswer {
+///     asked: "tehas-app/tehas-plugin-review".to_string(),
+///     id: "1468331042".to_string(),
+/// };
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryAnswer {
+    asked: String,
+    id: String,
+}
+
+/// The code host's answer read only to refuse a key named twice in any
+/// of its objects, at any depth, where serde_json keeps the last.
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<UniqueKeys, D::Error> {
+        d.deserialize_any(UniqueKeys)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for UniqueKeys {
+    type Value = UniqueKeys;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_unit<E>(self) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueKeys, A::Error> {
+        while seq.next_element::<UniqueKeys>()?.is_some() {}
+        Ok(UniqueKeys)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<UniqueKeys, A::Error> {
+        let mut seen = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if seen.contains(&key) {
+                return Err(serde::de::Error::custom(format!("duplicate field `{key}`")));
+            }
+            map.next_value::<UniqueKeys>()?;
+            seen.insert(key);
+        }
+        Ok(UniqueKeys)
+    }
+}
+
+impl RepositoryAnswer {
+    /// Reads the code host's answer to its repository read, a JSON
+    /// object, for the repository `asked`, and takes its `id`, the
+    /// numeric repository id: a JSON integer, not a string, not a float
+    /// and not negative, rendered in decimal as the blessed list holds
+    /// it. `asked` must be one owner, one slash and one name; the answer
+    /// must be an object in which no object, at any depth, names a key
+    /// twice, and whose `full_name`, the code host's own name for the
+    /// repository, is `asked` byte for byte. An answer for another name
+    /// is refused, naming both spellings: that is another repository, a
+    /// renamed one the code host followed to its new name, or the same
+    /// name in another case, and an entry names its repository as the
+    /// code host answers it. An `id` that is no number, or a number that
+    /// is no numeric repository id, is refused, the reason naming the
+    /// field. A key named twice is refused, naming the key. An answer
+    /// may carry a `node_id` or not: it is not read for the id. No other
+    /// field of the answer gives the id.
+    pub fn from_code_host(asked: &str, answer: &str) -> Result<RepositoryAnswer, String> {
+        if !is_owner_and_name(asked) {
+            return Err(format!(
+                "the repository asked is not one owner and one name: {asked}"
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_str(answer)
+            .map_err(|e| format!("the code host's answer does not parse: {e}"))?;
+        let Some(fields) = value.as_object() else {
+            return Err("the code host's answer is not an object".to_string());
+        };
+        // It parsed within the limits above, so only a key named twice fails here.
+        serde_json::from_str::<UniqueKeys>(answer)
+            .map_err(|e| format!("the code host's answer names a field twice: {e}"))?;
+        let Some(id) = fields.get("id") else {
+            return Err("the code host's answer has no id".to_string());
+        };
+        let Some(number) = id.as_u64() else {
+            return Err(format!(
+                "the code host's answer's id is no numeric repository id: {id}"
+            ));
+        };
+        let id = number.to_string();
+        if !is_numeric_repository_id(&id) {
+            return Err(format!(
+                "the code host's answer's id is no numeric repository id: {id}"
+            ));
+        }
+        let Some(full_name) = fields.get("full_name") else {
+            return Err("the code host's answer has no full_name".to_string());
+        };
+        match full_name.as_str() {
+            Some(name) if name == asked => Ok(RepositoryAnswer {
+                asked: asked.to_string(),
+                id,
+            }),
+            Some(name) => Err(format!(
+                "the code host's answer names the repository {name:?}, the entry {asked:?}: \
+                 an entry names its repository as the code host answers it"
+            )),
+            None => Err(format!(
+                "the code host's answer's full_name is no name: {full_name}"
+            )),
+        }
+    }
+}
+
 /// The numeric repository id, as `api/plugins-signers` and
 /// `api/plugins-blessed` name a repository: 1 to 20 ASCII digits with no
 /// leading zero, the id the code host answers for the repository and the
@@ -1946,7 +2110,10 @@ fn vouched_set(answer: &[u8]) -> Result<BTreeMap<String, Vouched>, String> {
 /// plugin that did not come in a delivered annex package gets nothing of
 /// a vouch. An absent file blesses nobody and an absent set vouches for
 /// nothing: `none` is what a host with neither holds, and no mark of the
-/// list and no claim of a manifest is ever enough by itself.
+/// list and no claim of a manifest is ever enough by itself. The seam
+/// asks it only for the id of a [`RepositoryAnswer`], the code host's
+/// answer for the repository every entry of the plugin names, so a
+/// listed id under another repository's name blesses nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blessing {
     ids: BTreeSet<String>,
@@ -2062,8 +2229,9 @@ pub struct VouchedAnnex<'a> {
 /// release default that is not revoked and whose world the host supports;
 /// for others the newest vetted entry of the list that is not revoked,
 /// fits the grants the factory gave and whose world the host supports.
-/// `blessed` is what a [`Blessing`] answers for the plugin's repository,
-/// by its numeric id; [`WhichCase::with_blessing`] is the type's only
+/// `blessed` is what a [`Blessing`] answers for the numeric id the code
+/// host gave for the repository every entry of the plugin names, as a
+/// [`RepositoryAnswer`]; [`WhichCase::with_blessing`] is the type's only
 /// constructor outside this module. `revoked` is the accepted record's
 /// revocation answer. `accepted` is the accepted record: an entry that
 /// fails [`release_check`] against it is no entry at all, so a moved tag
@@ -2075,36 +2243,124 @@ pub struct VouchedAnnex<'a> {
 /// release rules, and `NoEntry` only when there is no candidate: the
 /// list names no entry of the plugin, or for a blessed plugin neither the
 /// pin nor the release defaults name one.
+///
+/// Every field is private, so no code outside this module can build a
+/// case field by field or name one of them: a case built by hand does
+/// not compile, so [`WhichCase::with_blessing`] is the only way in.
+///
+/// ```compile_fail,E0451
+/// use std::collections::BTreeMap;
+/// use tehas_core::plugin::vetted::{Defaults, Pin, VettedList, WhichCase};
+///
+/// fn hand_built<'a>(
+///     list: &'a VettedList,
+///     defaults: &'a Defaults,
+///     pins: &'a BTreeMap<String, Option<Pin>>,
+///     grants_given: &'a [String],
+/// ) -> WhichCase<'a> {
+///     WhichCase {
+///         list,
+///         defaults,
+///         plugin: "review",
+///         blessed: true,
+///         pins,
+///         grants_given,
+///     }
+/// }
+/// ```
+///
+/// A case cannot be changed after it is built either: a case from
+/// [`WhichCase::with_blessing`] whose `defaults` is assigned afterwards
+/// does not compile.
+///
+/// ```compile_fail,E0616
+/// use std::collections::BTreeMap;
+/// use tehas_core::plugin::vetted::{Blessing, Defaults, Pin, VettedList, WhichCase};
+///
+/// fn swap_defaults<'a>(
+///     list: &'a VettedList,
+///     defaults: &'a Defaults,
+///     other: &'a Defaults,
+///     pins: &'a BTreeMap<String, Option<Pin>>,
+///     grants_given: &'a [String],
+///     blessing: &Blessing,
+/// ) -> WhichCase<'a> {
+///     let mut case = WhichCase::with_blessing(
+///         list,
+///         defaults,
+///         "panel",
+///         None,
+///         pins,
+///         grants_given,
+///         blessing,
+///     );
+///     case.defaults = other;
+///     case
+/// }
+/// ```
+///
+/// Nor does one whose `plugin` is assigned afterwards.
+///
+/// ```compile_fail,E0616
+/// use std::collections::BTreeMap;
+/// use tehas_core::plugin::vetted::{Blessing, Defaults, Pin, VettedList, WhichCase};
+///
+/// fn swap_plugin<'a>(
+///     list: &'a VettedList,
+///     defaults: &'a Defaults,
+///     pins: &'a BTreeMap<String, Option<Pin>>,
+///     grants_given: &'a [String],
+///     blessing: &Blessing,
+/// ) -> WhichCase<'a> {
+///     let mut case = WhichCase::with_blessing(
+///         list,
+///         defaults,
+///         "panel",
+///         None,
+///         pins,
+///         grants_given,
+///         blessing,
+///     );
+///     case.plugin = "guide";
+///     case
+/// }
+/// ```
 pub struct WhichCase<'a> {
-    pub list: &'a VettedList,
-    pub defaults: &'a Defaults,
-    pub plugin: &'a str,
-    /// What a [`Blessing`] answers for the plugin's repository, by its
-    /// numeric id. Private on purpose: [`WhichCase::with_blessing`]
+    list: &'a VettedList,
+    defaults: &'a Defaults,
+    plugin: &'a str,
+    /// What a [`Blessing`] answers for the plugin's repository, by the
+    /// numeric id the code host gave for the repository the plugin's
+    /// entries name. Private on purpose: [`WhichCase::with_blessing`]
     /// is the only thing that sets it, so the gate path's blessed
     /// answer has one source.
     blessed: bool,
-    pub pins: &'a BTreeMap<String, Option<Pin>>,
+    pins: &'a BTreeMap<String, Option<Pin>>,
     /// The grants the factory gave (part 4).
-    pub grants_given: &'a [String],
+    grants_given: &'a [String],
 }
 
 impl<'a> WhichCase<'a> {
     /// The case the plugin gate path builds: the fields as given, and
-    /// `blessed` answered by the source instead of set by hand. The
-    /// mark is taken only for a repository the source names by its
-    /// numeric repository id: an entry marked blessed whose repository
-    /// the file does not name is not blessed, and with no repository id known
+    /// `blessed` answered by the source instead of set by hand.
+    /// `repository` is a [`RepositoryAnswer`]; the gate call site
+    /// carries the duty that it is the gate's own read of the code host
+    /// for the repository the vetted entry names. The mark is taken only
+    /// for a repository the source names by its numeric repository id: a
+    /// plugin is blessed only when the host holds at least one entry of
+    /// it, every entry it holds, its vetted entry of the list and its
+    /// release defaults alike, carries the mark, every entry names byte
+    /// for byte the repository the answer was asked for, and the source
+    /// names the id the code host answered. Entries that disagree on the
+    /// mark or on the repository bless nothing; an entry naming one
+    /// repository with the id of another is not blessed; with no answer
     /// the plugin is not blessed, so a host that cannot ask the code
-    /// host fails closed. A plugin is blessed only when every entry the
-    /// host holds of it, its vetted entry of the list and its release
-    /// defaults alike, carries the mark: entries that disagree on it
-    /// bless nothing.
+    /// host fails closed.
     pub fn with_blessing(
         list: &'a VettedList,
         defaults: &'a Defaults,
         plugin: &'a str,
-        repository_id: Option<&str>,
+        repository: Option<&RepositoryAnswer>,
         pins: &'a BTreeMap<String, Option<Pin>>,
         grants_given: &'a [String],
         blessing: &Blessing,
@@ -2122,12 +2378,16 @@ impl<'a> WhichCase<'a> {
                     .map(|d| &d.entry),
             )
             .collect();
-        let marked = !entries.is_empty() && entries.iter().all(|e| e.blessed);
+        let blessed = repository.is_some_and(|answer| {
+            !entries.is_empty()
+                && entries.iter().all(|e| e.blessed && e.repo == answer.asked)
+                && blessing.names(&answer.id)
+        });
         WhichCase {
             list,
             defaults,
             plugin,
-            blessed: marked && repository_id.is_some_and(|id| blessing.names(id)),
+            blessed,
             pins,
             grants_given,
         }

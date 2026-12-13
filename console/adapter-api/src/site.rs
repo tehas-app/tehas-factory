@@ -28,7 +28,7 @@ use std::net::IpAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
@@ -64,6 +64,9 @@ struct Inner {
     bot: Option<NonZeroU64>,
     /// The id of the next handle lent.
     lent: AtomicU64,
+    /// Handles let go of while another call held the link: their drops
+    /// go when the link is next taken, if it is still theirs (#4447).
+    later: Mutex<Vec<Gone>>,
 }
 
 impl Inner {
@@ -73,6 +76,9 @@ impl Inner {
         Some((self.lent.fetch_add(1, Ordering::Relaxed), token))
     }
 }
+
+/// A handle let go of: its port, and its number on its connection.
+type Gone = (Port, Opened);
 
 /// The connection the calls ride, and which one it is. A call that leaves
 /// the connection out of step drops it; the next call connects anew, and
@@ -172,10 +178,62 @@ impl SiteView {
     }
 
     fn link(&self) -> std::sync::MutexGuard<'_, Link> {
-        self.inner
+        let mut link = self
+            .inner
             .link
             .lock()
-            .expect("one lock per connection, never held across a wait it outlives")
+            .expect("one lock per connection, never held across a wait it outlives");
+        self.send_drops(&mut link, Vec::new());
+        link
+    }
+
+    /// Let go of the handles `gone`: on the link now if it is free,
+    /// else queued for when it is next taken. The wait for the queue is
+    /// for an append alone, so no drop is lost and no call is held up.
+    fn let_go(&self, gone: Vec<Gone>) {
+        match self.inner.link.try_lock() {
+            Ok(mut link) => self.send_drops(&mut link, gone),
+            Err(TryLockError::WouldBlock) => {
+                // The link is another call's for now, and its hold on
+                // `later` lasts an append alone, never across a wait:
+                // waiting on that lock queues the drop instead of
+                // letting it go lost.
+                let mut later = self
+                    .inner
+                    .later
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                later.extend(gone);
+            }
+            Err(TryLockError::Poisoned(_)) => {}
+        }
+    }
+
+    /// The drops of `gone` and of those let go of later, each sent only
+    /// on the connection its handle was opened on, while that connection
+    /// is up: a handle of a connection given up names nothing, so a drop
+    /// never opens a connection, and never reaches a handle of a later
+    /// one that holds the same number. A drop the socket would not take
+    /// leaves the connection to be made anew before the next call.
+    fn send_drops(&self, link: &mut Link, mut gone: Vec<Gone>) {
+        if let Ok(mut later) = self.inner.later.try_lock() {
+            gone.append(&mut later);
+        }
+        if gone.is_empty() || link.last.elapsed() > CALL_WAIT - QUIET {
+            return;
+        }
+        let generation = link.generation;
+        let Some(conn) = link.conn.as_mut() else {
+            return;
+        };
+        for (port, opened) in gone {
+            if opened.generation == generation {
+                conn.let_go(port, opened.number);
+            }
+        }
+        if conn.is_broken() {
+            link.conn = None;
+        }
     }
 
     /// One call on the link, connecting anew when an earlier call dropped
@@ -642,6 +700,7 @@ impl AdapterSite {
                     book,
                     bot,
                     lent: AtomicU64::new(0),
+                    later: Mutex::new(Vec::new()),
                 }),
                 until: None,
             }),
@@ -1042,6 +1101,36 @@ impl Remote {
         ];
         let (item, _) = self.raw(true, method, entries, None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+    }
+}
+
+/// A handle let go of is let go of on the host too (#4447): its number,
+/// and the number of the code host handle it asked the pin through, are
+/// dropped there, so the host's bound counts the handles held now. A drop
+/// is no write: it asks no pin and spends nothing, and a confirmation of
+/// the pin goes with its handle.
+impl Drop for Remote {
+    fn drop(&mut self) {
+        let mut gone = Vec::new();
+        if let Ok(handle) = self.handle.get_mut() {
+            gone.push((
+                self.port,
+                Opened {
+                    generation: handle.generation,
+                    number: handle.number,
+                },
+            ));
+        }
+        if let Ok(Confirmed { ask: Some(ask), .. }) = self.confirmed.get_mut() {
+            gone.push((
+                Port::CodeHost,
+                Opened {
+                    generation: ask.generation,
+                    number: ask.number,
+                },
+            ));
+        }
+        self.view.let_go(gone);
     }
 }
 
@@ -1666,5 +1755,77 @@ impl p::Board for Remote {
     }
     fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, p::Got<p::Blocker>)> {
         self.each("as-blockers", &(numbers,), numbers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view with no connection: enough for a drop, which sends nothing
+    /// where there is no connection.
+    fn bare_view() -> SiteView {
+        SiteView {
+            inner: Arc::new(Inner {
+                socket: Socket::Dispatch,
+                sock_dir: PathBuf::from("."),
+                link: Mutex::new(Link {
+                    conn: None,
+                    generation: 0,
+                    last: Instant::now(),
+                }),
+                realms: Vec::new(),
+                pin: Ok(None),
+                keys: None,
+                book: None,
+                bot: None,
+                lent: AtomicU64::new(0),
+                later: Mutex::new(Vec::new()),
+            }),
+            until: None,
+        }
+    }
+
+    /// A drop made while another thread holds the link is not lost: it
+    /// waits for `later`, which `send_drops` holds only for an append
+    /// and never across a wait, and is queued. The law is deterministic
+    /// because the test thread holds the two locks in the order one
+    /// call in flight holds them, link first and `later` with it: a
+    /// `try_lock` on a lock another thread holds answers at once, so
+    /// the dropping thread either waits on the lock or passes it up on
+    /// the spot, and the moment below only lets it reach the lock
+    /// before the test frees it.
+    #[test]
+    fn a_drop_made_under_a_held_link_is_queued_not_lost() {
+        let view = bare_view();
+        let inner = view.inner.clone();
+        let gone = vec![(
+            Port::Tickets,
+            Opened {
+                generation: 0,
+                number: 7,
+            },
+        )];
+        let link = inner.link.lock().expect("the test holds the link");
+        let later = inner.later.lock().expect("and the queue with it");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let dropper = std::thread::spawn(move || {
+            started_tx.send(()).expect("the dropper starts");
+            view.let_go(gone);
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the dropper is on its way");
+        std::thread::sleep(Duration::from_millis(100));
+        drop(later);
+        dropper.join().expect("the drop is made");
+        drop(link);
+        let queued = inner.later.lock().expect("the queue reads");
+        assert_eq!(
+            queued.len(),
+            1,
+            "the drop waits in the queue, it is not thrown away"
+        );
+        assert_eq!(queued[0].1.number, 7, "the queued drop names its handle");
     }
 }

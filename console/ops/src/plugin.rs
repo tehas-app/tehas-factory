@@ -14,7 +14,9 @@ mod annexes;
 #[path = "plugin/annexes/tests.rs"]
 mod annexes_tests;
 mod check;
-pub mod exec;
+/// The command seam lives in the core crate, beside the core's answers to
+/// a run's channel that run git through it.
+pub use tehas_core::plugin::exec;
 pub mod narrow;
 pub mod prepare;
 mod ready;

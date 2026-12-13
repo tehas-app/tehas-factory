@@ -21,6 +21,8 @@ use tehas_operator::{
 };
 use tehas_plugin_api::bindings::tehas::plugin::fs::{Entry, FileStat, Kind};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
+use tehas_plugin_api::budget::Budget;
+use tehas_plugin_api::ctx::Ctx;
 use tehas_plugin_api::fake::Fake;
 use tehas_plugin_api::grant::{Grant, Grants, Live, Name, RunPath};
 use tehas_plugin_api::host::Host;
@@ -697,6 +699,55 @@ fn a_written_file_round_trips_through_the_host_function() {
     );
 }
 
+/// Law: a run with `ctx.viewer` cannot write `/state` (floating 6.2),
+/// through a real component on the operator, though the plugin is granted
+/// `keep`: the write fails not-granted and nothing lands. A press with no
+/// viewer keeps its `/state`.
+#[test]
+fn a_viewer_run_cannot_write_state() {
+    let viewer = Ctx::pressed("octocat", true).expect("a pressed ctx");
+    let pool = Pool::arranged(|_| {});
+    let answer = run(
+        Bundle {
+            files: pool.clone(),
+            log: pool_log(),
+        },
+        Grants::new(wide()).for_ctx(&viewer),
+        limits(),
+        |e| {
+            Ok((
+                write(e, "/state/notes", b"octocat"),
+                read(e, "/state/notes"),
+                write(e, "/out/hello", b"x"),
+            ))
+        },
+    )
+    .expect("the run ends well");
+    assert_named(&answer.0, "not-granted");
+    assert_named(&answer.1, "not-granted");
+    assert_eq!(answer.2, Ok(()));
+    assert!(pool.fake().written("/state/notes").is_err());
+
+    // The counter-assertion: a press with no viewer keeps its `/state`.
+    let press = Ctx::pressed("octocat", false).expect("a pressed ctx");
+    let pool = Pool::arranged(|_| {});
+    let answer = run(
+        Bundle {
+            files: pool.clone(),
+            log: pool_log(),
+        },
+        Grants::new(wide()).for_ctx(&press),
+        limits(),
+        |e| Ok(write(e, "/state/notes", b"x")),
+    )
+    .expect("the run ends well");
+    assert_eq!(answer, Ok(()));
+    assert_eq!(
+        pool.fake().written("/state/notes").expect("the write"),
+        b"x"
+    );
+}
+
 // The laws of a deadline: each host function is cut at its deadline, and
 // the run goes on.
 
@@ -842,7 +893,7 @@ impl World {
     }
 
     fn files(&self) -> Files {
-        Files::new(self.roots.clone())
+        Files::new(self.roots.clone(), Budget::new(&Grants::default()))
     }
 
     /// Every file under `dir`, as relative paths: for proving nothing was

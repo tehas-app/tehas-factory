@@ -1880,7 +1880,7 @@ fn plugin_repo(home: &std::path::Path, labels: &[&str]) -> Vec<String> {
     let mut commits = Vec::new();
     for label in labels {
         let m = format!(
-            r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "{label}", "asks": ["view:map"], "views": [{{"id": "map", "entry": "dist/view/map.js", "open": "dock"}}]}}"#
+            r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "{label}", "asks": ["view:map"], "views": [{{"id": "map", "entry": "dist/view/map.html", "open": "dock"}}]}}"#
         );
         std::fs::write(work.join("tehas-plugin.json"), m).unwrap();
         git(&work, &["add", "tehas-plugin.json"]);

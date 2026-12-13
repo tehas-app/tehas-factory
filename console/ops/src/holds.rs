@@ -2234,19 +2234,55 @@ mod tests {
         assert_eq!(broken.unwrap_err().to_string(), "no locks");
     }
 
+    /// One verb run by a child of this test binary with `TEHAS_HOME` on a
+    /// name of nothing: the settings are the process's, and the github laws
+    /// read them beside these in the same binary, so nothing here may touch
+    /// the parent's environment. The child's exit code is the verb's status.
+    fn verb_in_child(words: &[&str]) -> i32 {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "holds::tests::the_child_says_the_verb",
+                "--nocapture",
+            ])
+            .env("TEHAS_HOME", "/nonexistent-tehas-home")
+            .env("TEHAS_VERB_CHILD", words.join(" "))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        out.status.code().unwrap_or(-1)
+    }
+
+    #[test]
+    fn the_child_says_the_verb() {
+        let given: Vec<String> = match std::env::var("TEHAS_VERB_CHILD") {
+            Ok(w) => w.split_whitespace().map(|w| w.to_string()).collect(),
+            Err(_) => return,
+        };
+        let rc = match given.first().map(String::as_str) {
+            Some("limit") => limit(&given[1..]),
+            Some("pause") => pause(&given[1..]),
+            Some("main") => main(&given[1..]),
+            _ => 65,
+        };
+        std::process::exit(rc as i32);
+    }
+
     #[test]
     fn a_verb_of_its_own_or_none_is_64() {
-        env::set_var("TEHAS_HOME", "/nonexistent-tehas-home");
-        assert_eq!(limit(&args(&[])), 64);
-        assert_eq!(limit(&args(&["bogus"])), 64);
-        assert_eq!(limit(&args(&["clear", "now"])), 64);
-        assert_eq!(limit(&args(&["read", "--now", "x"])), 64);
-        assert_eq!(limit(&args(&["read", "--now"])), 64);
-        assert_eq!(limit(&args(&["show", "--json", "--json"])), 64);
-        assert_eq!(limit(&args(&["read", "--json"])), 64);
-        assert_eq!(main(&args(&[])), 64);
-        assert_eq!(main(&args(&["other"])), 64);
-        env::remove_var("TEHAS_HOME");
+        for call in [
+            vec!["limit"],
+            vec!["limit", "bogus"],
+            vec!["limit", "clear", "now"],
+            vec!["limit", "read", "--now", "x"],
+            vec!["limit", "read", "--now"],
+            vec!["limit", "show", "--json", "--json"],
+            vec!["limit", "read", "--json"],
+            vec!["main"],
+            vec!["main", "other"],
+        ] {
+            assert_eq!(verb_in_child(&call), 64, "the verb {call:?} was not 64");
+        }
     }
 
     #[test]
@@ -2631,9 +2667,9 @@ mod tests {
             args(&["set", "extra"]),
             args(&["clear", "now"]),
         ] {
-            env::set_var("TEHAS_HOME", "/nonexistent-tehas-home");
-            assert_eq!(pause(&bad), 64, "pause {bad:?} was taken");
-            env::remove_var("TEHAS_HOME");
+            let mut words: Vec<&str> = vec!["pause"];
+            words.extend(bad.iter().map(String::as_str));
+            assert_eq!(verb_in_child(&words), 64, "pause {bad:?} was taken");
         }
         // The reasons a set takes, including none at all.
         assert_eq!(pause_args(&args(&[])).unwrap(), "");

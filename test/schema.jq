@@ -16,6 +16,13 @@ def kind: if type == "number" then (if . == floor then "integer" else "number" e
 
 def where($p): if $p == "" then "." else $p end;
 
+# A pattern is ECMA, where a final `$` is the end of the string. jq's
+# regex engine reads a final `$` as also matching before a final
+# newline, so rewrite such a `$` to `\z`, the true end. A trailing `\$`
+# is a literal dollar and stays.
+def ecma: if endswith("$") and ((.[0:-1] | endswith("\\")) | not)
+  then .[0:-1] + "\\z" else . end;
+
 def check($s; $p):
   . as $v
   | [$s | keys[] | select(IN(known[]) | not) | "\(where($p)): the schema uses \(.), which this check does not know"]
@@ -36,7 +43,7 @@ def check($s; $p):
      then ["\(where($p)): shorter than \($s.minLength)"] else [] end)
   + (if ($v | type) == "string" and $s.maxLength != null and ($v | length) > $s.maxLength
      then ["\(where($p)): longer than \($s.maxLength)"] else [] end)
-  + (if ($v | type) == "string" and $s.pattern != null and ($v | test($s.pattern) | not)
+  + (if ($v | type) == "string" and $s.pattern != null and ($v | test($s.pattern | ecma) | not)
      then ["\(where($p)): \($v | tojson) does not match \($s.pattern | tojson)"] else [] end)
   + (if ($v | type) == "array" and $s.maxItems != null and ($v | length) > $s.maxItems
      then ["\(where($p)): more than \($s.maxItems) items"] else [] end)

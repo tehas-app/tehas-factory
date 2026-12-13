@@ -73,6 +73,7 @@ jobs:
           timeout 300 "$RUNNER_TEMP/osv-scanner" scan source \
             --config osv-scanner.toml --x-plugins lockfile --no-resolve \
             -L console/Cargo.lock \
+            -L fuzz/Cargo.lock \
             -L host/npm/pi/package-lock.json \
             -L host/npm/ctx7/package-lock.json \
             -L host/npm/parallel-web-cli/package-lock.json \

@@ -466,7 +466,7 @@ rules stay in the normative file.
   | `not-granted` | the run's grants don't cover the call; nothing was done |
   | `refused` | the call is not allowed as asked: a path outside a granted root, a left-out path, a link, `..`, or a bad argument |
   | `missing` | no such file, commit, module or export |
-  | `budget` | the run's read, token or module budget is spent (H3) |
+  | `budget` | the run's read, token, module or host-call budget is spent (H3) |
   | `too-large` | an answer or a write over its cap |
   | `timeout` | the call ran past its deadline, or the run had no time left when it started (H2): a call's deadline is its own, cut to what is left of the run; the run's time answers a host call with `timeout`, never `budget`; a call past its deadline is abandoned and a call that never started is not made, and the run goes on or ends on its own limits |
   | `unavailable` | the host could not serve the call for a reason of its own, not the plugin's, such as a model service that is down; the plugin may go on without that answer |
@@ -671,6 +671,8 @@ nothing and blocks nothing.
 - **The view's frame is a sandbox (H8).** `<tehas-plugin-view>` frames the
   view in an `<iframe sandbox="allow-scripts">`, without
   `allow-same-origin`:
+  - the frame loads the view's entry, an HTML page in `dist/view/`, as it
+    is, and the page loads the view's scripts;
   - the view gets an opaque origin: no cookies, no storage, no session to
     borrow;
   - no `allow-popups`, `allow-forms`, `allow-top-navigation`,
@@ -1258,8 +1260,7 @@ it's ready, by going on the signed list from its own repository (decision
 - **floorplan** (the owner: "Support floorplan: yes").
   - Its driver ports like the others.
   - Upstream Floorplan 0.11.0 is written for Node. In the unattended path
-    (`refresh.mjs`, `build.mjs`, the workflow's scripts,
-    `serve.mjs --export`), it uses:
+    (`refresh.mjs`, `build.mjs`, the workflow's scripts), it uses:
     - a synchronous `node:fs` subset;
     - `path`, `url` and sha256;
     - `process` (`argv`, `env`, `exit` in 8 scripts, `stdout`);
@@ -1268,8 +1269,7 @@ it's ready, by going on the signed list from its own repository (decision
   - The builder bundles a Node shim of about 500 lines over `tehas.fs` into
     readable `dist/` output (the bundler aliases `node:*` to it).
   - Core adds `run.module` and `git.status`, `git.log` and `git.files`.
-  - Upstream's `new Function` is allowed in a verified library. Its patched
-    `health.mjs` is the plugin's own code and stays readable.
+  - Its patched `health.mjs` is the plugin's own code and stays readable.
   - The automatic audit covers each upstream update.
 - **pageticket** (the owner: "Leave pageticket out of v2: ok").
   - Its code would port: mostly pure functions, and its server answers only

@@ -993,10 +993,6 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
         .expect("release.yml: the component's step");
     let rest = &release[start + name.len()..];
     let step = &rest[..rest.find("      - name: ").unwrap()];
-    assert!(
-        release.find(name) < release.find("      - name: pack\n"),
-        "the component is taken before the pack"
-    );
     let at = |what: &str| {
         step.find(what)
             .unwrap_or_else(|| panic!("the step has {what:?}:\n{step}"))
@@ -1016,6 +1012,262 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
         release.contains("--component \"$RUNNER_TEMP/component/dist/wasm/adapter.wasm\""),
         "the pack is given the component the step took out"
     );
+}
+
+// The component job: the job that touches the downloaded asset holds no
+// write token and no signing secrets, and hands the extracted component to
+// the release job as an artifact. The release job reads the component only
+// from that artifact and checks it against the pin before the pack.
+
+const COMPONENT_JOB: &str = "component";
+const UPLOAD_STEP: &str = "      - name: the component goes to the release job as an artifact\n";
+const FETCHED_STEP: &str = "      - name: the component, from the job that fetched it\n";
+const PINNAMED_STEP: &str = "      - name: the component is the one the pin names\n";
+const ARTIFACT: &str = "adapter-component";
+const COMPONENT_AT: &str = "$RUNNER_TEMP/component/dist/wasm/adapter.wasm";
+
+/// The body of the workflow's job `name`: its lines from the key to the next job.
+fn release_job(release: &str, name: &str) -> String {
+    let start = release
+        .find(&format!("\n  {name}:\n"))
+        .unwrap_or_else(|| panic!("release.yml: no job {name}"));
+    // A job ends at a name of its own, two spaces in: a comment line is
+    // not a job, as in the shell test's extraction.
+    let mut out = String::new();
+    for line in release[start + 1..].lines().skip(1) {
+        let job_key = line
+            .strip_prefix("  ")
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic()) && r.ends_with(':'));
+        if job_key {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The commit sha the workflow pins `action` to: the 40 hex digits after
+/// `uses: <action>@`.
+fn action_sha(release: &str, action: &str) -> String {
+    let at = format!("uses: {action}@");
+    let i = release
+        .find(&at)
+        .unwrap_or_else(|| panic!("release.yml: no {action}"));
+    let sha: String = release[i + at.len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    assert_eq!(sha.len(), 40, "{action} is not pinned to a full commit sha");
+    sha
+}
+
+/// The lines under `key` (a line of its own) that are indented deeper than it.
+fn block_under<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == key)
+        .unwrap_or_else(|| panic!("no {key:?} line:\n{text}"));
+    let indent = key.len() - key.trim_start().len();
+    lines[at + 1..]
+        .iter()
+        .take_while(|l| l.len() > indent && l.starts_with(&" ".repeat(indent + 1)))
+        .copied()
+        .collect()
+}
+
+#[test]
+fn the_workflow_grants_nothing_and_only_the_release_job_writes_contents() {
+    let release = release_yml();
+    let top: Vec<&str> = release
+        .lines()
+        .filter(|l| l.starts_with("permissions:"))
+        .collect();
+    assert_eq!(top, ["permissions: {}"], "the workflow's own permissions");
+    let job = release_job(&release, "release");
+    assert_eq!(
+        block_under(&job, "    permissions:"),
+        ["      contents: write"],
+        "the release job's permissions:\n{job}"
+    );
+}
+
+#[test]
+fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() {
+    let release = release_yml();
+    let job = release_job(&release, COMPONENT_JOB);
+    assert!(job.contains("runs-on: ubuntu-24.04\n"), "{job}");
+    // The permissions block whole: every line under the key, up to the next
+    // key of the job. Read-only contents is the whole of it.
+    let lines: Vec<&str> = job.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "    permissions:")
+        .unwrap_or_else(|| panic!("the component job has no permissions key:\n{job}"));
+    let block: Vec<&str> = lines[at + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("     "))
+        .copied()
+        .collect();
+    assert_eq!(
+        block,
+        ["      contents: read"],
+        "the component job's permissions:\n{job}"
+    );
+    for line in job.lines() {
+        assert!(
+            !line.trim_end().ends_with(": write"),
+            "the component job asks to write:\n{job}"
+        );
+    }
+    assert!(
+        !job.contains("write-all"),
+        "the component job holds write-all:\n{job}"
+    );
+    assert!(
+        !job.contains("id-token"),
+        "the component job asks for an identity token:\n{job}"
+    );
+    for word in [
+        "environment",
+        "secrets",
+        "token",
+        "TOKEN",
+        "Authorization",
+        "${{ secrets",
+    ] {
+        assert!(
+            !job.contains(word),
+            "the component job names {word}:\n{job}"
+        );
+    }
+    // The checkout of the same ref keeps no credentials, and the job's fetch
+    // of the asset is the step that reads the pin and unpacks.
+    assert!(
+        job.contains("persist-credentials: false"),
+        "the component job's checkout keeps credentials:\n{job}"
+    );
+    let step = release_step(&job, ADAPTER_STEP);
+    assert!(step.contains(PIN), "{step}");
+    assert!(
+        step.contains("\"https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz\""),
+        "{step}"
+    );
+    assert!(
+        step.find("sha256sum -c").unwrap() < step.find("tar ").unwrap(),
+        "the sum is checked before the unpack:\n{step}"
+    );
+    // The release job alone still waits in the release environment; the
+    // component job reaches no signing key.
+    let rel = release_job(&release, "release");
+    assert!(
+        rel.contains("environment: release"),
+        "the release job still waits in the release environment"
+    );
+    assert!(
+        !job.contains("MINISIGN"),
+        "the component job reaches the signing key:\n{job}"
+    );
+}
+
+#[test]
+fn the_component_job_uploads_the_component_alone_with_a_pinned_action_and_short_retention() {
+    let release = release_yml();
+    let job = release_job(&release, COMPONENT_JOB);
+    let sha = action_sha(&job, "actions/upload-artifact");
+    let step = release_step(&job, UPLOAD_STEP);
+    assert!(
+        step.contains(&format!("uses: actions/upload-artifact@{sha}")),
+        "the upload is pinned to the full sha {sha}:\n{step}"
+    );
+    assert!(step.contains(&format!("name: {ARTIFACT}\n")), "{step}");
+    assert!(
+        step.contains("path: ${{ runner.temp }}/component/dist/wasm/adapter.wasm\n"),
+        "the upload takes the extracted component alone:\n{step}"
+    );
+    assert!(step.contains("retention-days: 7\n"), "{step}");
+    assert_eq!(
+        job.matches("uses: actions/upload-artifact@").count(),
+        1,
+        "the component job uploads one artifact:\n{job}"
+    );
+    assert!(!job.contains("download-artifact"), "{job}");
+}
+
+#[test]
+fn the_release_job_takes_the_component_only_from_the_component_job() {
+    let release = release_yml();
+    let job = release_job(&release, "release");
+    assert!(
+        job.contains("needs: component\n"),
+        "the release job waits for the component job:\n{job}"
+    );
+    assert!(
+        !job.contains("tehas-plugin-github/releases/download"),
+        "the release job still downloads the asset itself:\n{job}"
+    );
+    assert!(
+        !job.contains("github-$tag.plugin.tgz"),
+        "the release job still unpacks the asset itself:\n{job}"
+    );
+    let sha = action_sha(&job, "actions/download-artifact");
+    let step = release_step(&job, FETCHED_STEP);
+    assert!(
+        step.contains(&format!("uses: actions/download-artifact@{sha}")),
+        "the download is pinned to the full sha {sha}:\n{step}"
+    );
+    // The with: block holds the name and the path alone: no run-id, token,
+    // repository, pattern or merge-multiple. The path is where the pack reads.
+    let with: Vec<&str> = step
+        .lines()
+        .skip_while(|l| l.trim_end() != "        with:")
+        .skip(1)
+        .take_while(|l| l.starts_with("          "))
+        .collect();
+    assert_eq!(
+        with,
+        [
+            "          name: adapter-component",
+            "          path: ${{ runner.temp }}/component/dist/wasm"
+        ],
+        "the download step's with: block:\n{step}"
+    );
+    assert!(
+        job.contains(&format!("--component \"{COMPONENT_AT}\"")),
+        "the pack reads the component only from the artifact:\n{job}"
+    );
+}
+
+#[test]
+fn the_release_checks_the_artifact_against_the_pin_before_the_pack() {
+    let release = release_yml();
+    let job = release_job(&release, "release");
+    let fetch = job
+        .find("uses: actions/download-artifact@")
+        .expect("the release job downloads the artifact");
+    let check = job
+        .find(PINNAMED_STEP)
+        .expect("the release job checks the artifact against the pin");
+    assert!(fetch < check, "the check runs after the download");
+    let step = release_step(&job, PINNAMED_STEP);
+    assert!(
+        step.contains("component-sha256"),
+        "the check reads the pin's component hash:\n{step}"
+    );
+    assert!(step.contains("sha256sum -c"), "{step}");
+    // The sum line ends at its -c -: a || after it would swallow a refusal.
+    let sum = step
+        .lines()
+        .find(|l| l.contains("sha256sum"))
+        .expect("the check step runs sha256sum");
+    assert!(
+        sum.trim_end().ends_with("| sha256sum -c -"),
+        "the sum check must not swallow its failure:\n{sum}"
+    );
+    assert!(step.contains(COMPONENT_AT), "{step}");
+    let pack = job.find(PACK_STEP).expect("the pack step");
+    assert!(check < pack, "the check runs before the pack");
 }
 
 // The front and the plugin engine: packed under libexec/, never installed.
@@ -1448,13 +1700,13 @@ fn release_steps(release: &str) -> Vec<(String, String)> {
 fn the_release_carries_the_pinned_engine_and_checks_it_before_it_writes_it() {
     let release = release_yml();
     let step = release_step(&release, ENGINE_STEP);
-    let order: Vec<Option<usize>> = [ADAPTER_STEP, ENGINE_STEP, PACK_STEP, SIGN_STEP]
+    let order: Vec<Option<usize>> = [ENGINE_STEP, PACK_STEP, SIGN_STEP]
         .iter()
         .map(|s| release.find(s))
         .collect();
     assert!(
         order.iter().all(Option::is_some) && order.windows(2).all(|w| w[0] < w[1]),
-        "the steps run adapter, engine, pack, sign: {order:?}"
+        "the release job's steps run engine, pack, sign: {order:?}"
     );
     let at = |what: &str| {
         step.find(what)

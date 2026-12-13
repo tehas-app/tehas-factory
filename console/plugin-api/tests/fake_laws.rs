@@ -527,7 +527,8 @@ fn a_left_out_path_is_gone_at_every_commit() {
 }
 
 /// Law (Model): `model.chat` answers the queued answers in order, the fake
-/// keeps each request, and the answers count against `model:<tokens>`.
+/// keeps each request with its ask whole, and the answers count against
+/// `model:<tokens>`: what an answer spends, the next call no longer holds.
 #[test]
 fn model_answers_what_is_queued_and_keeps_each_request() {
     let mut fake = Fake::new();
@@ -537,13 +538,20 @@ fn model_answers_what_is_queued_and_keeps_each_request() {
             tokens,
         });
     }
-    let mut p = Probe::new([Grant::Model { tokens: 60 }], fake);
+    // "hello" is five bytes: each call holds two tokens of prompt and
+    // its ask.
+    let mut p = Probe::new([Grant::Model { tokens: 100 }], fake);
 
-    assert_eq!(p.chat(500).map(|a| a.text), Ok("one".into()));
-    assert_eq!(p.chat(500).map(|a| a.text), Ok("two".into()));
+    assert_eq!(p.chat(60).map(|a| a.text), Ok("one".into()));
+    assert_eq!(p.chat(60).map(|a| a.text), Ok("two".into()));
     let max: Vec<u32> = p.fake().asked().iter().map(|r| r.max_tokens).collect();
-    assert_eq!(max, [60, 30]);
+    assert_eq!(max, [60, 60], "the ask was cut");
     assert_eq!(p.fake().asked()[0].messages[0].content, "hello");
+    assert!(
+        matches!(p.chat(50), Err(Error::Budget(_))),
+        "100 less the two answers leaves 20, not 52"
+    );
+    assert_eq!(p.fake().asked().len(), 2, "the refused call asked");
 }
 
 /// Law (Run): `run.module` answers the arranged exit of an entry, and the
@@ -713,7 +721,10 @@ fn the_error_budget() {
     });
     fake.file("/given/7/a", b"a".to_vec()).expect("file");
     fake.file("/given/8/b", b"b".to_vec()).expect("file");
-    let grants = [Grant::Model { tokens: 10 }, Grant::Files { issues: 1 }];
+    // "hello" is five bytes: the call holds two tokens of prompt and its
+    // ask, so 12 pays for the first. It uses ten and two are given back,
+    // and the second call, holding twelve again, does not fit.
+    let grants = [Grant::Model { tokens: 12 }, Grant::Files { issues: 1 }];
     let mut p = Probe::new(grants, fake);
     assert!(p.chat(10).is_ok());
     assert!(matches!(p.chat(10), Err(Error::Budget(_))));
