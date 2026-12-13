@@ -452,6 +452,22 @@ mod wiring {
         tehas_github::host_gh()
     }
 
+    /// The instance's home and the project's id on record read there: the
+    /// pair an operator's site asks of its caller, which the start hands
+    /// the adapter's side of its read. No home names no id.
+    pub(crate) fn home_pin() -> (
+        Option<std::path::PathBuf>,
+        Result<Option<tehas_ports::ProjectId>, String>,
+    ) {
+        match tehas_core::home::Home::from_env() {
+            Some(home) => (
+                Some(home.root().to_path_buf()),
+                tehas_github::project_pin(home.root()),
+            ),
+            None => (None, Ok(None)),
+        }
+    }
+
     /// A tickets handle on `repo`, asking the site through `program`, each
     /// call in `bound`: the console's one write handle of the instance's
     /// repository, so it carries the pin of the id on record (#3437,
