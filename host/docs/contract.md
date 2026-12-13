@@ -568,6 +568,23 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **The wizard's chat is gone: `wizard` names no chat of a skill.**
+  tehas-app/tehas-factory#4886, 2026-12-13.
+  2.1 drops industry's ticket wizard, so the factory keeps no way to it.
+  A one off exception to the add only rule, for the wizard's names only.
+  The chat hosts of a skill are `assistant`, `plugin` and an annex by its
+  name; `wizard` leaves the enum of `chat` and of a skill's `chats` in
+  `api/plugin-skills.schema.json`, and no listing names it.
+  `tehas plugin skills --chat wizard` is a bad argument (64) that says the
+  chat is gone. A skill whose frontmatter still lists `wizard` is not
+  refused: `tehas update` keeps the plugin ready, the name is ignored, the
+  skill shows in its other chats, and `tehas plugin check` prints a
+  `note:` line that says so. The answer and the tolerance are deprecated
+  for removal in v3.0, when `wizard` is refused as any word off the chat
+  grammar.
+  Readers: plugins, the industry UI layer.
+  Adopter action: take `wizard` out of each skill's `chats`.
+
 - **`versions.harness` names the program the cycles run in, in place of
   `versions.rukas`.** #4241, 2026-12-07.
   `tehas status --json` carries `versions.harness`: `name` (`pi-rukas`
