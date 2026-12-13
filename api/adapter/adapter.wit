@@ -895,6 +895,15 @@ interface outcome {
     kind: option<kind>,
     /// Tickets of this target.
     target: option<target-id>,
+    /// Tickets that wait on the named one: the items it blocks. These
+    /// are the tickets whose own blockers hold the named ticket.
+    blocker: option<ticket-key>,
+    /// Tickets that are parts of the named one: its parts. These are the
+    /// tickets whose parent is the named ticket.
+    part: option<ticket-key>,
+    /// Tickets whose text mentions the named one. What the site reads as
+    /// a mention of the ticket is the site's own.
+    mention: option<ticket-key>,
   }
 
   /// What a finish of a stopped cycle did.

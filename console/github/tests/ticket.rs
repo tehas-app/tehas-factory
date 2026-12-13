@@ -993,6 +993,9 @@ fn a_list_asks_githubs_filter_and_holds_every_ticket_to_the_callers() {
         carrying_any: vec![],
         kind: None,
         target: Some(TargetId::new("3")),
+        blocker: None,
+        part: None,
+        mention: None,
     };
     // GitHub's filter narrows; a ticket it hands back that the caller's
     // filter does not take is left out.
