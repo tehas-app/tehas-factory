@@ -153,9 +153,7 @@ fn the_child_gives_a_served_session() {
             // credential it was seeded with: the empty text, ahead of time.
             let store = Arc::new(MemoryTokens::new(world.clock()));
             store.seed(
-                tehas_ports::Covers::Site(tehas_ports::SiteId::new(
-                    world.project().as_str(),
-                )),
+                tehas_ports::Covers::Site(tehas_ports::SiteId::new(world.project().as_str())),
                 tehas_ports::Scope::Session,
                 tehas_ports::Token::new(
                     tehas_ports::Secret::new(""),
