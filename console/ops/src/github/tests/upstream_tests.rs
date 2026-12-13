@@ -2790,6 +2790,17 @@ impl IdsRun {
         self.child(
             "TEHAS_IDS_RECORD_CHILD",
             "github::tests::upstream_tests::the_ids_record_child",
+            Vec::new(),
+        )
+    }
+
+    /// `record_here` in a child whose environment holds `extra` over
+    /// what the rig stands: for a setting of bytes that are no text.
+    fn record_raw(&self, extra: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> (i32, String) {
+        self.child(
+            "TEHAS_IDS_RECORD_CHILD",
+            "github::tests::upstream_tests::the_ids_record_child",
+            extra,
         )
     }
 
@@ -2799,6 +2810,17 @@ impl IdsRun {
         self.child(
             "TEHAS_UPDATE_GATE_CHILD",
             "github::tests::upstream_tests::the_update_gate_child",
+            Vec::new(),
+        )
+    }
+
+    /// The update's ending in a child whose environment holds `extra`
+    /// over what the rig stands.
+    fn gate_raw(&self, extra: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> (i32, String) {
+        self.child(
+            "TEHAS_UPDATE_GATE_CHILD",
+            "github::tests::upstream_tests::the_update_gate_child",
+            extra,
         )
     }
 
@@ -2809,12 +2831,18 @@ impl IdsRun {
         self.child(
             "TEHAS_UPDATE_HOME_CHILD",
             "github::tests::upstream_tests::the_update_gate_home_child",
+            Vec::new(),
         )
     }
 
-    fn child(&self, marker: &str, test: &str) -> (i32, String) {
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture"])
+    fn child(
+        &self,
+        marker: &str,
+        test: &str,
+        extra: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    ) -> (i32, String) {
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", test, "--nocapture"])
             .env(marker, "1")
             .env("TEHAS_HOME", &self.home)
             .env("TEHAS_REPO", "acme/widget")
@@ -2849,9 +2877,11 @@ impl IdsRun {
             .env("TEHAS_READ_ONLY", "")
             .env("TEHAS_BOT_LOGIN", "")
             .env("TEHAS_MILLWRIGHT_LOGIN", "")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("the child runs");
+            .stdin(std::process::Stdio::null());
+        for (name, value) in extra {
+            run.env(name, value);
+        }
+        let out = run.output().expect("the child runs");
         let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
         said.push('\n');
         said.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -3038,5 +3068,57 @@ fn the_upstream_ids_record_ends_75_when_no_token_can_be_minted() {
         run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
         0,
         "the App was entered for a refused mint"
+    );
+}
+
+/// A `TEHAS_ADAPTER_SOCK_DIR` of bytes that are no text is a settings
+/// stop in the record too: 78 with a line naming the setting, not the
+/// 75 of a host that may yet answer. The mint is asked nothing.
+#[test]
+fn the_upstream_ids_record_stops_at_78_when_the_socket_directory_is_no_text() {
+    use std::os::unix::ffi::OsStringExt;
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("ids-record-sock-nontext");
+    let (rc, said) = run.record_raw(vec![(
+        std::ffi::OsString::from_vec(b"TEHAS_ADAPTER_SOCK_DIR".to_vec()),
+        std::ffi::OsString::from_vec(b"/run/\xff\xfe-ad".to_vec()),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "a socket directory of no text is a settings stop, not the 75 of a missing host: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting: {said}"
+    );
+    assert!(
+        !said.contains("no adapter host answers"),
+        "a bad setting is no host that may yet answer: {said}"
+    );
+}
+
+/// The same bytes stop the update with 78 naming the setting: not the
+/// "no adapter host answers, bring the adapter host up" line, which
+/// points at the wrong repair for a bad setting.
+#[test]
+fn the_update_gate_stops_at_78_naming_a_socket_directory_of_no_text() {
+    use std::os::unix::ffi::OsStringExt;
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::answering("gate-sock-nontext", vec![yes()]);
+    let (rc, said) = run.gate_raw(vec![(
+        std::ffi::OsString::from_vec(b"TEHAS_ADAPTER_SOCK_DIR".to_vec()),
+        std::ffi::OsString::from_vec(b"/run/\xff\xfe-ad".to_vec()),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "a socket directory of no text stops the update at 78: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting: {said}"
+    );
+    assert!(
+        !said.contains("bring the adapter host up"),
+        "the wrong repair is not offered for a bad setting: {said}"
     );
 }

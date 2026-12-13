@@ -971,9 +971,13 @@ fn refused_line(what: &str, why: &str) -> String {
 }
 
 /// The settings as the mint reads them: the one upstream reader stays
-/// `Stamped::of`, which decides the path by the setting alone.
+/// `Stamped::of`, which decides the path by the setting alone. Read
+/// lossily, as the load reads them: bytes that are no text carry
+/// U+FFFD into `operator::sock_dir`, which refuses the name by its own
+/// line. A strict read would answer None for them and let a wrong
+/// setting be missed as "the operator gave no socket directory".
 fn env_lookup(name: &str) -> Option<String> {
-    env::var(name).ok()
+    env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
 /// The cycle's and the session's mint on the upstream path (#4421 G2b):
