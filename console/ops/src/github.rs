@@ -2371,7 +2371,9 @@ mod tests {
     /// name would have `File::open` wait for a writer that never comes,
     /// and the command asking for the mint port would never return. The
     /// read runs beside the law and is waited on briefly, so the law
-    /// fails as a timed assertion instead of hanging.
+    /// fails as a timed assertion instead of hanging. A file longer
+    /// than the bound is refused too, never handed out with its line
+    /// cut off or half read.
     #[test]
     fn adapter_sock_from_file_never_blocks_on_a_pipe() {
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
@@ -2390,15 +2392,38 @@ mod tests {
             let _ = sent.send(adapter_sock_from_file());
         });
         let read = got.recv_timeout(std::time::Duration::from_secs(5));
+        let answer = read.expect("the read returned instead of blocking on the pipe");
+        assert_eq!(
+            answer, None,
+            "a pipe at the socket file's name is refused, like a link"
+        );
+        // A file one byte over the bound is refused with a line and
+        // gives back nothing: a socket directory read out of a file
+        // that goes past the one line the host writes is no answer,
+        // even where its line falls inside what a reader would take.
+        let file = conf.join("adapter-sock.env");
+        let _ = fs::remove_file(&file);
+        let long = format!(
+            "{}\n{}=/run/over-ad\n",
+            "#".repeat(4060),
+            tehas_adapter_api::operator::SOCK_DIR,
+        );
+        assert_eq!(long.len(), 4097, "the file is one byte over the bound");
+        fs::write(&file, &long).unwrap();
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(adapter_sock_from_file());
+        });
+        let read = got.recv_timeout(std::time::Duration::from_secs(5));
         if let Some(home) = old_home {
             std::env::set_var("HOME", home);
         } else {
             std::env::remove_var("HOME");
         }
-        let answer = read.expect("the read returned instead of blocking on the pipe");
+        let answer = read.expect("the read returned instead of waiting on the huge file");
         assert_eq!(
             answer, None,
-            "a pipe at the socket file's name is refused, like a link"
+            "a file past the bound is refused, never handed out cut off"
         );
     }
 
