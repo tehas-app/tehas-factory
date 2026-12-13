@@ -41,7 +41,7 @@ pub const LINK_MAX: u64 = 4096;
 /// The version of how a view is made beyond the lists above: how a link is
 /// read and resolved, how a name is matched, what a path must be. Raise it
 /// with any change to those, so a view made before is not served again.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// The longest path an added rule may name.
 const RULE_MAX: usize = 256;
