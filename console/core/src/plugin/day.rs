@@ -10,7 +10,7 @@
 //! answer's tokens after; an unsettled hold is
 //! charged whole once it is older than the longest model call plus a
 //! margin, when the book is next opened, and a charge is never given
-//! back. A day, a lock timeout, a missing state directory and a file
+//! back. A passed day, a lock timeout, a missing state directory and a file
 //! that is not whole JSON of this shape each answer the same way: the
 //! call is refused as `budget`. Nothing here ever allows on the book's
 //! own account, and a file this tehas cannot read is never reset.
@@ -351,7 +351,8 @@ mod tests {
         assert_eq!(day_name(at(1_797_119_999)), "2026-12-12");
         assert_eq!(day_name(at(1_797_120_000)), "2026-12-13");
         assert_eq!(day_name(at(1_797_033_599)), "2026-12-11");
-        // A leap day, and the year a century that is not.
+        // Exact UTC midnights: a day inside the leap year 2024, and
+        // the first day of the plain year 2019.
         assert_eq!(day_name(at(1_709_030_400)), "2024-02-27");
         assert_eq!(day_name(at(1_546_300_800)), "2019-01-01");
     }

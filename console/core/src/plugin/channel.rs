@@ -1153,8 +1153,8 @@ impl Meter {
 /// a frame that takes the whole deadline, in one read or in many, is
 /// cut as a timeout and never answered. The write of the answer is not
 /// under this rule: the loop re-arms the whole deadline once the frame
-/// is whole and before the reply is written, so the frame's last read
-/// leaves nothing of the deadline to the answer.
+/// is whole and before the reply is written, so the answer gets the
+/// whole deadline again.
 struct Timed<'a, S> {
     stream: &'a mut S,
     meter: &'a mut Meter,

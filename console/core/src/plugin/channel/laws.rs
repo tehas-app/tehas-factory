@@ -836,7 +836,7 @@ fn chat_reply(tokens: u32) -> Reply {
     }))
 }
 
-/// The ruled values of a run's socket, with room for the law's frames:
+/// The limits of a run's socket, with room for the law's frames:
 /// only the value a law stands at is cut down.
 fn roomy() -> Limits {
     Limits {
