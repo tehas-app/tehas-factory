@@ -190,6 +190,7 @@ mod login_token;
 mod notice;
 mod now;
 mod order;
+mod phase;
 mod plan;
 mod platform;
 mod preview;
