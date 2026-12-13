@@ -2962,6 +2962,9 @@ impl IdsRun {
                 "/etc/tehas/upstream/adapter.key",
             )
             .env_remove("TEHAS_ADAPTER_SOCK_DIR")
+            // The law holds the child's NETRC unset before the gate: a
+            // test host that exports one must not answer in its place.
+            .env_remove("NETRC")
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.d.join("stubs").display()),
