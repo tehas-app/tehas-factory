@@ -504,7 +504,9 @@ do_clock() {
 # every recorded instance, every entry that already exists, and every parent
 # of the view root and of the programs' directory. It writes nothing until all
 # of it passes, and stops naming the entry that failed. Run again, it changes
-# nothing. Root reads nothing of the login user's but the name of its
+# nothing, but for what it mends: a directory of the instance not at its mode
+# is set back to it, so a view left at 0750 by an earlier release becomes
+# 2750. Root reads nothing of the login user's but the name of its
 # instance directory and its drop ins, and reads and writes those as the
 # login user, so a link the user planted reaches only what it could itself.
 plugin_etc=${BOOTSTRAP_ETC:-/etc}

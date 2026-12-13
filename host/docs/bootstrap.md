@@ -163,6 +163,12 @@ From then on the record counts, not the hash. For each instance it makes:
   one that bootstrap did not write and that came after that check is left
   as it is, and the run stops there.
 
+The mode `2750`, owned by `<user>` with group `tehas-op-<id>`, is exactly
+the view root core accepts: core refuses one that is not setgid, that has
+group write or any bit for others, that is a link, or that is missing.
+What already stood in the view before a run keeps its old group until
+core writes the view again.
+
 `--repo` names the instance's repository, the `TEHAS_REPO` of its
 settings, which root does not read. The adapter host's unit carries it as
 `Environment=TEHAS_REPO=<owner/name>`: the host serves a route table's calls
@@ -266,7 +272,10 @@ the instance is recorded, its view is gone and its sudo rule does not name
 not. A directory made again is no proof the instance is `<user>`'s, so root
 clears the instance first, as below. Run
 again, it changes nothing, but for what it mends: a unit that is not enabled
-is enabled again, and a unit whose text changed is restarted if it runs.
+is enabled again, a unit whose text changed is restarted if it runs, and each
+directory of the instance is set back to its mode, so a view left at 0750 by
+an earlier release becomes 2750. A host set up before this release runs
+`sudo ./bootstrap.sh plugins <user>` once to bring its view to 2750.
 The units run the programs in `~/tehas/libexec` only; `install.sh` with
 `TEHAS_HOME` elsewhere says so and restarts nothing.
 
