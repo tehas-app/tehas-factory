@@ -354,7 +354,11 @@ fn writer(
         // Where the site is the operator's the Writer carries no gh: the
         // wiring opens the poll's handles on the operator's site and reads
         // the word of the program on the built-in branch alone.
-        gh: gh_on_host.then(|| "gh".to_string()).unwrap_or_default(),
+        gh: if gh_on_host {
+            "gh".to_string()
+        } else {
+            String::new()
+        },
         docker: "docker".into(),
         calls: poll_calls(home, retry, gh_on_host),
         gh_on_host,

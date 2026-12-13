@@ -423,11 +423,9 @@ impl Writer {
             // row. The rest keep the gh path, and with no gh side their
             // refusal says only the path it would have read.
             "label-add" | "label-remove" | "label-remove-only" if !self.gh_on_host => {
-                return self.found_labels(&gh, n);
+                self.found_labels(&gh, n)
             }
-            "comment-post" if !self.gh_on_host => {
-                return self.found_comment(&a, n, attempted);
-            }
+            "comment-post" if !self.gh_on_host => self.found_comment(a, n, attempted),
             "label-add" | "label-remove" | "label-remove-only" => {
                 let v = match read(self, format!("repos/{repo}/issues/{n}"), false) {
                     Ok(v) => v,
