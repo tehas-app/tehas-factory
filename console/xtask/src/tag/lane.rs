@@ -511,14 +511,28 @@ mod tests {
     }
 
     #[test]
-    fn the_proofs_need_the_property_tests() {
-        // Contains, not equals: the list of jobs the proofs wait for widens
-        // later to every job (tehas-app/tehas-factory#4358).
+    fn the_proofs_run_last_behind_every_other_job() {
+        // std4 §7: in the release gate the proofs jobs depend on every
+        // other job, so a quick failure reports first and no proof minute
+        // is spent on a commit that fails anyway. The ids come from the
+        // file, so the law holds when a job joins or leaves the run.
         let body = job(GATE, "proofs");
-        assert!(
-            body.contains("needs: [properties]"),
-            "the proofs wait for the property tests"
-        );
+        let needs: Vec<&str> = body
+            .lines()
+            .find_map(|l| {
+                let rest = l.trim().strip_prefix("needs: [")?;
+                rest.strip_suffix(']')
+            })
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+            .collect();
+        let want: Vec<&str> = jobs(GATE)
+            .into_iter()
+            .map(|(n, _)| n)
+            .filter(|n| *n != "proofs")
+            .collect();
+        assert_eq!(needs, want, "the proofs wait for every other job");
     }
 
     #[test]
@@ -603,6 +617,60 @@ mod tests {
         assert!(
             blessing.names("1473691140"),
             "the blessed list names the adapter's repository"
+        );
+    }
+
+    /// When the adapter's pin names a FINAL release, the default entry
+    /// names that same release and nothing else: the version is the
+    /// pin's tag without the v and carries no alpha, beta or rc suffix,
+    /// the file's serial is at least 1, and the entry carries a made-at
+    /// time as an ISO date, the vetted state and the blessed mark. While
+    /// the pin names a prerelease the final branch waits, and fires the
+    /// day the swap of pin and entry to the real release lands, so the
+    /// swap is law-driven: no half of it can land without the other.
+    #[test]
+    fn a_final_pin_holds_the_default_entry_to_the_same_release() {
+        let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
+            .expect("the release carries api/adapter/component.pin");
+        let pin =
+            tehas_core::features::AdapterPin::parse(&pin_text).expect("the adapter pin parses");
+        if tehas_core::version::is_prerelease(&pin.tag) {
+            // A prerelease pin covers nothing yet: the entry may name the
+            // same prerelease, which the entry law above already holds.
+            return;
+        }
+        let bytes = std::fs::read(repo_root().join("api/plugins-default"))
+            .expect("the release carries api/plugins-default");
+        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+            .expect("the release's default entries parse");
+        let d = d
+            .entries
+            .iter()
+            .find(|d| d.plugin == "github")
+            .expect("the release ships the adapter's entry");
+        let want = pin.tag.strip_prefix('v').expect("a tag carries its v");
+        assert_eq!(
+            d.entry.version, want,
+            "a final pin's release is the entry's version, with no suffix"
+        );
+        assert!(
+            !d.entry.version.contains('-'),
+            "the entry names the final release, not a prerelease of it"
+        );
+        assert!(d.list_serial >= 1, "the entry carries a serial");
+        assert!(
+            tehas_core::time::from_iso(&d.entry.at).is_some(),
+            "the entry carries a non null expiry as an ISO date: {}",
+            d.entry.at
+        );
+        assert_eq!(
+            d.entry.state,
+            tehas_core::plugin::vetted::Word::Vetted,
+            "the shipped entry of a final release is vetted"
+        );
+        assert!(
+            d.entry.blessed,
+            "the shipped entry of a final release is blessed"
         );
     }
 
