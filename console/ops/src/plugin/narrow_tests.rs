@@ -1,6 +1,8 @@
 use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
+use tehas_core::plugin::narrow::{HOPS, LEFT_OUT, LINK_MAX};
+use tehas_core::sum::sha256_hex;
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::GIT_BIN;
 
@@ -157,10 +159,136 @@ fn a_link_inside_is_a_copy_and_modes_are_kept() {
         fs::read_to_string(view.join("bin/a-link")).unwrap(),
         "fn a() {}\n"
     );
-    let mode = |p: &str| fs::metadata(view.join(p)).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode("bin/run"), 0o755);
-    assert_eq!(mode("README.md"), 0o644);
-    assert_eq!(mode("src"), 0o755);
+    let mode = |p: &str| fs::metadata(view.join(p)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode("bin/run"), 0o750);
+    assert_eq!(mode("README.md"), 0o640);
+    assert_eq!(mode("src"), 0o2750);
+}
+
+/// The whole mode of `dir` itself (`.`) and of every entry under it.
+fn modes(dir: &Path) -> Vec<(String, u32)> {
+    fn walk(base: &Path, at: &Path, out: &mut Vec<(String, u32)>) {
+        for e in fs::read_dir(at).unwrap() {
+            let p = e.unwrap().path();
+            let meta = fs::symlink_metadata(&p).unwrap();
+            let name = p.strip_prefix(base).unwrap().display().to_string();
+            out.push((name, meta.permissions().mode() & 0o7777));
+            if meta.is_dir() {
+                walk(base, &p, out);
+            }
+        }
+    }
+    let own = fs::symlink_metadata(dir).unwrap().permissions().mode() & 0o7777;
+    let mut out = vec![(".".to_string(), own)];
+    walk(dir, dir, &mut out);
+    out
+}
+
+#[test]
+fn the_view_has_no_other_bits_and_keeps_its_group() {
+    if std::env::var_os("TEHAS_UMASK_ZERO").is_none() {
+        // The body runs again with the umask cleared, so a mode the code
+        // leaves to the umask shows the other bits it then holds.
+        let exe = std::env::current_exe().expect("the test binary");
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("umask 000; exec \"$@\"")
+            .arg("sh")
+            .arg(&exe)
+            .arg("plugin::narrow::tests::the_view_has_no_other_bits_and_keeps_its_group")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("TEHAS_UMASK_ZERO", "1")
+            .output()
+            .expect("the shell runs");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("test result: ok. 1 passed"),
+            "the body under umask 0 did not pass: {text}"
+        );
+        return;
+    }
+    let t = TestDir::new("narrow-modes");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    let view = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    assert_eq!(
+        fs::metadata(&root).unwrap().permissions().mode() & 0o7777,
+        0o2750,
+        "the view root"
+    );
+    for (p, mode) in modes(&view) {
+        assert_eq!(mode & 0o007, 0, "{p} leaves a bit to other");
+        assert_eq!(mode & 0o020, 0, "{p} is writable by its group");
+        let is_dir = p == "." || view.join(&p).is_dir();
+        if is_dir {
+            assert_eq!(mode, 0o2750, "{p} is no view directory mode: {mode:o}");
+        } else {
+            assert!(
+                mode == 0o640 || mode == 0o750,
+                "{p} is no view file mode: {mode:o}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wider_view_root_is_narrowed() {
+    let t = TestDir::new("narrow-root-wide");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+    prepare(&clone, &head, &no_rules(), &root).unwrap();
+    assert_eq!(
+        fs::metadata(&root).unwrap().permissions().mode() & 0o7777,
+        0o2750,
+        "a root wider than the view was left wide"
+    );
+}
+
+#[test]
+fn a_link_view_root_is_refused() {
+    let t = TestDir::new("narrow-root-link");
+    let (clone, head) = fixture(&t);
+    let real = t.join("elsewhere");
+    fs::create_dir_all(&real).unwrap();
+    let root = t.join("views");
+    symlink(&real, &root).unwrap();
+    assert!(prepare(&clone, &head, &no_rules(), &root).is_err());
+    assert!(listing(&real).is_empty(), "a view was written through the link root");
+}
+
+#[test]
+fn a_view_kept_at_the_earlier_version_is_not_served() {
+    let t = TestDir::new("narrow-root-old");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    // The name a view of no added rules carried while the version of how a
+    // view is made was 1: that key text, hashed as `dir` names a view by it.
+    let key = format!(
+        "version 1\nhops {}\nlink {}\ndefaults\n{}\nadded\n",
+        HOPS,
+        LINK_MAX,
+        LEFT_OUT.join("\n")
+    );
+    let old = root.join(format!("{head}-{}", &sha256_hex(key.as_bytes())[..12]));
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("README.md"), "kept from before\n").unwrap();
+    let view = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    assert_ne!(view, old, "a view kept at the earlier version was served");
+    assert_eq!(
+        fs::read_to_string(old.join("README.md")).unwrap(),
+        "kept from before\n"
+    );
+    assert_eq!(
+        fs::read_to_string(view.join("README.md")).unwrap(),
+        "committed\n"
+    );
 }
 
 #[test]
