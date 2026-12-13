@@ -399,6 +399,31 @@ refused api --header=Accept:x repos/acme/widget/issues
 t_case "read-only: a field cluster beside a new read flag is still a write"
 refused api --paginate -f body=hi repos/acme/widget/issues
 
+t_case "read-only: a graphql word a flag carries as its value says nothing of its own"
+# The word after a flag that takes its value from the next word is that
+# flag's value: a filter, a template or an age asked for the word graphql
+# is a shaped read, not a graphql ask. It wakes no graphql rule, and the
+# field and method words around it decide the call.
+refused api --jq graphql -f body=x repos/acme/widget/issues
+refused api --template graphql -f body=x repos/acme/widget/issues
+refused api --cache graphql -f body=x repos/acme/widget/issues
+refused api -q graphql -f body=x repos/acme/widget/issues
+refused api -t graphql -f body=x repos/acme/widget/issues
+refused api -iq graphql -f body=x repos/acme/widget/issues
+refused api --jq graphql --method POST repos/acme/widget/issues
+
+t_case "read-only: a graphql word that is a flag's value keeps the read a read"
+for call in "api --jq graphql repos/acme/widget/issues" "api --template graphql repos/acme/widget/issues" \
+  "api --cache graphql repos/acme/widget/issues" "api -q graphql repos/acme/widget/issues" \
+  "api --jq graphql -X GET repos/acme/widget/issues" "api -q graphql -X GET repos/acme/widget/issues"; do
+  stub_reset
+  answer 1 "the answer" "" 0
+  ro_shim "$call"
+  t_eq "$t_rc" 0
+  t_eq "$(cat "$T/shim.out")" "the answer"
+  t_eq "$(calls)" 1
+done
+
 t_case "without read-only a write goes to gh as before"
 stub_reset
 answer 1 "done" "" 0
