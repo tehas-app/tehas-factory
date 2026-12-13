@@ -511,14 +511,28 @@ mod tests {
     }
 
     #[test]
-    fn the_proofs_need_the_property_tests() {
-        // Contains, not equals: the list of jobs the proofs wait for widens
-        // later to every job (tehas-app/tehas-factory#4358).
+    fn the_proofs_run_last_behind_every_other_job() {
+        // std4 §7: in the release gate the proofs jobs depend on every
+        // other job, so a quick failure reports first and no proof minute
+        // is spent on a commit that fails anyway. The ids come from the
+        // file, so the law holds when a job joins or leaves the run.
         let body = job(GATE, "proofs");
-        assert!(
-            body.contains("needs: [properties]"),
-            "the proofs wait for the property tests"
-        );
+        let needs: Vec<&str> = body
+            .lines()
+            .find_map(|l| {
+                let rest = l.trim().strip_prefix("needs: [")?;
+                rest.strip_suffix(']')
+            })
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+            .collect();
+        let want: Vec<&str> = jobs(GATE)
+            .into_iter()
+            .map(|(n, _)| n)
+            .filter(|n| *n != "proofs")
+            .collect();
+        assert_eq!(needs, want, "the proofs wait for every other job");
     }
 
     #[test]
