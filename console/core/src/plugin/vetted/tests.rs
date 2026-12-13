@@ -4302,8 +4302,8 @@ const M_PLUGINS: [&str; 2] = ["aa", "bb"];
 const M_REPOS: [&str; 3] = ["tehas-app/one", "tehas-app/two", "Tehas-App/One"];
 /// Each repository folded: the variant is the first.
 const M_FOLD: [usize; 3] = [0, 1, 0];
-const M_VERSIONS: [&str; 3] = ["1.2.0", "1.2.1", "1.3.0"];
-const M_PARTS: [(u32, u32, u32); 3] = [(1, 2, 0), (1, 2, 1), (1, 3, 0)];
+const M_VERSIONS: [&str; 4] = ["1.2.0", "1.2.1", "1.2.2", "1.3.0"];
+const M_PARTS: [(u32, u32, u32); 4] = [(1, 2, 0), (1, 2, 1), (1, 2, 2), (1, 3, 0)];
 const M_COMMITS: [&str; 3] = [
     "1111111111111111111111111111111111111111",
     "2222222222222222222222222222222222222222",
@@ -4313,7 +4313,7 @@ const M_GRANTS: [&[&str]; 2] = [&["view"], &["view", "menu"]];
 
 /// One row of the domain: a repository, version, commit and grant set by
 /// index, and whether the row is revoked.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MRow {
     repo: usize,
     version: usize,
@@ -4322,11 +4322,11 @@ struct MRow {
     revoked: bool,
 }
 
-/// Every row of the domain: 108.
+/// Every row of the domain: 144.
 fn m_rows() -> Vec<MRow> {
     let mut rows = Vec::new();
     for repo in 0..3 {
-        for version in 0..3 {
+        for version in 0..4 {
             for commit in 0..3 {
                 for grants in 0..2 {
                     for revoked in [false, true] {
@@ -4349,6 +4349,11 @@ fn m_strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
+/// The number of row `want` in `rows`.
+fn m_index(rows: &[MRow], want: MRow) -> usize {
+    rows.iter().position(|&r| r == want).expect("a domain row")
+}
+
 /// What was seen of one repository's version (R1, R2).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct MTag {
@@ -4364,12 +4369,13 @@ struct MTag {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct Model {
     /// By folded repository and version (R1, R2).
-    tags: [[MTag; 3]; 2],
+    tags: [[MTag; 4]; 2],
     /// Each plugin's repository as first seen (R3).
     homes: [Option<usize>; 2],
     /// The grants each binding was taken with, by plugin, folded
-    /// repository, version and commit (R4).
-    taken: [[[[Option<usize>; 3]; 3]; 2]; 2],
+    /// repository, version and commit (R4). Only taken bindings are
+    /// here: a refused or only seen row never counts in R6.
+    taken: [[[[Option<usize>; 3]; 4]; 2]; 2],
     /// The revoked commits, by folded repository (R9).
     revoked: [[bool; 3]; 2],
 }
@@ -4422,8 +4428,14 @@ impl Model {
                 });
             }
         }
-        // R6: only grants the highest taken release of the plugin below it
-        // on the line asked, unless the line has none below.
+        // R6, mirrored from the code as it measures: the measure is the
+        // highest taken release of the plugin below the entry on the
+        // line, and a pre-release version is measured against the
+        // highest taken release on its whole line (the domain holds no
+        // pre-release version, so the plain reading is all it can
+        // reach). Refused and only seen rows never count: the taken map
+        // holds taken bindings alone. With no taken release to measure
+        // against, there is no limit.
         let (major, minor, patch) = M_PARTS[v];
         let mut prior: Option<usize> = None;
         for taken in self.taken[p] {
@@ -4470,7 +4482,7 @@ impl Model {
             }
         }
         // R2: the commits a list gives a version it is the first to see.
-        let mut fresh = [[[false; 3]; 3]; 2];
+        let mut fresh = [[[false; 3]; 4]; 2];
         for (_, r) in &rows {
             if !self.tags[M_FOLD[r.repo]][r.version].present {
                 fresh[M_FOLD[r.repo]][r.version][r.commit] = true;
@@ -4800,20 +4812,23 @@ fn m_spread(items: usize, work: &(dyn Fn(usize) + Sync)) {
 }
 
 /// The model law, over the domain of `MDomain`: two plugins; two
-/// repositories and a case variant of the first; versions 1.2.0, 1.2.1
-/// and 1.3.0; three commits; two grant sets; rows vetted or revoked. A
-/// list holds each plugin's row or not: 108 rows a plugin, 11881 lists.
-/// After each list of a sequence, release_check of every row of the list
-/// answers as the model before the merge and after it, which_entry of
-/// each plugin answers as the model, the memory takes what the model
-/// takes, and the other row order gives the same record (R1 to R7, R10).
+/// repositories and a case variant of the first; versions 1.2.0, 1.2.1,
+/// 1.2.2 and 1.3.0; three commits; two grant sets; rows vetted or
+/// revoked. A list holds each plugin's row or not: 144 rows a plugin,
+/// 21025 lists. After each list of a sequence, release_check of every
+/// row of the list answers as the model before the merge and after it,
+/// which_entry of each plugin answers as the model, the memory takes
+/// what the model takes, and the other row order gives the same record
+/// (R1 to R7, R10).
 ///
 /// Exhaustive: every list, with every entry of the domain checked against
 /// the memory it makes; every sequence of up to three lists of at most one
 /// row each; every pair of lists one of which has at most one row. A fixed
 /// seeded sample of 200000 sequences of three lists of up to two rows,
 /// every entry checked against the memory after the second. Every pair of
-/// two-row lists, 136 million, is past the time a debug build has.
+/// two-row lists, 430 million, is past the time a debug build has; the
+/// three patches of one line are walked in full by
+/// `the_release_memory_is_the_model_on_every_sequence_of_the_three_patch_line`.
 #[test]
 fn the_release_memory_is_the_model() {
     let d = MDomain::new();
@@ -4885,35 +4900,37 @@ fn the_release_memory_is_the_model() {
     }
 }
 
-/// The model law, exhaustive on a smaller domain: plugins `aa` and `bb`;
-/// repositories `tehas-app/one` and `tehas-app/two`; the one version
-/// 1.2.0; commits c1 (`1111..`) and c2 (`2222..`); grant sets [view] and
-/// [view, menu]; rows vetted and revoked. A list holds at most one row a
-/// plugin: 16 rows a plugin, 289 lists. Every sequence of up to three
-/// lists, 289 + 289^2 + 289^3, gets the checks of
-/// `the_release_memory_is_the_model` at each list, and after the first
-/// and the second list every entry of the domain is checked against the
-/// memory.
+/// The model law, exhaustive on the three patches of one line: plugin
+/// `aa`; all three repositories and the case variant of the first; the
+/// versions 1.2.0, 1.2.1 and 1.2.2, the one line with three patches; all
+/// three commits; grant sets [view] and [view, menu]; rows vetted and
+/// revoked. A list holds no row or one row: 108 rows, 109 lists. Every
+/// sequence of up to three lists, 109 + 109^2 + 109^3, gets the checks
+/// of `the_release_memory_is_the_model` at each list, and after the
+/// first and the second list every entry of the domain is checked
+/// against the memory. Taken, refused and revoked rows are among the
+/// rows the walk reaches.
+///
+/// The line keeps three patches on purpose: the strict R6 (measure the
+/// entry against the highest taken release below it) and the readings
+/// that measure against every taken release below or their union answer
+/// alike while a line holds at most two patches. Three patches are where
+/// they part, and the sequences that tell them apart are inside this
+/// walk; `the_minor_bump_rule_measures_the_highest_taken_release_below`
+/// names the two that tell.
 ///
 /// A list's checks read only the record and the model before it and the
 /// list, so the third lists are walked once from each distinct record and
 /// model the first two leave: every sequence is still checked, and a
 /// failure names one sequence that reaches it.
-///
-/// The versions are the axis cut from two (1.2.0, 1.2.1) to one: with one
-/// grant set instead, neither R5 nor R6 could refuse anything, while one
-/// version keeps R5 and loses only R6, which the law above and its own
-/// laws hold. Measured: 87.3 s in a debug test build on 16 threads.
 #[test]
-fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
-    let rows: Vec<MRow> = m_rows()
-        .into_iter()
-        .filter(|r| r.repo < 2 && r.version == 0 && r.commit < 2)
-        .collect();
-    assert_eq!(rows.len(), 16);
-    let d = MDomain::of(rows, &|_| true);
-    let n = d.lists();
-    assert_eq!(n, 289);
+fn the_release_memory_is_the_model_on_every_sequence_of_the_three_patch_line() {
+    let rows: Vec<MRow> = m_rows().into_iter().filter(|r| r.version < 3).collect();
+    let d = MDomain::of(rows, &|rows| rows <= 1);
+    assert_eq!(d.rows.len(), 108);
+    // One plugin: each list is empty or holds one row of the domain.
+    let n = d.rows.len() + 1;
+    let single = |i: usize| [i.checked_sub(1), None];
     let empty = AcceptedRecord::initial();
     let model = Model::default();
     let show = |ls: &[[Option<usize>; 2]]| {
@@ -4924,12 +4941,12 @@ fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
         std::sync::Mutex::new(std::collections::HashMap::new());
     let started = std::time::Instant::now();
     m_spread(n, &|a| {
-        let la = d.list(a);
+        let la = single(a);
         let trail = || show(&[la]);
         let (r1, m1) = m_node(&d, &empty, &model, la, &trail);
         m_every_entry(&d, &r1, &m1, &trail);
         for b in 0..n {
-            let lb = d.list(b);
+            let lb = single(b);
             let trail = || show(&[la, lb]);
             let (r2, m2) = m_node(&d, &r1, &m1, lb, &trail);
             m_every_entry(&d, &r2, &m2, &trail);
@@ -4948,14 +4965,317 @@ fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
     m_spread(reached.len(), &|i| {
         let (r2, m2, [la, lb]) = &reached[i];
         for c in 0..n {
-            let lc = d.list(c);
+            let lc = single(c);
             m_node(&d, r2, m2, lc, &|| show(&[*la, *lb, lc]));
         }
     });
     eprintln!(
-        "model law, small domain: {} sequences, {} distinct after two lists, in {:?}",
+        "model law, three patches on one line: {} sequences, {} distinct after two lists, in {:?}",
         n + n * n + n * n * n,
         reached.len(),
         started.elapsed()
+    );
+}
+
+/// R6 measured as written: an entry is measured against the highest
+/// taken release of the plugin below it on the line, and against no
+/// other. Two weaker readings pass every other law of this module, and
+/// both part from the code only where a line holds three patches:
+///
+/// - the union reading measures a grant against every taken release
+///   below, that is against the union of all their grants: it takes an
+///   entry the strict rule refuses.
+/// - the every-below reading needs a grant asked by every taken release
+///   below: it refuses an entry the strict rule takes.
+///
+/// The law walks every sequence of up to three lists of the three-patch
+/// line of one plugin (the domain of the law above) and requires the
+/// code to agree with the strict reading at each list. The telling
+/// sequences, both inside the walked domain:
+///
+/// - 1.2.1 [view, menu] taken, then 1.2.0 [view] taken late, then
+///   1.2.2 [view, menu]: the strict rule takes 1.2.2, the every-below
+///   reading refuses it (1.2.0 never asked menu).
+/// - 1.2.0 [view, menu] taken, then 1.2.1 [view] taken, then 1.2.2
+///   [view, menu]: the strict rule refuses 1.2.2 (1.2.1 did not ask
+///   menu), the union reading takes it.
+///
+/// The wider sweep, the two-plugin lists of the three patches, is walked
+/// by a fixed seeded sample of 200000 sequences of three lists, the
+/// pattern of `the_release_memory_is_the_model`: the same sequences on
+/// every run.
+#[test]
+fn the_minor_bump_rule_measures_the_highest_taken_release_below() {
+    let d = MDomain::of(
+        m_rows().into_iter().filter(|r| r.version < 3).collect(),
+        &|rows| rows <= 1,
+    );
+    assert_eq!(d.rows.len(), 108);
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    // The strict reading is the one the law holds the code to.
+    let strict = |m: &Model, p: usize, r: MRow| m.check(p, r);
+    // Exhaustive: every sequence of up to three one-row lists of the
+    // single-plugin line, the third list's rows judged against the
+    // memory the first two leave.
+    let n = d.rows.len() + 1;
+    let single = |i: usize| [i.checked_sub(1), None];
+    let started = std::time::Instant::now();
+    m_spread(n * n * n, &|i| {
+        let ls = [i / (n * n), (i / n) % n, i % n].map(single);
+        let trail = || show(&ls);
+        let (r1, m1) = m_node(&d, &empty, &model, ls[0], &trail);
+        let (r2, m2) = m_node(&d, &r1, &m1, ls[1], &trail);
+        for p in 0..2 {
+            if let Some(r) = ls[2][p] {
+                let e = d.plugins[p][r].vetted.as_ref().expect("an entry");
+                assert_eq!(
+                    release_check(&r2, M_PLUGINS[p], e),
+                    strict(&m2, p, d.rows[r]),
+                    "highest below, {}: {}",
+                    M_PLUGINS[p],
+                    trail()
+                );
+            }
+        }
+        m_node(&d, &r2, &m2, ls[2], &trail);
+    });
+    eprintln!(
+        "model law, strict R6: {} one-row triples in {:?}",
+        n * n * n,
+        started.elapsed()
+    );
+    // The telling sequences, by name, against the code and the model.
+    let row = |version: usize, commit: usize, grants: usize| MRow {
+        repo: 0,
+        version,
+        commit,
+        grants,
+        revoked: false,
+    };
+    // Direct slots, unlike the walk's numbered lists above.
+    let aa = |i: usize| [Some(i), None];
+    let took = |record: &AcceptedRecord, version: usize, grants: usize| {
+        record.releases.iter().any(|r| {
+            r.taken && r.version == M_VERSIONS[version] && r.grants == m_strings(M_GRANTS[grants])
+        })
+    };
+    let e122 = d.plugins[0][m_index(&d.rows, row(2, 2, 1))]
+        .vetted
+        .as_ref()
+        .expect("an entry");
+    // 1.2.1 [view, menu] taken, then 1.2.0 [view] taken late, then
+    // 1.2.2 [view, menu]: strict R6 takes 1.2.2. The every-below
+    // reading refuses it, for 1.2.0 never asked menu.
+    let l1 = d.vetted_list(aa(m_index(&d.rows, row(1, 0, 1))), false);
+    let l2 = d.vetted_list(aa(m_index(&d.rows, row(0, 1, 0))), false);
+    let after = empty.merged(&l1, "d", now()).merged(&l2, "d", now());
+    assert!(took(&after, 1, 1) && took(&after, 0, 0), "both taken first");
+    assert_eq!(
+        release_check(&after, "aa", e122),
+        Ok(()),
+        "strict takes 1.2.2 after a lower patch taken late"
+    );
+    let mut m = model;
+    m.step(&d.mrows(aa(m_index(&d.rows, row(1, 0, 1)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, row(0, 1, 0)))));
+    assert_eq!(m.check(0, row(2, 2, 1)), Ok(()), "the model agrees");
+    // 1.2.0 [view, menu] taken, then 1.2.1 [view] taken, then 1.2.2
+    // [view, menu]: strict R6 refuses 1.2.2, naming 1.2.1. The union
+    // reading takes it, for 1.2.0 asked menu.
+    let l1 = d.vetted_list(aa(m_index(&d.rows, row(0, 0, 1))), false);
+    let l2 = d.vetted_list(aa(m_index(&d.rows, row(1, 1, 0))), false);
+    let after = empty.merged(&l1, "d", now()).merged(&l2, "d", now());
+    assert!(took(&after, 0, 1) && took(&after, 1, 0), "both taken first");
+    let want = || {
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: M_REPOS[0].to_string(),
+            version: "1.2.2".to_string(),
+            prior: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    };
+    assert_eq!(
+        release_check(&after, "aa", e122),
+        want(),
+        "strict refuses 1.2.2 against 1.2.1"
+    );
+    let mut m = model;
+    m.step(&d.mrows(aa(m_index(&d.rows, row(0, 0, 1)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, row(1, 1, 0)))));
+    assert_eq!(m.check(0, row(2, 2, 1)), want(), "the model agrees");
+    // The wider sweep: two plugins, the three patches, fixed seed.
+    let two = d.lists();
+    const SAMPLE: usize = 200_000;
+    let started = std::time::Instant::now();
+    m_spread(SAMPLE, &|i| {
+        let mut random = MRandom::of(i);
+        let ls = [0; 3].map(|_| d.list(random.below(two)));
+        let trail = || show(&ls);
+        let (r1, m1) = m_node(&d, &empty, &model, ls[0], &trail);
+        let (r2, m2) = m_node(&d, &r1, &m1, ls[1], &trail);
+        m_every_entry(&d, &r2, &m2, &trail);
+        for p in 0..2 {
+            if let Some(r) = ls[2][p] {
+                let e = d.plugins[p][r].vetted.as_ref().expect("an entry");
+                assert_eq!(
+                    release_check(&r2, M_PLUGINS[p], e),
+                    strict(&m2, p, d.rows[r]),
+                    "highest below, {}: {}",
+                    M_PLUGINS[p],
+                    trail()
+                );
+            }
+        }
+        m_node(&d, &r2, &m2, ls[2], &trail);
+    });
+    eprintln!(
+        "model law, strict R6: {SAMPLE} sampled two-plugin triples in {:?}",
+        started.elapsed()
+    );
+}
+
+/// R6's measure counts taken releases alone: a row that was refused or
+/// is only seen never bounds an entry, whatever grants it asked. The
+/// law runs the three states of one row below an entry on the
+/// three-patch line, against the code and the model on the same domain:
+/// refused (its tag moved), only seen (its commit revoked), and taken
+/// as the control, where the same entry is refused.
+#[test]
+fn a_refused_or_only_seen_row_below_never_counts() {
+    let below_revoked = MRow {
+        repo: 0,
+        version: 0,
+        commit: 0,
+        grants: 0,
+        revoked: true,
+    };
+    let below_seen = MRow {
+        repo: 0,
+        version: 0,
+        commit: 0,
+        grants: 0,
+        revoked: false,
+    };
+    let below_refused = MRow {
+        repo: 0,
+        version: 0,
+        commit: 1,
+        grants: 0,
+        revoked: false,
+    };
+    let entry = MRow {
+        repo: 0,
+        version: 2,
+        commit: 2,
+        grants: 1,
+        revoked: false,
+    };
+    let rows = vec![below_revoked, below_seen, below_refused, entry];
+    let d = MDomain::of(rows.clone(), &|_| true);
+    // Direct slots by row number.
+    let single = |i: usize| [Some(i), None];
+    let other = |i: usize| [None, Some(i)];
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    let e122 = d.plugins[0][m_index(&rows, entry)]
+        .vetted
+        .as_ref()
+        .expect("an entry");
+    // The entry asks menu, which the row below asks not.
+    // Refused: the version is bound elsewhere, so the row of 1.2.0 at
+    // another commit is refused and only seen.
+    let (r, m) = m_node(
+        &d,
+        &empty,
+        &model,
+        other(m_index(&rows, below_seen)),
+        &|| show(&[other(1)]),
+    );
+    let (r, m) = m_node(&d, &r, &m, single(m_index(&rows, below_refused)), &|| {
+        show(&[single(2)])
+    });
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        m.check(0, entry),
+        "refused row below"
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        Ok(()),
+        "a refused row below never counts"
+    );
+    assert!(
+        r.releases.iter().any(|x| x.plugin == "aa"
+            && x.version == "1.2.0"
+            && x.commit == M_COMMITS[1]
+            && !x.taken),
+        "the refused row is seen and not taken: {:?}",
+        r.releases
+    );
+    // Only seen: the row is revoked, so it is seen and never taken.
+    let (r, m) = m_node(
+        &d,
+        &empty,
+        &model,
+        single(m_index(&rows, below_revoked)),
+        &|| show(&[single(0)]),
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        m.check(0, entry),
+        "revoked row below"
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        Ok(()),
+        "a revoked row below never counts"
+    );
+    assert!(
+        r.releases.iter().any(|x| x.plugin == "aa"
+            && x.version == "1.2.0"
+            && x.commit == M_COMMITS[0]
+            && !x.taken),
+        "the revoked row is seen and not taken: {:?}",
+        r.releases
+    );
+    // The control: the same row taken is the measure, and the entry is
+    // refused for the grant the taken row did not ask.
+    let (r, m) = m_node(
+        &d,
+        &empty,
+        &model,
+        single(m_index(&rows, below_seen)),
+        &|| show(&[single(1)]),
+    );
+    let want = Err(ReleaseRefusal::GrantNeedsMinor {
+        repo: M_REPOS[0].to_string(),
+        version: "1.2.2".to_string(),
+        prior: "1.2.0".to_string(),
+        grants: vec!["menu".to_string()],
+    });
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        m.check(0, entry),
+        "taken row below"
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        want,
+        "a taken row below counts"
+    );
+    assert!(
+        r.releases.iter().any(|x| x.plugin == "aa"
+            && x.version == "1.2.0"
+            && x.commit == M_COMMITS[0]
+            && x.taken),
+        "the taken row is taken: {:?}",
+        r.releases
     );
 }
