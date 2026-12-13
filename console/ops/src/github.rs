@@ -1080,6 +1080,17 @@ impl UpstreamMint {
         read_only: bool,
         what: &str,
     ) -> Result<String, Miss> {
+        // The settings stop comes before the kept token is handed out:
+        // a token kept while the setting was right must not answer for
+        // a run whose setting has gone wrong. An unset name stays as
+        // today: no directory known is no settings fault, and the mint
+        // says its own line that no host answers.
+        if lookup(operator::SOCK_DIR).is_some() {
+            if let Err(down) = operator::sock_dir(lookup) {
+                eprintln!("tehas: {}", down.why);
+                return Err(Miss::Settings);
+            }
+        }
         if let Some(token) = self.kept(dir, read_only) {
             return Ok(token);
         }
