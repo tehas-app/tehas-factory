@@ -1233,7 +1233,9 @@ plugin_apply() { # <user>
     gid=$(group_of "$group" | cut -d: -f3)
     o=$(owner_of "$d")
     [ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d" || die "could not give $d to $owner:$group"
-    [ "${o##* }" = "$mode" ] || chmod "$mode" "$d" || die "could not set the mode of $d"
+    # Five digits, so a stray setuid or setgid bit goes too: a shorter
+    # numeric mode keeps the setuid bit, as the real chmod shows.
+    [ "${o##* }" = "$mode" ] || chmod "00$mode" "$d" || die "could not set the mode of $d"
   done < <(plugin_dirs "$id" "$user")
   tmp=$(mktemp)
   for unit in "${plugin_unit_names[@]}"; do
