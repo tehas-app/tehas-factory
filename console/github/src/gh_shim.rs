@@ -13,7 +13,8 @@
 //! `gh api graphql` always posts, so it is told by the operation at the start
 //! of its query: a mutation is a write of kind `api POST` (#792). The ask is
 //! the bare word `graphql` wherever it stands among the call's words: a
-//! method word before or after it hides nothing. A long flag this does not
+//! method word before or after it hides nothing, and only a word the call
+//! carries as a flag's value says nothing. A long flag this does not
 //! know, an abbreviation of a known one included, is a write too: what it
 //! carries cannot be told, so the call decides as a write.
 //!
@@ -75,7 +76,7 @@ pub(crate) fn classify(args: &[String]) -> Option<Write> {
 // a call with neither is a read. graphql always posts, so the first word of
 // its document says everything (#792): the ask is the bare word graphql
 // wherever it stands, and a method word before or after it changes nothing
-// of that. The document is the value of the field named query as -f gives
+// of that; only the word a flag carries as its value says nothing. The document is the value of the field named query as -f gives
 // it: -F gives a variable, which is no document. A long flag the rule does
 // not know, an abbreviation of a known one included, decides as a write:
 // what it carries cannot be told.
@@ -103,7 +104,10 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
                 | "-F"
                 | "--raw-field"
                 | "--input"
-        );
+                | "--jq"
+                | "--template"
+                | "--cache"
+        ) || short_takes_value(prev);
         match prev {
             "-R" | "--repo" => repo = a.to_string(),
             "-X" | "--method" => method = a.to_string(),
@@ -219,6 +223,17 @@ fn known_long(a: &str) -> bool {
         || ["--paginate=", "--include=", "--silent="]
             .iter()
             .any(|p| a.strip_prefix(p).is_some_and(|v| BOOL_WORDS.contains(&v)))
+}
+
+// A short word of the filter or the template family that takes its value
+// from the next word: one letter after the i letters, q or t, and nothing
+// else in the word. Such a flag carries the word that stands behind it,
+// whatever that word spells.
+fn short_takes_value(a: &str) -> bool {
+    match a.strip_prefix('-').filter(|r| !r.starts_with('-')) {
+        Some(rest) => matches!(rest.trim_start_matches('i'), "q" | "t"),
+        None => false,
+    }
 }
 
 // -X, -f or -F as gh reads a word of short options: after any number of -i,
