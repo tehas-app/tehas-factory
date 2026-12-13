@@ -1,3 +1,0 @@
-### Changes
-
-- The adapter host has gained the ability to answer a cycle's mint through an upstream: where the instance names one, the host can ask the upstream's mint route through the same client the stamped calls use, and hands back the token and its expiry only after checking the answer key by key. The factory's own calls now ask the host for that mint: with an upstream named the cycle's code-host token, the token of the host's gh and git through the shim, the ids of `tehas ids record` and the project pin of `tehas setup` are minted through the upstream, and the App is asked nothing on that path. The minted token never enters a line the host writes.
