@@ -388,6 +388,47 @@ pub fn record_here(accept: &[String]) -> u8 {
     record_then(accept, &mut || 0).code()
 }
 
+/// The environment of the record's children: names hidden from the
+/// process and names given to it for the length of the record, each put
+/// back when the record ends. The gh the record runs inherits them from
+/// the process; the process stands again as it was found, so the update
+/// that ran the record goes on spawning its other children (install.sh,
+/// the finisher) with the person's own environment, as setup's `tool`
+/// holds its git and gh children apart from the installer's.
+struct ForTheChildren {
+    saved: Vec<(String, Option<std::ffi::OsString>)>,
+}
+
+impl ForTheChildren {
+    fn new() -> ForTheChildren {
+        ForTheChildren { saved: Vec::new() }
+    }
+    fn hide(&mut self, name: &str) {
+        self.saved.push((name.to_string(), env::var_os(name)));
+        env::remove_var(name);
+    }
+    fn give(&mut self, name: &str, value: &std::ffi::OsStr) {
+        self.saved.push((name.to_string(), env::var_os(name)));
+        env::set_var(name, value);
+    }
+    /// Hold the name's value for the restore without changing it: for a
+    /// name another call of the record may set on the process.
+    fn save(&mut self, name: &str) {
+        self.saved.push((name.to_string(), env::var_os(name)));
+    }
+}
+
+impl Drop for ForTheChildren {
+    fn drop(&mut self) {
+        for (name, value) in self.saved.drain(..).rev() {
+            match value {
+                Some(v) => env::set_var(name, v),
+                None => env::remove_var(name),
+            }
+        }
+    }
+}
+
 /// `record_here`, with `first` run once gh holds the token and before
 /// any id is asked: a status other than 0 from it ends the record with
 /// nothing written. The update records the project pin there on the
@@ -411,24 +452,33 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
         return Ended::Status(code);
     }
     let upstream = crate::github::names_upstream();
-    if upstream {
+    // The names the record gives its children live on the process only
+    // for the record's length: the gh the record runs sees them, and
+    // the process holds the person's own again when the record ends, so
+    // the update's later children keep the person's HOME, netrc and gh
+    // config. Never set these on the process past this guard: the
+    // update spawns install.sh in the same process.
+    let mut children = upstream.then(ForTheChildren::new);
+    if let Some(children) = children.as_mut() {
         // The socket directory is the host's word for the login user,
         // written beside the credential file: an update run from a
         // command that did not start from a login shell finds it there,
-        // as env.sh exports it for one that did.
+        // as env.sh exports it for one that did. Its value goes with
+        // the guard: the record's mint asks with it, the process forgets.
+        children.save(crate::github::ADAPTER_SOCK_NAME);
         crate::github::give_the_process_the_adapter_socket();
         // The record acts as the factory, not as the person who ran the
         // update: no token, host or stored config of theirs reaches the
         // gh the ids are asked through, which gets a config directory
         // of its own under the home.
         for name in crate::github::GH_NAMES_OF_THE_PERSON {
-            env::remove_var(name);
+            children.hide(name);
         }
         // gh and git act as the factory, not as the person who ran the
-        // update: the record names a netrc no child can open and points
-        // HOME at a directory of the factory's own, so no netrc or file
-        // of the person's home answers a 401 for them.
-        env::set_var("NETRC", "/dev/null");
+        // update: the record's children are given NETRC naming an empty
+        // file and HOME an empty directory of the factory's own, so no
+        // netrc or file of the person's home answers a 401 for them.
+        children.give("NETRC", std::ffi::OsStr::new("/dev/null"));
         let dir = match crate::github::own_gh_config_dir(Path::new(&home)) {
             Ok(dir) => dir,
             Err(why) => {
@@ -436,7 +486,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
                 return Ended::Status(78);
             }
         };
-        env::set_var("GH_CONFIG_DIR", &dir);
+        children.give("GH_CONFIG_DIR", dir.as_os_str());
         let own_home = match crate::github::own_git_home(Path::new(&home)) {
             Ok(dir) => dir,
             Err(why) => {
@@ -444,13 +494,16 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
                 return Ended::Status(78);
             }
         };
-        env::set_var("HOME", &own_home);
+        children.give("HOME", own_home.as_os_str());
     }
     if let Err(missed) = give_gh_the_token(
         upstream,
         &mut crate::github::token_env,
         &mut crate::github::give_gh_the_app,
-        &mut |k, v| env::set_var(k, v),
+        &mut |k, v| match children.as_mut() {
+            Some(children) => children.give(k, std::ffi::OsStr::new(v)),
+            None => env::set_var(k, v),
+        },
     ) {
         eprintln!("tehas: ids record: {}", missed.why);
         return if missed.code == tehas_core::exit::ids::NO_MINT {

@@ -2802,6 +2802,16 @@ impl IdsRun {
         )
     }
 
+    /// The update's ending in a child, followed by the child's own
+    /// environment after it: the law of the names the record must leave
+    /// the process as it found them.
+    fn gate_keeps(&self) -> (i32, String) {
+        self.child(
+            "TEHAS_UPDATE_HOME_CHILD",
+            "github::tests::upstream_tests::the_update_gate_home_child",
+        )
+    }
+
     fn child(&self, marker: &str, test: &str) -> (i32, String) {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture"])
@@ -2875,6 +2885,33 @@ fn the_update_gate_child() {
     std::process::exit(rc as i32);
 }
 
+/// One update ending in a child, then the child's own environment
+/// after the record and the pin: the names the gate gave its children
+/// must stand again as they stood before it. `<unset>` marks a name
+/// the child's environment held nothing for. The marker holds it on;
+/// without it the child test is nothing.
+#[test]
+fn the_update_gate_home_child() {
+    if std::env::var("TEHAS_UPDATE_HOME_CHILD").is_err() {
+        return;
+    }
+    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    let rc = crate::update::the_ids_and_the_pin(&[]);
+    for name in [
+        "HOME",
+        "NETRC",
+        "GH_CONFIG_DIR",
+        "GH_TOKEN",
+        "TEHAS_GH_TOKEN",
+    ] {
+        match std::env::var_os(name) {
+            Some(v) => println!("{name}={}", v.to_string_lossy()),
+            None => println!("{name}=<unset>"),
+        }
+    }
+    std::process::exit(rc as i32);
+}
+
 /// With an upstream named `console ids record` gives its gh the minted
 /// token alone: none of the person's gh names stands in the child's
 /// environment, gh gets a config directory of the factory's own, the
@@ -2936,6 +2973,45 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
     assert!(
         kept.contains("alice 1001") && kept.contains("bob 1002"),
         "the answered ids stand on record: {kept}"
+    );
+}
+
+/// The update's gate on the upstream path gives its own home to the gh
+/// it runs and leaves the process alone: after `the_ids_and_the_pin`
+/// ends 0 the same process still holds the person's HOME, no NETRC and
+/// the person's gh config directory, so the install.sh and the finisher
+/// it goes on to spawn keep the person's environment; the gh child the
+/// record ran still saw the run's own HOME.
+#[test]
+fn the_update_gate_leaves_the_process_the_person_environment() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::answering("gate-keeps-person", vec![yes()]);
+    let (rc, said) = run.gate_keeps();
+    assert_eq!(rc, 0, "the gate went through: {said}");
+    // The gh the record ran still saw the run's own home.
+    let seen = fs::read_to_string(&run.gh_env).expect("the stub gh wrote its environment");
+    assert!(
+        seen.lines()
+            .any(|l| l == format!("HOME={}", crate::github::git_home(&run.home).display())),
+        "the record's gh saw the run's own HOME: {seen}"
+    );
+    // The process kept the person's names as they stood before the gate.
+    let person = run.d.path().display().to_string();
+    for line in [
+        format!("HOME={person}"),
+        "NETRC=<unset>".to_string(),
+        "GH_CONFIG_DIR=/opt/personal/gh-config".to_string(),
+        "GH_TOKEN=personal-gh-token".to_string(),
+        "TEHAS_GH_TOKEN=personal-shim-token".to_string(),
+    ] {
+        assert!(
+            said.lines().any(|l| l == line),
+            "after the gate the process holds {line}: {said}"
+        );
+    }
+    assert!(
+        !said.contains("state/git-home"),
+        "no run's own home leaked into the child's report of the process: {said}"
     );
 }
 
