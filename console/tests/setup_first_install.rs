@@ -232,12 +232,16 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
         &r.out,
         "the ids of the accounts come with the first update",
     );
+    lacks(
+        &r.out,
+        "the run's own git home is not at",
+    );
     let log = fs::read_to_string(h.join("git-calls")).unwrap_or_default();
     let lines: Vec<&str> = log.lines().collect();
     let at = lines
         .iter()
         .rposition(|l| l.ends_with("remote set-head origin -a"))
-        .unwrap_or_else(|| panic!("install.sh made its network git call: {log}"));
+        .unwrap_or_else(|| panic!("install.sh made its network git call: {log}\nrun said: {}", r.out));
     let want = |name: &str, value: &str, why: &str| {
         assert_eq!(
             lines[at + lines_of(name)],
