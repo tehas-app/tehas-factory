@@ -3140,8 +3140,9 @@ fn the_update_gate_leaves_the_process_the_person_environment() {
             "after the gate the process holds {line}: {said}"
         );
     }
+    let own_home = crate::github::git_home(&run.home).display().to_string();
     assert!(
-        !said.contains("state/git-home"),
+        !said.contains(&own_home),
         "no run's own home leaked into the child's report of the process: {said}"
     );
 }

@@ -68,7 +68,8 @@ fn the_second_install_of_a_fresh_upstream_setup_is_still_the_first() {
 /// network runs no git of the person's home on the upstream path: a
 /// libcurl that ignores NETRC looks for `~/.netrc` in HOME, and the
 /// person's netrc login must answer no 401 through this child. The call
-/// goes with HOME at the empty directory of the run's own under `state/`.
+/// goes with HOME at the empty directory of the run's own, the one the
+/// console makes for its own git.
 #[test]
 fn the_upstream_install_runs_its_network_git_with_the_run_own_home() {
     let mut h = Host::new("install-set-head-home");
@@ -97,7 +98,7 @@ fn the_upstream_install_runs_its_network_git_with_the_run_own_home() {
     // commit with it, and an empty answer would stop the install before
     // the call this law reads.
     let real_git = std::process::Command::new("which")
-        .arg("git")
+        .arg(tehas_core::testing::GIT_BIN)
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
@@ -119,7 +120,10 @@ fn the_upstream_install_runs_its_network_git_with_the_run_own_home() {
         .unwrap_or_else(|| panic!("install.sh made its network git call: {log}"));
     assert_eq!(
         lines[at + 1],
-        format!("HOME={th}/state/git-home"),
+        format!(
+            "HOME={}",
+            Home::new(&h.home).state_dir().join("git-home").display()
+        ),
         "the network git runs with the home of the run's own, not the person's: {log}"
     );
     assert_eq!(

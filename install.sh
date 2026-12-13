@@ -1313,16 +1313,18 @@ fi
 # name TEHAS_BRANCH rather than asked through their own home.
 if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
   warn="WARN: could not read the default branch of $TEHAS_WORK_REPO from its remote; set TEHAS_BRANCH if the commands ask for it"
+  own_home=()
   if [ -n "$(upstream_opts)" ]; then
-    own="$TEHAS_HOME/state/git-home"
+    own="$state_dir/git-home"
     if [ -d "$own" ] && [ ! -L "$own" ]; then
-      HOME="$own" git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
-        echo "$warn"
+      own_home=(HOME="$own")
     else
+      own_home=(no)
       echo "WARN: the run's own git home is not at $own, so the default branch is not looked up over the network; set TEHAS_BRANCH if the commands ask for it"
     fi
-  else
-    git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
+  fi
+  if [ "${own_home[0]:-}" != no ]; then
+    env "${own_home[@]}" git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
       echo "$warn"
   fi
 fi
