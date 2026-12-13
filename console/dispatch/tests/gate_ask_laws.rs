@@ -1,0 +1,387 @@
+//! The gate of a cycle start asks the door: the poll asks the door once
+//! before a cycle of a gated plugin starts, and no answer in any way starts
+//! nothing (docs/specs/2026-11-25-plugins-operator-floating.md, part 1.2).
+//! The door here is a fake of frames only: it reads each ask as the wire
+//! reads it and answers as the law scripts it.
+
+use std::collections::HashMap;
+use std::net::Shutdown;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use tehas_core::plugin::door::{
+    read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
+};
+use tehas_core::plugin::exec::fake::{ok, Fake};
+use tehas_core::plugin::gate::{Gated, NoAnswer};
+use tehas_core::testdir::TestDir;
+use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
+use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
+use tehas_dispatch::Settings;
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const PLUGIN: &str = "guard";
+const DRIVER: &str = "dist/driver/main.js";
+const COMPONENT: &[u8] = b"(component)";
+const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
+const REFUSE: &[u8] = br#"{"api":1,"answer":"refuse","why":"the disk is full"}"#;
+
+/// The manifest of the pinned plugin: gated when it holds the hook at the
+/// point, asked by the point's whole word as the manifest must.
+fn manifest_of(gated: bool) -> String {
+    let (asks, hooks) = if gated {
+        (
+            json!(["product", "hook:before:cycle.started"]),
+            json!([{"at": "hook:before:cycle.started", "entry": "dist/hook/before.js"}]),
+        )
+    } else {
+        (
+            json!(["product", "hook:after:change.offered"]),
+            json!([{"at": "hook:after:change.offered", "entry": "dist/hook/main.js"}]),
+        )
+    };
+    json!({
+        "plugin": 2, "spec": "2.0.0-r8", "name": PLUGIN, "label": "Guard",
+        "asks": asks, "driver": DRIVER, "timeout": 1, "hooks": hooks,
+    })
+    .to_string()
+}
+
+/// What the fake door does with the ask it read.
+enum Script {
+    /// Answers these bytes as the run's returned answer.
+    Bytes(&'static [u8]),
+    /// Answers this frame.
+    Frame(Answer),
+    /// Takes the ask and answers nothing.
+    Silent,
+    /// Stops before it answers.
+    Stopped,
+    /// No door stands at the socket at all.
+    None,
+}
+
+/// A fake door, or none: where it stands, how often it was connected, and
+/// every ask it read.
+struct Door {
+    dir: PathBuf,
+    connects: Arc<AtomicUsize>,
+    asks: Arc<Mutex<Vec<Ask>>>,
+}
+
+fn a_door(name: &str, script: Script) -> Door {
+    let dir = TestDir::new(name).join("socks");
+    std::fs::create_dir_all(&dir).expect("the sock directory is there");
+    let connects = Arc::new(AtomicUsize::new(0));
+    let asks = Arc::new(Mutex::new(Vec::new()));
+    if matches!(script, Script::None) {
+        return Door {
+            dir,
+            connects,
+            asks,
+        };
+    }
+    let answer = match &script {
+        Script::Bytes(b) => Some(Answer::Returned(b.to_vec())),
+        Script::Frame(a) => Some(a.clone()),
+        _ => None,
+    };
+    let silent = matches!(script, Script::Silent);
+    let listener = UnixListener::bind(dir.join(DOOR_SOCKET)).expect("the door stands");
+    let thread_connects = Arc::clone(&connects);
+    let thread_asks = Arc::clone(&asks);
+    thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(mut stream) = incoming else { continue };
+            thread_connects.fetch_add(1, Ordering::SeqCst);
+            // The ask, read as the door's own wire reads it.
+            let Ok((_kind, key, id, len)) = read_head(&mut stream) else {
+                continue;
+            };
+            let mut body = vec![0u8; len];
+            if read_exact(&mut stream, &mut body).is_err() {
+                continue;
+            }
+            let Ok(a) = Ask::decode(&body) else { continue };
+            thread_asks.lock().expect("the asks").push(a);
+            if silent {
+                // The door keeps the ask: no answer comes.
+                thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            if let Some(answer) = &answer {
+                let bytes = answer.encode(key, id).expect("the answer encodes");
+                let _ = write_frame(&mut stream, &bytes);
+            }
+            // `Stopped`: the answer is none and the connection ends.
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    });
+    Door {
+        dir,
+        connects,
+        asks,
+    }
+}
+
+/// The host's environment as the laws give it: the switch, the pins, the
+/// door's socket.
+fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
+    let mut v = HashMap::new();
+    v.insert(
+        "TEHAS_PLUGIN".to_string(),
+        if on {
+            "on".to_string()
+        } else {
+            "off".to_string()
+        },
+    );
+    v.insert(
+        "TEHAS_PLUGINS".to_string(),
+        format!("{PLUGIN}=https://law.example/guard@{COMMIT}"),
+    );
+    v.insert(
+        "TEHAS_ADAPTER_SOCK_DIR".to_string(),
+        sock.display().to_string(),
+    );
+    v
+}
+
+/// git answering for the pinned commit: its manifest and its driver.
+fn a_fake(manifest: &str) -> Fake {
+    let mut x = Fake::new();
+    x.on(
+        &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
+        ok(manifest),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:{DRIVER}"),
+        ok("(component)"),
+    );
+    x
+}
+
+fn start(issue: u64) -> Action {
+    Action::Start(Box::new(CycleStart {
+        issue,
+        by: "law".to_string(),
+        how: "plan".to_string(),
+        at: String::new(),
+        given: String::new(),
+        remove: Vec::new(),
+        verb: "start".to_string(),
+        log: String::new(),
+        text: false,
+        body_sha256: String::new(),
+        title_sha256: None,
+        links: Vec::new(),
+        extra: StartExtra::default(),
+    }))
+}
+
+/// The gate step of one poll's starts, with the host's environment and git
+/// given by the law.
+fn the_gate(actions: Vec<Action>, door: &Door, on: bool, x: &mut Fake) -> GateStep {
+    let home = TestDir::new("gate-home");
+    let settings = Settings::parse(&json!({}));
+    let d = Decision {
+        actions,
+        ..Default::default()
+    };
+    let v = vars(&door.dir, on);
+    poll_the_gate_with(
+        home.path(),
+        &settings,
+        &d,
+        1_700_000_000,
+        &|k| v.get(k).cloned().unwrap_or_default(),
+        x,
+    )
+}
+
+fn number(ctx: &str) -> u64 {
+    serde_json::from_str::<Value>(ctx).expect("the ctx reads")["item"]["number"]
+        .as_u64()
+        .expect("the ctx names its item")
+}
+
+/// A plugin that holds the point before a cycle starts is asked once, at
+/// the door, before its start proceeds: the ask names the plugin, the
+/// trigger, the item, the manifest's grants and time, and the component at
+/// the pinned commit.
+#[test]
+fn a_cycle_start_of_a_plugin_holding_the_cycle_started_hook_asks_the_door_before_it_starts() {
+    let door = a_door("gate-hook", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate(vec![start(40)], &door, true, &mut x);
+    assert!(
+        x.ran_any(&format!("cat-file blob {COMMIT}:tehas-plugin.json")),
+        "the pinned commit's manifest is read"
+    );
+    assert_eq!(step.proceed, vec![0], "the allowed start proceeds");
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once before the start");
+    let a = &asks[0];
+    assert_eq!(a.plugin, PLUGIN, "the ask names the gated plugin");
+    assert_eq!(
+        a.ctx,
+        json!({"trigger": "gate", "item": {"number": 40}}).to_string(),
+        "the ask says a gate ask of the item"
+    );
+    assert_eq!(
+        a.grants,
+        vec![Grant::Product],
+        "the ask carries the manifest's grants the wire can carry"
+    );
+    assert_eq!(
+        a.timeout_ms, 1_000,
+        "the manifest's second is the run's time"
+    );
+    assert_eq!(
+        a.component, COMPONENT,
+        "the component is the pinned commit's"
+    );
+}
+
+/// Part 1.2, the whole law of it: no answer, in any of its ways, starts a
+/// cycle of a gated plugin — and none of them reads as a refusal.
+#[test]
+fn no_answer_in_any_way_starts_no_cycle_of_a_gated_plugin() {
+    for no in NoAnswer::ALL {
+        let script = match no {
+            NoAnswer::Down => Script::None,
+            NoAnswer::Crashed => Script::Stopped,
+            NoAnswer::Late => Script::Silent,
+            NoAnswer::Busy => Script::Frame(Answer::Full),
+            NoAnswer::Trapped => Script::Frame(Answer::Trapped(Cause::Memory)),
+            NoAnswer::Failed => Script::Frame(Answer::Failed("the driver threw".to_string())),
+            NoAnswer::Garbage => Script::Bytes(b"not an answer"),
+        };
+        let door = a_door(&format!("gate-no-{no:?}"), script);
+        let mut x = a_fake(&manifest_of(true));
+        let step = the_gate(vec![start(40)], &door, true, &mut x);
+        assert!(
+            step.proceed.is_empty(),
+            "{no:?}: the start proceeds although the door answered none"
+        );
+        assert!(step.refused.is_empty(), "{no:?}: no answer is no refusal");
+        assert_eq!(
+            step.held,
+            vec![GateHold {
+                action: 0,
+                issue: 40,
+                plugin: PLUGIN.to_string(),
+                text: Gated::Unavailable(no).text(PLUGIN).expect("a held text"),
+            }],
+            "{no:?}: the held book says {no:?} of the plugin"
+        );
+        assert!(
+            step.held[0]
+                .text
+                .starts_with(&format!("plugin {PLUGIN} unavailable: ")),
+            "{no:?}: {}",
+            step.held[0].text
+        );
+    }
+}
+
+/// An allow lets the start through, and one issue meets the door once per
+/// gated plugin per tick, however many of its starts the tick has.
+#[test]
+fn a_gate_allow_lets_the_start_proceed_and_asks_once_per_issue() {
+    let door = a_door("gate-once", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate(vec![start(40), start(40), start(41)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0, 1, 2], "every allowed start proceeds");
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 2, "one ask per issue, not one per action");
+    let mut issues: Vec<u64> = asks.iter().map(|a| number(&a.ctx)).collect();
+    issues.sort_unstable();
+    assert_eq!(issues, vec![40, 41], "each issue met the door once");
+}
+
+/// The plugin's own answer refuses: the start is dropped as refused, per
+/// the policy of the refusal, and the door's silence has nothing to do
+/// with it.
+#[test]
+fn a_gate_refusal_refuses_the_start_per_policy() {
+    let door = a_door("gate-refuse", Script::Bytes(REFUSE));
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate(vec![start(40)], &door, true, &mut x);
+    assert!(step.proceed.is_empty(), "a refused start starts nothing");
+    assert!(
+        step.held.is_empty(),
+        "an answer that came back is not the door's absence"
+    );
+    assert_eq!(
+        step.refused,
+        vec![(0, "plugin guard refused: the disk is full".to_string())],
+        "the refusal reads per its policy, with the plugin's why"
+    );
+}
+
+/// The switch off is the gate away entirely: no manifest is read of any
+/// pin, the door is connected no once, and every start stands where it
+/// stood before the gate.
+#[test]
+fn the_switch_off_reads_no_manifest_and_connects_the_door_no_once() {
+    let door = a_door("gate-off", Script::Bytes(REFUSE));
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate(vec![start(40)], &door, false, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "off, the start is not the gate's to hold"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert!(
+        !x.ran_any("cat-file"),
+        "off, no manifest of any pin is read: {:?}",
+        x.ran
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "off, the door is connected no once"
+    );
+    assert!(door.asks.lock().expect("the asks").is_empty());
+}
+
+/// A pin whose manifest holds no hook at the point never meets the door:
+/// its manifest is read, and nothing else is.
+#[test]
+fn a_pin_without_the_cycle_started_hook_never_meets_the_door() {
+    let door = a_door("gate-nopoint", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(false));
+    let step = the_gate(vec![start(40)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "a plugin without the point gates nothing"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert!(
+        x.ran_any(&format!("cat-file blob {COMMIT}:tehas-plugin.json")),
+        "the manifest is read: {:?}",
+        x.ran
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:{DRIVER}")),
+        "an ungated pin never has its component read: {:?}",
+        x.ran
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a pin without the point never connects the door"
+    );
+    assert!(door.asks.lock().expect("the asks").is_empty());
+}
