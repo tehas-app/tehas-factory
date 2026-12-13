@@ -1414,8 +1414,7 @@ fn a_peer_silent_after_the_first_byte_is_cut_at_the_deadline() {
     peer.write_all(b"\0").expect("the first byte goes");
     let since = Instant::now();
     std::thread::sleep(Duration::from_millis(300));
-    peer.write_all(&whole[1..2])
-        .expect("one more byte goes");
+    peer.write_all(&whole[1..2]).expect("one more byte goes");
     let ended = match received.recv_timeout(deadline + Duration::from_secs(5)) {
         Ok(ended) => ended,
         Err(_) => {
