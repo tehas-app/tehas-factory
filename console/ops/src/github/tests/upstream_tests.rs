@@ -3175,7 +3175,10 @@ fn the_upstream_ids_record_ends_75_when_no_token_can_be_minted() {
 
 /// A `TEHAS_ADAPTER_SOCK_DIR` of bytes that are no text is a settings
 /// stop in the record too: 78 with a line naming the setting, not the
-/// 75 of a host that may yet answer. The mint is asked nothing.
+/// 75 of a host that may yet answer. The mint is asked nothing. A kept
+/// token is no pass either: a first record keeps one, and the second
+/// record with the bad setting still stops at 78, the settings read
+/// before the kept token is handed out.
 #[test]
 fn the_upstream_ids_record_stops_at_78_when_the_socket_directory_is_no_text() {
     use std::os::unix::ffi::OsStringExt;
@@ -3197,11 +3200,27 @@ fn the_upstream_ids_record_stops_at_78_when_the_socket_directory_is_no_text() {
         !said.contains("no adapter host answers"),
         "a bad setting is no host that may yet answer: {said}"
     );
+    let (rc, said) = run.record();
+    assert_eq!(rc, 0, "a clean record mints and keeps a token: {said}");
+    let (rc, said) = run.record_raw(vec![(
+        std::ffi::OsString::from_vec(b"TEHAS_ADAPTER_SOCK_DIR".to_vec()),
+        std::ffi::OsString::from_vec(b"/run/\xff\xfe-ad".to_vec()),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "a kept token hides a socket directory of no text from no record: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting over a kept token: {said}"
+    );
 }
 
 /// The same bytes stop the update with 78 naming the setting: not the
 /// "no adapter host answers, bring the adapter host up" line, which
-/// points at the wrong repair for a bad setting.
+/// points at the wrong repair for a bad setting. A kept token is no
+/// pass either: a first record keeps one, and the gate with the bad
+/// setting still stops at 78.
 #[test]
 fn the_update_gate_stops_at_78_naming_a_socket_directory_of_no_text() {
     use std::os::unix::ffi::OsStringExt;
@@ -3222,5 +3241,90 @@ fn the_update_gate_stops_at_78_naming_a_socket_directory_of_no_text() {
     assert!(
         !said.contains("bring the adapter host up"),
         "the wrong repair is not offered for a bad setting: {said}"
+    );
+    let (rc, said) = run.record();
+    assert_eq!(rc, 0, "a clean record mints and keeps a token: {said}");
+    let (rc, said) = run.gate_raw(vec![(
+        std::ffi::OsString::from_vec(b"TEHAS_ADAPTER_SOCK_DIR".to_vec()),
+        std::ffi::OsString::from_vec(b"/run/\xff\xfe-ad".to_vec()),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "a kept token hides a socket directory of no text from no gate: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting over a kept token: {said}"
+    );
+}
+
+/// A `TEHAS_ADAPTER_SOCK_DIR` set but empty is a settings stop in the
+/// record, cold and over a kept token: a first record mints and keeps a
+/// token, and the second record with the empty setting ends 78 with a
+/// line naming the setting, not 0 with the kept token in hand.
+#[test]
+fn the_upstream_ids_record_stops_at_78_with_an_empty_socket_directory() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("ids-record-sock-empty");
+    let (rc, said) = run.record_raw(vec![(
+        std::ffi::OsString::from("TEHAS_ADAPTER_SOCK_DIR"),
+        std::ffi::OsString::new(),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "an empty socket directory is a settings stop, not the 75 of a missing host: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting: {said}"
+    );
+    let (rc, said) = run.record();
+    assert_eq!(rc, 0, "a clean record mints and keeps a token: {said}");
+    let (rc, said) = run.record_raw(vec![(
+        std::ffi::OsString::from("TEHAS_ADAPTER_SOCK_DIR"),
+        std::ffi::OsString::new(),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "a kept token hides an empty socket directory from no record: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting over a kept token: {said}"
+    );
+}
+
+/// The same empty value stops the update gate, cold and over a kept
+/// token: the setting is wrong, no host is missing, and a token kept
+/// from an earlier clean run must not answer for it.
+#[test]
+fn the_update_gate_stops_at_78_with_an_empty_socket_directory() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::answering("gate-sock-empty", vec![yes()]);
+    let (rc, said) = run.gate_raw(vec![(
+        std::ffi::OsString::from("TEHAS_ADAPTER_SOCK_DIR"),
+        std::ffi::OsString::new(),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "an empty socket directory stops the update at 78: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting: {said}"
+    );
+    let (rc, said) = run.record();
+    assert_eq!(rc, 0, "a clean record mints and keeps a token: {said}");
+    let (rc, said) = run.gate_raw(vec![(
+        std::ffi::OsString::from("TEHAS_ADAPTER_SOCK_DIR"),
+        std::ffi::OsString::new(),
+    )]);
+    assert_eq!(
+        rc, 78,
+        "a kept token hides an empty socket directory from no gate: {said}"
+    );
+    assert!(
+        said.contains("TEHAS_ADAPTER_SOCK_DIR"),
+        "the stop names the setting over a kept token: {said}"
     );
 }
