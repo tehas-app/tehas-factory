@@ -3433,8 +3433,8 @@ fn release_memory_does_not_depend_on_row_order() {
         release_entry("1.2.0", COMMIT, &["view", "menu"], None),
     );
     let narrow_row = ("review", release_entry("1.2.1", OTHER, &["view"], None));
-    let wide_low = rows_list(8, &[wide_row.clone()]);
-    let narrow_high = rows_list(9, &[narrow_row.clone()]);
+    let wide_low = rows_list(8, std::slice::from_ref(&wide_row));
+    let narrow_high = rows_list(9, std::slice::from_ref(&narrow_row));
     let both = accept(&accept(&empty, &wide_low), &narrow_high);
     assert!(
         both.releases
@@ -4047,7 +4047,7 @@ fn a_taken_higher_patch_keeps_running_when_a_lower_patch_arrives_late() {
             third
                 .releases
                 .iter()
-                .any(|r| r.taken && r.version == version && r.grants == grants(&words)),
+                .any(|r| r.taken && r.version == version && r.grants == grants(words)),
             "{version} is taken: {:?}",
             third.releases
         );
