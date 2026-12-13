@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::process::Command;
 use tehas_core::plugin::narrow::{HOPS, LEFT_OUT, LINK_MAX};
 use tehas_core::sum::sha256_hex;
@@ -57,6 +57,9 @@ fn fixture(t: &TestDir) -> (PathBuf, String) {
     put(&repo, "src/a.rs", "fn a() {}\n");
     put(&repo, "bin/run", "#!/bin/sh\n");
     fs::set_permissions(repo.join("bin/run"), fs::Permissions::from_mode(0o755)).unwrap();
+    // A directory holding only a directory, and a file under it: the
+    // directories of the view include ones no placed file names.
+    put(&repo, "a/b/c.txt", "c\n");
     put(&repo, ".env", "SECRET=1\n");
     put(&repo, "keys/server.pem", "-----BEGIN-----\n");
     put(&repo, "config/prod/db.toml", "password = 1\n");
@@ -97,11 +100,21 @@ fn no_rules() -> Rules {
     Rules::new(&[]).unwrap()
 }
 
+/// A view root as bootstrap makes one and core only accepts: the test
+/// user's own directory, setgid, its group reading and entering and other
+/// nothing. The user owns it and is in its group, so the setgid bit holds.
+fn view_root(t: &TestDir, name: &str) -> PathBuf {
+    let root = t.join(name);
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o2750)).unwrap();
+    root
+}
+
 #[test]
 fn the_view_holds_the_tracked_files_at_the_commit_and_nothing_else() {
     let t = TestDir::new("narrow-view");
     let (clone, head) = fixture(&t);
-    let root = t.join("views");
+    let root = view_root(&t, "views");
     let view = prepare(&clone, &head, &no_rules(), &root).unwrap();
     assert_eq!(view, dir(&root, &head, &no_rules()));
     assert_eq!(
@@ -109,6 +122,9 @@ fn the_view_holds_the_tracked_files_at_the_commit_and_nothing_else() {
         vec![
             ".gitignore",
             "README.md",
+            "a",
+            "a/b",
+            "a/b/c.txt",
             "bin",
             "bin/a-link",
             "bin/run",
@@ -150,7 +166,7 @@ fn the_view_holds_the_tracked_files_at_the_commit_and_nothing_else() {
 fn a_link_inside_is_a_copy_and_modes_are_kept() {
     let t = TestDir::new("narrow-links");
     let (clone, head) = fixture(&t);
-    let view = prepare(&clone, &head, &no_rules(), &t.join("views")).unwrap();
+    let view = prepare(&clone, &head, &no_rules(), &view_root(&t, "views")).unwrap();
     assert_eq!(
         fs::read_to_string(view.join("readme-link")).unwrap(),
         "committed\n"
@@ -162,7 +178,7 @@ fn a_link_inside_is_a_copy_and_modes_are_kept() {
     let mode = |p: &str| fs::metadata(view.join(p)).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode("bin/run"), 0o750);
     assert_eq!(mode("README.md"), 0o640);
-    assert_eq!(mode("src"), 0o2750);
+    assert_eq!(mode("src"), 0o750);
 }
 
 /// The whole mode of `dir` itself (`.`) and of every entry under it.
@@ -185,48 +201,47 @@ fn modes(dir: &Path) -> Vec<(String, u32)> {
 }
 
 #[test]
-fn the_view_has_no_other_bits_and_keeps_its_group() {
-    if std::env::var_os("TEHAS_UMASK_ZERO").is_none() {
-        // The body runs again with the umask cleared, so a mode the code
-        // leaves to the umask shows the other bits it then holds.
+fn the_view_has_no_other_bits() {
+    if std::env::var_os("TEHAS_UMASK").is_none() {
+        // The body runs again under a narrow and under a cleared umask, so
+        // a mode the code leaves to the umask shows the bits it then holds.
         let exe = std::env::current_exe().expect("the test binary");
-        let out = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("umask 000; exec \"$@\"")
-            .arg("sh")
-            .arg(&exe)
-            .arg("plugin::narrow::tests::the_view_has_no_other_bits_and_keeps_its_group")
-            .arg("--exact")
-            .arg("--nocapture")
-            .env("TEHAS_UMASK_ZERO", "1")
-            .output()
-            .expect("the shell runs");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            text.contains("test result: ok. 1 passed"),
-            "the body under umask 0 did not pass: {text}"
-        );
+        for umask in ["077", "000"] {
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("umask {umask}; exec \"$@\""))
+                .arg("sh")
+                .arg(&exe)
+                .arg("plugin::narrow::tests::the_view_has_no_other_bits")
+                .arg("--exact")
+                .arg("--nocapture")
+                .env("TEHAS_UMASK", umask)
+                .output()
+                .expect("the shell runs");
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                text.contains("test result: ok. 1 passed"),
+                "the body under umask {umask} did not pass: {text}"
+            );
+        }
         return;
     }
     let t = TestDir::new("narrow-modes");
     let (clone, head) = fixture(&t);
-    let root = t.join("views");
+    let root = view_root(&t, "views");
     let view = prepare(&clone, &head, &no_rules(), &root).unwrap();
     assert_eq!(
-        fs::metadata(&root).unwrap().permissions().mode() & 0o7777,
+        fs::symlink_metadata(&root).unwrap().permissions().mode() & 0o7777,
         0o2750,
-        "the view root"
+        "core touched the root it must leave to bootstrap"
     );
     for (p, mode) in modes(&view) {
-        assert_eq!(mode & 0o007, 0, "{p} leaves a bit to other");
-        assert_eq!(mode & 0o020, 0, "{p} is writable by its group");
-        let is_dir = p == "." || view.join(&p).is_dir();
-        if is_dir {
-            assert_eq!(mode, 0o2750, "{p} is no view directory mode: {mode:o}");
+        if p == "." || view.join(&p).is_dir() {
+            assert_eq!(mode, 0o750, "{p} is no view directory mode: {mode:o}");
         } else {
             assert!(
                 mode == 0o640 || mode == 0o750,
@@ -234,20 +249,151 @@ fn the_view_has_no_other_bits_and_keeps_its_group() {
             );
         }
     }
+    let name = view.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        listing(&root),
+        vec![name],
+        "a work directory is left beside the view"
+    );
+}
+
+/// The groups `id` reports for the test user, their own primary group
+/// left out: groups a `chgrp` by them is allowed to give.
+fn other_groups() -> Vec<String> {
+    let names = |args: &[&str]| -> Vec<String> {
+        let out = Command::new("id").args(args).output().expect("id runs");
+        assert!(out.status.success(), "id {args:?} failed");
+        String::from_utf8(out.stdout)
+            .expect("text")
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    let primary = names(&["-gn"]).pop().unwrap_or_default();
+    names(&["-Gn"]).into_iter().filter(|g| *g != primary).collect()
 }
 
 #[test]
-fn a_wider_view_root_is_narrowed() {
-    let t = TestDir::new("narrow-root-wide");
+fn the_group_check_wants_the_roots_group_in_every_entry() {
+    let t = TestDir::new("narrow-check-group");
+    let at = t.join("tree");
+    fs::create_dir_all(at.join("sub")).unwrap();
+    fs::write(at.join("sub/f"), "f\n").unwrap();
+    let own = fs::symlink_metadata(&at).unwrap().gid();
+    check_group(&at, own).expect("the tree holds the user's own group in every entry");
+    // An entry of another group is refused when the user can honestly make
+    // one: a group `id` lists them in is one `chgrp` accepts for a file of
+    // their own. Where the machine gives no such group, the law of the
+    // whole view holds the refusal instead.
+    if let Some(g) = other_groups().first() {
+        let out = Command::new("chgrp")
+            .arg(g)
+            .arg(at.join("sub/f"))
+            .output()
+            .expect("chgrp runs");
+        assert!(
+            out.status.success(),
+            "chgrp {g}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let why = check_group(&at, own).unwrap_err();
+        assert!(
+            why.starts_with("the root's group did not pass to the view"),
+            "{why}"
+        );
+    }
+    symlink(at.join("sub/f"), at.join("a-link")).unwrap();
+    assert!(
+        check_group(&at, own).is_err(),
+        "a link met in the walk was no error"
+    );
+}
+
+#[test]
+fn every_entry_has_the_roots_group() {
+    let t = TestDir::new("narrow-group");
+    let (clone, head) = fixture(&t);
+    let root = view_root(&t, "views");
+    let want = fs::symlink_metadata(&root).unwrap().gid();
+    let view = prepare(&clone, &head, &no_rules(), &root).unwrap();
+    let mut paths = vec![view.clone()];
+    paths.extend(listing(&view).into_iter().map(|p| view.join(p)));
+    for p in paths {
+        assert_eq!(
+            fs::symlink_metadata(&p).unwrap().gid(),
+            want,
+            "{} is not of the root's group",
+            p.display()
+        );
+    }
+}
+
+/// A root of `mode` is refused before anything is read or written, and
+/// nothing is left under it.
+fn refused_root(t: &TestDir, mode: u32) {
+    let (clone, head) = fixture(t);
+    let root = t.join("views");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+    let why = prepare(&clone, &head, &no_rules(), &root).unwrap_err();
+    assert!(!why.is_empty(), "a root of {mode:o} is refused without a reason");
+    assert!(
+        listing(&root).is_empty(),
+        "something was written under a refused root"
+    );
+}
+
+#[test]
+fn a_root_without_setgid_is_refused() {
+    refused_root(&TestDir::new("narrow-root-nosgid"), 0o750);
+}
+
+#[test]
+fn a_root_with_other_bits_is_refused() {
+    refused_root(&TestDir::new("narrow-root-other"), 0o2755);
+}
+
+#[test]
+fn a_root_with_group_write_is_refused() {
+    refused_root(&TestDir::new("narrow-root-grpw"), 0o2770);
+}
+
+#[test]
+fn a_missing_root_is_refused_and_not_made() {
+    let t = TestDir::new("narrow-root-missing");
     let (clone, head) = fixture(&t);
     let root = t.join("views");
-    fs::create_dir_all(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
-    prepare(&clone, &head, &no_rules(), &root).unwrap();
+    assert!(prepare(&clone, &head, &no_rules(), &root).is_err());
+    assert!(
+        !root.exists(),
+        "core made the root that belongs to bootstrap"
+    );
+}
+
+#[test]
+fn a_root_that_is_no_directory_is_refused() {
+    let t = TestDir::new("narrow-root-file");
+    let (clone, head) = fixture(&t);
+    let root = t.join("views");
+    fs::write(&root, "no directory\n").unwrap();
+    assert!(prepare(&clone, &head, &no_rules(), &root).is_err());
     assert_eq!(
-        fs::metadata(&root).unwrap().permissions().mode() & 0o7777,
-        0o2750,
-        "a root wider than the view was left wide"
+        fs::read_to_string(&root).unwrap(),
+        "no directory\n",
+        "the file standing where the root was named was touched"
+    );
+}
+
+#[test]
+fn a_kept_view_is_not_served_once_its_root_has_gone_wrong() {
+    let t = TestDir::new("narrow-root-gone-wrong");
+    let (clone, head) = fixture(&t);
+    let root = view_root(&t, "views");
+    prepare(&clone, &head, &no_rules(), &root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(
+        prepare(&clone, &head, &no_rules(), &root).is_err(),
+        "a kept view was served under a root that lost its setgid bit"
     );
 }
 
@@ -270,7 +416,7 @@ fn a_link_view_root_is_refused() {
 fn a_view_kept_at_the_earlier_version_is_not_served() {
     let t = TestDir::new("narrow-root-old");
     let (clone, head) = fixture(&t);
-    let root = t.join("views");
+    let root = view_root(&t, "views");
     // The name a view of no added rules carried while the version of how a
     // view is made was 1: that key text, hashed as `dir` names a view by it.
     let key = format!(
@@ -298,7 +444,7 @@ fn a_view_kept_at_the_earlier_version_is_not_served() {
 fn a_second_prepare_keeps_the_first_view() {
     let t = TestDir::new("narrow-again");
     let (clone, head) = fixture(&t);
-    let root = t.join("views");
+    let root = view_root(&t, "views");
     let first = prepare(&clone, &head, &no_rules(), &root).unwrap();
     fs::write(first.join("README.md"), "kept as it was\n").unwrap();
     let before = listing(&root);
@@ -315,7 +461,7 @@ fn a_second_prepare_keeps_the_first_view() {
 fn a_kept_view_is_not_served_for_a_clone_without_its_commit() {
     let t = TestDir::new("narrow-other-clone");
     let (clone, head) = fixture(&t);
-    let root = t.join("views");
+    let root = view_root(&t, "views");
     prepare(&clone, &head, &no_rules(), &root).unwrap();
     let before = listing(&root);
     let other = t.join("other");
@@ -331,7 +477,7 @@ fn a_kept_view_is_not_served_for_a_clone_without_its_commit() {
 fn rules_a_repository_adds_leave_out_more_in_a_view_of_their_own() {
     let t = TestDir::new("narrow-added");
     let (clone, head) = fixture(&t);
-    let root = t.join("views");
+    let root = view_root(&t, "views");
     let plain = prepare(&clone, &head, &no_rules(), &root).unwrap();
     let rules = Rules::new(&["config/prod".to_string(), "*.rs".to_string()]).unwrap();
     let narrower = prepare(&clone, &head, &rules, &root).unwrap();
@@ -379,7 +525,7 @@ fn the_view_of_an_older_commit_is_that_commits_tree() {
     git_in(&clone, &["add", "new.md"]);
     git_in(&clone, &["commit", "--quiet", "-m", "two"]);
     let second = git_in(&clone, &["rev-parse", "HEAD"]);
-    let root = t.join("views");
+    let root = view_root(&t, "views");
     let old = prepare(&clone, &first, &no_rules(), &root).unwrap();
     let new = prepare(&clone, &second, &no_rules(), &root).unwrap();
     assert!(old.join("src/a.rs").is_file() && !old.join("new.md").exists());
@@ -401,7 +547,7 @@ fn a_replaced_object_in_the_clone_is_not_read() {
         &["hash-object", "-w", &t.join("other").display().to_string()],
     );
     git_in(&clone, &["replace", &committed, &other]);
-    let view = prepare(&clone, &head, &no_rules(), &t.join("views")).unwrap();
+    let view = prepare(&clone, &head, &no_rules(), &view_root(&t, "views")).unwrap();
     assert_eq!(
         fs::read_to_string(view.join("README.md")).unwrap(),
         "committed\n"
@@ -426,7 +572,7 @@ fn a_link_target_longer_than_the_most_is_left_out() {
     }
     git_in(&clone, &["commit", "--quiet", "-m", "links"]);
     let head = git_in(&clone, &["rev-parse", "HEAD"]);
-    let view = prepare(&clone, &head, &no_rules(), &t.join("views")).unwrap();
+    let view = prepare(&clone, &head, &no_rules(), &view_root(&t, "views")).unwrap();
     assert_eq!(added, ["long-link", "short-link"]);
     assert!(!view.join("long-link").exists());
     assert_eq!(
@@ -463,7 +609,7 @@ fn the_view_and_every_git_answer_leave_out_the_tables_paths() {
         rules.key(),
         Rules::new(&["config/prod".to_string()]).unwrap().key()
     );
-    let view = prepare(&clone, &head, &rules, &t.join("views")).unwrap();
+    let view = prepare(&clone, &head, &rules, &view_root(&t, "views")).unwrap();
     let mut view_files: Vec<String> = listing(&view)
         .into_iter()
         .filter(|p| view.join(p).is_file())
