@@ -489,7 +489,10 @@ mod tests {
     /// file's login of its own accord.
     #[test]
     fn with_an_upstream_named_the_environments_line_is_the_bot() {
-        let _env = BotEnv::set(Some("https://adapter.example.org"), Some("acme-gateway[bot]"));
+        let _env = BotEnv::set(
+            Some("https://adapter.example.org"),
+            Some("acme-gateway[bot]"),
+        );
         let d = crate::testdir::TestDir::new("bot-login-line");
         write_file_login(d.path(), "old-app[bot]");
         assert_eq!(bot_login(d.path()).as_deref(), Some("acme-gateway[bot]"));
@@ -505,7 +508,11 @@ mod tests {
         let d = crate::testdir::TestDir::new("bot-login-none");
         assert_eq!(bot_login(d.path()), None, "no file and no line");
         write_file_login(d.path(), "old-app[bot]");
-        assert_eq!(bot_login(d.path()), None, "the file answers no bot of its own");
+        assert_eq!(
+            bot_login(d.path()),
+            None,
+            "the file answers no bot of its own"
+        );
         env::set_var("TEHAS_BOT_LOGIN", "not-a-bot");
         assert_eq!(bot_login(d.path()), None, "a line of no App's shape");
     }

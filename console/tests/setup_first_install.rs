@@ -420,7 +420,11 @@ exit 0
 fn sock_file(h: &Host, dir: &str) {
     let conf = h.join("home/.config/tehas");
     fs::create_dir_all(&conf).unwrap();
-    fs::write(conf.join("adapter-sock.env"), format!("TEHAS_ADAPTER_SOCK_DIR=\"{dir}\"\n")).unwrap();
+    fs::write(
+        conf.join("adapter-sock.env"),
+        format!("TEHAS_ADAPTER_SOCK_DIR=\"{dir}\"\n"),
+    )
+    .unwrap();
 }
 
 /// On a fresh upstream host the clone is the run's first gh: its mint ask
@@ -462,7 +466,8 @@ fn the_fresh_upstream_clone_mints_with_the_socket_the_host_wrote() {
     );
     let ghs = fs::read_to_string(h.join("gh-calls")).unwrap_or_default();
     assert!(
-        ghs.lines().any(|l| l.starts_with("GH repo clone acme/widget ")),
+        ghs.lines()
+            .any(|l| l.starts_with("GH repo clone acme/widget ")),
         "the run asked gh for the clone: {ghs}"
     );
 }

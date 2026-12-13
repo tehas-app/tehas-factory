@@ -124,15 +124,24 @@ fn choose_upstream(file_login: &str, line: &str, given: &str) -> (i32, String, S
 #[test]
 fn with_an_upstream_named_the_chooser_judges_of_the_line_the_load_exported() {
     let page_opened_by = |login| format!("[{}]", row_opened_by(12, login));
-    let (rc, out, err) =
-        choose_upstream("old-app[bot]", "acme-gateway[bot]", &page_opened_by("acme-gateway[bot]"));
+    let (rc, out, err) = choose_upstream(
+        "old-app[bot]",
+        "acme-gateway[bot]",
+        &page_opened_by("acme-gateway[bot]"),
+    );
     assert_eq!(rc, 0, "{err}");
     assert!(
         out.starts_with("build 12 "),
         "the upstream bot's own change is built: {out}"
     );
-    let (rc, out, err) =
-        choose_upstream("old-app[bot]", "acme-gateway[bot]", &page_opened_by("old-app[bot]"));
+    let (rc, out, err) = choose_upstream(
+        "old-app[bot]",
+        "acme-gateway[bot]",
+        &page_opened_by("old-app[bot]"),
+    );
     assert_eq!(rc, 0, "{err}");
-    assert_eq!(out, "skip outside 12", "the earlier App is not this factory: {out}");
+    assert_eq!(
+        out, "skip outside 12",
+        "the earlier App is not this factory: {out}"
+    );
 }

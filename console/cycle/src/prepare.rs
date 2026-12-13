@@ -2460,7 +2460,10 @@ mod tests {
     /// reads the environment. With no line it names no login at all.
     #[test]
     fn the_fault_of_an_upstream_run_names_the_line_the_load_exported() {
-        let _env = BotEnv::set(Some("https://adapter.example.org"), Some("acme-gateway[bot]"));
+        let _env = BotEnv::set(
+            Some("https://adapter.example.org"),
+            Some("acme-gateway[bot]"),
+        );
         let d = tehas_core::testdir::TestDir::new("push-fault-upstream-bot");
         let kept = Home::new(d.path()).state(State::BotLogin);
         fs::create_dir_all(kept.parent().unwrap()).unwrap();
