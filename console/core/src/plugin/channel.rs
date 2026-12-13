@@ -1078,6 +1078,30 @@ impl Ticker {
     }
 }
 
+/// The chat checks a driver brings: Some is the refusal to answer for a
+/// chat that fails the pre-send checks, None the reply of the call.
+pub(crate) type ChatChecks = Box<dyn FnMut(&Chat) -> Option<Reply>>;
+
+/// What the caller drives the served loop with, as one thing: the clock
+/// and the socket's arm in `ticker`, and the chat's pre-send checks in
+/// `pre_send`, so the laws drive both with their own.
+pub(crate) struct Driver {
+    ticker: Ticker,
+    pre_send: ChatChecks,
+}
+
+impl Driver {
+    pub(crate) fn new(
+        ticker: Ticker,
+        pre_send: impl FnMut(&Chat) -> Option<Reply> + 'static,
+    ) -> Driver {
+        Driver {
+            ticker,
+            pre_send: Box::new(pre_send),
+        }
+    }
+}
+
 /// Counts the frames of one served stream against `limits`.
 struct Meter {
     limits: Limits,
@@ -1218,12 +1242,12 @@ fn settle_left(left: &mut Option<u32>, asked: u32, used: u64) {
 /// the call holds, the prompt's tokens beside the token ask, fits the
 /// run's grant, the core's own tally of the run's held and spent tokens,
 /// and the plugin's day in `day`. It settles against the day with what
-/// the model answered, with nothing of its hold when `pre_send` refused
-/// it before anything may have been sent, and with its whole hold when
-/// the call itself failed: a failure past the send may have reached the
-/// model, and fail closed means keeping the charge. A git call runs only
-/// on a git grant, and
-/// while its answer fits the core's read pool of `limits`. A frame whose
+/// the model answered, with nothing of its hold when the pre-send check
+/// refused it before anything may have been sent, and with its whole
+/// hold when the call itself failed: a failure past the send may have
+/// reached the model, and fail closed means keeping the charge. A git
+/// call runs only on a git grant, and while its answer fits the core's
+/// read pool of `limits`. A frame whose
 /// head is read but whose body is not a request of its call is answered
 /// `refused` and runs nothing. A peer that sends a frame too slowly or
 /// too many of them is cut: the stream ends with a named I/O fault, the
@@ -1236,7 +1260,7 @@ pub fn serve_granted(
     plugin: &str,
     day: &DayBook,
     limits: &Limits,
-    pre_send: impl FnMut(&Chat) -> Option<Reply>,
+    pre_send: impl FnMut(&Chat) -> Option<Reply> + 'static,
     respond: impl FnMut(&Request) -> Reply,
 ) -> Result<(), Broken> {
     let armed = stream.try_clone().map_err(Broken::Io)?;
@@ -1250,32 +1274,31 @@ pub fn serve_granted(
         plugin,
         day,
         limits,
-        Ticker::new(Instant::now, arm),
-        pre_send,
+        Driver::new(Ticker::new(Instant::now, arm), pre_send),
         respond,
     )
 }
 
-/// The served loop of `serve_granted` over any stream, with the clock and
-/// the socket's arm in `ticker` and the chat's pre-send checks in
-/// `pre_send`, so the laws drive it with their own. The wiring gives
-/// `pre_send` as `crate::plugin::modelcall::refused_before_send` for the
-/// instance's own upstream: its refusal answers without the call
+/// The served loop of `serve_granted` over any stream, driven by
+/// `driver`: the clock and the socket's arm there, and the chat's
+/// pre-send checks there too, so the laws drive it with their own. The
+/// wiring gives `pre_send` as `crate::plugin::modelcall::refused_before_send`
+/// for the instance's own upstream: its refusal answers without the call
 /// reaching `respond`, and everything `respond` itself answers failed
 /// after the send may have left.
-// One argument a knob of the served run: none of them is the other's
-// place to stand, as the same list in `serve_granted` shows.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_granted_on<S: Read + Write>(
     stream: &mut S,
     allowed: &Allowed,
     plugin: &str,
     day: &DayBook,
     limits: &Limits,
-    ticker: Ticker,
-    mut pre_send: impl FnMut(&Chat) -> Option<Reply>,
+    driver: Driver,
     mut respond: impl FnMut(&Request) -> Reply,
 ) -> Result<(), Broken> {
+    let Driver {
+        ticker,
+        mut pre_send,
+    } = driver;
     let mut meter = Meter {
         limits: *limits,
         seen: 0,

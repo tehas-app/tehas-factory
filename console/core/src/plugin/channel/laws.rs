@@ -17,9 +17,9 @@ use crate::testdir::TestDir;
 
 use super::{
     next_key, read_frame, serve, serve_granted, serve_granted_on, Allowed, Answer, Bad, Broken,
-    Call, Change, ChangeKind, Chat, ChatAnswer, Commit, Entry, ErrorName, Frame, Kind, Limits,
-    Message, Reply, Request, Role, Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX, LOG_MAX,
-    MESSAGES_MAX, PROMPT_MAX, REASON_MAX, TEXT_MAX, VERSION,
+    Call, Change, ChangeKind, Chat, ChatAnswer, Commit, Driver, Entry, ErrorName, Frame, Kind,
+    Limits, Message, Reply, Request, Role, Ticker, ANSWER_MAX, BODY_MAX, HEADER_LEN, LIST_MAX,
+    LOG_MAX, MESSAGES_MAX, PROMPT_MAX, REASON_MAX, TEXT_MAX, VERSION,
 };
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -786,8 +786,7 @@ fn granted(
         "calc",
         day,
         limits,
-        Ticker::new(move || base, |_| {}),
-        |_| None,
+        Driver::new(Ticker::new(move || base, |_| {}), |_| None),
         |request| {
             ran.push(request.call());
             respond(request)
@@ -1165,13 +1164,12 @@ fn a_pre_send_refusal_spends_nothing_of_the_run() {
         "calc",
         &day,
         &roomy(),
-        Ticker::new(move || base, |_| {}),
-        |_| {
+        Driver::new(Ticker::new(move || base, |_| {}), |_| {
             Some(Reply::Failure(
                 ErrorName::Unavailable,
                 "model.chat: the instance's model endpoint is not its own".to_string(),
             ))
-        },
+        }),
         |_| {
             ran.set(ran.get() + 1);
             chat_reply(1)
@@ -1410,8 +1408,7 @@ fn a_slow_or_flooding_peer_is_cut() {
         "calc",
         &day,
         &limits,
-        Ticker::new(move || clock.now(), |_| {}),
-        |_| None,
+        Driver::new(Ticker::new(move || clock.now(), |_| {}), |_| None),
         |_| {
             ran.set(ran.get() + 1);
             Reply::Answer(Answer::Yes(true))

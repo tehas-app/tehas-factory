@@ -222,7 +222,7 @@ fn answer_of(request: &crate::plugin::channel::Request) -> crate::plugin::channe
 pub fn door_serve(bytes: &[u8]) {
     use crate::home::Home;
     use crate::plugin::channel::{
-        read_frame, serve_granted_on, Allowed, Broken, Call, Limits, Reply, Ticker,
+        read_frame, serve_granted_on, Allowed, Broken, Call, Driver, Limits, Reply, Ticker,
     };
     use crate::testdir::TestDir;
     let (selector, rest) = match bytes.split_first() {
@@ -262,8 +262,7 @@ pub fn door_serve(bytes: &[u8]) {
         "calc",
         &day,
         &Limits::RUN,
-        Ticker::new(std::time::Instant::now, |_| {}),
-        |_| None,
+        Driver::new(Ticker::new(std::time::Instant::now, |_| {}), |_| None),
         |request| {
             seen.push(request.call());
             answer_of(request)
