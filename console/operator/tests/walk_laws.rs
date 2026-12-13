@@ -305,6 +305,67 @@ fn a_bind_mount_behind_a_written_middle_part_is_refused_by_the_write_too() {
     );
 }
 
+/// A bind mounted entry answers a stat as it answers a read: by
+/// refusal, in both modes. The open of the handle is what judges; the
+/// name is not looked up again to answer what stands across a mount
+/// the open would not cross. Making the mount without privilege is
+/// what the host may refuse: when it does, the law says so.
+#[test]
+fn a_bind_mounted_entry_is_refused_by_stat_too() {
+    let world = World::new();
+    let from_dir = world.keep.path().join("stat-side");
+    fs::create_dir_all(&from_dir).expect("the other side");
+    fs::write(from_dir.join("in"), OUTSIDE).expect("a file on the other side");
+    let at_dir = world.out().join("a/b/mnt");
+    fs::create_dir_all(&at_dir).expect("the mount point");
+    if let Err(e) = rustix::mount::mount_bind(from_dir.as_os_str(), at_dir.as_os_str()) {
+        eprintln!(
+            "skipped: the host refused an unprivileged mount ({e}); \
+             the stat's mount rule stands with the walk's laws in src"
+        );
+        return;
+    }
+    let from_file = world.keep.path().join("stat-file");
+    fs::write(&from_file, OUTSIDE).expect("a file for the last-part mount");
+    let at_file = world.out().join("a/b/s");
+    fs::write(&at_file, b"the real file").expect("the file the mount covers");
+    if let Err(e) = rustix::mount::mount_bind(from_file.as_os_str(), at_file.as_os_str()) {
+        let _ = rustix::mount::unmount(at_dir.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+        eprintln!(
+            "skipped: the host refused an unprivileged mount ({e}); \
+             the stat's mount rule stands with the walk's laws in src"
+        );
+        return;
+    }
+    let mut files = world.files();
+    let plain = (
+        files.stat(&ask("/out/a/b/mnt")),
+        files.stat(&ask("/out/a/b/s")),
+    );
+    let forced = walk_on(|| {
+        let mut files = world.files();
+        (
+            files.stat(&ask("/out/a/b/mnt")),
+            files.stat(&ask("/out/a/b/s")),
+        )
+    });
+    let _ = rustix::mount::unmount(at_dir.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+    let _ = rustix::mount::unmount(at_file.as_os_str(), rustix::mount::UnmountFlags::DETACH);
+    for (mode, answers) in [("openat2", plain), ("the walk", forced)] {
+        for (name, answer) in
+            [("/out/a/b/mnt", answers.0), ("/out/a/b/s", answers.1)]
+        {
+            match answer {
+                Ok(stat) => panic!("a stat answered the mounted entry {name} under {mode}: {stat:?}"),
+                Err(Error::Missing(_)) | Err(Error::Refused(_)) => {}
+                Err(why) => {
+                    panic!("the stat of {name} answered the mount otherwise under {mode}: {why:?}")
+                }
+            }
+        }
+    }
+}
+
 /// The laws that force the walk answer one at a time: the switch is one
 /// for the whole process, so each law holds this lock across its whole
 /// call and none answers while another has the walk forced.

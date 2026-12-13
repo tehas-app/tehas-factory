@@ -493,3 +493,59 @@ fn a_fifo_with_a_writer_blocked_in_open_stays_blocked_and_is_refused() {
         .expect("the writer ends")
         .expect("the writer opened at last");
 }
+
+/// A stat of a fifo whose writer stands blocked in `open` attaches to
+/// nothing: it judges the entry on an `O_PATH` handle, so the writer
+/// stays blocked and the kind answers from the handle.
+#[test]
+fn a_stat_of_a_fifo_leaves_a_blocked_writer_blocked_and_answers_the_kind() {
+    let world = World::new();
+    let fifo = world.out().join("pipe");
+    make_fifo(&fifo);
+    // One writer, blocked in its open until some reader comes.
+    let writing = Arc::new(AtomicBool::new(false));
+    let went = writing.clone();
+    let at = fifo.clone();
+    let writer = thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&at);
+        went.store(true, Ordering::SeqCst);
+        opened
+    });
+    // The writer takes the field first: the port comes to a fifo that
+    // holds a writer in its open and has no reader yet.
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !writing.load(Ordering::Relaxed),
+        "the writer found a reader before the port came"
+    );
+    let mut files = world.files();
+    let answer = answered_within(Duration::from_secs(2), move || {
+        files.stat(&ask("/out/pipe"))
+    });
+    let Some(Ok(stat)) = answer else {
+        panic!("the port did not answer the kind of the fifo: {answer:?}");
+    };
+    assert_eq!(
+        stat.kind,
+        Kind::Other,
+        "the fifo was not named by its kind: {stat:?}"
+    );
+    // Nothing attached: the writer stands blocked still.
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !writing.load(Ordering::Relaxed),
+        "the port attached to the fifo and woke the blocked writer"
+    );
+    // A reader of the law's own ends the writer's wait.
+    rustix::fs::openat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::OFlags::RDONLY.union(rustix::fs::OFlags::NONBLOCK),
+        rustix::fs::Mode::empty(),
+    )
+    .expect("a reader for the blocked writer");
+    writer
+        .join()
+        .expect("the writer ends")
+        .expect("the writer opened at last");
+}

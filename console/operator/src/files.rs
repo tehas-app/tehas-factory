@@ -721,20 +721,27 @@ impl Fs for Files {
         let Ok(Some((root, parts))) = self.below(path, false) else {
             return Err(missing(format!("no file {path}")));
         };
-        // The handle where it opens: the kind and the size of what the
-        // open found, judged on the handle. Where the name is a link
-        // (or a device that will not open) the look answers, and a link
-        // is named a link, as the fakes hold it.
-        let entry_flags = OFlags::RDONLY.union(OFlags::NONBLOCK).union(OFlags::NOCTTY);
-        let stat = match open_entry(&root, &parts, entry_flags)
-            .ok()
-            .and_then(|handle| rfs::fstat(&handle).ok())
-        {
-            Some(stat) => stat,
-            None => match look(&root, &parts) {
-                Ok(Some(stat)) => stat,
+        // The kind and the size are judged on an `O_PATH` handle, as
+        // the read judges its entry: the open attaches to nothing, so
+        // a fifo whose writer stands blocked in its open stays blocked
+        // and a device is never entered for reading. Where that open
+        // refuses, the answer is its refusal: the name is not looked
+        // up again, and a stat never answers what stands across a
+        // mount or at the end of a link the walk would not take. The
+        // one entry every open refuses to follow and the fakes still
+        // name is a link at the last part: the look, which follows no
+        // link, says that one.
+        let judged = match open_entry(&root, &parts, OFlags::PATH) {
+            Ok(handle) => rfs::fstat(&handle).ok(),
+            Err(_) => match look(&root, &parts) {
+                Ok(Some(stat)) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
+                    Some(stat)
+                }
                 _ => return Err(missing(format!("no file {path}"))),
             },
+        };
+        let Some(stat) = judged else {
+            return Err(missing(format!("no file {path}")));
         };
         let kind = kind_of_stat(&stat);
         let (size, mtime_ms) = if kind == Kind::Dir {
