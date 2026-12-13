@@ -77,26 +77,15 @@ pub fn install_gh_shim(home: impl AsRef<Path>) -> io::Result<()> {
     write_exe(dir.join("gh"), b"#!/bin/sh\nexec gh \"$@\"\n")
 }
 
-/// Make `to` the program `from` as a hard link of one copy this process
-/// shares, kept under the test directories' root. A test host with many tests
-/// at once holds each program once, not once per test, so a memory ceiling
-/// that counts written files does not fill. Where no link can be made it is a
-/// copy. A rewrite of `to` replaces it and leaves the shared copy as it was:
-/// `install` unlinks the file it writes over.
+/// Make `to` the program `from` as a hard link, or a copy where no link can
+/// be made (another file system). A link is safe while cargo builds: cargo and
+/// its linker write a rebuilt program as a new file, so a link keeps the
+/// program it named. A rewrite of `to` replaces it and leaves `from` as it
+/// was: `install` unlinks the file it writes over.
 pub fn link_exe(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
-    let _held = crate::testdir::ROOT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let dir = crate::testdir::root().join(crate::testdir::SHARED);
-    let key = from.to_string_lossy().replace('/', "%");
-    let shared = dir.join(key);
-    if !shared.is_file() {
-        fs::create_dir_all(&dir)?;
-        install(from, &shared)?;
-    }
     let _ = fs::remove_file(to);
-    fs::hard_link(&shared, to).or_else(|_| install(from, to))
+    fs::hard_link(from, to).or_else(|_| install(from, to))
 }
 
 fn beside(path: &Path) -> PathBuf {

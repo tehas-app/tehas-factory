@@ -72,7 +72,17 @@ case "${1:-}" in
 esac
 
 tmp=$(mktemp -d) || exit 1
-trap 'rm -rf "$tmp"' EXIT
+# The tests' scratch: on the file system of the cargo build when /tmp is
+# another (a tmpfs runner), so the tests link the built programs and never
+# copy them. Under $HOME, short, for the 108 bytes of a socket's path.
+work=$tmp
+built=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/console/target}
+if mkdir -p "$built" 2>/dev/null && [ -n "${HOME:-}" ] &&
+  [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ] &&
+  [ "$(stat -c %d "$HOME")" = "$(stat -c %d "$built")" ]; then
+  work=$(mktemp -d "$HOME/.tv.XXXXXX") || work=$tmp
+fi
+trap 'rm -rf "$tmp"; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
 mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
@@ -259,7 +269,7 @@ if [ "${#crates[@]}" -gt 0 ]; then
   cargo_step="the tests of ${crates[*]}"
 fi
 # The tests run with a TMPDIR of their own, which must be empty after them.
-cargo_pid="" cargo_tmp=$tmp/cargo-tmp
+cargo_pid="" cargo_tmp=$work/cargo-tmp
 if has cargo && [ "$cargo_wanted" = 1 ]; then
   mkdir -p "$cargo_tmp"
   TMPDIR=$cargo_tmp cargo test --locked --quiet --no-fail-fast "${tested[@]}" >"$tmp/cargo" 2>&1 &
@@ -270,14 +280,14 @@ step "the names in platform files" scripts/check-generic.sh
 step "the bash under its ceiling (scripts/bash-lines.max)" scripts/check-bash-lines.sh
 step "the shell of test/ under its ceiling (scripts/test-lines.max)" scripts/check-test-lines.sh
 if [ "$changed" = 0 ]; then
-  step "shellcheck and the shell tests" scripts/test.sh
+  step "shellcheck and the shell tests" env TMPDIR="$work" scripts/test.sh
 else
   # test.sh exits 3 when the paths hold no test file and nothing to lint:
   # nothing ran, which is a skip and not an "ok".
   rc=3
   if [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
     rc=0
-    scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/out" 2>&1 || rc=$?
+    TMPDIR=$work scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/out" 2>&1 || rc=$?
   fi
   if [ "$rc" = 3 ]; then
     echo "skip  shellcheck and the shell tests (no test file or shell script among the change)"
