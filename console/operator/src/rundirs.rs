@@ -266,24 +266,46 @@ fn clean(base: &Path) -> io::Result<()> {
 /// for its owner by `fchmod`, so the walk reaches it by handle alone.
 /// A run that left a directory unreadable or shut still means to have
 /// it gone, and the owner may always make it writable under its own
-/// directory. An entry swapped for a link between the look and here is
-/// met at the open, which follows nothing: it answers `ELOOP` or
-/// `ENOTDIR`, and the caller takes the entry as the non directory it
-/// is.
+/// directory; a directory the owner cannot read at all is made
+/// writable by a chmod the kernel reaches by name, whose residual the
+/// branch states. An entry swapped for a link between the look and
+/// here is met at the open, which follows nothing: it answers `ELOOP`
+/// or `ENOTDIR`, and the caller takes the entry as the non directory
+/// it is.
 fn open_writable_dir<Fd: AsFd>(dir: &Fd, name: &CStr) -> io::Result<OwnedFd> {
     let opened = match rfs::openat(dir, name, DIR_FLAGS, Mode::empty()) {
         Ok(opened) => opened,
         Err(rustix::io::Errno::ACCESS) => {
-            // A directory the owner cannot read at all answers only to
-            // a chmod by name. The look again, with the link not
-            // followed, says it still is a directory; the open that
-            // follows the chmod answers `ENOTDIR` or `ELOOP` for a
-            // name swapped in since, and the caller takes the entry as
-            // the non directory it is and never follows it.
+            // A directory the owner cannot read at all opens only
+            // after a chmod the kernel reaches by name. The look
+            // again, with the link not followed, says it still is a
+            // directory; the open that follows the chmod answers
+            // `ENOTDIR` or `ELOOP` for a name swapped in since, and
+            // the caller takes the entry as the non directory it is
+            // and never follows it. The kernel is asked for the chmod
+            // with the link not followed first; where it answers that
+            // it cannot (EOPNOTSUPP, the value ENOTSUP shares on
+            // Linux), the chmod goes by name as before. The residual
+            // is plain: on a kernel without a no follow chmod, for a
+            // directory its owner cannot read, a name swapped for a
+            // link between the look and the chmod has the link's
+            // target made 0700.
             match rfs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
-                    let _ =
-                        rfs::chmodat(dir, name, Mode::from_bits_retain(0o700), AtFlags::empty());
+                    let nofollow = rfs::chmodat(
+                        dir,
+                        name,
+                        Mode::from_bits_retain(0o700),
+                        AtFlags::SYMLINK_NOFOLLOW,
+                    );
+                    if matches!(nofollow, Err(rustix::io::Errno::OPNOTSUPP)) {
+                        let _ = rfs::chmodat(
+                            dir,
+                            name,
+                            Mode::from_bits_retain(0o700),
+                            AtFlags::empty(),
+                        );
+                    }
                     rfs::openat(dir, name, DIR_FLAGS, Mode::empty()).map_err(io::Error::from)?
                 }
                 Ok(_) => return Err(io::Error::from(rustix::io::Errno::NOTDIR)),
