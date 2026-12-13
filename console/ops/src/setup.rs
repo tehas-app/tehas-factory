@@ -920,22 +920,32 @@ fn check_app(
 /// are allowed when standard input is a terminal. `TEHAS_HOME` is read
 /// here, at the edge of the process, not inside `files_in`: a law gives
 /// both homes of its own, so what the test host happens to export cannot
-/// move the files a law checks out from under it. The name is taken by
-/// the load's rule, which the run itself loads by: an empty value is no
-/// name (`$HOME/tehas`), and a relative one stops the run with 78 naming
-/// the setting, before a sweep resolves anything against the current
-/// directory.
+/// move the files a law checks out from under it. The name is held to
+/// the load's own rule before anything is swept: an empty value is no
+/// name and takes `$HOME/tehas`, and whatever that rule refuses stops
+/// the run with 78 naming the setting, with the load's own words for
+/// what the value must be. That covers the relative name, a name that
+/// holds `..` or a space, and a `tehas` resolved under a `HOME` that is
+/// unset, empty or relative: none of them is a home the run loads by,
+/// so none of them is swept.
 fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let tehas_home = match std::env::var_os("TEHAS_HOME") {
         Some(v) if v.is_empty() => home.join("tehas"),
-        Some(v) if !Path::new(&v).is_absolute() => {
-            say("TEHAS_HOME is not valid: expected an absolute path (see the environment)");
-            return Err(Stop(exit::SETTINGS));
-        }
         Some(v) => PathBuf::from(v),
         None => home.join("tehas"),
     };
+    // The load's own rule, through its owner: refuse whatever the load
+    // would refuse, in the load's own words, before `files_in` sweeps
+    // anything. Bytes that are no text are no path.
+    let why = match tehas_home.to_str() {
+        Some(name) => tehas_core::settings::rules::check("TEHAS_HOME", name).err(),
+        None => Some("expected an absolute path".to_string()),
+    };
+    if let Some(why) = why {
+        say(&format!("TEHAS_HOME is not valid: {why} (see the environment)"));
+        return Err(Stop(exit::SETTINGS));
+    }
     files_in(dir, args, &home, &tehas_home, io::stdin().is_terminal())
 }
 
