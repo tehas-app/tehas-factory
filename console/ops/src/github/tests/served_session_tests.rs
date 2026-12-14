@@ -343,7 +343,10 @@ fn a_served_start_stops_when_the_directory_cannot_be_kept_and_holds_nothing() {
         fs::create_dir_all(kept.parent().expect("the state directory has a home")).unwrap();
         fs::write(&kept, "law").expect("the file stands at the name");
         let (rc, out, err) = give_in_child("dev");
-        assert_ne!(rc, 0, "a directory that cannot be kept in let the session through");
+        assert_ne!(
+            rc, 0,
+            "a directory that cannot be kept in let the session through"
+        );
         assert_eq!(
             child_out(&out),
             vec![format!("rc={rc} gh=(none) cycle=(none)")],
