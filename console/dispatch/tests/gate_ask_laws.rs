@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use tehas_core::home::Home;
 use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
+use tehas_core::home::Home;
 use tehas_core::plugin::door::{
     read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
 };
@@ -552,7 +552,10 @@ fn an_unreadable_manifest_holds_the_start_and_never_reads_as_allow() {
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: not a valid object name"),
     );
-    x.on(&format!("cat-file blob {COMMIT}:{DRIVER}"), ok("(component)"));
+    x.on(
+        &format!("cat-file blob {COMMIT}:{DRIVER}"),
+        ok("(component)"),
+    );
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert!(
         step.proceed.is_empty(),
@@ -608,11 +611,7 @@ fn a_lift_whose_spend_cannot_be_written_holds_the_start() {
         step.proceed.is_empty(),
         "a lift whose spend could not be written carries no start"
     );
-    assert_eq!(
-        step.held.len(),
-        1,
-        "the unrecordable lift holds the start"
-    );
+    assert_eq!(step.held.len(), 1, "the unrecordable lift holds the start");
     assert_eq!(step.held[0].issue, 7, "and names the issue");
     assert_eq!(
         door.connects.load(Ordering::SeqCst),
