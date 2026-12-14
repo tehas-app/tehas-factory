@@ -1,0 +1,196 @@
+# Written by tehas-jig apply and new. Do not edit.
+
+[[output]]
+path = ".tehas/features.toml"
+kind = "region"
+jig = "feature"
+version = "1"
+spec = ".tehas/jigs/specs/feature"
+region = "feature"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[[output]]
+path = ".tehas/jigs/jigs.toml"
+kind = "region"
+jig = "jig"
+version = "1"
+spec = ".tehas/jigs/specs/jig"
+region = "jigs"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+[[output]]
+path = "fuzz/Cargo.toml"
+kind = "region"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs"
+region = "fuzz-targets"
+sha256 = "d96a84be20463b1a7f2846a5d59e1920eb03aec5dd58fe057c43808bae430be6"
+
+[[output]]
+path = "fuzz/fuzz_targets/adapter_frame.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/adapter_frame.toml"
+sha256 = "e08b29524d71faf28cd0e213f6ab82d4003a4ecd46751cecc474e6575512bd27"
+
+[[output]]
+path = "fuzz/fuzz_targets/adapter_headers.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/adapter_headers.toml"
+sha256 = "c45929ee1a89d4f131d84912e34609f8f40441a757f9ab9855e614fbb3eb2ed9"
+
+[[output]]
+path = "fuzz/fuzz_targets/adapter_origin.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/adapter_origin.toml"
+sha256 = "37b3b1b12724f181f96178031852b7aa4391ce9182dc9ab56281a55efc1049c6"
+
+[[output]]
+path = "fuzz/fuzz_targets/adapter_search.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/adapter_search.toml"
+sha256 = "e63b618d16aec664a2f4c69d318f607873ba37131b0494d3aa36720d38e07f21"
+
+[[output]]
+path = "fuzz/fuzz_targets/adapter_url.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/adapter_url.toml"
+sha256 = "14fdce5e53f85f0bc87912a03632a575469b622c308d8293dc1397fbfaa0c17e"
+
+[[output]]
+path = "fuzz/fuzz_targets/day_book.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/day_book.toml"
+sha256 = "a3ae10bd1c10422677732ebdfe40f590b8f19b6e3c9ead20b72c9992b33a4878"
+
+[[output]]
+path = "fuzz/fuzz_targets/door_ask.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/door_ask.toml"
+sha256 = "c9b6f4282a090b60fde90cd6e5e99b23f33ba77f51442a37dd85d44ff4bf4aae"
+
+[[output]]
+path = "fuzz/fuzz_targets/door_serve.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/door_serve.toml"
+sha256 = "63ef3a5d8e82d6be0482f76b7759422160e93ab1d6757c3859c283cbc1e22f03"
+
+[[output]]
+path = "fuzz/fuzz_targets/fs_open.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/fs_open.toml"
+sha256 = "7533f32a76a33d30e07520d5b9ead5515406b2ce9c78aab5f8cf97cafc4544fb"
+
+[[output]]
+path = "fuzz/fuzz_targets/gate_answer.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/gate_answer.toml"
+sha256 = "7e5fb7b4bdd8448258f379cb193eb7f520493385a24135d872b052113992e57c"
+
+[[output]]
+path = "fuzz/fuzz_targets/gate_paths.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/gate_paths.toml"
+sha256 = "79fa942696ca0ff84ae39073ebda21ab451e3d6e62b7a50f4ed3e69a301769fe"
+
+[[output]]
+path = "fuzz/fuzz_targets/git_show.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/git_show.toml"
+sha256 = "2532251aa737a72284a5e7c4720d003e7ea408b5443a7dca430303ac74c73f42"
+
+[[output]]
+path = "fuzz/fuzz_targets/grant_paths.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/grant_paths.toml"
+sha256 = "1caeac89000915775710996cf0ad57d6eec143c5798511dd66e6141c2ba4def3"
+
+[[output]]
+path = "fuzz/fuzz_targets/graphql_operation.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/graphql_operation.toml"
+sha256 = "083e860b1c05c3def96adf0dd0792537ca14fa1c3a97980a27f1e49ac443262d"
+
+[[output]]
+path = "fuzz/fuzz_targets/log_lines.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/log_lines.toml"
+sha256 = "7a087cf028f4517ead5b04ed99e3520cd33bb838f455ef1ff5ae6f59669720cc"
+
+[[output]]
+path = "fuzz/fuzz_targets/model_chat.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/model_chat.toml"
+sha256 = "4dbd8a3b39cab6fbfc6a61ef5a3f2e7e1cd08cc0b75a9d41f93846ee0f7038f7"
+
+[[output]]
+path = "fuzz/fuzz_targets/origins.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/origins.toml"
+sha256 = "d1941ed4cf3fda5b9affb1fc558b83fa2ca6b520077c3305620f43aeaf09dea9"
+
+[[output]]
+path = "fuzz/fuzz_targets/page_js.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/page_js.toml"
+sha256 = "04a583b5d1cf53fb4d6ea708fba0bd3e0bdae64ef6156dd3dde44e5c35ead56a"
+
+[[output]]
+path = "fuzz/fuzz_targets/run_clean.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/run_clean.toml"
+sha256 = "a60ac75782715091c39557fde0c4149815429cfe15f51f885882cf28280f1111"
+
+[[output]]
+path = "fuzz/fuzz_targets/run_module.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/run_module.toml"
+sha256 = "ebfa038b8f8dc49c22dc9d217b4c124e3fdb50aa1517f934cae7cc884620dd2d"
+
+[[output]]
+path = "fuzz/fuzz_targets/wasm_load.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/wasm_load.toml"
+sha256 = "115fb286740854516f86566b9172a3e462e53d197f46a76ebfc30f81545f3a95"
