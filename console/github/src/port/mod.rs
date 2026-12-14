@@ -24,6 +24,7 @@ mod site;
 mod tickets;
 mod writes;
 
+pub(crate) use code_host::relation;
 pub use code_host::{project_of, WORKFLOW_RUNS_FORBIDDEN};
 pub(crate) use identity::read_grant;
 pub(crate) use named::Named;

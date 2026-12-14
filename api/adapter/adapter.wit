@@ -2355,6 +2355,9 @@ interface outcome {
     target: option<target-name>,
     /// Who filed it; None where the site names nobody.
     author: option<account>,
+    /// How its author stands to the project, as the site records it with
+    /// the item; None where the site does not say.
+    author-relation: option<relation>,
     /// The ticket it is a part of: P exactly when the `parts` read of P
     /// holds this ticket. None when it is a part of none.
     parent: option<ref-ticket-key>,
