@@ -596,6 +596,67 @@ fn a_cursor_the_site_did_not_write_is_refused_by_name() {
     }
 }
 
+/// A runner that answers the delta's question of changes with none and
+/// every page of the repository's comments of `acme/delta` with a full
+/// one of 100 notes on change 11: the comments read cannot finish.
+struct Flood {
+    asked: Asked,
+}
+
+impl GhRunner for Flood {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            return Ok(
+                r#"{"data":{"repository":{"databaseId":7040,"pullRequests":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#
+                    .to_string(),
+            );
+        }
+        let query = args
+            .get(1)
+            .and_then(|p| p.strip_prefix("repos/acme/delta/issues/comments?"))
+            .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("page=")))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        let page: usize = query.parse().map_err(|_| "no page of the comments")?;
+        let notes: Vec<String> = (1..=100)
+            .map(|i| {
+                let id = (page - 1) * 100 + i;
+                format!(
+                    r#"{{"id":{id},"html_url":"https://github.com/acme/delta/pull/11#issuecomment-{id}","body":"Note {id}.","created_at":"2026-01-01T00:11:00Z","updated_at":"2026-01-01T00:11:00Z","user":{{"login":"alice","id":101,"type":"User"}},"pull_request_url":"https://api.github.com/repos/acme/delta/pulls/11"}}"#
+                )
+            })
+            .collect();
+        Ok(format!("[{}]", notes.join(",")))
+    }
+}
+
+#[test]
+fn a_comments_read_that_reaches_its_bound_on_a_full_page_is_too_large() {
+    // The bound of the comments read is thirty pages: a read whose last
+    // page was full saw no end of the list, so it answers the refusal,
+    // as the changes side does, never its truncated delta as a whole
+    // page. And no thirty-first page is asked.
+    let asked = Asked::default();
+    let runner = Flood {
+        asked: Arc::clone(&asked),
+    };
+    let mut gh = GitHub::new("acme/delta", Box::new(runner));
+    assert_eq!(
+        gh.delta(None, ALL_MAX),
+        Err(Outcome::Unread(Unread::TooLarge))
+    );
+    let asked = asked.lock().unwrap();
+    let pages = asked
+        .iter()
+        .filter(|a| a.contains("issues/comments"))
+        .count();
+    assert_eq!(pages, 30, "the read took the bound of pages and no more");
+    assert!(
+        !asked.iter().any(|a| a.contains("page=31")),
+        "a thirty-first page was asked"
+    );
+}
+
 /// A runner that answers every question with a full page of 100 open pull
 /// requests of `acme/vast`, which holds 1100, and says another follows.
 struct Endless {

@@ -49,7 +49,8 @@ use super::change::PER_PAGE;
 const PULL_PAGES_MAX: usize = 50;
 
 /// The most pages of the repository's comments one delta read takes, the
-/// count the change read holds its review notes to.
+/// count the change read holds its review notes to. A read that reaches
+/// it on a full page is `Unread(TooLarge)`: a delta never answers `Cut`.
 const COMMENT_PAGES_MAX: usize = 30;
 
 /// Which list a delta item stands in: its place after its time.
@@ -374,6 +375,7 @@ impl GitHub {
             .unwrap_or_default();
         let mut all: Vec<(Key, ChangeNo, Comment)> = Vec::new();
         let mut last: Option<u64> = None;
+        let mut full = false;
         for page in 1..=COMMENT_PAGES_MAX {
             let path = format!(
                 "repos/{}/issues/comments?per_page={PER_PAGE}&page={page}{since}",
@@ -386,7 +388,7 @@ impl GitHub {
             if items.len() > PER_PAGE {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
-            let full = items.len() == PER_PAGE;
+            full = items.len() == PER_PAGE;
             let mut touched: Vec<(usize, String, At)> = Vec::new();
             for f in items {
                 let id = f.id.ok_or(malformed())?;
@@ -459,6 +461,9 @@ impl GitHub {
             if !full {
                 break;
             }
+        }
+        if full {
+            return Err(Outcome::Unread(Unread::TooLarge));
         }
         Ok(all)
     }
