@@ -14,10 +14,13 @@
 //!     started here, read off the arguments it is started with.
 //!   console init-product <branch> [--dry-run]
 //!     The missing contract files, on tehas/init-product off origin/<branch>,
-//!     pushed with gh's credentials and proposed in a pull request. Exit 0
-//!     the pull request is open, or nothing is missing, 1 git or gh failed or
-//!     the branch is already on origin, 64 usage, 78 <branch> is that branch
-//!     or a setting is missing.
+//!     pushed with gh's credentials and proposed in a pull request. Where the
+//!     operator's adapter serves the ports the pull request opens through the
+//!     code host port and no gh runs; the words it says and the exits are the
+//!     same. Exit 0 the pull request is open, or nothing is missing, 1 git or
+//!     gh failed, the open was refused, or the branch is already on origin,
+//!     64 usage, 78 <branch> is that branch, a setting is missing, or the
+//!     operator's adapter cannot be reached.
 
 use serde_json::Value;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -883,18 +886,15 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
         ));
         return Err(1);
     }
-    let args = [
-        "pr", "create", "--repo", &name, "--base", branch, "--head", HEAD, "--title", COMMIT,
-        "--body", &body,
-    ];
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let opened = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-    tehas_core::out!("{}", opened.out);
-    if opened.ok() {
-        return Ok(0);
+    let host_lookup = tehas_core::features::env_lookup;
+    let opened = open_proposal(&name, branch, &body, &Ask::of_the_host(&host_lookup));
+    if let Some(text) = &opened.out {
+        tehas_core::out!("{text}");
     }
-    complain(&not_opened(&opened.err));
-    Ok(1)
+    if let Some(line) = &opened.line {
+        complain(line);
+    }
+    Ok(opened.rc)
 }
 
 /// The line for a pull request gh did not open: our words and the outcome's
@@ -917,17 +917,6 @@ struct Opened {
     /// it did not.
     line: Option<String>,
     rc: u8,
-}
-
-impl Opened {
-    /// Nothing asked and nothing said.
-    fn nothing() -> Opened {
-        Opened {
-            out: None,
-            line: None,
-            rc: 0,
-        }
-    }
 }
 
 /// What the open is given: the parts of the host the branch settles on, as
@@ -962,12 +951,80 @@ impl<'a> Ask<'a> {
 
 /// The open of the proposal's pull request, the one place that decides who
 /// answers it: the operator's site where the adapter serves the ports, the
-/// host's gh with the line as today otherwise.
+/// host's gh with the line as today otherwise. The settle is asked once,
+/// before either branch, and its refusal stops the run with 78 and no gh.
 fn open_proposal(name: &str, branch: &str, body: &str, ask: &Ask<'_>) -> Opened {
     match crate::wiring::settle(ask.lookup, ask.home.as_deref(), ask.pin.clone(), ask.settle) {
-        crate::wiring::Settled::Site(_site) => Opened::nothing(),
-        crate::wiring::Settled::Refused(_why) => Opened::nothing(),
-        crate::wiring::Settled::Direct => Opened::nothing(),
+        crate::wiring::Settled::Site(site) => open_on_site(site, branch, body),
+        crate::wiring::Settled::Refused(why) => Opened {
+            out: None,
+            line: Some(format!("tehas init-product: {why}")),
+            rc: 78,
+        },
+        crate::wiring::Settled::Direct => {
+            let args = [
+                "pr", "create", "--repo", name, "--base", branch, "--head", HEAD, "--title",
+                COMMIT, "--body", body,
+            ]
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<String>>();
+            let ran = (ask.run_gh)("gh", &args);
+            let out = ran.out.clone();
+            if ran.ok() {
+                return Opened {
+                    out: Some(out),
+                    line: None,
+                    rc: 0,
+                };
+            }
+            Opened {
+                out: Some(out),
+                line: Some(not_opened(&ran.err)),
+                rc: 1,
+            }
+        }
+    }
+}
+
+/// The open asked of the operator's site: one `open_change` of the code host
+/// writes port, carrying the base, the head, the title and the body the gh
+/// line carries today. It says the gh branch's words and takes its exits:
+/// the outcome's line through `not_opened` on a refusal, where a person opens
+/// the change on an open.
+fn open_on_site(mut site: Box<dyn tehas_ports::Site>, branch: &str, body: &str) -> Opened {
+    use tehas_ports::{Actor, Branch, Caller, Scope, Site};
+    let (Ok(head), Ok(base)) = (Branch::new(HEAD), Branch::new(branch)) else {
+        return Opened {
+            out: None,
+            line: Some(not_opened("its branches are no branch names")),
+            rc: 1,
+        };
+    };
+    let new = tehas_ports::NewChange {
+        head,
+        base,
+        title: COMMIT.to_string(),
+        body: tehas_ports::Body::Text(body.to_string()),
+        draft: false,
+        closes: Vec::new(),
+    };
+    let (by, c) = (Actor::Ours(Scope::Full), Caller::new("init-product"));
+    let asked = match site.code_host_writes(&by, c) {
+        Ok(mut writes) => writes.open_change(&new),
+        Err(outcome) => Err(outcome),
+    };
+    match asked {
+        Ok(posted) => Opened {
+            out: Some(posted.link.as_str().to_string()),
+            line: None,
+            rc: 0,
+        },
+        Err(e) => Opened {
+            out: None,
+            line: Some(not_opened(e.line())),
+            rc: 1,
+        },
     }
 }
 
