@@ -89,9 +89,37 @@ pub fn login_of(text: &[u8]) -> Option<String> {
         .then(|| line.to_string())
 }
 
-/// The login of the app the factory acts as, which the lookup of the app's
-/// installation wrote under `home`; None before it has.
+/// The login of the app the factory acts as. Without an upstream the file
+/// under `home` answers, as the lookup of the app's installation wrote it;
+/// None before it has. With an upstream named the environment answers as
+/// [`crate::accounts`] does: the line the load exported, when it is of the
+/// App's shape, and nothing when no such line answers. A reader of this
+/// file and a reader of the accounts therefore never part on who the bot
+/// is.
 pub fn bot_login(home: &Path) -> Option<String> {
+    if load::names_upstream(&env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default()) {
+        let login = env::var("TEHAS_BOT_LOGIN").unwrap_or_default();
+        return load::bot_login_shape(&login).then_some(login);
+    }
+    login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)
+}
+
+/// The login a poll adopts as its bot when its settings name none: with an
+/// upstream named, the environment's line when it answers, and with no line
+/// at all the file a mint of this poll wrote after the load answered. Both
+/// answers are kept to the shape of an App, so the poll adopts no login the
+/// load would have refused: a line of no shape adopts nothing, file or not,
+/// and a file of no shape answers none. Without an upstream the file
+/// answers as ever and the environment's line stands aside.
+pub fn adoptable_login(home: &Path) -> Option<String> {
+    if load::names_upstream(&env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default()) {
+        let line = env::var("TEHAS_BOT_LOGIN").unwrap_or_default();
+        if !line.is_empty() {
+            return load::bot_login_shape(&line).then_some(line);
+        }
+        let login = login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)?;
+        return load::bot_login_shape(&login).then_some(login);
+    }
     login_of(&std::fs::read(Home::new(home).state(State::BotLogin)).ok()?)
 }
 
@@ -427,5 +455,156 @@ mod tests {
         assert_eq!(line("sleep", &["9"], Duration::from_secs(1)), None);
         assert!(began.elapsed() < Duration::from_secs(5));
         assert_eq!(GIT_WAIT, Duration::from_secs(30));
+    }
+
+    /// The two environment names the bot answer reads, held against the
+    /// other tests of this binary while a case sets them.
+    struct BotEnv {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        kept: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    static BOT_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    impl BotEnv {
+        fn set(upstream: Option<&str>, bot: Option<&str>) -> BotEnv {
+            let lock = BOT_ENV.lock().unwrap_or_else(|e| e.into_inner());
+            let names = ["TEHAS_ADAPTER_UPSTREAM", "TEHAS_BOT_LOGIN"];
+            let kept = names
+                .iter()
+                .map(|n| (*n, env::var_os(n)))
+                .collect::<Vec<_>>();
+            for (name, value) in names.into_iter().zip([upstream, bot]) {
+                match value {
+                    Some(v) => env::set_var(name, v),
+                    None => env::remove_var(name),
+                }
+            }
+            BotEnv { _lock: lock, kept }
+        }
+    }
+
+    impl Drop for BotEnv {
+        fn drop(&mut self) {
+            for (name, value) in &self.kept {
+                match value {
+                    Some(v) => env::set_var(name, v),
+                    None => env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    /// The home's `state/github/login`, one line.
+    fn write_file_login(home: &Path, login: &str) {
+        let p = Home::new(home).state(State::BotLogin);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, format!("{login}\n")).unwrap();
+    }
+
+    /// With an upstream named the load is the one answer for who the bot
+    /// is, and the load takes the environment's line in place of the file:
+    /// a reader of this file sees the line the manager wrote, never the
+    /// file's login of its own accord.
+    #[test]
+    fn with_an_upstream_named_the_environments_line_is_the_bot() {
+        let _env = BotEnv::set(
+            Some("https://adapter.example.org"),
+            Some("acme-gateway[bot]"),
+        );
+        let d = crate::testdir::TestDir::new("bot-login-line");
+        write_file_login(d.path(), "old-app[bot]");
+        assert_eq!(bot_login(d.path()).as_deref(), Some("acme-gateway[bot]"));
+    }
+
+    /// With an upstream named and no line, none answers: neither the
+    /// absent file nor a file of the App's shape stands in for the line,
+    /// as accounts answers none to such a run. A line no App owns answers
+    /// none too.
+    #[test]
+    fn with_an_upstream_named_and_no_line_no_login_answers() {
+        let _env = BotEnv::set(Some("https://adapter.example.org"), None);
+        let d = crate::testdir::TestDir::new("bot-login-none");
+        assert_eq!(bot_login(d.path()), None, "no file and no line");
+        write_file_login(d.path(), "old-app[bot]");
+        assert_eq!(
+            bot_login(d.path()),
+            None,
+            "the file answers no bot of its own"
+        );
+        env::set_var("TEHAS_BOT_LOGIN", "not-a-bot");
+        assert_eq!(bot_login(d.path()), None, "a line of no App's shape");
+    }
+
+    /// Without an upstream the file answers as ever: the App-shaped login
+    /// it holds, whether or not the environment happens to carry a line.
+    #[test]
+    fn without_an_upstream_the_file_still_answers() {
+        let _env = BotEnv::set(None, None);
+        let d = crate::testdir::TestDir::new("bot-login-file");
+        assert_eq!(bot_login(d.path()), None, "no file answers none");
+        write_file_login(d.path(), "old-app[bot]");
+        assert_eq!(bot_login(d.path()).as_deref(), Some("old-app[bot]"));
+    }
+
+    /// With an upstream named and a line in the environment, the line is
+    /// the adoption answer too, and of the App's shape only: a line the
+    /// load would refuse by shape adopts nothing, file or not.
+    #[test]
+    fn the_adoption_answers_the_line_and_refuses_a_line_of_no_shape() {
+        let _env = BotEnv::set(
+            Some("https://adapter.example.org"),
+            Some("acme-gateway[bot]"),
+        );
+        let d = crate::testdir::TestDir::new("adopt-line");
+        write_file_login(d.path(), "old-app[bot]");
+        assert_eq!(
+            adoptable_login(d.path()).as_deref(),
+            Some("acme-gateway[bot]"),
+            "the line the load carries is the adoption answer"
+        );
+        env::set_var("TEHAS_BOT_LOGIN", "a--b[bot]");
+        assert_eq!(
+            adoptable_login(d.path()),
+            None,
+            "a line of no App's shape adopts nothing, file or not"
+        );
+    }
+
+    /// With an upstream named and no line at all, the file a mint of this
+    /// poll wrote after the load answers, kept to the shape of an App: no
+    /// poll adopts a login the load would have refused by shape.
+    #[test]
+    fn the_adoption_takes_a_shaped_file_when_no_line_answers() {
+        let _env = BotEnv::set(Some("https://adapter.example.org"), None);
+        let d = crate::testdir::TestDir::new("adopt-file");
+        assert_eq!(adoptable_login(d.path()), None, "no file and no line");
+        write_file_login(d.path(), "a--b[bot]");
+        assert_eq!(
+            adoptable_login(d.path()),
+            None,
+            "a file the load would refuse by shape is not adopted"
+        );
+        write_file_login(d.path(), "acme-app[bot]");
+        assert_eq!(
+            adoptable_login(d.path()).as_deref(),
+            Some("acme-app[bot]"),
+            "the login of a mint that wrote the file after the load is adopted"
+        );
+    }
+
+    /// Without an upstream the file answers the adoption as ever, and the
+    /// environment's line stands aside, as it does for the shared answer.
+    #[test]
+    fn the_adoption_without_an_upstream_keeps_to_the_file() {
+        let _env = BotEnv::set(None, Some("other[bot]"));
+        let d = crate::testdir::TestDir::new("adopt-no-upstream");
+        assert_eq!(adoptable_login(d.path()), None, "no file answers none");
+        write_file_login(d.path(), "old-app[bot]");
+        assert_eq!(
+            adoptable_login(d.path()).as_deref(),
+            Some("old-app[bot]"),
+            "without an upstream the file answers, line aside"
+        );
     }
 }

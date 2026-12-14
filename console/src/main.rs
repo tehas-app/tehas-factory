@@ -452,6 +452,22 @@ mod wiring {
         tehas_github::host_gh()
     }
 
+    /// The instance's home and the project's id on record read there: the
+    /// pair an operator's site asks of its caller, which the start hands
+    /// the adapter's side of its read. No home names no id.
+    pub(crate) fn home_pin() -> (
+        Option<std::path::PathBuf>,
+        Result<Option<tehas_ports::ProjectId>, String>,
+    ) {
+        match tehas_core::home::Home::from_env() {
+            Some(home) => (
+                Some(home.root().to_path_buf()),
+                tehas_github::project_pin(home.root()),
+            ),
+            None => (None, Ok(None)),
+        }
+    }
+
     /// A tickets handle on `repo`, asking the site through `program`, each
     /// call in `bound`: the console's one write handle of the instance's
     /// repository, so it carries the pin of the id on record (#3437,
@@ -533,6 +549,50 @@ mod wiring {
             .with_pin(tehas_github::project_pin(home));
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
+    }
+
+    /// The settle of the operator's site, the shape of
+    /// `tehas_ops::github::operator_site_in`: the environment `lookup`, the
+    /// instance's `home` and the project's `pin` on record answer the site,
+    /// its absence, or the refusal. A law of the plan drives its own settle,
+    /// as the start's laws drive the read beside it.
+    pub(crate) type Settle = fn(
+        &dyn Fn(&str) -> Option<String>,
+        Option<&std::path::Path>,
+        Result<Option<tehas_ports::ProjectId>, String>,
+    )
+        -> Result<Option<std::boxed::Box<dyn tehas_ports::Site>>, String>;
+
+    /// What the settle of the plan's writes gave, the three answers:
+    /// `Direct` is today's path, the host's gh and the handles of
+    /// `blueprints`; `Refused` is the line naming why the operator's site
+    /// cannot be had, and on a refusal no gh runs; `Site` is the operator's
+    /// site, whose handles the notices and the filing ask.
+    pub(crate) enum Settled {
+        Direct,
+        Refused(String),
+        Site(std::boxed::Box<dyn tehas_ports::Site>),
+    }
+
+    /// The one settle the plan's writes follow, beside `blueprints`: the
+    /// branch of the start, held as one function a law can drive. The pair
+    /// (`home`, `pin`) is `home_pin`'s, given by the caller so a law hands
+    /// its own, and `ask` is `tehas_ops::github::operator_site_in` where the
+    /// command runs. The console reads no socket directory of its own: the
+    /// settle is the start's rule, the environment first and then the
+    /// dispatcher's drop in, and its refusals pass through in their own
+    /// words.
+    pub(crate) fn settle(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        home: Option<&std::path::Path>,
+        pin: Result<Option<tehas_ports::ProjectId>, String>,
+        ask: Settle,
+    ) -> Settled {
+        match ask(lookup, home, pin) {
+            Ok(None) => Settled::Direct,
+            Ok(Some(site)) => Settled::Site(site),
+            Err(why) => Settled::Refused(why),
+        }
     }
 
     /// The gh of the release read: the host's, handed the release read's own
@@ -1307,6 +1367,39 @@ mod wiring {
     }
 }
 
+/// One asset of the newest release of `repo`, asked without a credential:
+/// the signed vetted list and its bundle ride a public release, so no
+/// token is needed and none is sent. The console's wiring brings the code
+/// host, as ops names none of its own.
+fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, String> {
+    let mut host = wiring::anon_code_host(repo).map_err(|o| o.line().to_string())?;
+    let release = host
+        .latest_release()
+        .map_err(|o| o.line().to_string())?
+        .ok_or_else(|| "the repository has no release".to_string())?;
+    let file = tehas_ports::FileName::new(name).map_err(|_| "not a file name".to_string())?;
+    // A list is a few kilobytes and its bundle the size of a certificate
+    // chain: one megabyte is far above both, and far below anything that
+    // is no list.
+    let mut bytes: Vec<u8> = Vec::new();
+    host.download(&release.tag, &file, 1 << 20, &mut bytes)
+        .map_err(|o| o.line().to_string())?;
+    Ok(bytes)
+}
+
+/// Whether a fetched list and bundle stand for the release's allowed
+/// identities. Until a release ships the pinned trust root the signature
+/// check needs, nothing verifies, and the host keeps the list it last
+/// accepted. Answering yes without a root would take the gate off its
+/// signing, so this answers no.
+fn vetted_check(
+    _: &[u8],
+    _: &[u8],
+    _: &[tehas_core::plugin::vetted::AllowedIdentity],
+) -> Result<(), String> {
+    Err("this release builds no verifier for the vetted list".to_string())
+}
+
 fn mask_stdin() -> io::Result<()> {
     let mut given = Vec::new();
     io::stdin().read_to_end(&mut given)?;
@@ -1380,6 +1473,8 @@ fn main() -> ExitCode {
                     &given[1..],
                     &wiring::releases,
                     &wiring::carry_tickets,
+                    &vetted_asset,
+                    &vetted_check,
                 ))
             }
             Some("usage") => return ExitCode::from(commands::usage(&given[1..])),

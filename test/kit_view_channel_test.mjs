@@ -929,6 +929,17 @@ test("an output past 1 MiB is refused, and an answer past it is a failure", asyn
   done(v);
 });
 
+test("an output's files keys reach the view unchanged, a nested name among them", async () => {
+  const v = view();
+  await ready(v);
+  const nested = api("plugin-view-output.nested.json");
+  v.el.output({ run: nested.run, files: nested.files });
+  await settle();
+  assert.deepEqual(v.got.at(-1).files, nested.files, "the keys reach the view as they are");
+  assert.ok("sub/a.json" in v.got.at(-1).files, "the nested key is among them");
+  done(v);
+});
+
 test("a press the page cannot run is refused by code, and the view gets a new nonce", async () => {
   for (const [d, code] of [
     [null, "action"],

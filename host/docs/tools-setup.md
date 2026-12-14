@@ -34,7 +34,7 @@ exit 78, since the shell that sources the file would read it otherwise.
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
-| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them; one of the three without `--upstream`, or an option given twice, exits 64. The GitHub App is still required |
+| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them and takes out of `instance.env` the three companion lines an earlier upstream run left, saying each one as it goes; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the GitHub App step: it asks no App question, makes no App, writes no `TEHAS_GITHUB_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before |
 | `--upstream-spki "<pin>[ <pin>]"` | One or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space. Written to `TEHAS_ADAPTER_UPSTREAM_SPKI` double quoted, held to the setting's rule |
 | `--upstream-cert <path>` | The absolute path of the client certificate the adapter host presents to the upstream. Written to `TEHAS_ADAPTER_UPSTREAM_CERT`. The path is checked by the setting's rule and the file is never opened: root owns it and setup runs as the person |
 | `--upstream-cert-key <path>` | The absolute path of that certificate's key. Written to `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, checked as a path and never opened like the certificate |
@@ -60,7 +60,12 @@ adapter host's unit, as `install.sh` prints its later line:
 ([bootstrap.sh](/tools-releases#bootstrapsh)). A differing upstream line in
 `instance.env` is replaced only with `--force`, as for every other setting.
 
-With `--new-app`, after the endpoint check:
+With an upstream named this step is skipped: `--new-app`, `--app-id` and
+`--app-key-file` are not acted on, no key is installed and no App is made,
+and the run says the options are not used. The bot's login is then the
+`TEHAS_BOT_LOGIN` line the factory's manager writes in `instance.env`
+([adapter-upstream](/contract#adapter-upstream)). With `--new-app` on the app path,
+after the endpoint check:
 
 - It asks GitHub whether the owner is an organisation (`GET /users/<owner>`)
   and builds the app's manifest: Contents, Issues, Pull requests and Commit
@@ -122,14 +127,21 @@ In order, stopping at the first step that fails:
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
    unless git already has a name or an email, which it keeps. git's credential
-   helper for `github.com` is the app's `~/tehas/shim/gh`, given as
+   helper for `github.com` is the app's `~/tehas/shim/gh` (with an upstream
+   named, the factory's), given as
    environment-level configuration, which outranks git's files: nothing is
    written to them. That helper is what lets plain git read a private
    product's remote: the clone in step 4 and the fetches of
    [tehas dispatch](/operating), [tehas update](/operating) and
    [tehas status](/tools-status#tehas-status). A helper in git's files is never
    printed: it is a command an operator wrote and can hold a token. A git
-   config file git cannot open stops the run with 78 here.
+   config file git cannot open stops the run with 78 here. With an upstream
+   named the run's git and gh children read no git config file and no netrc
+   of the person's at all (`GIT_CONFIG_GLOBAL=/dev/null`,
+   `GIT_CONFIG_NOSYSTEM=1`, `NETRC=/dev/null`, and their HOME is a directory
+   of the run's own, empty, under the instance's state directory), so that
+   stop is the direct path's: on the upstream path no file of the person's
+   can answer for git or gh.
 4. It clones the product to `~/tehas/repos/<name>` when there is no checkout.
    A checkout it finds, such as one `tehas state unpack` brought from another
    host, it fetches from origin and fast-forwards on the branch it is on, with
@@ -139,7 +151,9 @@ In order, stopping at the first step that fails:
    a line `no fast-forward of the product checkout <path> (<why>); the checkout
    was left as it is`, and goes on with its status unchanged.
 5. It runs `install.sh` from the same tree as the command, then
-   [tehas labels](#tehas-labels).
+   [tehas labels](#tehas-labels). With an upstream named neither the run nor
+   `install.sh` makes labels, and each says the skip: this release leaves
+   the labels out, and industry create and upgrade make them.
 6. Unless `--no-build`: it builds the sandbox image when there is none, when
    it is not on the commit `PI_RUKAS_FOLLOW` resolves to, when the instance's
    `sandbox.Dockerfile`, or a file it copies, is not the one the image was
@@ -167,7 +181,14 @@ In order, stopping at the first step that fails:
    tidy's own label edits are not held to the id yet. An answer whose
    id differs from the one on record stops the run with 1 and names
    both ids, or says its own read failed where that read failed: the
-   project was made again under its name, or the name moved. It prints
+   project was made again under its name, or the name moved. On the
+   upstream path the id comes through a token minted through the
+   upstream, not from the app; when no adapter host answers yet, the run
+   says so in one line and leaves the pin and the ids of the accounts to
+   the first `tehas update`, which records the pin and then the ids
+   through the mint. An update that gets no token minted moves nothing
+   and stops with 78, its line saying whether no adapter host answers or
+   the mint was refused, and what to do. It prints
    the dashboard's address.
 
 A second run changes nothing that is right: a value that is there is kept, no
@@ -217,6 +238,8 @@ label. Run again, it puts their colours and descriptions back. The labels are
 the rows of `host/labels.tsv`, compiled into the console: the copy that
 `install.sh` puts in `~/tehas/lib/labels.tsv` is not read. A change to that
 file comes with a new console, and owes the `labels` step of the same update.
+On a first install, a `tehas labels` that fails leaves the core units enabled
+and only the `labels` step owed: `tehas update` makes the labels then.
 It says `made the tehas labels`, or names the first label it could not make
 and why, and a label that cannot be made stops none of the others. Its words
 are not contract; its exit status is. It needs `TEHAS_REPO` and no other

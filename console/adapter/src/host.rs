@@ -469,21 +469,47 @@ impl wh::Host for Data {
             eprintln!("adapter[{}]: {line}", self.instance);
         }
         if persisted {
-            if let Ok(answer) = &out {
+            if let Ok(answer) = &mut out {
                 let repository = self.table.as_ref().and_then(|t| t.repository.clone());
-                if let Some(why) = refused_persisted_answer(&answer.body, repository.as_deref()) {
-                    // The whole answer goes: the adapter gets the refusal
-                    // and never the answer, and the line names the count
-                    // alone, no id and no name of another repository. The
-                    // refusal takes `secret`, the port's one rule for an
-                    // answer the host holds back, though the port's own
-                    // words for it are a secret the host keeps: the host
-                    // keeps a held answer back whatever its content was,
-                    // and the gate's record says refused as the adapter
-                    // was told.
-                    eprintln!("adapter[{}]: {why}", self.instance);
-                    self.gate.hold_answer(wh::Rule::Secret);
-                    out = Err(wh::Error::RefusedAfterSend(wh::Rule::Secret));
+                match checked_persisted_answer(&answer.body, repository.as_deref()) {
+                    Checked::Pass => {}
+                    Checked::Cut { body, cut } => {
+                        // The cut body is the answer's own bytes with
+                        // the refused closers spliced down to their
+                        // coordinates: the line names the count of the
+                        // nodes cut and nothing else of the answer.
+                        eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        // A `content-length` on the answer names the
+                        // body the cut just replaced, and would tell
+                        // the size of the dropped content: the adapter
+                        // reads that header by the port's allow list.
+                        // Its value goes with the body it now rides.
+                        // It is set in place, in the case the origin
+                        // sent it, as the answer's headers are matched
+                        // apart from case where the gate lets them
+                        // through; one that came absent is left absent.
+                        let length = body.len().to_string();
+                        for (k, v) in answer.headers.iter_mut() {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                *v = length.clone();
+                            }
+                        }
+                        answer.body = body;
+                    }
+                    Checked::Refused { why } => {
+                        // The whole answer goes: the adapter gets the refusal
+                        // and never the answer, and the line names the count
+                        // alone, no id and no name of another repository. The
+                        // refusal takes `secret`, the port's one rule for an
+                        // answer the host holds back, though the port's own
+                        // words for it are a secret the host keeps: the host
+                        // keeps a held answer back whatever its content was,
+                        // and the gate's record says refused as the adapter
+                        // was told.
+                        eprintln!("adapter[{}]: {why}", self.instance);
+                        self.gate.hold_answer(wh::Rule::Secret);
+                        out = Err(wh::Error::RefusedAfterSend(wh::Rule::Secret));
+                    }
                 }
             }
         }
@@ -660,6 +686,10 @@ pub struct Runtime {
     /// The installed adapter's route table, loaded: None where none is
     /// installed beside the component.
     table: Option<Arc<Table>>,
+    /// The repository the instance's setting gives, where it gives one:
+    /// the words the host names each instance of its component with,
+    /// once, before the instance's first call (`instance`).
+    repository: Option<String>,
 }
 
 /// The route table beside `component`, at the path of its release's
@@ -865,6 +895,7 @@ impl Runtime {
             instance: instance.to_string(),
             site_hosts: site_hosts.to_vec(),
             table,
+            repository: repository.map(str::to_string),
         })
     }
 
@@ -911,8 +942,31 @@ pub fn instance(
     // The adapter host reads no state store: the links and the bot id are
     // the caller's, carried with its calls and read through the desk, and
     // the caller holds the pin over the socket.
-    Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
-        .map_err(|why| format!("the adapter does not answer: {why}"))
+    let adapter = Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
+        .map_err(|why| format!("the adapter does not answer: {why}"))?;
+    // The naming of the instance: the host says the one repository this
+    // component serves to the site once, with the words the instance's
+    // setting gives, before the instance's first call. A copy built
+    // before the naming hears nothing and serves as it did; a setting
+    // that gives no repository, or none the release's rules would have,
+    // names none. The words are split only here, where the setting's
+    // one word becomes the two the world asks for.
+    if let Some(repo) = rt
+        .repository
+        .as_deref()
+        .filter(|repo| tehas_core::release::repo_ok(repo))
+    {
+        if let Some((owner, name)) = repo.split_once('/') {
+            p::Site::configure_instance(
+                &adapter,
+                &p::InstanceWords {
+                    owner: owner.to_string(),
+                    name: name.to_string(),
+                },
+            );
+        }
+    }
+    Ok(adapter)
 }
 
 /// One of the [`MAX_LIVE`] places, freed when the connection's thread
@@ -1036,6 +1090,9 @@ mod table_tests;
 
 #[cfg(test)]
 mod loaded_tests;
+
+#[cfg(test)]
+mod naming_tests;
 
 #[cfg(test)]
 mod author_tests;

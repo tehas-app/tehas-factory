@@ -80,17 +80,17 @@ use tehas_ports::{
     ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
     Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
     CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
-    HappenedKind, Identity, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
-    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewRelease,
-    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority, ProjectId,
-    ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote,
-    RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode,
-    SignInState, Site, Standing, Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit,
-    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
-    Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    HappenedKind, Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
+    NewChange, NewRelease, NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority,
+    ProjectId, ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId,
+    Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent,
+    SignInCode, SignInState, Site, Standing, Status, Step, StepPart, Sum, Tag, TagName, Target,
+    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
+    Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 use url::Url;
-use wasmtime::component::{Component, Linker, ResourceAny};
+use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
 use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
@@ -354,11 +354,26 @@ fn sent_of(sent: w::Sent) -> Sent {
     }
 }
 
-/// One pass's instance: its store and the world's exports.
+/// One pass's instance: its store, the world's exports, and the raw
+/// instance beside them. The raw one is kept because the host's typed
+/// view of the world is written without the naming of the instance (see
+/// `bindings` and the build recipe): a call of that export is read off
+/// the instance itself, untyped (`Adapter::name_repository`).
 struct Pass<T: 'static> {
     store: Store<T>,
     world: bindings::Adapter,
+    instance: Instance,
 }
+
+// The site's interface as the instance spells its name: the build
+// recipe reads it from the world's own package line
+// (`api/adapter/adapter.wit`), so the name the raw lookup asks and the
+// name `bindings` resolves are the world's one name, from one source.
+include!(concat!(env!("OUT_DIR"), "/site_name.rs"));
+
+/// The naming the host calls on the site: what a raw lookup asks
+/// there, beside the site's own name (`name_repository`).
+const NAMING: &str = "configure-instance";
 
 /// The pass now entering a call of the adapter: its store is bounded to
 /// the earlier of the deadline the call carries and the host's bound of
@@ -578,7 +593,13 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         let end = cap(None);
         store.data_mut().bounded(end, None);
         store.set_epoch_deadline(ticks_of(end));
-        let world = bindings::Adapter::instantiate(&mut store, component, linker)?;
+        // The instance is made through the linker and read into the
+        // world's typed shape by hand, so the raw instance stays at hand
+        // beside its typed exports: an export the host's own view of the
+        // world does not name is called off it, untyped, below.
+        let pre = linker.instantiate_pre(component)?;
+        let instance = pre.instantiate(&mut store)?;
+        let world = bindings::Adapter::new(&mut store, &instance)?;
         let realms = world
             .tehas_adapter_site()
             .call_realms(&mut store)?
@@ -586,13 +607,58 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             .map(from::realm)
             .collect();
         Ok(Adapter {
-            pass: Arc::new(Mutex::new(Pass { store, world })),
+            pass: Arc::new(Mutex::new(Pass {
+                store,
+                world,
+                instance,
+            })),
             realms,
             until: None,
             links,
             pin,
             bot,
         })
+    }
+
+    /// Names the one repository this copy serves to the site, once,
+    /// before the instance's first handle opens: the site's
+    /// `configure-instance`, called with the owner and the name the
+    /// instance's setting gives, as the world holds them in its
+    /// `instance-words`. The call is raw and untyped on purpose: the
+    /// host's own view of the world is written without the export so
+    /// that a component built before the naming still instantiates
+    /// (`bindings`, the build recipe), and whether a copy has the
+    /// export is told here, off the instance itself. Where it has none,
+    /// the answer is false and the copy is named nothing: every web
+    /// word of its site answers unwired, as the world tells, and the
+    /// instance serves as it did, which is no fault of its own. A call
+    /// that traps past the bound of one call (`bound_pass`) is the same
+    /// clean non-naming: what the site did not hear, it does not hold.
+    /// The host names each instance once, before any of its calls,
+    /// through `Site::configure_instance`.
+    fn name_repository(&self, owner: &str, name: &str) -> bool {
+        let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until, None);
+        let Pass {
+            store, instance, ..
+        } = &mut *pass;
+        let Some(site) = instance.get_export_index(&mut *store, None, SITE) else {
+            return false;
+        };
+        let Some(word) = instance.get_export_index(&mut *store, Some(&site), NAMING) else {
+            return false;
+        };
+        let Some(func) = instance.get_func(&mut *store, word) else {
+            return false;
+        };
+        // The call is at the component's own level, where the world's
+        // record crosses as one argument of its two strings; the lift
+        // lays it in the guest's memory as the canonical ABI asks.
+        let words = [Val::Record(vec![
+            ("owner".to_string(), Val::String(owner.to_string())),
+            ("name".to_string(), Val::String(name.to_string())),
+        ])];
+        func.call(&mut *store, &words, &mut []).is_ok()
     }
 
     /// A call of the site's own exports, or None where it gave no answer:
@@ -604,7 +670,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     ) -> Option<A> {
         let mut pass = lock(&self.pass);
         bound_pass(&mut pass, self.until, None);
-        let Pass { store, world } = &mut *pass;
+        let Pass { store, world, .. } = &mut *pass;
         call(world.tehas_adapter_site(), store).ok()
     }
 
@@ -626,7 +692,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         let opened = {
             let mut pass = lock(&self.pass);
             bound_pass(&mut pass, self.until, None);
-            let Pass { store, world } = &mut *pass;
+            let Pass { store, world, .. } = &mut *pass;
             open(
                 world.tehas_adapter_site(),
                 &mut *store,
@@ -707,6 +773,16 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
 /// holds the files a write call is given, which the adapter's `blobs`
 /// import reads.
 impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Adapter<T> {
+    /// The naming of the instance, spoken once by the host before the
+    /// instance's first call. It goes raw, not through the bindings:
+    /// the host's own view of the world is written without the export
+    /// so that a copy built before the naming still instantiates
+    /// (`name_repository`, the build recipe); a copy that has no export
+    /// to hear it hears nothing and serves as it did.
+    fn configure_instance(&self, words: &InstanceWords) {
+        self.name_repository(&words.owner, &words.name);
+    }
+
     /// Asked once, when the pass's instance was made.
     fn realms(&self) -> &[Realm] {
         &self.realms
@@ -1019,7 +1095,7 @@ impl<T: Given + Send + 'static> Handle<T> {
     ) -> Result<Result<W, w::Outcome>, Fault> {
         let mut pass = lock(&self.pass);
         bound_pass(&mut pass, self.until, entry);
-        let Pass { store, world } = &mut *pass;
+        let Pass { store, world, .. } = &mut *pass;
         call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
 
@@ -1171,7 +1247,7 @@ impl<T: Given + Send + 'static> Handle<T> {
     ) -> Got<Result<Result<W, w::Outcome>, Fault>> {
         let mut pass = lock(&self.pass);
         bound_pass(&mut pass, self.until, Some(entry));
-        let Pass { store, world } = &mut *pass;
+        let Pass { store, world, .. } = &mut *pass;
         store.data_mut().files().give(sums, files)?;
         let answer = call(world.tehas_adapter_site(), &mut *store, self.handle);
         store.data_mut().files().end();

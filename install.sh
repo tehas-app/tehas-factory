@@ -123,10 +123,11 @@
 # when it was not. The first exception is the earlier layout: its commands are
 # removed only after systemd has reloaded, because the units it still holds
 # name them. The second is a first install, into a home with no env.sh: it
-# makes the labels (tehas labels) and enables the dispatch timer and path, and
-# the optional units whose setting is on. Until both are done
+# enables the dispatch timer and path and the optional units whose setting is
+# on, then makes the labels (tehas labels). Until the units are enabled
 # state/first-install says they are owed, --check reports it, and the next run
-# tries again.
+# tries again. A first install whose labels are refused is done with the units
+# and owes the labels through the labels step instead, which tehas update runs.
 #
 # A real run also puts the line that reads env.sh at the top of ~/.bashrc when
 # the file does not read it already, and --check says whether it does.
@@ -183,8 +184,10 @@ fi
 # the real one, which would run these tests again. Read before tehas_load,
 # which drops it from the environment.
 suite=${TEHAS_TEST_SUITE:-}
-# Read before tehas_load, which drops it from the environment.
+# Read before tehas_load, which drops them from the environment: the update's
+# lock and tehas setup's word that both of its runs are the first install.
 update_fd=${TEHAS_UPDATE_LOCK_FD:-}
+first_word=${TEHAS_FIRST_INSTALL:-}
 # The console that answers for the steps, when something names one. See section 3.
 steps_console=${TEHAS_CONSOLE:-}
 # The waits for the update lock and the dispatcher's, asked of a console before
@@ -855,8 +858,9 @@ bashrc_ok() {
   [ "$TEHAS_HOME" = "$HOME/tehas" ] && grep -q '^[^#]*~/tehas/env\.sh' "$bashrc"
 }
 
-# A first install owes the labels and the core units, recorded in this file
-# until both are done, so a run that stops partway still owes them.
+# A first install owes the core units, recorded in this file until they are
+# enabled, so a run that stops partway still owes them. A first install whose
+# labels are refused owes the labels through the labels step instead.
 first_owed=$TEHAS_HOME/state/first-install
 
 # The step this source calls for, added to the record of steps owed. One call per
@@ -976,9 +980,34 @@ fi
 # Each login of TEHAS_ALLOWED_LABELERS and the millwright's, and its
 # GitHub user id, in state/account-ids: a label, tick, answer or comment counts
 # only from the recorded pair (console/ops/src/ids.rs). A login that does not
-# resolve, or whose id changed, stops the run before the first copy.
+# resolve, or whose id changed, stops the run before the first copy. With an
+# upstream named the record mints its token through the upstream, and a first
+# install has not enabled the units the mint travels on yet: its one status 75,
+# no token could be minted, is then the record's word that the ids come with
+# the first update, which runs the record of its own
+# (console/ops/src/update/mod.rs), and the dispatcher authorises nothing until
+# they are there (console/core/src/accounts.rs). The first install is read as
+# first_install reads it, before anything in this run can change it: tehas
+# setup's word, kept across both of the install's runs, or no env.sh yet, or
+# the first-install file this run has not taken away; every other failure, and
+# a refused mint on an installed factory whose mint host should answer, stops
+# with 78.
 if [ "$check" != 1 ]; then
-  "$steps_console" ids record || { echo "tehas: nothing was installed" >&2; exit 78; }
+  first_run=0
+  if [ "$first_word" = 1 ] ||
+    { [ ! -f "$TEHAS_HOME/env.sh" ] || [ -f "$first_owed" ]; }; then
+    first_run=1
+  fi
+  ids_rc=0
+  "$steps_console" ids record || ids_rc=$?
+  if [ "$ids_rc" != 0 ]; then
+    if [ "$ids_rc" = 75 ] && [ "$first_run" = 1 ] && [ -n "$(upstream_opts)" ]; then
+      echo "tehas: the ids of the accounts come with the first update, which records them"
+    else
+      echo "tehas: nothing was installed" >&2
+      exit 78
+    fi
+  fi
 fi
 
 # --- 3a. The dispatcher's lock ------------------------------------------------
@@ -1278,10 +1307,72 @@ fi
 "$loaded_console" update notes "$root" "${slice[@]}" "${images[@]}" ||
   echo "note: the console at $loaded_console did not compare the slice file or read the sandbox image"
 
-# The one place the default branch is looked up over the network.
+# The one place the default branch is looked up over the network. With an
+# upstream named this git could reach github.com and follow a 401 to a
+# netrc, so it runs with HOME at the run's own directory under state, the
+# one the console makes for its own git (link refused, 0700), and with the
+# same hygiene the console gives its git children: the empty netrc, no
+# global or system gitconfig, no prompt, and none of the person's names.
+# On the update path install.sh runs with the person's whole environment
+# (the record's guard gives it back before install.sh starts), so this
+# call's own environment is the only hygiene it can have. No directory,
+# or one that is a link: the call is refused too, and the person is told
+# to name TEHAS_BRANCH rather than asked through their own home.
 if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
-  git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
-    echo "WARN: could not read the default branch of $TEHAS_WORK_REPO from its remote; set TEHAS_BRANCH if the commands ask for it"
+  warn="WARN: could not read the default branch of $TEHAS_WORK_REPO from its remote; set TEHAS_BRANCH if the commands ask for it"
+  own_home=()
+  if [ -n "$(upstream_opts)" ]; then
+    own="$state_dir/git-home"
+    if [ -d "$own" ] && [ ! -L "$own" ]; then
+      # The unset options stand before the assignments: an env that
+      # sees an assignment stops reading options there, and the names
+      # would go as the command instead.
+      own_clean=(
+        -u XDG_CONFIG_HOME -u GIT_ASKPASS -u SSH_ASKPASS
+        -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT
+        -u SSH_AUTH_SOCK -u GIT_SSH -u GIT_SSH_COMMAND
+      )
+      # The environment's gitconfig pairs go with their count: git reads
+      # only the first count of them, and the count goes above.
+      if [[ ${GIT_CONFIG_COUNT:-} =~ ^[0-9]+$ ]]; then
+        for ((n = 0; n < GIT_CONFIG_COUNT; n++)); do
+          own_clean+=(-u "GIT_CONFIG_KEY_$n" -u "GIT_CONFIG_VALUE_$n")
+        done
+      fi
+      # The sweep takes the factory's pairs with the person's, and those
+      # are how lib/github-app.sh gives git the factory's credential
+      # helper (host/env.sh sources it): this ask reaches github.com, so
+      # the helper must stand. The pairs are asked of the same function
+      # the login shell calls, in a shell of its own so none of its
+      # exports reaches this script, and they go after the sweep.
+      factory=()
+      if [ -r "$root/lib/github-app.sh" ]; then
+        while IFS= read -r -d '' kv; do
+          case $kv in GIT_CONFIG_*) factory+=("$kv") ;; esac
+        done < <(
+          # The empty environment: what the person's shell carries must not
+          # ride along into the ask under the factory's names.
+          # shellcheck disable=SC2016 # the inner shell reads $1 itself
+          env -i PATH="$PATH" TEHAS_HOME="$TEHAS_HOME" "${BASH:-bash}" \
+            -c '. "$1" >/dev/null 2>&1 && tehas_github_app_env && env -0' \
+            bash "$root/lib/github-app.sh" 2>/dev/null
+        )
+      fi
+      own_home=(
+        "${own_clean[@]}"
+        "${factory[@]}"
+        HOME="$own" NETRC=/dev/null GIT_CONFIG_GLOBAL=/dev/null
+        GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+      )
+    else
+      own_home=(no)
+      echo "WARN: the run's own git home is not at $own, so the default branch is not looked up over the network; set TEHAS_BRANCH if the commands ask for it"
+    fi
+  fi
+  if [ "${own_home[0]:-}" != no ]; then
+    env "${own_home[@]}" git -C "$TEHAS_WORK_REPO" remote set-head origin -a >/dev/null 2>&1 ||
+      echo "$warn"
+  fi
 fi
 
 # The code index, once. Called last, so its line follows the image build's.
@@ -1294,27 +1385,47 @@ first_index() {
   echo "later: $TEHAS_HOME/bin/tehas index   (needs the sandbox image and the product checkout)"
 }
 
-# The labels and the core units, once, on a first install. The optional units
-# only when their setting is on. Every later change to a unit file is the units
-# step's, which `tehas update` runs.
+# The core units and the labels, once, on a first install. The core units go
+# first: the dispatch timer and path, and the optional units only when their
+# setting is on. The owed file clears with them, so a host whose labels refuse
+# still gets its dispatcher. Refused labels stay owed through the labels step,
+# which `tehas update` runs: every later change to a unit file is the units
+# step's, which that update also runs. With an upstream named no labels are
+# made here, and none need be: this release leaves the labels out, and industry
+# create and upgrade make them (the same reason the setup run says its skip
+# with).
 first_install() {
   [ -f "$first_owed" ] || return 0
-  local units=() why="" line
+  local units=() why="" line no_labels=""
   line=$(export "${!TEHAS_@}"; "$loaded_console" update units) || line=""
   read -ra units <<<"$line"
   if [ "${#units[@]}" = 0 ]; then
     why="the console at $loaded_console did not name the units"
-  elif ! "$TEHAS_HOME/bin/tehas" labels >/dev/null; then
-    why="tehas labels failed"
-  elif ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
-    why="systemctl --user enable failed"
+  else
+    # The upstream skip stands on its own: the labels are skipped when it
+    # is set, and the units are enabled on both paths.
+    [ -z "$(upstream_opts)" ] || no_labels=1
+    if ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
+      why="systemctl --user enable failed"
+    fi
   fi
   if [ -n "$why" ]; then
-    echo "later: ./install.sh again   (the first install's labels or units are not done: $why)"
+    echo "later: ./install.sh again   (the first install's core units are not enabled: $why)"
     return 0
   fi
   rm -f "$first_owed"
-  echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
+  if [ -n "$no_labels" ]; then
+    echo "first install: enabled ${units[*]}, no labels made here: with an upstream named this release leaves the labels out; industry create and upgrade make the labels"
+  elif "$TEHAS_HOME/bin/tehas" labels >/dev/null; then
+    echo "first install: labels made in $TEHAS_REPO, enabled ${units[*]}"
+  else
+    # Recording keeps each step once, so this is harmless when the copies
+    # already recorded the step; it covers a later run whose record the
+    # update cleared, where the copies record nothing more.
+    (export "${!TEHAS_@}"; "$steps_console" update steps record labels.tsv) ||
+      echo "later: $TEHAS_HOME/bin/tehas labels   (the labels step could not be recorded)"
+    echo "first install: enabled ${units[*]}; the labels are not made (tehas labels failed): the labels step is owed, and tehas update makes them"
+  fi
 }
 
 # A unit systemd gave up on stays failed until it is reset: a failed

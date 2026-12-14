@@ -361,8 +361,8 @@ member's. Any other bot's are not. Before the login is recorded, none is.
 
 ## Plugins' views
 
-Plugins are still being built in this release. With the feature on, two more
-kinds of name reach the router:
+Plugins has shipped and lifted: `TEHAS_PLUGIN=on` turns it on. With the
+feature on, two more kinds of name reach the router:
 
 | Name | What answers |
 | --- | --- |

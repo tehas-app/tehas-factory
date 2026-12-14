@@ -27,7 +27,18 @@ pub mod shipped;
 pub mod slice;
 pub mod stop;
 pub mod store;
+pub mod supervise;
 pub mod tidy;
 pub mod update;
 
 use tehas_core::jq;
+
+/// The answer for one asset of a signing repository's newest release: its
+/// bytes, or the reason there are none. The update's caller brings it, as
+/// it brings the network.
+type ListFetch = dyn Fn(&str, &str) -> Result<Vec<u8>, String>;
+
+/// The answer for a fetched list and bundle against the identities the
+/// release allows: nothing, or the check that refused the pair.
+type ListCheck =
+    dyn Fn(&[u8], &[u8], &[tehas_core::plugin::vetted::AllowedIdentity]) -> Result<(), String>;

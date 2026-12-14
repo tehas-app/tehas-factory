@@ -90,7 +90,13 @@ pub const PORTS: World = World {
         ("CodeHostWrites", "code_host_writes"),
         ("Board", "board"),
     ],
-    site: &["realms", "meter", "mark_name", "marker_text"],
+    site: &[
+        "configure_instance",
+        "realms",
+        "meter",
+        "mark_name",
+        "marker_text",
+    ],
     // No secret crosses into the engine (10.2): core mints the tokens and
     // keeps a person's sign-in, and answers these itself. A deadline is
     // the host's too: the view `until` makes carries it, and the http gate

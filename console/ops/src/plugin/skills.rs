@@ -194,9 +194,9 @@ mod tests {
     use tehas_core::testdir::TestDir;
 
     const GRILL: &str =
-        "---\ndescription: Interview the person\nchats: [obeya, wizard]\n---\n### Interview\n\nOne question at a time.\n";
+        "---\ndescription: Interview the person\nchats: [obeya, assistant]\n---\n### Interview\n\nOne question at a time.\n";
     const SPEC: &str =
-        "---\ndescription: Write the spec\nchats: [obeya, wizard, assistant, plugin]\n---\n### Spec\n\nWrite it down.\n";
+        "---\ndescription: Write the spec\nchats: [obeya, assistant, plugin]\n---\n### Spec\n\nWrite it down.\n";
 
     /// A 2.2 manifest: the skills are paths, and their about and chats live
     /// in the file's own frontmatter (#3371).
@@ -250,17 +250,14 @@ mod tests {
                 commit: C.into(),
                 id: "grill".into(),
                 about: "Interview the person".into(),
-                chats: vec!["obeya".into(), "wizard".into()],
+                chats: vec!["obeya".into(), "assistant".into()],
                 text: grill.into(),
                 sha256: prepare::sha256(grill.as_bytes()),
             }
         );
         assert_eq!(l.entries[1].id, "spec");
         assert_eq!(l.entries[1].about, "Write the spec");
-        assert_eq!(
-            l.entries[1].chats,
-            ["obeya", "wizard", "assistant", "plugin"]
-        );
+        assert_eq!(l.entries[1].chats, ["obeya", "assistant", "plugin"]);
         assert_eq!(l.entries.len(), 2);
     }
 
@@ -272,10 +269,10 @@ mod tests {
         let get = settings("skill:grill skill:spec");
         let ids = |l: &Listing| l.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         assert_eq!(
-            ids(&list(&mut x, &home, &get, Some("wizard"))),
+            ids(&list(&mut x, &home, &get, Some("assistant"))),
             ["grill", "spec"]
         );
-        assert_eq!(ids(&list(&mut x, &home, &get, Some("assistant"))), ["spec"]);
+        assert_eq!(ids(&list(&mut x, &home, &get, Some("plugin"))), ["spec"]);
         let (home, mut x) = ready("skills-grant", &manifest(), &FILES);
         let get = settings("skill:grill");
         let l = list(&mut x, &home, &get, None);
@@ -297,7 +294,7 @@ mod tests {
             let (home, mut x) = ready("skills-nochats", &manifest(), &files);
             let l = list(&mut x, &home, &get, chat);
             assert_eq!(l.left_out, [], "{chat:?}");
-            let want: &[&str] = if matches!(chat, None | Some("obeya")) {
+            let want: &[&str] = if matches!(chat, None | Some("obeya") | Some("assistant")) {
                 &["grill"]
             } else {
                 &[]
@@ -367,14 +364,14 @@ mod tests {
     #[test]
     fn the_json_has_the_fields_of_the_api_sample() {
         let l = Listing {
-            chat: Some("wizard".into()),
+            chat: Some("assistant".into()),
             entries: vec![Entry {
                 plugin: "floorplan".into(),
                 label: "Spec interview".into(),
                 commit: C.into(),
                 id: "grill".into(),
                 about: "Interview the person".into(),
-                chats: vec!["obeya".into(), "wizard".into()],
+                chats: vec!["obeya".into(), "assistant".into()],
                 text: GRILL.into(),
                 sha256: prepare::sha256(GRILL.as_bytes()),
             }],
@@ -389,7 +386,7 @@ mod tests {
         };
         assert_eq!(keys(&got), keys(&sample));
         assert_eq!(keys(&got["skills"][0]), keys(&sample["skills"][0]));
-        assert_eq!(got["chat"], "wizard");
+        assert_eq!(got["chat"], "assistant");
     }
 
     /// The chat's own guard beside the gate's 404: a plugin the host keeps

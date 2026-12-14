@@ -42,6 +42,7 @@ use crate::host_message;
 use crate::jq::{first, obj, J, NULL};
 use crate::mcp::{liveness, Liveness};
 use crate::store::{self, bounded, merged, Refusal};
+use crate::supervise;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -465,6 +466,7 @@ pub fn run(given: &[String]) -> u8 {
         Path::new(home),
         budget.unwrap_or_else(|| POLL_BUDGET.to_string()),
         Path::new("systemctl"),
+        Path::new(supervise::RECORDS),
         &Settings::of_env(),
     )
 }
@@ -484,6 +486,7 @@ pub fn loaded() -> u8 {
         Path::new(&home),
         budget,
         Path::new("systemctl"),
+        Path::new(supervise::RECORDS),
         &Settings::of_env(),
     )
 }
@@ -491,12 +494,25 @@ pub fn loaded() -> u8 {
 /// The run itself, with the budget the host's settings give: the case that
 /// names a budget of its own does not reach over the environment of the
 /// process the tests of the workspace share. The units read is the read of
-/// systemd, which a case of the units names for itself.
-fn run_with(home: &Path, budget: String, systemctl: &Path, settings: &Settings) -> u8 {
+/// systemd, which a case of the units names for itself. The step of the
+/// operator's supervision asks that same reader about the operator's unit,
+/// of the records the instance's bootstrap wrote where the host keeps them:
+/// the alert of a crash loop is the factory's word to keep, not a fault of
+/// this report, and the report is made whatever the read answers. Nothing
+/// of the run is written to a home whose store is not installed, the step
+/// of the supervision included: its alert is a word kept in the store.
+fn run_with(
+    home: &Path,
+    budget: String,
+    systemd: &Path,
+    records: &Path,
+    settings: &Settings,
+) -> u8 {
     if !store::ready(home) {
         return not_installed();
     }
-    let given = match checks(home, &budget, systemctl, settings) {
+    supervise::from_env(home, systemd, records, time::now());
+    let given = match checks(home, &budget, systemd, settings) {
         Ok(gathered) => gathered,
         Err(rc) => return rc,
     };
@@ -537,6 +553,9 @@ mod run_tests {
 
     struct Store {
         home: TestDir,
+        /// Where the supervision step of the run reads the instance records
+        /// from: an empty place unless a case writes one.
+        records: PathBuf,
         /// The run's settings: the MCP server off unless a case turns it on,
         /// and no manager or TEHAS_TEST_FEATURES whatever the host has.
         settings: Settings,
@@ -545,7 +564,7 @@ mod run_tests {
     impl Store {
         fn new(name: &str) -> Self {
             let home = TestDir::new(&format!("health-run-{name}"));
-            for dir in ["libexec", "state", "bin"] {
+            for dir in ["libexec", "state", "bin", "instances"] {
                 fs::create_dir_all(home.join(dir)).unwrap();
             }
             fs::write(home.join(".tehas-home"), format!("{}\n", home.display())).unwrap();
@@ -574,8 +593,10 @@ mod run_tests {
             own(&["backup"]);
             fs::write(home.join("answers"), "").unwrap();
             store::testing::plant(&home, &home.join("answers"));
+            let records = home.join("instances");
             Store {
                 home,
+                records,
                 settings: Settings {
                     on: String::new(),
                     addr: String::new(),
@@ -676,7 +697,14 @@ mod run_tests {
         fn run_with(&mut self, budget: &str) -> u8 {
             self.units("");
             let program = self.systemctl();
-            run_with(&self.home, budget.to_string(), &program, &self.settings)
+            let records = self.records.clone();
+            run_with(
+                &self.home,
+                budget.to_string(),
+                &program,
+                &records,
+                &self.settings,
+            )
         }
 
         /// The whole of `run` for a home whose settings named <budget> as its
@@ -695,10 +723,12 @@ mod run_tests {
         /// where PATH could find one.
         fn run_without_systemd(&mut self) -> u8 {
             let _ = fs::remove_file(self.systemctl());
+            let records = self.records.clone();
             run_with(
                 &self.home,
                 POLL_BUDGET.to_string(),
                 &self.systemctl(),
+                &records,
                 &self.settings,
             )
         }
@@ -706,6 +736,44 @@ mod run_tests {
         fn run(&mut self) -> u8 {
             self.run_with("cpu=5,wall=30,writes=0")
         }
+    }
+
+    /// Nothing of the run is written to a home whose store is not
+    /// installed, the step of the supervision included: the alert of a
+    /// crash loop is a word kept in the store, so a run that finds no
+    /// store keeps no word, whatever systemd says of the unit.
+    #[test]
+    fn an_uninstalled_run_keeps_no_word_of_the_crash_loop() {
+        let s = Store::new("uninstalled-crash-loop");
+        fs::remove_file(Home::new(s.home.path()).state(State::StoreDb))
+            .expect("the store's book stands");
+        let instance = s.home.join("srv/a");
+        fs::create_dir_all(&instance).expect("the instance directory");
+        fs::write(
+            s.home.join("instances/0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .expect("the record of the instance");
+        let program = s.home.join("bin/unit-reader");
+        write_exe(
+            &program,
+            "#!/bin/sh\nprintf 'Result=start-limit-hit\\nNRestarts=6\\nStartLimitBurst=5\\n'\n",
+        )
+        .expect("the stub of the units reader stands");
+        env::set_var("TEHAS_INSTANCE_DIR", &instance);
+        let rc = run_with(
+            &s.home,
+            POLL_BUDGET.to_string(),
+            &program,
+            &s.records,
+            &s.settings,
+        );
+        env::remove_var("TEHAS_INSTANCE_DIR");
+        assert_eq!(rc, 78, "a home with no store is not installed");
+        assert!(
+            !Home::new(s.home.path()).state(State::HostMessages).exists(),
+            "the step of the supervision kept no word in a home that is not installed"
+        );
     }
 
     #[test]
@@ -3278,17 +3346,17 @@ mod tests {
         assert!(r.at(&["checks", "testFeatures"]).is_null());
         assert_eq!(said(&r), ("pass".into(), "Idle, taking work.".into()));
 
-        let r = with(Some((true, &["plugins", "lean"])));
+        let r = with(Some((true, &["work-orders", "lean"])));
         assert_eq!(r.at(&["checks", "testFeatures", "read"]), &J::Bool(true));
         assert_eq!(
             r.at(&["checks", "testFeatures", "features"]),
-            &J::Arr(vec![J::str("plugins"), J::str("lean")])
+            &J::Arr(vec![J::str("work-orders"), J::str("lean")])
         );
         assert_eq!(
             said(&r),
             (
                 "warn".into(),
-                "A lab build: TEHAS_TEST_FEATURES names plugins, lean, still being built. No release reads it.".into()
+                "A lab build: TEHAS_TEST_FEATURES names work-orders, lean, still being built. No release reads it.".into()
             )
         );
         assert_eq!(
@@ -3296,7 +3364,7 @@ mod tests {
             "A lab build: TEHAS_TEST_FEATURES is set and names no building feature."
         );
 
-        let r = with(Some((false, &["plugins"])));
+        let r = with(Some((false, &["lean"])));
         assert_eq!(r.at(&["checks", "testFeatures", "read"]), &J::Bool(false));
         assert_eq!(
             said(&r),
@@ -3333,11 +3401,79 @@ mod tests {
                 "A lab build: TEHAS_TEST_FEATURES is unset, so no building feature is on. ./install.sh without --lab-build goes back.".into()
             )
         );
-        let r = lab(true, &["plugins"]);
+        let r = lab(true, &["work-orders"]);
         assert_eq!(r.at(&["checks", "testFeatures", "lab"]), &J::Bool(true));
         assert_eq!(
             said(&r).1,
-            "A lab build: TEHAS_TEST_FEATURES names plugins, still being built. No release reads it."
+            "A lab build: TEHAS_TEST_FEATURES names work-orders, still being built. No release reads it."
+        );
+        // A lab build that names lifted plugins and nothing else names no
+        // building feature: plugins follows its own switch now.
+        assert!(test_features(Some(&Tested {
+            read: true,
+            lab: true,
+            set: true,
+            features: Vec::new(),
+        }))
+        .is_some_and(|(_, line)| line
+            == "A lab build: TEHAS_TEST_FEATURES is set and names no building feature."));
+    }
+
+    /// The lab build's health fixture is what this module's report makes
+    /// for it: the variable set and naming one building feature, an idle
+    /// queue, and the time the fixtures share. Written again by
+    /// `TEHAS_SAMPLES_WRITE=1 cargo test --locked -p tehas-ops --lib health`,
+    /// as the status samples beside it are.
+    #[test]
+    fn the_lab_health_fixture_is_the_report_of_a_lab_build() {
+        let h = home("lab-fixture");
+        h.write(
+            Live::Status,
+            r#"{"generatedAt":"2026-10-17T13:59:30Z","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
+        );
+        let r = report(
+            &h.0,
+            &Given {
+                test_features: Some(Tested {
+                    read: true,
+                    lab: true,
+                    set: true,
+                    features: vec!["work-orders"],
+                }),
+                ..Given::default()
+            },
+            NOW - 40,
+        );
+        let path = {
+            let dir = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../test/fixtures/status-json"
+            );
+            std::path::Path::new(dir).join("lab.health.json")
+        };
+        if std::env::var_os("TEHAS_SAMPLES_WRITE").is_some_and(|v| !v.is_empty()) {
+            // The same jq pass the status samples beside it go through.
+            let mut child = std::process::Command::new("jq")
+                .arg(".")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("jq");
+            child
+                .stdin
+                .take()
+                .expect("the pipe")
+                .write_all(r.dump().as_bytes())
+                .expect("the report reaches jq");
+            let out = child.wait_with_output().expect("jq answers");
+            assert!(out.status.success(), "jq refused the report");
+            fs::write(&path, out.stdout).expect("the fixture is written");
+        }
+        let want = fixture("lab.health.json");
+        assert_eq!(
+            J::parse(&want).expect("the fixture reads").dump(),
+            r.dump(),
+            "lab.health.json: the report makes another object; write it again with TEHAS_SAMPLES_WRITE=1"
         );
     }
 

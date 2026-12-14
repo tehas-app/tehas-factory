@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for tehas start: the host's approval of an issue on the state store,
-# what it refuses, and --clear. gh is stubbed: it answers the issue from
-# $T/issue.json, or fails as GitHub does for a number that is no issue. The
-# start the approval leads to is the dispatcher's, and its fixtures test it
+# what it refuses, and --clear. gh is stubbed with the answers the tickets
+# port reads: the items' question, the issue's REST read from $T/issue.json,
+# and the ticket's first question; or it fails as GitHub does. The start the
+# approval leads to is the dispatcher's, and its fixtures test it
 # (console/dispatch/tests/fixtures/host_start.json).
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
@@ -15,24 +16,51 @@ th=$T/home/tehas
 # The time of an approval, as a line prints it.
 ISO='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
 
-# gh api repos/<repo>/issues/<n>: $T/issue.json, or the 404 GitHub answers.
+# The port's reads of #12: the items' question from $T/item.json, the REST
+# read from $T/issue.json, the ticket's question from $T/ticket.json. A
+# number that is not 12 is no item, as GitHub answers for a missing issue.
 gh_stub() {
   t_stub gh 'case "$1 $2" in
   "api repos/acme/widget/issues/12") cat "$T/issue.json" ;;
   "api repos/acme/widget/issues/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "api graphql") case "$*" in
+    *"query Items("*) case "$*" in
+      *n0=12*) cat "$T/item.json" ;;
+      *) cat "$T/missing.json"; exit 1 ;;
+    esac ;;
+    *"query IssueFirst"*) cat "$T/ticket.json" ;;
+    *) exit 1 ;;
+  esac ;;
 esac'
 }
 issue() { # <state> [<extra json>]
-  printf '{"number": 12, "state": "%s", "title": "A title", "body": "Words."%s}\n' "$1" "${2:-}" >"$T/issue.json"
+  printf '{"number": 12, "state": "%s", "title": "A title", "body": "Words.", "html_url": "https://github.com/acme/widget/issues/12", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z", "labels": [], "assignees": [], "closed_at": null%s}\n' "$1" "${2:-}"
+}
+# What the items' question says #12 is: an Issue, or a PullRequest.
+item() { # <typename>
+  printf '{"data":{"repository":{"s0":{"__typename":"%s","number":12}}}}\n' "$1"
+}
+# #12 beside nothing: no blockers, no parts, no mentions, an empty history.
+PAGE='{"hasNextPage":false,"endCursor":null,"hasPreviousPage":false,"startCursor":null}'
+ticket() {
+  printf '{"data":{"repository":{"databaseId":7001,"issue":{"number":12,"blockedBy":{"totalCount":0,"nodes":[]},"subIssues":{"totalCount":0,"pageInfo":%s,"nodes":[]},"mentions":{"pageInfo":%s,"nodes":[]},"events":{"pageInfo":%s,"nodes":[]},"milestone":null,"closes":{"nodes":[]},"parent":null}}}}\n' "$PAGE" "$PAGE" "$PAGE"
+}
+# A number that is none of ours: null at the alias, and the NOT_FOUND that
+# says why, which is how GitHub answers the items' question for it.
+missing() {
+  printf '{"data":{"repository":{"s0":null}},"errors":[{"type":"NOT_FOUND","path":["repository","s0"],"message":"Could not resolve to an Issue."}]}\n'
 }
 
 reset() {
-  rm -rf "$th" "$T"/calls/*
+  rm -rf "$th" "$T"/calls/* "$T/home/.config"
   T_ENV=()
   t_instance "${T_MINIMAL[@]}"
   t_store_home "$th"
   gh_stub
-  issue open
+  issue open >"$T/issue.json"
+  item Issue >"$T/item.json"
+  ticket >"$T/ticket.json"
+  missing >"$T/missing.json"
 }
 
 waiting() { t_row approval-current 12 -- '.approval | "\(.how) \(.by) \(.body_sha256)"'; }
@@ -45,7 +73,11 @@ t_eq "$t_rc" 0
 matches "$t_out" "approved #12 from the host at $ISO: the next poll starts it when there is room and nothing holds it"
 t_eq "$(waiting)" "host host $T_WSUM"
 t_eq "$(t_row approval-current 12 -- '.current')" null
-t_eq "$(t_calls gh)" "api repos/acme/widget/issues/12"
+# The read is the port's three calls, each named by its shape: the items'
+# question, the issue's REST read and the ticket's first question.
+t_eq "$(t_calls gh | grep -cF 'query Items(')" 1
+t_eq "$(t_calls gh | grep -cE 'api repos/acme/widget/issues/12([^0-9]|$)')" 1
+t_eq "$(t_calls gh | grep -cF 'query IssueFirst(')" 1
 
 t_case "--json answers with what was recorded"
 reset
@@ -66,11 +98,12 @@ t_eq "$(t_row approval-current 99 -- '.approval')" null
 
 t_case "a pull request and a closed issue are refused with 3"
 reset
-issue open ', "pull_request": {"url": "x"}'
+item PullRequest >"$T/item.json"
 t_run "$start_cmd 12"
 t_eq "$t_rc" 3
 t_contains "$t_out" "#12 is a pull request"
-issue closed
+item Issue >"$T/item.json"
+issue closed >"$T/issue.json"
 t_run "$start_cmd 12"
 t_eq "$t_rc" 3
 t_contains "$t_out" "#12 is closed"
@@ -81,13 +114,76 @@ reset
 t_stub gh 'echo "gh: HTTP 502: Bad Gateway" >&2; exit 1'
 t_run "$start_cmd 12"
 t_eq "$t_rc" 1
-t_contains "$t_out" "GitHub did not answer for #12"
+# The full line the read prints for a 502: a read changes nothing, so the
+# failure says nothing was sent, in the plain words of the site's failure,
+# and the store records nothing.
+t_contains "$t_out" "GitHub did not answer for #12: the site failed; nothing was recorded"
 t_eq "$(t_row approval-current 12 -- '.approval')" null
+
+t_case "a read that may have been sent says only that it timed out"
+reset
+# The words of a timeout whose call may have gone out: a read changes
+# nothing, so the line says only that it timed out, never that a send
+# failed or did not happen.
+t_stub gh 'echo "gh: context deadline exceeded (Client.Timeout awaiting response)" >&2; exit 1'
+t_run "$start_cmd 12"
+t_eq "$t_rc" 1
+t_contains "$t_out" "GitHub did not answer for #12: timed out; nothing was recorded"
+t_eq "$(t_row approval-current 12 -- '.approval')" null
+
+t_case "a read known not sent keeps the words of a call that never went out"
+reset
+t_stub gh 'echo "gh: dial tcp: lookup github.com: no such host" >&2; exit 1'
+t_run "$start_cmd 12"
+t_eq "$t_rc" 1
+t_contains "$t_out" "GitHub did not answer for #12: the site could not be reached; nothing was recorded"
+t_eq "$(t_row approval-current 12 -- '.approval')" null
+
+t_case "a plugin host whose drop in names no directory refuses by name"
+reset
+# The plugin part left its drop in for the dispatcher's unit and gave no
+# usable directory: the start names the file and records nothing. The stub
+# variable must stand empty: set, it keeps the caller on the gh of its own
+# PATH, as the suites and a lab do, and the case would answer the direct
+# path instead. The refusal runs no gh, so the stub stands uncalled.
+T_ENV=(TEHAS_TEST_GH_STUB=)
+drop="$T/home/.config/systemd/user/tehas-dispatch.service.d/tehas-adapter.conf"
+mkdir -p "$(dirname "$drop")"
+printf '[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n' >"$drop"
+mkdir -p "$th/libexec"
+printf '#!/bin/sh\nexit 78\n' >"$th/libexec/tehas-adapter"
+t_run "$start_cmd 12"
+T_ENV=()
+t_eq "$t_rc" 1
+t_contains "$t_out" "TEHAS_ADAPTER_SOCK_DIR"
+t_contains "$t_out" "tehas-dispatch.service.d/tehas-adapter.conf"
+t_contains "$t_out" "/var/lib/tehas/<id>/sock"
+t_contains "$t_out" "nothing was recorded"
+[[ "$t_out" != *"unset it"* ]] || t_bad "the start tells the person to unset a value: $t_out"
+t_eq "$(t_calls gh)" ""
+t_eq "$(t_row approval-current 12 -- '.approval')" null
+
+t_case "a release host without the plugin part reads GitHub directly"
+reset
+# Every release install puts tehas-adapter in libexec; only the plugin
+# part leaves a drop in. Without one the start reads as the poll does,
+# through the gh stub, and the approval stands. The stub variable stands
+# empty here too, so it is the missing drop in that settles the branch.
+T_ENV=(TEHAS_TEST_GH_STUB=)
+mkdir -p "$th/libexec"
+printf '#!/bin/sh\nexit 78\n' >"$th/libexec/tehas-adapter"
+t_run "$start_cmd 12"
+T_ENV=()
+t_eq "$t_rc" 0
+t_contains "$t_out" "approved #12"
+t_eq "$(t_calls gh | grep -cF 'query Items(')" 1
+t_eq "$(waiting)" "host host $T_WSUM"
 
 t_case "--clear withdraws an approval that waits, and a second --clear has nothing to do"
 reset
 t_run "$start_cmd 12"
 t_eq "$t_rc" 0
+after_approve=$(t_calls gh | wc -l)
 t_run "$start_cmd 12 --clear"
 t_eq "$t_rc" 0
 matches "$t_out" "withdrew the host's approval of #12 of $ISO"
@@ -95,8 +191,8 @@ t_eq "$(t_row approval-current 12 -- '.approval')" null
 t_run "$start_cmd 12 --clear --json"
 t_eq "$t_rc" 0
 t_eq "$(jq -c '[.issue, .cleared, .approval]' <<<"$t_out")" "[12,false,null]"
-# --clear asks GitHub for nothing.
-t_eq "$(t_calls gh)" "api repos/acme/widget/issues/12"
+# --clear asks GitHub for nothing: the count of calls does not move.
+t_eq "$(t_calls gh | wc -l)" "$after_approve"
 
 t_case "--clear leaves an approval of another kind alone"
 reset

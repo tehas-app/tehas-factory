@@ -542,9 +542,11 @@ fn account_key(key: &str) -> bool {
 /// a label's name is not one. A query key named for a repository or an
 /// account (`account_key`) is refused: the adapter gives its value. On
 /// every kind of route the first segment is a plain literal. A rest route
-/// is under `/repos/` of the instance's repository alone (`under_repos`);
-/// a graphql route is a POST to the endpoint alone, its path compared
-/// exactly; a sink's path is held by `sink_path`.
+/// is under `/repos/` of the instance's repository alone (`under_repos`)
+/// or one of the two account reads (`account_read`), the account of an id
+/// and the account of a login, read only and credential gated as the
+/// repository reads are; a graphql route is a POST to the endpoint alone,
+/// its path compared exactly; a sink's path is held by `sink_path`.
 fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
     let path = r.path.as_deref().unwrap_or_default();
     let segments: Vec<&str> = path.split('/').collect();
@@ -584,7 +586,9 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
         return refused("a path's first segment is a plain literal, so the instance's repository is all it can name");
     }
     match r.kind {
-        routes::RouteKind::Rest => match under_repos(&segments, repository, &instance) {
+        routes::RouteKind::Rest => match under_repos(&segments, repository, &instance)
+            || account_read(&segments, r.method)
+        {
             true => Ok(()),
             false => refused("a rest path is under /repos/ of the instance's repository alone, each place its own word"),
         },
@@ -641,6 +645,38 @@ fn under_repos(
         && !places[2..].iter().any(|s| {
             s.contains('%') || s.eq_ignore_ascii_case("repos") || s.eq_ignore_ascii_case("networks")
         })
+}
+
+/// Whether a rest path is one of the two account reads the rule admits
+/// (tehas-app/tehas-factory#4889): a GET to exactly `/user/<account id>`,
+/// the id a literal of decimal digits or a single variable, or a GET to
+/// exactly `/users/<login>`, the login a plain literal or a single
+/// variable: the word `user` or `users` as it is written, no percent
+/// escape, no segment deeper, and no method but a read, which every other
+/// path and verb keeps the `under_repos` refusal for. The account is one
+/// the call names, never a repository, so the instance holds nothing to
+/// hold it to: like a repository read, its request answers the origin's
+/// credential, the gate holding it unsent where the call cannot have one.
+fn account_read(segments: &[&str], method: Option<routes::Method>) -> bool {
+    if method != Some(routes::Method::Get) {
+        return false;
+    }
+    let [_, first, account] = segments else {
+        return false;
+    };
+    let variable = |s: &str| {
+        s.strip_prefix('{')
+            .and_then(|v| v.strip_suffix('}'))
+            .is_some_and(|v| !v.is_empty() && plain(v))
+    };
+    match *first {
+        "user" => {
+            variable(account)
+                || (!account.is_empty() && account.bytes().all(|b| b.is_ascii_digit()))
+        }
+        "users" => variable(account) || (!account.is_empty() && plain(account)),
+        _ => false,
+    }
 }
 
 /// Why a sink's path `segments` can name a repository other than the

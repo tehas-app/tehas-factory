@@ -351,7 +351,14 @@ fn writer(
     Writer {
         repo: settings.repo.clone(),
         home: home.to_path_buf(),
-        gh: "gh".into(),
+        // Where the site is the operator's the Writer carries no gh: the
+        // wiring opens the poll's handles on the operator's site and reads
+        // the word of the program on the built-in branch alone.
+        gh: if gh_on_host {
+            "gh".to_string()
+        } else {
+            String::new()
+        },
         docker: "docker".into(),
         calls: poll_calls(home, retry, gh_on_host),
         gh_on_host,
@@ -617,7 +624,7 @@ fn adopt_login(home: &Path, settings: &Settings) -> Option<Settings> {
     if !settings.bot_login.is_empty() {
         return None;
     }
-    let login = tehas_core::settings::bot_login(home)?;
+    let login = tehas_core::settings::adoptable_login(home)?;
     let mut now = settings.clone();
     now.bot_login = login.clone();
     if now.millwright.is_empty() {
@@ -1442,8 +1449,16 @@ fn auto_finish_step(
         };
         if wants(&c, now) && read < PER_POLL {
             read += 1;
-            let path = format!("repos/{}/issues/{n}", settings.repo);
-            c.issue = src.calls.gh(&["api", &path]).ok();
+            c.issue = if src.gh_on_host {
+                let path = format!("repos/{}/issues/{n}", settings.repo);
+                src.calls.gh(&["api", &path]).ok()
+            } else {
+                auto_finish_issue(src, n).map(|f| {
+                    let state = if f.closed { "closed" } else { "open" };
+                    let labels: Vec<Value> = f.marks.iter().map(|w| json!({"name": w})).collect();
+                    json!({"state": state, "labels": labels})
+                })
+            };
             c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
                 Ok(v) => match crate::read::store::approval_shape(&v) {
                     Some(Value::Null) => Ok(None),
@@ -1457,6 +1472,33 @@ fn auto_finish_step(
     }
     let mut hands = finish_hands(home, settings, w);
     step(cases, now, &mut hands, settings);
+}
+
+/// What the auto finish needs to know of one issue where the site is the
+/// operator's: whether it is closed, and its marks spelled as label words.
+struct IssueFacts {
+    closed: bool,
+    marks: Vec<String>,
+}
+
+/// The auto finish's read of one issue where the site is the operator's, on
+/// the tickets port as the start reads its approval (console/src/start.rs).
+/// None where the number names no ticket, the site does not answer, or the
+/// poll holds no handle: the step then says the issue could not be read, as
+/// a failed read of the other branch did.
+fn auto_finish_issue(src: &mut Sources, n: u64) -> Option<IssueFacts> {
+    let mark_name = src.mark_name;
+    let number = std::num::NonZeroU64::new(n)?;
+    let key = match src.tickets.as_mut()?.what_is(number).ok()? {
+        tehas_ports::Item::Ticket(key) => key,
+        tehas_ports::Item::Change(_) => return None,
+    };
+    let depth = tehas_ports::Depth::Cut { notes: 0 };
+    let issue = src.tickets.as_mut()?.ticket(&key, depth, None).ok()?;
+    Some(IssueFacts {
+        closed: issue.digest.state != tehas_ports::TicketState::Open,
+        marks: issue.digest.marks.iter().map(mark_name).collect(),
+    })
 }
 
 /// live/demand.json and health, as the poll's start writes them. A dry run
@@ -1773,6 +1815,50 @@ mod tests {
         assert_eq!(std::env::var("TEHAS_BOT_LOGIN").unwrap(), "acme-app[bot]");
         let named = Settings::parse(&json!({"TEHAS_BOT_LOGIN": "set[bot]"}));
         assert!(adopt_login(&home, &named).is_none(), "a named bot stays");
+    }
+
+    /// With an upstream named the load is the one answer for who the bot
+    /// is, and it keeps the file's login to the shape of an App: a login
+    /// the load refused is adopted by no poll either, so the poll's
+    /// settings and the environment of what it starts hold no login the
+    /// load would refuse. A login of the App's shape is still adopted,
+    /// as the one a mint wrote after the load.
+    #[test]
+    fn the_poll_adopts_no_login_the_load_refused_by_shape() {
+        struct Upstream(Option<std::ffi::OsString>);
+        impl Upstream {
+            fn name(it: &str) -> Upstream {
+                let kept = std::env::var_os("TEHAS_ADAPTER_UPSTREAM");
+                std::env::set_var("TEHAS_ADAPTER_UPSTREAM", it);
+                Upstream(kept)
+            }
+        }
+        impl Drop for Upstream {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("TEHAS_ADAPTER_UPSTREAM", v),
+                    None => std::env::remove_var("TEHAS_ADAPTER_UPSTREAM"),
+                }
+            }
+        }
+        let _env = Logins::take();
+        let _up = Upstream::name("https://adapter.example.org");
+        let home = home_of("adopt-shape");
+        let none = Settings::parse(&json!({}));
+        std::fs::create_dir_all(Home::new(&*home).token_dir(tehas_core::home::TokenDir::App))
+            .unwrap();
+        // A login login_of accepts and the load's App shape refuses: no
+        // poll takes it as its bot.
+        std::fs::write(Home::new(&*home).state(State::BotLogin), "a--b[bot]\n").unwrap();
+        assert!(
+            adopt_login(&home, &none).is_none(),
+            "a login the load refused by shape is not adopted"
+        );
+        // The login of a mint that wrote the file after the load, of the
+        // App's shape, stands as the poll's bot.
+        std::fs::write(Home::new(&*home).state(State::BotLogin), "acme-app[bot]\n").unwrap();
+        let got = adopt_login(&home, &none).expect("a login of the App's shape is adopted");
+        assert_eq!(got.bot_login, "acme-app[bot]");
     }
 
     /// A scratch home of this test, with `live/` in it.

@@ -45,7 +45,11 @@
 //! of the factory's class leaves with the calling socket's bound in its
 //! place, a person's with the person's token, and every request with the
 //! call's request id and the addresses core resolved; a request that
-//! lacks what the upstream needs is held before the wire. An answer that
+//! lacks what the upstream needs is held before the wire. The gate holds
+//! every stamp to the instance that formed it: the ids it formed it keeps
+//! in `held`, per instance, bounded and expiring with the stamp's life,
+//! and a stamp whose id it does not hold is held as unformed before the
+//! wire, this instance's own included once the id has left. An answer that
 //! names the upstream's own error is a fault, never success and never
 //! followed, and a redirect keeps the rules of 10.3 and 10.4.
 //!
@@ -56,6 +60,7 @@
 //! them; streamed downloads; the records' store.
 
 pub mod grant;
+pub mod held;
 // The fuzz bodies reach the same rules the gate calls.
 #[cfg(not(any(feature = "fuzzing", test)))]
 mod rules;
@@ -65,6 +70,7 @@ pub mod wire;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_ports::{Sent, Token};
@@ -88,6 +94,9 @@ pub struct Gate<W, K> {
     keys: K,
     /// What is left of the pass's request budget.
     left: u32,
+    /// The request ids this host formed, shared by its gates: a stamp
+    /// answers only while the instance that formed its id holds it.
+    held: Arc<held::Held>,
     call: Option<InFlight>,
     records: Vec<Record>,
     /// The requests of the pass answered without being sent.
@@ -542,10 +551,19 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             limits,
             wire,
             keys,
+            held: held::Held::shared(),
             call: None,
             records: Vec::new(),
             unsent: 0,
         }
+    }
+
+    /// The gate's set of formed ids: the one the process shares by
+    /// default, another where a law keeps its calls apart from the rest
+    /// or runs the bound out.
+    pub fn holding(mut self, held: Arc<held::Held>) -> Gate<W, K> {
+        self.held = held;
+        self
     }
 
     /// Opens `call`, to end by `deadline`. A call begun with no more than
@@ -585,6 +603,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
         self.left -= call.writes;
         let stamp = self.keys.stamp();
+        // The stamp of a call on the upstream path is formed as the call
+        // begins: its id is held to this instance for the life of the
+        // call, and a request goes out under it only while it is held.
+        if self.wire.upstream() {
+            if let Some(id) = stamp.request {
+                self.held.form(&self.instance, id, deadline);
+            }
+        }
         self.call = Some(InFlight {
             call,
             deadline,
@@ -899,13 +925,20 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             // Through an upstream a request leaves only with an address
             // core resolved, the call's request id and, in the factory's
-            // class, the calling socket's bound.
+            // class, the calling socket's bound. The id is the instance's
+            // own: the gate sends under an id only while it holds the one
+            // it formed for this instance, and none it formed for another,
+            // never formed, past its lifetime or past the bound.
             let missing = if !upstream {
                 None
             } else if f.stamp.resolved.is_empty() {
                 Some(Cause::NoAddress)
             } else if f.stamp.request.is_none()
                 || (kind == Credential::Factory && f.stamp.bound.is_none())
+                || !f
+                    .stamp
+                    .request
+                    .is_some_and(|id| self.held.holds(&self.instance, id))
             {
                 Some(Cause::Unformed)
             } else {

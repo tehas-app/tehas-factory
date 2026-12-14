@@ -472,8 +472,9 @@ fn the_ticket_writes_resource_holds_its_own_methods_in_the_writers_order() {
 }
 
 /// The site's own functions, beside its handles: the realms, the meter,
-/// a mark's name and a marker's text. `Site::until` is not one of them:
-/// the host answers it (10.2).
+/// a mark's name, a marker's text, and the naming of the instance, which
+/// the host speaks once before the first handle opens. `Site::until` is
+/// not one of them: the host answers it (10.2).
 #[test]
 fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
     let (resolve, _, _) = world();
@@ -485,7 +486,16 @@ fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
         .map(|f| f.name.as_str())
         .collect();
     own.sort();
-    assert_eq!(own, ["mark-name", "marker-text", "meter", "realms"]);
+    assert_eq!(
+        own,
+        [
+            "configure-instance",
+            "mark-name",
+            "marker-text",
+            "meter",
+            "realms"
+        ]
+    );
     assert!(!site.functions.keys().any(|n| n.contains("until")));
     let TypeDefKind::Record(row) = owner_type(&resolve, "meter-row") else {
         panic!("meter-row is not a record");

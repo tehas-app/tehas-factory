@@ -557,10 +557,11 @@ fn locators(law: Option<&str>) -> usize {
 /// any kind whose first segment is not a plain literal is refused. A table
 /// whose route takes an owner, a repo, or the repository's name from the
 /// adapter, writes another repository in its path, finds a repository by
-/// its id or an account, or has a query key named for a repository or an
+/// its id, or has a query key named for a repository or an
 /// account, is refused when it is loaded. A label's name under the
-/// instance's own repository, the instance's own literal path, a page's
-/// keys and a sink's object name load.
+/// instance's own repository, the instance's own literal path, the two
+/// account reads of the ticket's ask, the account of an id and the
+/// account of a login, a page's keys and a sink's object name load.
 #[test]
 fn a_rest_locator_from_the_adapter_is_refused_at_load() {
     assert_eq!(locators(None), 65);
@@ -971,4 +972,242 @@ fn an_origin_is_granted_the_largest_cap_of_its_routes() {
     let reads = rest_table(&[rest("comments.list", "GET", COMMENTS, &[])]);
     let t = Table::load(reads.as_bytes(), None, None, Some(REPO)).expect("the table loads");
     assert_eq!(body(&t), Some(Body::None));
+}
+
+/// The laws' account reads of the located rule (tehas-app/tehas-factory#4889):
+/// the two admitted account reads, the refusals that stay around them, and
+/// the credential law's three reads, each route, request and refusal word
+/// written as data of the fixture, as the locator law writes its route
+/// cases.
+const ACCOUNT_READS: &str = include_str!("../../tests/fixtures/account-reads.json");
+
+/// The located rule admits a read of the account of a number by its
+/// account id: the rest read of the account of an id, GET alone, as a
+/// literal of decimal digits and as a single variable the adapter gives,
+/// each a read the gate begins.
+#[test]
+fn the_located_rule_admits_a_read_of_the_account_of_an_id() {
+    admitted_reads("id");
+}
+
+/// The located rule admits a read of the account of a name by its login:
+/// the rest read of the account of a login, GET alone, as a literal and as
+/// a single variable the adapter gives, each a read the gate begins.
+#[test]
+fn the_located_rule_admits_a_read_of_the_account_of_a_login() {
+    admitted_reads("login");
+}
+
+/// Each admitted case of `group` loads: its call carries exactly the
+/// case's route, a read of no body whose variables are the route's own,
+/// each of the argument source the adapter gives, held to its type, and
+/// the gate begins the call.
+fn admitted_reads(group: &str) {
+    let all = super::replay_tests::json(ACCOUNT_READS, tehas_core::call::store_failed);
+    let cases = all["admitted"].as_array().expect("a list of cases");
+    let mut held = 0;
+    for c in cases {
+        if c["group"].as_str() != Some(group) {
+            continue;
+        }
+        held += 1;
+        let what = c["case"].as_str().expect("a case");
+        let route = &c["route"];
+        let port = c["port"].as_str().expect("a port");
+        let op = route["operation"].as_str().expect("an operation");
+        let table = table_file(&[route.to_string()], &[(port, &[op])]);
+        let t = Table::load(table.as_bytes(), None, None, Some(REPO))
+            .unwrap_or_else(|why| panic!("{what}: refused: {why}"));
+        let call = t.call(port, &given(&[])).expect("the method is routed");
+        assert_eq!(call.routes.len(), 1, "{what}");
+        let r = &call.routes[0];
+        assert_eq!(
+            (r.origin.as_str(), r.method.as_str(), r.path.as_str()),
+            (
+                route["origin"].as_str().expect("an origin"),
+                route["method"].as_str().expect("a method"),
+                route["path"].as_str().expect("a path"),
+            ),
+            "{what}"
+        );
+        assert!(
+            !r.write
+                && r.idempotent
+                && r.body.is_none()
+                && r.query.is_empty()
+                && r.persisted.is_none(),
+            "{what}: a read of no body"
+        );
+        let want: Vec<(String, Var)> = route["variables"]
+            .as_array()
+            .expect("a list of variables")
+            .iter()
+            .map(|v| {
+                assert_eq!(v["source"].as_str(), Some("argument"), "{what}");
+                let name = v["name"].as_str().expect("a name").to_string();
+                let ty = super::typed(v["ty"].as_str().expect("a ty"))
+                    .expect("a ty of the gate")
+                    .0;
+                (name, Var::Adapter(ty))
+            })
+            .collect();
+        assert_eq!(r.vars, want, "{what}: the variables of the call");
+        let grant = Grant::new(t.origins.clone(), &[], &[]).expect("the grant is made");
+        let mut gate = Gate::new(
+            "p",
+            "i",
+            t.repository.as_deref(),
+            grant,
+            limits(),
+            Unasked,
+            Desk::new(limits().renew),
+        );
+        assert_eq!(
+            gate.begin(call, Instant::now() + Duration::from_secs(30), None),
+            Ok(()),
+            "{what}: the gate begins the read"
+        );
+        gate.end();
+    }
+    assert!(held > 0, "the laws name cases of {group}");
+}
+
+/// The rule still refuses, in the rest branch's own words, everything
+/// else: a write to either account path, anything deeper than the account
+/// segment, the bare account words, an account spelled with a percent
+/// escape or in capitals, a segment of two variables, and a repository by
+/// its id keeps its own refusal.
+#[test]
+fn the_located_rule_still_refuses_writes_and_depths() {
+    let all = super::replay_tests::json(ACCOUNT_READS, tehas_core::call::store_failed);
+    let message = all["message"].as_str().expect("a refusal");
+    let cases = all["refused"].as_array().expect("a list of cases");
+    for c in cases {
+        let what = c["case"].as_str().expect("a case");
+        let table = table_file(&[c["route"].to_string()], &[]);
+        match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+            Ok(_) => panic!("{what}: loads"),
+            Err(why) => assert!(why.contains(message), "{what}: {why}"),
+        }
+    }
+}
+
+/// The table of the credential law: one origin of `credential`, its host
+/// the data's own, and the three reads of the repository and the two
+/// accounts, each method of `credential` too and of no writes.
+fn credentialed_reads(credential: &str) -> Table {
+    let all = super::replay_tests::json(ACCOUNT_READS, tehas_core::call::store_failed);
+    let held = &all["credential"];
+    let routes: Vec<String> = held["routes"]
+        .as_array()
+        .expect("a list of routes")
+        .iter()
+        .map(|r| r.to_string().replace("@C@", credential))
+        .collect();
+    let methods: Vec<String> = held["methods"]
+        .as_array()
+        .expect("a list of methods")
+        .iter()
+        .map(|m| {
+            format!(
+                "\"{}\": {{\"credential\": \"{credential}\", \"writes\": 0, \"operations\": [\"{}\"]}}",
+                m["name"].as_str().expect("a port"),
+                m["operation"].as_str().expect("an operation")
+            )
+        })
+        .collect();
+    let origin = &held["origin"];
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"{}\", \"host\": \"{}\", \"credential\": \"{credential}\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        origin["id"].as_str().expect("an id"),
+        origin["host"].as_str().expect("a host"),
+        routes.join(", "),
+        methods.join(", ")
+    );
+    Table::load(table.as_bytes(), None, None, Some(REPO))
+        .unwrap_or_else(|why| panic!("the table loads: {why}"))
+}
+
+/// What the credential gate does: the first hop to a credentialed origin
+/// carries the call's credential, and a credential the call cannot have
+/// holds the request unsent and answers `unavailable` with nothing sent.
+/// The two account reads stand under that gate exactly as the repository
+/// read does: the same refusal of a host that holds no token, and the
+/// same three requests on an origin that carries no credential.
+#[test]
+fn the_credential_gate_holds_the_account_read_unsent_as_it_holds_a_repository_read() {
+    use super::loaded_tests::{data, Seen};
+    use super::{now_secs, Data};
+    use tehas_adapter_api::bindings::tehas::adapter::{http as wh, outcome as w};
+    use tehas_ports::At;
+    let all = super::replay_tests::json(ACCOUNT_READS, tehas_core::call::store_failed);
+    let held = &all["credential"];
+    let cases = held["cases"].as_array().expect("a list of cases");
+    let no = given(&[]);
+    let ask_under = |d: &mut Data, port: &str, req: wh::Outbound| {
+        d.enter(
+            Some((port, &no as &dyn Fn(&str) -> Option<Vec<String>>)),
+            At::new(now_secs() + 30),
+        );
+        wh::Host::request(d, req)
+    };
+    let outbound = |c: &serde_json::Value| {
+        let req = &c["request"];
+        wh::Outbound {
+            origin: held["origin"]["id"].as_str().expect("an id").to_string(),
+            method: req["method"].as_str().expect("a method").to_string(),
+            path: req["path"].as_str().expect("a path").to_string(),
+            args: req["args"]
+                .as_array()
+                .expect("a list of arguments")
+                .iter()
+                .map(|a| {
+                    let a = a.as_array().expect("a pair");
+                    (
+                        a[0].as_str().expect("a name").to_string(),
+                        a[1].as_str().expect("a value").to_string(),
+                    )
+                })
+                .collect(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        }
+    };
+    let refused = Err(wh::Error::Unavailable(w::Sent::No));
+    let seen = Seen::default();
+    let mut d = data(Some(credentialed_reads("factory")), &seen);
+    let answers: Vec<Result<wh::Answer, wh::Error>> = cases
+        .iter()
+        .map(|c| ask_under(&mut d, c["port"].as_str().expect("a port"), outbound(c)))
+        .collect();
+    assert_eq!(
+        answers[0], refused,
+        "the repository read is held by a credential the host cannot have"
+    );
+    assert_eq!(
+        answers[1], refused,
+        "the account of an id answers as the refused repository read"
+    );
+    assert_eq!(
+        answers[2], refused,
+        "the account of a login answers as the refused repository read"
+    );
+    assert!(seen.all().is_empty(), "nothing left the host");
+    let seen = Seen::default();
+    let mut d = data(Some(credentialed_reads("none")), &seen);
+    for c in cases {
+        let got = ask_under(&mut d, c["port"].as_str().expect("a port"), outbound(c));
+        assert!(got.is_ok(), "the read of no credential sends: {got:?}");
+    }
+    let url = format!(
+        "https://{}",
+        held["origin"]["host"].as_str().expect("a host")
+    );
+    let paths: Vec<String> = seen.all().into_iter().map(|(url, _)| url).collect();
+    let want: Vec<String> = cases
+        .iter()
+        .map(|c| format!("{url}{}", c["sends"].as_str().expect("a path")))
+        .collect();
+    assert_eq!(paths, want, "each read leaves the host on its own path");
 }
