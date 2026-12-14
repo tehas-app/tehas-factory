@@ -19,7 +19,9 @@ fn crate_dir() -> &'static Path {
 }
 
 fn workspace() -> &'static Path {
-    crate_dir().parent().expect("the crate stands in the workspace")
+    crate_dir()
+        .parent()
+        .expect("the crate stands in the workspace")
 }
 
 fn host_wit() -> PathBuf {
@@ -30,7 +32,14 @@ fn host_wit() -> PathBuf {
 /// build cache of this run is the cache the laws test.
 fn build_adapter_api(what: &str) {
     let out = Command::new("cargo")
-        .args(["build", "--locked", "--offline", "--quiet", "-p", "tehas-adapter-api"])
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--quiet",
+            "-p",
+            "tehas-adapter-api",
+        ])
         .current_dir(workspace())
         .output()
         .expect("cargo answers");
@@ -49,7 +58,14 @@ fn restore_wit() {
     let bytes = std::fs::read(&recipe).expect("the recipe reads");
     std::fs::write(&recipe, &bytes).expect("the recipe touches");
     let out = Command::new("cargo")
-        .args(["build", "--locked", "--offline", "--quiet", "-p", "tehas-adapter-api"])
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--quiet",
+            "-p",
+            "tehas-adapter-api",
+        ])
         .current_dir(workspace())
         .output()
         .expect("cargo answers");
@@ -111,7 +127,14 @@ fn a_warm_cache_and_a_missing_copy_still_build_the_bindings() {
     let before = std::fs::read(&touched).expect("the bindings read");
     std::fs::write(&touched, [before.as_slice(), b"\n"].concat()).expect("the touch writes");
     let rebuilt = Command::new("cargo")
-        .args(["build", "--locked", "--offline", "--quiet", "-p", "tehas-adapter-api"])
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--quiet",
+            "-p",
+            "tehas-adapter-api",
+        ])
         .current_dir(workspace())
         .output()
         .expect("cargo answers");
