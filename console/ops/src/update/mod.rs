@@ -35,7 +35,8 @@
 //! answers --help. `gate` says, with the settings loaded and before the lock,
 //! whether this run may go on. `prepare` runs under the lock: it reads the steps
 //! an earlier run owes, then moves the code, the checkout in src/update/checkout.rs or a release
-//! in src/update/release.rs. It leaves what comes next in the plan file. `api`
+//! in src/update/release.rs, and names the replay the release half reads in
+//! src/update/rehearsal.rs. It leaves what comes next in the plan file. `api`
 //! says which of these this console speaks: install.sh may have replaced it while
 //! the update ran, and the one left has to finish it. `finish` reads install.sh's
 //! answer and runs the follow-ups, see src/update/finish.rs. `release` answers
@@ -88,6 +89,8 @@ mod pages;
 mod pi;
 mod programs;
 mod push;
+#[cfg(test)]
+mod rehearsal;
 pub mod release;
 mod report;
 mod run;
