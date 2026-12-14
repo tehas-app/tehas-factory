@@ -4,24 +4,36 @@
 //!
 //! A plugin is gated when its manifest at its pinned commit holds a hook at
 //! the point `hook:before:cycle.started` — the point the plugin asks for by
-//! its whole word. The poll reads each pinned manifest from the plugin's own
-//! `repo.git` at its pinned commit, asks the door of the start on that
-//! plugin's behalf, and applies what came back: an allow lets the start
-//! through, a refusal drops it as the plugin's answer refused it, and every
-//! way of no answer — a door that is down, stopped, silent, full, trapped,
-//! failed, or answered nonsense — drops the start and books the issue for
-//! the kept hold. The gate asks once per issue and plugin per tick; the next
-//! tick asks again, and the kept book of the hold dedups what it names.
+//! its whole word — and the instance serves it: a plugin the host keeps off
+//! on `TEHAS_PLUGINS_OFF`, or one whose `enablement.json` is no record of
+//! enabled, serves nothing, so its hook code runs nowhere and the gate asks
+//! nothing of it. What the poll cannot read of the pinned commit gates
+//! nothing blind either. The poll reads each gated manifest from the
+//! plugin's own `repo.git` at its pinned commit, asks the door of the start
+//! on that plugin's behalf with the hook's own component, and applies what
+//! came back: an allow lets the start through, a refusal drops it as the
+//! plugin's answer refused it, and every way of no answer — a door that is
+//! down, stopped, silent, full, trapped, failed, or answered nonsense —
+//! drops the start and books the issue for the kept hold. The gate asks
+//! once per issue and plugin per tick; the next tick asks again, and the
+//! kept book of the hold dedups what it names. The asks run one after
+//! another within one bound of the poll's own: past it, an ask that did not
+//! run ends as the no answer it would have become, holding, never letting
+//! the start through. The pins and the off list are read as the plugins'
+//! own load reads them, with the instance's own bound on their number; a
+//! value the poll cannot read holds every start rather than reading as
+//! nothing gated or nothing kept.
 //!
 //! With the plugins switch off the step reads no manifest and connects the
 //! door no once: every start proceeds as it did before the gate.
 
 use std::collections::HashMap;
+use std::fs;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -33,13 +45,17 @@ use tehas_core::plugin::exec::{self, Cmd, Done, Exec, Git};
 use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::manifest::{self, Manifest};
-use tehas_core::plugin::{pins_of, Pin, MAX_DEFAULT};
+use tehas_core::plugin::{enablement, off_list, pins_of, Pin, MAX_DEFAULT};
 
 use crate::decide::Decision;
 use crate::settings::Settings;
 
 /// The environment that names the pinned plugins.
 pub const PLUGINS_VAR: &str = "TEHAS_PLUGINS";
+
+/// The environment that names the plugins the host keeps off, the same one
+/// the plugins' load reads.
+pub const PLUGINS_OFF_VAR: &str = "TEHAS_PLUGINS_OFF";
 
 /// The run's time when the manifest names none, in seconds, as the
 /// operator's own default.
@@ -48,6 +64,16 @@ const TIMEOUT_SECONDS: u64 = 60;
 /// The asker's patience past the run's own time: an answer that comes after
 /// it reads as `Late`, which is no answer.
 const PATIENCE_MS: u64 = 2_000;
+
+/// The whole poll's own bound, in seconds: the asks run one after another,
+/// and a poll whose every ask met its full patience must still end well
+/// inside the poll's own hour. Past the bound the asks that did not run
+/// stand held, which is no answer, never a start.
+const POLL_BUDGET: Duration = Duration::from_secs(1_500);
+
+/// The least time an ask may be given before the poll's bound stands in
+/// its way: an ask with less to live in than this does not start at all.
+const MIN_ASK: Duration = Duration::from_secs(1);
 
 /// The most bytes of one component read for a gate ask.
 const COMPONENT_MAX: usize = 16 << 20;
@@ -88,18 +114,41 @@ impl GateStep {
     }
 }
 
+/// Every start the poll would apply, held for want of a setting the poll
+/// cannot read: an unreadable pins value or off list is no answer that
+/// nothing stands gated or kept, so each start stands held, named for the
+/// setting that could not be read, until it can be.
+fn held_all(starts: &[(usize, u64)], what: &str, plugin: &str, why: &str) -> GateStep {
+    GateStep {
+        proceed: Vec::new(),
+        held: starts
+            .iter()
+            .map(|(i, issue)| GateHold {
+                action: *i,
+                issue: *issue,
+                plugin: plugin.to_string(),
+                text: format!("the gate cannot read {what}: {why}"),
+            })
+            .collect(),
+        refused: Vec::new(),
+        spent: Vec::new(),
+    }
+}
+
 /// The gate of the decision's starts, read as the host's environment gives
 /// it: the switch, the pins and the door's socket. The poll calls this one
 /// before it applies any start.
 pub fn poll_the_gate(home: &Path, settings: &Settings, d: &Decision, now: i64) -> GateStep {
+    let begun = Instant::now();
     let get = |k: &str| std::env::var(k).unwrap_or_default();
     let mut host = exec::Host;
-    poll_the_gate_with(home, settings, d, now, &get, &mut host)
+    poll_the_gate_with(home, settings, d, now, &get, &mut host, &|| begun.elapsed())
 }
 
-/// [`poll_the_gate`] with its two host seams given: `get` reads the host's
-/// environment and `x` runs the reads of the pinned commits, so a law can
-/// answer for the host and for git without the world.
+/// [`poll_the_gate`] with its three host seams given: `get` reads the host's
+/// environment, `x` runs the reads of the pinned commits, and `clock` says
+/// how long this poll has been asking, so a law can answer for the host,
+/// for git and for the poll's own bound without the world.
 pub fn poll_the_gate_with(
     home: &Path,
     _settings: &Settings,
@@ -107,6 +156,7 @@ pub fn poll_the_gate_with(
     now: i64,
     get: &dyn Fn(&str) -> String,
     x: &mut dyn Exec,
+    clock: &dyn Fn() -> Duration,
 ) -> GateStep {
     // Only the starts the poll would apply are the gate's at all.
     let starts: Vec<(usize, u64)> = d
@@ -129,21 +179,65 @@ pub fn poll_the_gate_with(
             spent: Vec::new(),
         };
     }
-    // The plugins pinned for this instance. Pins nothing sane names gate
-    // nothing.
-    let pins = pins_of(&get(PLUGINS_VAR), MAX_DEFAULT).unwrap_or_default();
-    let mut gated: Vec<(Pin, Option<Manifest>)> = Vec::new();
-    for pin in pins {
-        let m = pinned_manifest(home, x, &pin);
-        if let Ok(m) = &m {
-            if manifest::cycle_started_hooks(m).is_empty() {
-                continue;
-            }
+    // The plugins pinned for this instance, with the bound the instance
+    // itself names, read the way the plugins' own load reads it. Pins
+    // nothing sane names gate nothing; pins the poll cannot read are no
+    // pins of none either: a value that will not parse is not an answer
+    // that nothing stands gated, so every start the poll would apply
+    // stands held until the pins can be read again.
+    let max = get("TEHAS_PLUGINS_MAX").parse().unwrap_or(MAX_DEFAULT);
+    let pins = match pins_of(&get(PLUGINS_VAR), max) {
+        Ok(pins) => pins,
+        Err(why) => {
+            return held_all(
+                &starts,
+                &format!("the pins of {PLUGINS_VAR}"),
+                PLUGINS_VAR,
+                &why,
+            )
         }
-        // An unreadable manifest is no answer of its own: the poll cannot
-        // know whether it holds the hook, so the plugin stands gated blind
-        // and the ask below answers for it with no answer, never an allow.
-        gated.push((pin, m.ok()));
+    };
+    // The host's own off list: a plugin named on it is kept, its hook
+    // asked nothing of the door and its code sent nowhere. And here too an
+    // unreadable value is no answer that nothing stands off: what the poll
+    // cannot read as kept is kept by holding every start, never by sending
+    // code the host may well have kept.
+    let off = match off_list(&get(PLUGINS_OFF_VAR)) {
+        Ok(names) => names,
+        Err(why) => {
+            return held_all(
+                &starts,
+                &format!("the off list of {PLUGINS_OFF_VAR}"),
+                PLUGINS_OFF_VAR,
+                &why,
+            )
+        }
+    };
+    let mut gated: Vec<(Pin, Manifest)> = Vec::new();
+    for pin in pins {
+        if off.iter().any(|name| name == &pin.name) {
+            continue;
+        }
+        // Only a plugin the instance serves stands gated: no enablement
+        // record, none readable, and a record of off each serve nothing,
+        // so their hook code runs nowhere and the gate holds no start for
+        // the want of an answer it would never ask.
+        let record =
+            fs::read_to_string(home.join("plugins").join(&pin.name).join("enablement.json")).ok();
+        if !enablement::serves(record) {
+            continue;
+        }
+        let Ok(m) = pinned_manifest(home, x, &pin) else {
+            // The commit is not there, or holds no readable manifest: the
+            // poll cannot know whether it names the hook, and a plugin it
+            // cannot read gates nothing blind — it starts as if it were
+            // not the gate's.
+            continue;
+        };
+        if manifest::cycle_started_hooks(&m).is_empty() {
+            continue;
+        }
+        gated.push((pin, m));
     }
     if gated.is_empty() {
         return GateStep {
@@ -199,21 +293,22 @@ pub fn poll_the_gate_with(
         let mut held: Option<(String, String)> = None;
         let mut refused: Option<String> = None;
         for (pin, m) in &gated {
-            // A manifest the poll cannot read is no answer: the plugin is
-            // gated blind, held for want of the answer it cannot give, and
-            // the door is asked nothing of it.
-            let gate = match m {
-                None => Gated::Unavailable(NoAnswer::Failed),
-                Some(m) => {
-                    let key = (pin.name.clone(), *issue);
-                    match asked.get(&key) {
-                        Some(g) => g.clone(),
-                        None => {
-                            let g = ask_the_door(home, &sock, x, pin, m, *issue, now);
-                            asked.insert(key, g.clone());
-                            g
-                        }
-                    }
+            let key = (pin.name.clone(), *issue);
+            let gate = match asked.get(&key) {
+                Some(g) => g.clone(),
+                None => {
+                    // The asks run one after another within the poll's own
+                    // bound: past it, the ask that does not run ends as
+                    // the no answer it would have become, holding the
+                    // start, never letting it through.
+                    let left = POLL_BUDGET.saturating_sub(clock());
+                    let g = if left < MIN_ASK {
+                        Gated::Unavailable(NoAnswer::Late)
+                    } else {
+                        ask_the_door(home, &sock, x, pin, m, *issue, now, left)
+                    };
+                    asked.insert(key, g.clone());
+                    g
                 }
             };
             match gate {
@@ -251,9 +346,10 @@ pub fn poll_the_gate_with(
 }
 
 /// The plugin's manifest at its pinned commit, read from its own `repo.git`.
-/// Err: the plugin is not there, not readable, or not a manifest. An
-/// unreadable manifest is no answer of its own, so the caller gates the
-/// plugin blind rather than reading it as one that holds no hook.
+/// Err: the plugin is not there, not readable, or not a manifest. What the
+/// poll cannot read gates nothing blind: the caller leaves such a plugin
+/// ungated rather than holding a start for the want of a manifest it
+/// cannot read.
 fn pinned_manifest(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<Manifest, ()> {
     let bytes = blob(home, x, pin, fetch::MANIFEST, manifest::BYTES_MAX).ok_or(())?;
     manifest::read(&bytes, &pin.name).map_err(|_| ())
@@ -276,10 +372,15 @@ fn blob(home: &Path, x: &mut dyn Exec, pin: &Pin, path: &str, max: usize) -> Opt
 }
 
 /// The one ask of the door for one issue on one gated plugin: the plugin's
-/// component read at its pinned commit, its run asked with the manifest's
-/// grants and time, and its channel served the refusal of every call — the
-/// gate run answers from its own code. Whatever the ask ends as, it ends as
-/// a gate: only an answer that came back and says `allow` allows.
+/// hook component read at the entry its hook at the point names, at the
+/// pinned commit, its run asked with the manifest's grants and time and
+/// bounded by the time `left` the poll still has, and its channel served
+/// the refusal of every call — the gate run answers from its own code.
+/// Whatever the ask ends as, it ends as a gate: only an answer that came
+/// back and says `allow` allows.
+// The ask needs every word of one plugin's run and none of them is spare:
+// the same shape the poll's own body keeps.
+#[allow(clippy::too_many_arguments)]
 fn ask_the_door(
     home: &Path,
     sock: &Path,
@@ -288,18 +389,22 @@ fn ask_the_door(
     m: &Manifest,
     issue: u64,
     now: i64,
+    left: Duration,
 ) -> Gated {
     if sock.as_os_str().is_empty() {
         return Gated::Unavailable(NoAnswer::Down);
     }
-    // The gate run is the plugin's own code: without its driver, or its
-    // component at the pinned commit, the plugin cannot answer, which is
-    // no answer.
-    let component = match m
-        .driver
-        .as_deref()
-        .and_then(|d| blob(home, x, pin, d, COMPONENT_MAX))
-    {
+    // The gate run is the plugin's own hook code: the component its hook
+    // at the point names by its entry, read at the pinned commit. That is
+    // the one file of the plugin the operator can compile and drive; the
+    // manifest's driver names what the browser runs, not what the door can
+    // run, and is never the ask's component. Without the entry's component
+    // at the pinned commit the plugin cannot answer, which is no answer.
+    let entry = match manifest::cycle_started_hooks(m).first() {
+        Some(hook) => hook.entry.clone(),
+        None => return Gated::Unavailable(NoAnswer::Failed),
+    };
+    let component = match blob(home, x, pin, &entry, COMPONENT_MAX) {
         Some(c) => c,
         None => return Gated::Unavailable(NoAnswer::Failed),
     };
@@ -329,7 +434,11 @@ fn ask_the_door(
             )
         });
     });
-    let ctx = json!({"trigger": "gate", "item": {"number": issue}}).to_string();
+    // The ctx as the run's own schema reads it: the item's number is a
+    // string there, as every issue number is on the wire — the door
+    // reads this ctx whole before it runs a byte, and a number where the
+    // schema says text is no ctx at all.
+    let ctx = json!({"trigger": "gate", "item": {"number": issue.to_string()}}).to_string();
     let mut a = Ask::new(
         pin.name.clone(),
         wire_grants(&m.asks),
@@ -339,7 +448,8 @@ fn ask_the_door(
     );
     a.key = (now.unsigned_abs() << 8) ^ issue;
     a.id = 1;
-    let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS));
+    // The ask's own time, and never more than the time the poll has left.
+    let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS)).min(left);
     let answer = door::ask(&mut stream, &a, &gifted, limit);
     drop(gifted);
     let gated = door::gate_of(answer.as_ref().map(|b| b.as_slice()));
