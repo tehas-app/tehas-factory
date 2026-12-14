@@ -2479,6 +2479,14 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | 64 | A bad argument; nothing is written |
 | 78 | `--by` may not authorise work, or the settings are missing or malformed; nothing is written |
 
+### tehas phase
+
+| Status | When |
+| --- | --- |
+| 0 | The held issue is lifted, or nothing held the issue |
+| 1 | The kept book could not be written; the book is as it was |
+| 64 | A bad argument; nothing is written |
+
 ### tehas question
 
 | Status | When |

@@ -37,6 +37,17 @@ plugin is fetched on a host. There is
 no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
 what has been seen working.
 
+With the switch on and a plugin pinned whose manifest names the start
+hook, the dispatcher asks the door once for the issue before it starts a
+cycle, and no answer is never an allow: a refusal drops the start as the
+plugin's own answer refused it, and every other ending holds the start.
+A held issue stands in the kept gate book, which is what the status
+page's held book and the crash loop alert read, and a person's lift,
+`tehas phase lift <issue>`, always works, with the operator down or not:
+it touches only that book and the start goes by with the door never
+asked. The lift carries one start; after that a later no-answer can hold
+the issue again. Nothing turns the gate on by itself.
+
 What this means for you now:
 
 - To turn it on, set `TEHAS_PLUGIN=on` in `instance.env` and follow
