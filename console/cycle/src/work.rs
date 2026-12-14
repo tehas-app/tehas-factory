@@ -1255,7 +1255,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tehas_core::text::has_marker;
 
@@ -1581,11 +1581,24 @@ mod tests {
         }
     }
 
-    /// The cases that set the process's GH_TOKEN: one at a time.
-    static TOKENS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The cases that set the process's GH_TOKEN: one at a time, on
+    /// the one lock the whole crate holds its tests of the process
+    /// environment against ([`crate::testenv`]), beside the fault cases
+    /// that set the upstream and the login. One name of it, the one
+    /// this helper locks: the law compares handles, so a helper that
+    /// drifted to a lock of its own would show.
+    fn env_mutex() -> &'static std::sync::Mutex<()> {
+        crate::testenv::handle()
+    }
 
     fn tokens() -> std::sync::MutexGuard<'static, ()> {
-        TOKENS.lock().unwrap_or_else(|e| e.into_inner())
+        env_mutex().lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The lock the token cases hold the process environment against,
+    /// for the law that names the one lock every case shares.
+    pub(crate) fn token_handle() -> &'static std::sync::Mutex<()> {
+        env_mutex()
     }
 
     /// A served start's refusal comment the port does not take, refused or
@@ -1729,6 +1742,7 @@ mod tests {
 
     #[test]
     fn a_short_wait_is_one_to_four_digits() {
+        let _held = crate::testenv::hold();
         std::env::set_var("TEHAS_TEST_SHORT_WAIT", "0");
         assert_eq!(short_wait("TEHAS_TEST_SHORT_WAIT", 60), 60);
         std::env::set_var("TEHAS_TEST_SHORT_WAIT", "12345");
@@ -1744,6 +1758,7 @@ mod tests {
     /// an unset one the default.
     #[test]
     fn an_unreadable_caps_wait_refuses_the_start_before_any_call() {
+        let _held = crate::testenv::hold();
         std::env::set_var("TEHAS_CAPS_WAIT", "0");
         assert_eq!(caps_wait_or_refuse(), Err(78), "zero is no wait");
         std::env::set_var("TEHAS_CAPS_WAIT", "5");

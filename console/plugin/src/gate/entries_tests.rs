@@ -86,6 +86,7 @@ fn world(blessed: bool) -> (VettedList, Defaults) {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 8,
+            expires: None,
             entry: e,
         }],
     };

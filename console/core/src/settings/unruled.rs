@@ -25,6 +25,22 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's bound on the poll's stop of a cycle",
     ),
     (
+        "TEHAS_FAULT_CALLS",
+        "a test's file where the store stub writes the calls it was asked to make",
+    ),
+    (
+        "TEHAS_WORK_LAW_CHILD",
+        "a test's console run by the law child of tehas work",
+    ),
+    (
+        "TEHAS_WORK_LAW_OUT",
+        "a test's file the law child writes what it said to",
+    ),
+    (
+        "TEHAS_WORK_LAW_SERVED",
+        "a test's mark that the law child answers through the served path",
+    ),
+    (
         "TEHAS_DISPATCH_LOCK_WAIT",
         "tehas update's wait, from the environment of its run",
     ),
