@@ -152,6 +152,33 @@ jobs:
           rustc --version
       - name: scripts/verify.sh
         run: scripts/verify.sh
+      - name: the pinned adapter component is of this world
+        run: |
+          # The same comparison scripts/pack-release.sh makes through its pack
+          # (console/xtask/src/pack.rs): the asset is the one the pin names, the
+          # component inside it is the one the pin names, and xtask
+          # adapter-component holds that component to the world in api/adapter.
+          # The gate makes it on every gated commit, proofs or no proofs: a cut
+          # whose pin is not of the world fails the gate here and never reaches
+          # pack. The asset is public, as in the component job of release.yml,
+          # so the download carries no credential, and its sum is checked
+          # before anything is unpacked.
+          pin=api/adapter/component.pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
+          component=$(sed -n 's/^component-sha256=//p' "$pin")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ && $component =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "$pin names no plugin tag and sums" >&2; exit 1; }
+          dir=$RUNNER_TEMP/adapter-check
+          mkdir -p "$dir"
+          tgz=$dir/github-$tag.plugin.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
+          echo "$asset  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          echo "$component  $dir/dist/wasm/adapter.wasm" | sha256sum -c -
+          cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
+            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm"
       - name: the sandbox base and image, built by host/sandbox/build.sh
         run: |
           . host/versions.env
