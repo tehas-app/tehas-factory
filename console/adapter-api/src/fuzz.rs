@@ -1,22 +1,26 @@
-//! The fuzz surface (#3352): the bodies the three adapter targets of the
+//! The fuzz surface (#3352): the bodies the four adapter targets of the
 //! workspace in ../../fuzz drive and the fixed-corpus tests at the foot of
 //! this module run: the URL and path builder of the request gate, its
-//! request and answer header filters, and the origin reader and host name
-//! check of the grants. Each body holds the property of its parser, so the
+//! request and answer header filters, the origin reader and host name
+//! check of the grants, and the frame codec of the wire profile. Each body
+//! holds the property of its parser, so the
 //! target, the corpus and the law have one owner. The default-off
 //! `fuzzing` feature names this module for the fuzz workspace, and `test`
 //! for the corpora: a build for shipping leaves it out.
 
 use std::time::{Duration, Instant};
 
-use tehas_ports::{Sent, Token};
+use serde::{de::DeserializeOwned, Serialize};
+use tehas_ports::{Got, Sent, Step, Token};
 use url::Url;
 
 use crate::bindings::tehas::adapter::http::{Error, Host, Outbound, Rule};
+use crate::frame::{self, Bad, Calls, Connection, Item, Kind, MAX_CHUNK, MAX_FRAME, PROTOCOL_V};
 use crate::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route, Type, Var};
 use crate::http::rules;
 use crate::http::wire::{dns_name, Fault, Keys, Outgoing, Wire};
 use crate::http::Gate;
+use crate::typed;
 
 /// The rules of 10.3 as the fuzz bodies name them: the lists and byte
 /// rules restated here as the oracle the filters are held to, so a filter
@@ -465,6 +469,151 @@ fn names(name: &str) {
     }
 }
 
+/// The body of the `adapter_frame` target: the wire profile's three seams
+/// over one stream of bytes. The first byte chooses the mode (mod 3): 0
+/// the pure decoder `frame::decode`, 1 a stream of frames through
+/// `Connection::take` and `Calls`, 2 the typed reader `typed::decode` of
+/// a frame's body into two of the ports' own argument shapes. What the
+/// subset cannot carry is refused, never bent: the decoder reads a float
+/// head, a tag or an integer past `i64` as `Malformed` (`frame.rs`), and
+/// the typed reader refuses the same shapes at the port boundary.
+pub fn adapter_frame(bytes: &[u8]) {
+    // The profile's two refusals, held to at this seam (typed.rs): what
+    // it cannot carry is refused, never bent into a value it can carry.
+    assert!(
+        typed::encode(&1.5f64).is_err(),
+        "a float crossed the profile",
+    );
+    assert!(
+        typed::encode(&u64::MAX).is_err(),
+        "an integer past i64 crossed the profile",
+    );
+    let Some((mode, rest)) = bytes.split_first() else {
+        return;
+    };
+    match mode % 3 {
+        0 => decoded(rest),
+        1 => streamed(rest),
+        _ => typed_body(rest),
+    }
+}
+
+/// The decoder read whole: `TooLong` exactly for a frame naming more than
+/// `MAX_FRAME` bytes, the reader's own two words never its answer (every
+/// reader error maps to `Malformed`, `frame.rs`), and what it admits
+/// survives its own encoder, names one of the six kinds, and carries a
+/// version `take` knows or `take` refuses it.
+fn decoded(bytes: &[u8]) {
+    let declared = bytes
+        .get(..4)
+        .map(|h| u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize);
+    let got = frame::decode(bytes);
+    assert_eq!(
+        matches!(got, Err(Bad::TooLong)),
+        declared.is_some_and(|len| len > MAX_FRAME),
+        "TooLong answered for a frame naming {declared:?} bytes",
+    );
+    if let Err(why) = &got {
+        assert!(
+            !matches!(why, Bad::Nesting | Bad::DuplicateKey),
+            "decode answered {why:?}, a word its mapping never gives",
+        );
+    }
+    if let Ok(f) = &got {
+        assert_eq!(
+            frame::decode(&frame::encode(f)),
+            Ok(f.clone()),
+            "a frame did not survive its own encoder",
+        );
+        assert_eq!(
+            Kind::parse(f.kind.name()),
+            Some(f.kind),
+            "a frame names no kind of the six",
+        );
+        let mut conn = Connection::new();
+        let mut calls = Calls::new();
+        if conn.take(f, &mut calls).is_ok() {
+            assert_eq!(f.v, PROTOCOL_V, "take admitted an unknown version");
+        }
+    }
+}
+
+/// The stream the callers hand the codec, frame after frame, each fed
+/// through `Connection::take` and `Calls` as `caller.rs` does. Every frame
+/// `take` admits continues the numbering, breaks no call rule, and holds a
+/// bytes body within `MAX_CHUNK`. The size rule covers a `Value::Bytes`
+/// body only (`frame.rs`): a list or map body passes at any size, a known
+/// gap of the profile (tehas-app/tehas-factory#3352), not claimed either
+/// way here.
+fn streamed(bytes: &[u8]) {
+    let mut conn = Connection::new();
+    let mut calls = Calls::new();
+    let mut expect: u64 = 0;
+    let mut at = 0;
+    while let Some(head) = bytes.get(at..at + 4) {
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let Some(end) = at.checked_add(4).and_then(|a| a.checked_add(len)) else {
+            return;
+        };
+        let Some(whole) = bytes.get(at..end) else {
+            return;
+        };
+        let Ok(f) = frame::decode(whole) else { return };
+        // What the rules must say before `take` speaks: a take that
+        // started admitting what the profile refuses bites here.
+        let was_open = calls.has(f.call);
+        let chunk = match f.body.item_of() {
+            Item::Bytes(b) => Some(b.len()),
+            _ => None,
+        };
+        if conn.take(&f, &mut calls).is_err() {
+            return; // the profile closes the connection on this frame
+        }
+        assert_eq!(f.seq, expect, "take admitted a frame out of order");
+        expect += 1;
+        match f.kind {
+            Kind::Call => assert!(!was_open, "take opened one call twice"),
+            Kind::End | Kind::Cancel => {
+                assert!(was_open, "take passed a frame for no call in flight")
+            }
+            Kind::Chunk => {
+                if let Some(size) = chunk {
+                    assert!(size <= MAX_CHUNK, "a chunk of {size} bytes passed");
+                }
+            }
+            Kind::Ack | Kind::Callback => {}
+        }
+        at = end;
+    }
+}
+
+/// A frame's body through the typed reader, into two of the ports'
+/// argument shapes: a value they hold comes back whole through their own
+/// encoder, and one they cannot hold is refused, never bent.
+fn typed_body(bytes: &[u8]) {
+    let Ok(f) = frame::decode(bytes) else { return };
+    let item = f.body.item_of();
+    port_whole::<Step>(&item, "a step");
+    port_whole::<Got<u64>>(&item, "an outcome");
+}
+
+/// One port shape over the body: what `typed::decode` admits, its own
+/// `typed::encode` gives back the same value.
+fn port_whole<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
+    item: &Item,
+    what: &str,
+) {
+    if let Ok(x) = typed::decode::<T>(item) {
+        let again = typed::encode(&x)
+            .unwrap_or_else(|why| panic!("a decoded {what} cannot go back: {why}"));
+        assert_eq!(
+            typed::decode::<T>(&again),
+            Ok(x),
+            "a {what} bent through its own encoder",
+        );
+    }
+}
+
 /// A wire that answers nothing: the gate refuses its request or faults
 /// with this, never answers it.
 struct NoWire;
@@ -498,7 +647,7 @@ mod corpora {
     //! refuses fails the gate without a campaign. The long nightly runs
     //! are the fuzz workspace's; this is the floor.
 
-    use super::{adapter_headers, adapter_origin, adapter_url};
+    use super::{adapter_frame, adapter_headers, adapter_origin, adapter_url};
     use std::path::PathBuf;
 
     /// Every file of one corpus, through one body.
@@ -539,5 +688,10 @@ mod corpora {
     #[test]
     fn the_adapter_origin_corpus_reads_only_exact_origins() {
         run("adapter_origin", adapter_origin);
+    }
+
+    #[test]
+    fn the_adapter_frame_corpus_reads_only_the_profiles_frames() {
+        run("adapter_frame", adapter_frame);
     }
 }
