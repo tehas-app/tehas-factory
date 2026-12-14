@@ -8,11 +8,17 @@
 //! names refuses the run while the host still runs as it did. Each package
 //! is read on the anonymous handle of its own entry's repository, never on
 //! the factory's account, and staged in a place of the update's own beside
-//! the release download (`<home>/tmp`); the staged bytes are hashed and
-//! compared with the entry's own dist hash. A package that disagrees, or
-//! one that cannot be fetched, ends the run with a named reason naming the
-//! package. With the plugins feature off the update asks the entries'
-//! repositories nothing.
+//! the release download (`<home>/tmp`). There the host's own tar lists it,
+//! and the check reads the files under `dist/` out of it — never its raw
+//! bytes — within the bounds vetting reads files at: plain files only, no
+//! links or hard links, no absolute or parent paths, nothing outside
+//! `dist/`, each file within the read bound of its kind and the whole dist
+//! within a bound of its own. Those files are hashed by the core's
+//! own rule, the listing digest the entry's dist hash is drawn from, and
+//! must be the files the entry names. A package that disagrees, one the
+//! unpack refuses, or one that cannot be fetched ends the run with a named
+//! reason naming the package. With the plugins feature off the update asks
+//! the entries' repositories nothing.
 
 use super::release::Releases;
 use super::{say, tell, temp_dir, Host};
@@ -20,7 +26,7 @@ use std::env;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
-use tehas_core::sum::sha256_hex;
+use tehas_core::plugin::exec::{Cmd, Exec};
 use tehas_ports::{Actor, FileName, TagName};
 
 /// The bound of one entry package read. The published packages are a few
@@ -34,6 +40,11 @@ const PACKAGE_MAX: u64 = 1 << 26;
 /// package's dist, so a package listing more is refused as a flood rather
 /// than unpacked.
 const DIST_FILES_MAX: usize = 1024;
+/// The most bytes the unpack will read out of one package in all: a few
+/// times the fetch's own bound, held over the whole dist and not only the
+/// file at hand, so no listing's sizes nor a member's answer can lead the
+/// check past it.
+const TOTAL_UNPACKED_MAX: u64 = 4 * PACKAGE_MAX;
 
 /// The published package of an entry: the release asset of the entry's own
 /// version, named as the plugin's releases name their packages:
@@ -52,9 +63,10 @@ fn plugins_on() -> bool {
 
 /// The entry packages of the release's own default entries: each fetched
 /// anonymously into a staging place of the update's own under `<home>/tmp`,
-/// and its hash checked against the entry's own dist hash. Ok when every
-/// package is the one its entry names; the named reasons of the first that
-/// is not. The staging place is removed whether the package stands or not.
+/// unpacked under the bounds below, and its dist files checked against the
+/// entry's own dist hash. Ok when every package is the one its entry
+/// names; the named reasons of the first that is not. The staging place is
+/// removed whether the package stands or not.
 pub(crate) fn holds(defaults: &str, host: &Host, site: Releases) -> Result<(), Vec<String>> {
     if !plugins_on() {
         return Ok(());
@@ -69,6 +81,10 @@ pub(crate) fn holds(defaults: &str, host: &Host, site: Releases) -> Result<(), V
     };
     let tmp = host.home.join("tmp");
     let _ = fs::create_dir_all(&tmp);
+    // The host's own tar, through the same seam the plugin reviews read
+    // their tarballs with: the check reads the staged package only as the
+    // host's tar lets it.
+    let mut run = tehas_core::plugin::exec::Host;
     for d in &entries {
         let (tag, package) = package_of(&d.plugin, &d.entry.version);
         let stage = match temp_dir(&tmp, "entry.") {
@@ -79,11 +95,14 @@ pub(crate) fn holds(defaults: &str, host: &Host, site: Releases) -> Result<(), V
                 )])
             }
         };
-        // The fetch and the hash answer together: whatever the fetch
-        // could not bring, or whatever the bytes are not, the staging
-        // place goes away with the reason.
-        let got = fetch(site, &d.entry.repo, &tag, &package, &stage)
-            .and_then(|()| checked(&stage, &package, &d.entry.dist_sha256));
+        // The fetch, the unpack and the hash answer together: whatever the
+        // fetch could not bring, whatever the package is not, or whatever
+        // its dist files are not, the staging place goes away with the
+        // reason.
+        let got = fetch(site, &d.entry.repo, &tag, &package, &stage).and_then(|()| {
+            unpack(&stage, &package, &mut run)
+                .and_then(|files| lists_to(&files, &package, &d.entry.dist_sha256))
+        });
         let _ = fs::remove_dir_all(&stage);
         got?;
         say(&format!(
@@ -123,15 +142,161 @@ fn fetch(
         .map_err(|why| refused(why.line().to_string()))
 }
 
-/// The staged package, hashed against the entry's own dist hash: the two
-/// must be the same bytes before anything of the host moves.
-fn checked(dir: &Path, package: &str, want: &str) -> Result<(), Vec<String>> {
-    let bytes = fs::read(dir.join(package)).map_err(|_| {
+/// The files under `dist/` of the staged package, read whole through the
+/// host's own tar: the listing is taken first, and the package is refused
+/// before a single byte of it is read out if it holds a link or a hard
+/// link, a member that is not a plain file or a place, a name without a
+/// path, a name absolute or climbing through a parent step, a file past
+/// the read bound of its kind, more bytes under dist than the whole allows
+/// together, more files than the check counts, or no file under `dist/` at
+/// all. Nothing outside `dist/` is ever written or hashed: a member that
+/// stands there refuses the whole package.
+fn unpack(
+    dir: &Path,
+    package: &str,
+    run: &mut dyn Exec,
+) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
+    let refused = |why: String| {
         vec![format!(
-            "update: the entry package {package} was not staged whole; nothing was changed"
+            "update: could not unpack the entry package {package}: {why}; nothing was changed"
         )]
-    })?;
-    let got = sha256_hex(&bytes);
+    };
+    let staged = dir.join(package);
+    let listing = run.run(&Cmd::new(
+        "timeout",
+        vec![
+            "60".into(),
+            "tar".into(),
+            "-tzvf".into(),
+            staged.display().to_string(),
+        ],
+    ));
+    if !listing.ok {
+        return Err(refused(format!(
+            "the host's tar cannot read it as a package: {}",
+            listing.err.trim()
+        )));
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut total: u64 = 0;
+    for line in String::from_utf8_lossy(&listing.out).lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // `perms owner/group size date time name`, a link adding
+        // `-> target` and a hard link `link to <name>`: at least six
+        // fields stand before a listing names anything.
+        if fields.len() < 6 {
+            return Err(refused(format!(
+                "its listing holds an entry no path is named in: {line}"
+            )));
+        }
+        let kind = fields[0].chars().next().unwrap_or_default();
+        // Vetting admits no spaces into a dist file name, so the words a
+        // link or hard link adds are never part of a member's name.
+        let name = fields[5..]
+            .iter()
+            .copied()
+            .take_while(|f| *f != "->" && *f != "link" && *f != "to")
+            .collect::<Vec<_>>()
+            .join(" ");
+        if kind == 'l' {
+            return Err(refused(format!("the package holds the link {name}")));
+        }
+        if kind == 'h' {
+            return Err(refused(format!("the package holds the hard link {name}")));
+        }
+        if kind != '-' && kind != 'd' {
+            return Err(refused(format!(
+                "the package holds {name}, which is not a plain file"
+            )));
+        }
+        if name.is_empty() || name == "." {
+            return Err(refused(format!(
+                "its listing holds an entry no path is named in: {line}"
+            )));
+        }
+        let climbs = name.starts_with('/') || name.split('/').any(|part| part == "..");
+        if climbs || !(name == "dist" || name == "dist/" || name.starts_with("dist/")) {
+            return Err(refused(format!(
+                "the package holds {name}, a file outside the dist place"
+            )));
+        }
+        if kind == 'd' {
+            continue;
+        }
+        let size = fields[2].parse::<u64>().map_err(|_| {
+            refused(format!(
+                "the listing sizes {name} in no number the check reads"
+            ))
+        })?;
+        let bound = tehas_core::plugin::dist::read_max(&name);
+        if size > bound {
+            return Err(refused(format!(
+                "the package holds {name} at {size} bytes, over the read bound {bound} of its kind"
+            )));
+        }
+        total = total.saturating_add(size);
+        if total > TOTAL_UNPACKED_MAX {
+            return Err(refused(format!(
+                "the package holds more than {TOTAL_UNPACKED_MAX} bytes under dist"
+            )));
+        }
+        if names.len() + 1 > DIST_FILES_MAX {
+            return Err(refused(format!(
+                "the package holds more than {DIST_FILES_MAX} files under dist"
+            )));
+        }
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err(refused(
+            "no file under dist stands in the package".to_string(),
+        ));
+    }
+    // Each accepted file is read out whole, and the bounds hold over the
+    // reading too: what the listing promised is what the answer may be.
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut come: u64 = 0;
+    for name in &names {
+        let read = run.run(&Cmd::new(
+            "timeout",
+            vec![
+                "60".into(),
+                "tar".into(),
+                "-xzOf".into(),
+                staged.display().to_string(),
+                name.clone(),
+            ],
+        ));
+        if !read.ok {
+            return Err(refused(format!(
+                "the file {name} could not be read out of it: {}",
+                read.err.trim()
+            )));
+        }
+        let bound = tehas_core::plugin::dist::read_max(name);
+        if read.out.len() as u64 > bound {
+            return Err(refused(format!(
+                "the file {name} came out at {} bytes, over the read bound {bound} of its kind",
+                read.out.len()
+            )));
+        }
+        come = come.saturating_add(read.out.len() as u64);
+        if come > TOTAL_UNPACKED_MAX {
+            return Err(refused(format!(
+                "the package gave out more than {TOTAL_UNPACKED_MAX} bytes under dist"
+            )));
+        }
+        files.push((name.clone(), read.out));
+    }
+    Ok(files)
+}
+
+/// The unpacked dist files against the entry's own dist hash: the listing
+/// digest the producer drew from these very files, never the hash of the
+/// package's raw bytes. The two must agree before anything of the host
+/// moves.
+fn lists_to(files: &[(String, Vec<u8>)], package: &str, want: &str) -> Result<(), Vec<String>> {
+    let got = tehas_core::plugin::dist::sha256(files);
     if got != want {
         return Err(vec![format!(
             "update: the entry package {package} is refused: its sha256 {got} does not match the entry's {want}; nothing was changed"
@@ -201,10 +366,7 @@ mod tests {
     /// A place of the laws' own to pack in, cut by the process id and a
     /// word, so laws running side by side never share a name.
     fn work_place(word: &str) -> PathBuf {
-        let work = std::env::temp_dir().join(format!(
-            "entry-pack-{}-{word}",
-            std::process::id()
-        ));
+        let work = std::env::temp_dir().join(format!("entry-pack-{}-{word}", std::process::id()));
         let _ = fs::remove_dir_all(&work);
         fs::create_dir_all(work.join("tree")).expect("the packing place is there");
         work
@@ -247,10 +409,8 @@ mod tests {
         let mut members: Vec<String> = Vec::new();
         for (name, bytes) in files {
             let to = work.join("tree").join(name);
-            fs::create_dir_all(
-                to.parent().expect("every file packs under a place"),
-            )
-            .expect("the file's place is there");
+            fs::create_dir_all(to.parent().expect("every file packs under a place"))
+                .expect("the file's place is there");
             fs::write(&to, bytes).expect("the file stands to pack");
             let top = name
                 .split('/')
@@ -319,6 +479,37 @@ mod tests {
     fn a_package_of_too_many_files() -> Vec<u8> {
         let files: Vec<(String, Vec<u8>)> = (0..=super::DIST_FILES_MAX)
             .map(|i| (format!("dist/f-{i:05}.txt"), b"one line\n".to_vec()))
+            .collect();
+        let named: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        a_package(&named)
+    }
+
+    /// The named package with a hard link standing in its dist: the same
+    /// bytes answering twice, which no listing of a dist may count as two
+    /// files, and which the unpack reads never.
+    fn a_package_with_a_hard_link() -> Vec<u8> {
+        let work = work_place("hard");
+        let dist = work.join("tree").join("dist");
+        fs::create_dir_all(dist.join("wasm")).expect("the dist place is there");
+        let file = dist.join("wasm").join("adapter.wasm");
+        fs::write(&file, WASM_BYTES).expect("the file stands to pack");
+        fs::hard_link(&file, dist.join("side.bin")).expect("the hard link stands to pack");
+        pack(work, &["dist".to_string()], &[])
+    }
+
+    /// The named shape grown into a bomb: members each whole within the
+    /// bound of its kind, together past the bound of the whole dist. The
+    /// listing carries their sizes, so the unpack is refused before one of
+    /// them is read out.
+    fn a_package_of_too_many_bytes() -> Vec<u8> {
+        let each = tehas_core::plugin::dist::read_max("dist/pad.bin") as usize;
+        let count = (super::TOTAL_UNPACKED_MAX / each as u64 + 1) as usize;
+        let pad = vec![b'0'; each];
+        let files: Vec<(String, Vec<u8>)> = (0..count)
+            .map(|i| (format!("dist/pad-{i:02}.bin"), pad.clone()))
             .collect();
         let named: Vec<(&str, &[u8])> = files
             .iter()
@@ -593,6 +784,8 @@ mod tests {
             "parent" => (FIX_REPO.to_string(), a_package_with_a_parent_step(), None),
             "oversized" => (FIX_REPO.to_string(), a_package_over_its_bound(), None),
             "too-many" => (FIX_REPO.to_string(), a_package_of_too_many_files(), None),
+            "hardlink" => (FIX_REPO.to_string(), a_package_with_a_hard_link(), None),
+            "bomb" => (FIX_REPO.to_string(), a_package_of_too_many_bytes(), None),
             "bad-defaults" => (FIX_REPO.to_string(), named, None),
             other => panic!("no entry law {other}"),
         };
@@ -608,7 +801,7 @@ mod tests {
         let site = fixture.site();
         match law {
             "match" | "differ" | "no-dist" | "beyond" | "linked" | "parent" | "oversized"
-            | "too-many" | "bad-defaults" => {
+            | "too-many" | "hardlink" | "bomb" | "bad-defaults" => {
                 let host = Host {
                     home,
                     image: String::new(),
@@ -631,7 +824,7 @@ mod tests {
                     // of the very bytes it serves, and the law compares it
                     // with the entry's number outside, where a failed
                     // comparison reds the law itself.
-                    tehas_core::outln!("RAW {}", sha256_hex(&served));
+                    tehas_core::outln!("RAW {}", tehas_core::sum::sha256_hex(&served));
                 }
                 match holds(&defaults, &host, &site) {
                     Ok(()) => tehas_core::outln!("HOLDS ok"),
@@ -929,10 +1122,16 @@ mod tests {
             "the package whose unpacked dist lists to the entry's hash is not refused: {lines:?}"
         );
         let raw: Vec<&str> = said(&lines, "RAW ");
-        assert_eq!(raw.len(), 1, "the child named its served bytes once: {lines:?}");
+        assert_eq!(
+            raw.len(),
+            1,
+            "the child named its served bytes once: {lines:?}"
+        );
         let listing = tehas_core::plugin::dist::sha256(&named_files());
         assert_ne!(
-            raw[0].strip_prefix("RAW ").expect("the word after the mark"),
+            raw[0]
+                .strip_prefix("RAW ")
+                .expect("the word after the mark"),
             listing,
             "the fixture is worthless unless the package's own hash and the \
              listing digest of its dist files differ"
@@ -1055,6 +1254,44 @@ mod tests {
         assert!(
             refused(&lines, "files under dist"),
             "a flood of dist files is refused by that name: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// A hard link inside the package refuses the unpack as the other
+    /// links do: bytes answering twice are not two files of a dist, and
+    /// the check reads neither.
+    #[test]
+    fn a_package_whose_dist_holds_a_hard_link_refuses_the_update() {
+        let d = dir("entry-hardlink");
+        let (lines, _err) = spawn("hardlink", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "the hard link"),
+            "a hard link in the package is refused by that name: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// Members each whole within the bound of its kind, together past the
+    /// bound of the whole dist, refuse the unpack: the sizes are read from
+    /// the listing, and no member of such a package is read out at all.
+    #[test]
+    fn a_package_whose_dist_together_is_over_its_bound_refuses_the_update() {
+        let d = dir("entry-bomb");
+        let (lines, _err) = spawn("bomb", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "bytes under dist"),
+            "a dist over the bound of the whole is refused by that name: {lines:?}"
         );
         assert!(
             left_staging(&d).is_empty(),
