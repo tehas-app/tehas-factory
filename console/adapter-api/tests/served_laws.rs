@@ -178,6 +178,108 @@ fn carrying_any_takes_any_of_the_marks_through_the_socket() {
     }
 }
 
+#[test]
+fn blocker_takes_the_tickets_it_blocks_through_the_socket() {
+    for w in both() {
+        let (k1, k7) = (w.key(1), w.key(7));
+        let w = w
+            .ticket(2, |t| {
+                t.title("waiting one").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(3, |t| {
+                t.title("waiting two").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(4, |t| {
+                t.title("waiting elsewhere").blocker(Item::Ticket(k1))
+            })
+            .ticket(7, |t| t.title("the blocker"));
+        let (_served, site) = served(&w, Socket::Mcp);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::blocker_takes_the_tickets_it_blocks(
+            h.as_mut(),
+            &k7,
+            b(50),
+        ));
+        let one = Filter {
+            blocker: Some(k7),
+            ..Filter::default()
+        };
+        let keys: Vec<_> = h
+            .list(&one, b(50))
+            .unwrap()
+            .into_items()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        assert_eq!(keys, vec![w.key(2), w.key(3)]);
+    }
+}
+
+#[test]
+fn part_takes_the_parts_of_it_through_the_socket() {
+    for w in both() {
+        let (k1, k2, k3) = (w.key(1), w.key(2), w.key(3));
+        let w = w
+            .ticket(2, |t| t.title("a part"))
+            .ticket(3, |t| t.title("another part"))
+            .ticket(4, |t| t.title("alone"))
+            .ticket(1, |t| {
+                t.title("the whole").part(k2.clone()).part(k3.clone())
+            });
+        let (_served, site) = served(&w, Socket::Mcp);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::part_takes_the_parts_of_it(
+            h.as_mut(),
+            &k1,
+            b(50),
+        ));
+        let one = Filter {
+            part: Some(k1),
+            ..Filter::default()
+        };
+        let keys: Vec<_> = h
+            .list(&one, b(50))
+            .unwrap()
+            .into_items()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        assert_eq!(keys, vec![k2, k3]);
+    }
+}
+
+#[test]
+fn mention_takes_the_tickets_that_mention_it_through_the_socket() {
+    for w in both() {
+        let (k2, k3, k7) = (w.key(2), w.key(3), w.key(7));
+        let w = w
+            .ticket(2, |t| t.title("names seven").mention(k7.clone()))
+            .ticket(3, |t| t.title("names seven too").mention(k7.clone()))
+            .ticket(4, |t| t.title("plain"))
+            .ticket(7, |t| t.title("the named"));
+        let (_served, site) = served(&w, Socket::Mcp);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::mention_takes_the_tickets_that_mention_it(
+            h.as_mut(),
+            &k7,
+            &[k2.clone(), k3.clone()],
+            b(50),
+        ));
+        let one = Filter {
+            mention: Some(k7),
+            ..Filter::default()
+        };
+        let keys: Vec<_> = h
+            .list(&one, b(50))
+            .unwrap()
+            .into_items()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        assert_eq!(keys, vec![k2, k3]);
+    }
+}
+
 /// Files a caller holds, by sum.
 struct Files(Vec<(Sum, Vec<u8>)>);
 
@@ -1719,6 +1821,27 @@ fn a_board_left_to_the_host_joins_a_ticket_and_its_blueprint_through_the_callers
     );
 }
 
+/// Every ticket the fake's own board answers with must carry its author's
+/// standing: the world gives every ticket an author, so the fill is there
+/// to cross. The whole comparisons beside these assertions then hold each
+/// crossed shape to the fake's own answer entire, standing and all.
+fn filled_item(i: &tehas_ports::Got<tehas_ports::WorkItem>, what: &str) {
+    assert!(
+        i.as_ref()
+            .map_or(true, |i| i.ticket.digest.author_relation.is_some()),
+        "{what}: the fake answered a ticket with no standing"
+    );
+}
+
+/// Every ticket of the open work answers with its standing filled.
+fn filled_open(o: &tehas_ports::Got<tehas_ports::OpenWork>) {
+    if let Ok(o) = o {
+        for (k, i) in o.items.items() {
+            filled_item(i, &format!("open work {k:?}"));
+        }
+    }
+}
+
 #[test]
 fn a_board_left_to_the_host_on_a_same_item_setup_answers_as_before() {
     let w = World::same_item();
@@ -1735,8 +1858,12 @@ fn a_board_left_to_the_host_on_a_same_item_setup_answers_as_before() {
     let ask = BoardAsk::new(Depth::All);
     let item = h.work_item(&w.key(1), &ask);
     assert_eq!(blueprint_nos(&item), vec![1], "one item, its own plan");
-    assert!(item == want.work_item(&w.key(1), &ask));
-    assert!(h.open_work(&ask, b(50)) == want.open_work(&ask, b(50)));
+    let want_item = want.work_item(&w.key(1), &ask);
+    filled_item(&want_item, "the same item");
+    assert!(item == want_item);
+    let want_work = want.open_work(&ask, b(50));
+    filled_open(&want_work);
+    assert!(h.open_work(&ask, b(50)) == want_work);
     let got = h.open_changes(&closing(), b(50));
     assert!(got == want.open_changes(&closing(), b(50)), "{got:?}");
     assert_eq!(

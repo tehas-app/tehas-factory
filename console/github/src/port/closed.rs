@@ -248,6 +248,7 @@ impl GitHub {
         if filter.kind.is_some() || filter.target.is_some() {
             return Err(Outcome::Refused(Refusal::Unsupported));
         }
+        crate::ticket::no_shapes(filter)?;
         let mut all = if filter.carrying.is_empty() && filter.carrying_any.is_empty() {
             self.closed_since_window(since, bound)?
         } else {

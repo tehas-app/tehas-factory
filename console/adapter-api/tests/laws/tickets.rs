@@ -160,6 +160,67 @@ fn tickets_a_ticket_names_its_target_as_targets_does() {
 }
 
 #[test]
+fn tickets_blocker_takes_the_tickets_it_blocks() {
+    for w in both() {
+        let k7 = w.key(7);
+        let w = w
+            .ticket(2, |t| {
+                t.title("waiting one").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(3, |t| {
+                t.title("waiting two").blocker(Item::Ticket(k7.clone()))
+            })
+            .ticket(4, |t| t.title("free"))
+            .ticket(7, |t| t.title("the blocker"));
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::tickets::blocker_takes_the_tickets_it_blocks(
+            h.as_mut(),
+            &k7,
+            b(50),
+        ));
+    }
+}
+
+#[test]
+fn tickets_part_takes_the_parts_of_it() {
+    for w in both() {
+        let (k1, k2, k3) = (w.key(1), w.key(2), w.key(3));
+        let w = w
+            .ticket(2, |t| t.title("a part"))
+            .ticket(3, |t| t.title("another part"))
+            .ticket(4, |t| t.title("alone"))
+            .ticket(1, |t| {
+                t.title("the whole").part(k2.clone()).part(k3.clone())
+            });
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::tickets::part_takes_the_parts_of_it(
+            h.as_mut(),
+            &k1,
+            b(50),
+        ));
+    }
+}
+
+#[test]
+fn tickets_mention_takes_the_tickets_that_mention_it() {
+    for w in both() {
+        let (k2, k3, k7) = (w.key(2), w.key(3), w.key(7));
+        let w = w
+            .ticket(2, |t| t.title("names seven").mention(k7.clone()))
+            .ticket(3, |t| t.title("names seven too").mention(k7.clone()))
+            .ticket(4, |t| t.title("plain"))
+            .ticket(7, |t| t.title("the named"));
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::tickets::mention_takes_the_tickets_that_mention_it(
+            h.as_mut(),
+            &k7,
+            &[k2, k3],
+            b(50),
+        ));
+    }
+}
+
+#[test]
 fn tickets_a_parent_holds_its_parts_and_every_digest_answers_parent() {
     for w in both() {
         let w = w
@@ -379,6 +440,18 @@ fn rich(w: World) -> World {
     w
 }
 
+/// Every ticket the fake answers must carry its author's standing: the
+/// world gives every ticket an author, so the fill is there to cross. The
+/// whole comparisons beside this assertion then hold the crossed answer
+/// to the fake's own entire, standing and all.
+fn filled(t: &Got<Ticket>, key: &TicketKey) {
+    assert!(
+        t.as_ref()
+            .map_or(true, |t| t.digest.author_relation.is_some()),
+        "{key:?}: the fake answered a ticket with no standing"
+    );
+}
+
 #[test]
 fn every_answer_of_the_fake_crosses_as_itself() {
     for w in both() {
@@ -412,15 +485,15 @@ fn every_answer_of_the_fake_crosses_as_itself() {
                 Depth::Last { notes: n32(1) },
                 Depth::All,
             ] {
-                assert_eq!(
-                    through.ticket(key, depth, None),
-                    direct.ticket(key, depth, None),
-                    "{key:?} {depth:?}"
-                );
+                let own = direct.ticket(key, depth, None);
+                filled(&own, key);
+                assert_eq!(through.ticket(key, depth, None), own, "{key:?} {depth:?}");
             }
+            let own_windowed = direct.ticket(key, Depth::All, Some(Window::Last(n32(2))));
+            filled(&own_windowed, key);
             assert_eq!(
                 through.ticket(key, Depth::All, Some(Window::Last(n32(2)))),
-                direct.ticket(key, Depth::All, Some(Window::Last(n32(2))))
+                own_windowed
             );
             for window in [Window::Whole(b(50)), Window::Last(n32(2))] {
                 assert_eq!(

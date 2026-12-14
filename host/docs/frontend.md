@@ -668,11 +668,14 @@ any other:
 `createOptimisticStore`, `snapshot`, `getOwner`, `runWithOwner`, `For`, `Show`,
 `Switch`, `Match`, `Loading`, `Errored`, `render` and `html`.
 
-It also exports the 14 helpers that Solid 2's compiler imports from
+It also exports the 16 helpers that Solid 2's compiler imports from
 `@solidjs/web` for a plugin view written in JSX: `template`, `insert`,
 `createComponent`, `delegateEvents`, `spread`, `effect`, `memo`,
 `mergeProps`, `ref`, `setAttribute`, `className`, `setStyleProperty`,
-`heldRead` and `readShallow`. The plugins' gate maps `solid-js` and
+`heldRead`, `readShallow`, `addEvent` and `claimElement`. The compiler
+writes `addEvent` for a handler given as a value, as `onClick={props.press}`
+is, and `claimElement` for every `<a href>` and `<form action>`. The
+plugins' gate maps `solid-js` and
 `@solidjs/web` to the library for a 2.x view's pages
 ([The view and the sign-in](/plugins#the-view-and-the-sign-in)). The kit's own
 pages write `html` templates and do not call them; `mergeProps` stays among

@@ -84,7 +84,7 @@ pub(super) fn operations_file(ops: &[Op]) -> String {
             )
         })
         .collect();
-    format!("{{\"corpus\": 1, \"operations\": [{}]}}", each.join(", "))
+    format!("{{\"corpus\": 2, \"operations\": [{}]}}", each.join(", "))
 }
 
 /// A persisted read route of operation `op` with `vars`, each `(name, ty,
@@ -972,6 +972,408 @@ fn an_origin_is_granted_the_largest_cap_of_its_routes() {
     let reads = rest_table(&[rest("comments.list", "GET", COMMENTS, &[])]);
     let t = Table::load(reads.as_bytes(), None, None, Some(REPO)).expect("the table loads");
     assert_eq!(body(&t), Some(Body::None));
+}
+
+/// The cases of the read of a project's changes from a cursor
+/// (tehas-app/tehas-factory#4897): the search page that answers the
+/// changes after the point in time a cursor names, oldest first, the
+/// comments page beside it, and the pages by position the same read
+/// answers under. The search holds its words to the instance's repository
+/// alone, as the factory's own search rule reads a repository's name, and
+/// the two words of its order to their words.
+const CHANGES_SINCE: &str = include_str!("../../tests/fixtures/changes-since-cursor.json");
+
+/// The changes table of the laws: the admitted pages of the fixture
+/// whose group is one of `groups`, each carrying `credential` as its own,
+/// the origin's and its port methods', and the port methods routing them.
+fn changes_pages(credential: &str, groups: &[&str]) -> Table {
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let repository = all["repository"].as_str().expect("a repository");
+    assert_eq!(repository, REPO);
+    let cases: Vec<&serde_json::Value> = all["admitted"]
+        .as_array()
+        .expect("a list of cases")
+        .iter()
+        .filter(|c| groups.contains(&c["group"].as_str().expect("a group")))
+        .collect();
+    let routes: Vec<String> = cases
+        .iter()
+        .map(|c| c["route"].to_string().replace("@C@", credential))
+        .collect();
+    let mut methods: Vec<(String, Vec<String>)> = Vec::new();
+    for c in &cases {
+        let port = c["port"].as_str().expect("a port").to_string();
+        let op = c["route"]["operation"]
+            .as_str()
+            .expect("an operation")
+            .to_string();
+        match methods.iter_mut().find(|(m, _)| *m == port) {
+            Some((_, ops)) => ops.push(op),
+            None => methods.push((port, vec![op])),
+        }
+    }
+    let methods: Vec<String> = methods
+        .iter()
+        .map(|(m, ops)| {
+            let ops: Vec<String> = ops.iter().map(|o| quoted(o)).collect();
+            format!(
+                "\"{m}\": {{\"credential\": \"{credential}\", \"writes\": 0, \"operations\": [{}]}}",
+                ops.join(", ")
+            )
+        })
+        .collect();
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"{credential}\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        methods.join(", ")
+    );
+    match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+        Ok(t) => t,
+        Err(why) => panic!("the changes table is refused: {why}"),
+    }
+}
+
+/// The changes table of the laws: every admitted page of the fixture.
+fn changes_table(credential: &str) -> Table {
+    changes_pages(credential, &["search", "comments", "position"])
+}
+
+/// The changes table of the laws' credential law: the fixture's own
+/// pages, origin, routes and methods, each carrying `credential`.
+fn changes_credential_table(credential: &str) -> Table {
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let cred = &all["credential"];
+    let origins = cred["origin"].to_string().replace("@C@", credential);
+    let routes: Vec<String> = cred["routes"]
+        .as_array()
+        .expect("a list of routes")
+        .iter()
+        .map(|r| r.to_string().replace("@C@", credential))
+        .collect();
+    let methods: Vec<String> = cred["methods"]
+        .as_array()
+        .expect("a list of methods")
+        .iter()
+        .map(|m| {
+            let name = m["name"].as_str().expect("a name");
+            let ops: Vec<String> = m["operations"]
+                .as_array()
+                .expect("a list of operations")
+                .iter()
+                .map(|o| quoted(o.as_str().expect("an operation")))
+                .collect();
+            format!(
+                "\"{name}\": {{\"credential\": \"{credential}\", \"writes\": 0, \"operations\": [{}]}}",
+                ops.join(", ")
+            )
+        })
+        .collect();
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{origins}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        methods.join(", ")
+    );
+    match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+        Ok(t) => t,
+        Err(why) => panic!("the changes table is refused: {why}"),
+    }
+}
+
+/// The gate, granted the table's origins and the instance's repository,
+/// begins the call the table routes for port method `method`, asked with
+/// no values of the call.
+fn begins(t: &Table, method: &str) {
+    let call = t
+        .call(method, &given(&[]))
+        .unwrap_or_else(|| panic!("{method}: the table routes it"));
+    let grant = Grant::new(t.origins.clone(), &[], &[]).expect("the grant is made");
+    let mut gate = Gate::new(
+        "p",
+        "i",
+        t.repository.as_deref(),
+        grant,
+        limits(),
+        Unasked,
+        Desk::new(limits().renew),
+    );
+    assert_eq!(
+        gate.begin(call, Instant::now() + Duration::from_secs(30), None),
+        Ok(()),
+        "{method}: the gate begins its call"
+    );
+    gate.end();
+}
+
+/// The adapter's request of a route's `method` and `path` with `query`,
+/// on the laws' origin, with no body.
+fn asked(
+    method: &str,
+    path: &str,
+    query: Vec<(String, String)>,
+) -> tehas_adapter_api::bindings::tehas::adapter::http::Outbound {
+    tehas_adapter_api::bindings::tehas::adapter::http::Outbound {
+        origin: "api".to_string(),
+        method: method.to_string(),
+        path: path.to_string(),
+        args: Vec::new(),
+        query,
+        headers: Vec::new(),
+        body: None,
+    }
+}
+
+/// A request of the fixture's `r`: its method, path and query pairs.
+fn request_of(r: &str) -> (String, String, Vec<(String, String)>) {
+    let r = super::replay_tests::json(r, tehas_core::call::store_failed);
+    let text = |k: &str| r[k].as_str().expect("a text").to_string();
+    let query = r["query"]
+        .as_array()
+        .expect("a query")
+        .iter()
+        .map(|p| {
+            (
+                p[0].as_str().expect("a key").to_string(),
+                p[1].as_str().expect("a value").to_string(),
+            )
+        })
+        .collect();
+    (text("method"), text("path"), query)
+}
+
+/// Why the table of the refused case's route `route`, on its own port
+/// method, is refused when it is loaded.
+fn refused_changes(route: &str) -> String {
+    let all = super::replay_tests::json(route, tehas_core::call::store_failed);
+    let op = all["operation"].as_str().expect("an operation");
+    let table = table_file(&[route.to_string()], &[("code-host.delta", &[op])]);
+    match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+        Ok(_) => panic!("the table loads:\n{table}"),
+        Err(why) => why,
+    }
+}
+
+/// The located rule admits the search page of the changes delta: the GET
+/// to the search of issues, its `q` of a text beside the two words of the
+/// order and the keys of a page, loads, and the gate begins its call, as
+/// it begins the comments page and the pages by position the same read
+/// answers under (tehas-app/tehas-factory#4897).
+#[test]
+fn the_located_rule_admits_the_changes_search_page() {
+    let t = changes_table("none");
+    let call = t
+        .call("code-host.delta", &given(&[]))
+        .expect("the delta method is routed");
+    let search = call
+        .routes
+        .iter()
+        .find(|r| r.path == "/search/issues" && r.query.len() == 5)
+        .expect("the ordered search page is of the call");
+    assert_eq!(
+        (search.origin.as_str(), search.method.as_str()),
+        ("api", "GET")
+    );
+    assert!(!search.write, "a search page is a read");
+    assert!(
+        search.persisted.is_none(),
+        "a search page sends no document"
+    );
+    assert_eq!(
+        search.query,
+        vec![
+            ("q".to_string(), Type::Text(256)),
+            ("sort".to_string(), Type::Text(8)),
+            ("order".to_string(), Type::Text(4)),
+            ("per_page".to_string(), Type::Number),
+            ("page".to_string(), Type::Number),
+        ]
+    );
+    begins(&t, "code-host.delta");
+    begins(&t, "code-host.changes");
+}
+
+/// The changes delta reads leave the host as the pages by position do:
+/// the search page asks the instance's repository alone, oldest first,
+/// its words encoded whole; the comments page asks after the time the
+/// cursor names; the page by position asks as before. Each is a GET with
+/// no body, to the table's origin alone.
+#[test]
+fn the_changes_delta_pages_ask_the_instance_alone_and_oldest_first() {
+    use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    use tehas_ports::At;
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let cases = all["sends"].as_array().expect("a list of cases");
+    for c in cases {
+        let what = c["case"].as_str().expect("a case");
+        let port = c["port"].as_str().expect("a port");
+        let t = changes_table("none");
+        let seen = super::loaded_tests::Seen::default();
+        let mut d = super::loaded_tests::data(Some(t), &seen);
+        let args = given(&[]);
+        d.enter(
+            Some((port, &args as &dyn Fn(&str) -> Option<Vec<String>>)),
+            At::new(super::now_secs() + 30),
+        );
+        let (m, p, q) = request_of(&c["request"].to_string());
+        let answer = wh::Host::request(&mut d, asked(&m, &p, q));
+        assert!(answer.is_ok(), "{what}: {answer:?}");
+        let sent = seen.all();
+        assert_eq!(sent.len(), 1, "{what}: one request left the host");
+        assert_eq!(
+            sent[0].0,
+            c["sends"].as_str().expect("a url"),
+            "{what}: the url asked"
+        );
+        assert!(sent[0].1.is_empty(), "{what}: a read sends no body");
+    }
+}
+
+/// The search rule holds the changes delta's pages to the instance and to
+/// their words: a search of another repository, of the world, of two
+/// repositories, of the instance spelled in capitals, or with no words at
+/// all is refused, as is an order that is no order, a sort that is no
+/// sort, a page of no number and a comments page whose time is no time.
+/// Nothing leaves the host.
+#[test]
+fn the_changes_search_rule_holds_the_words_of_the_search_and_the_order() {
+    use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    use tehas_ports::At;
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let cases = all["refusedRequests"].as_array().expect("a list of cases");
+    for c in cases {
+        let what = c["case"].as_str().expect("a case");
+        let port = c["port"].as_str().expect("a port");
+        let t = changes_table("none");
+        let seen = super::loaded_tests::Seen::default();
+        let mut d = super::loaded_tests::data(Some(t), &seen);
+        let args = given(&[]);
+        d.enter(
+            Some((port, &args as &dyn Fn(&str) -> Option<Vec<String>>)),
+            At::new(super::now_secs() + 30),
+        );
+        let (m, p, q) = request_of(&c.to_string());
+        let answer = wh::Host::request(&mut d, asked(&m, &p, q));
+        assert!(
+            matches!(answer, Err(wh::Error::Refused(wh::Rule::Query))),
+            "{what}: {answer:?}"
+        );
+        assert!(seen.all().is_empty(), "{what}: nothing was sent");
+    }
+}
+
+/// The comments page of the changes delta, held by the time the cursor
+/// names, and the changes list asked by position, stand under the
+/// repository rule as they did: their keys are the route's, held to their
+/// types, and the gate begins their calls.
+#[test]
+fn the_comments_page_and_the_positional_page_of_the_changes_stay_under_the_repository_rule() {
+    let t = changes_pages("none", &["comments", "position"]);
+    begins(&t, "code-host.delta");
+    begins(&t, "code-host.changes");
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let path_of = |group: &str| {
+        all["admitted"]
+            .as_array()
+            .expect("a list of cases")
+            .iter()
+            .find(|c| c["group"].as_str() == Some(group))
+            .unwrap_or_else(|| panic!("a {group} case"))["route"]["path"]
+            .as_str()
+            .expect("a path")
+            .to_string()
+    };
+    let comments_path = path_of("comments");
+    let pulls_path = path_of("position");
+    let delta = t
+        .call("code-host.delta", &given(&[]))
+        .expect("the delta method is routed");
+    let comments = delta
+        .routes
+        .iter()
+        .find(|r| r.path == comments_path)
+        .expect("the comments page is of the call");
+    assert_eq!(
+        comments.query,
+        vec![
+            ("since".to_string(), Type::Datetime),
+            ("per_page".to_string(), Type::Number),
+            ("page".to_string(), Type::Number),
+        ]
+    );
+    let position = t
+        .call("code-host.changes", &given(&[]))
+        .expect("the changes method is routed");
+    let pulls = position
+        .routes
+        .iter()
+        .find(|r| r.path == pulls_path)
+        .expect("the positional page is of the call");
+    assert_eq!(
+        pulls.query,
+        vec![
+            ("state".to_string(), Type::Text(6)),
+            ("sort".to_string(), Type::Text(8)),
+            ("direction".to_string(), Type::Text(7)),
+            ("per_page".to_string(), Type::Number),
+            ("page".to_string(), Type::Number),
+        ]
+    );
+}
+
+/// Admitting the changes delta's search page opens no other place under
+/// the search word: a write to the search of issues, a deeper place, a
+/// search of commits, the path spelled in capitals or percent escaped,
+/// the search word alone, the path with a variable, a path that asks no
+/// words or words of no text, and a third word of free text are each
+/// refused when the table is loaded, with the reason of the rule that
+/// holds them.
+#[test]
+fn the_located_rule_still_refuses_every_other_search_path() {
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let cases = all["refused"].as_array().expect("a list of cases");
+    for c in cases {
+        let what = c["case"].as_str().expect("a case");
+        let why = refused_changes(&c["route"].to_string());
+        assert!(
+            why.contains(c["message"].as_str().expect("a message")),
+            "{what}: {why}"
+        );
+    }
+}
+
+/// The credential gate holds the changes delta's reads as it holds the
+/// pages by position: where no token is to be had for the factory's
+/// class, the search page, the comments page and the positional page are
+/// each answered unsent, nothing reaching the wire.
+#[test]
+fn the_credential_gate_holds_the_changes_delta_reads_unsent_as_it_holds_a_positional_page() {
+    use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    use tehas_ports::At;
+    let all = super::replay_tests::json(CHANGES_SINCE, tehas_core::call::store_failed);
+    let cases = all["credential"]["cases"]
+        .as_array()
+        .expect("a list of cases");
+    for c in cases {
+        let what = c["case"]
+            .as_str()
+            .or_else(|| c["port"].as_str())
+            .expect("a case");
+        let port = c["port"].as_str().expect("a port");
+        let t = changes_credential_table("factory");
+        let seen = super::loaded_tests::Seen::default();
+        let mut d = super::loaded_tests::data(Some(t), &seen);
+        let args = given(&[]);
+        d.enter(
+            Some((port, &args as &dyn Fn(&str) -> Option<Vec<String>>)),
+            At::new(super::now_secs() + 30),
+        );
+        let (m, p, q) = request_of(&c["request"].to_string());
+        let answer = wh::Host::request(&mut d, asked(&m, &p, q));
+        assert!(
+            matches!(answer, Err(wh::Error::Unavailable(wh::Sent::No))),
+            "{what}: {answer:?}"
+        );
+        assert!(seen.all().is_empty(), "{what}: nothing left the host");
+    }
 }
 
 /// The laws' account reads of the located rule (tehas-app/tehas-factory#4889):

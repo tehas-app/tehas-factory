@@ -568,7 +568,8 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
 
 /// The frame the bytes hold: the 4-byte length, then exactly that many
 /// bytes of CBOR, and nothing after. A pure function over bytes, the seam
-/// the broken-input corpus drives (`tests/fuzz_framing.rs`).
+/// the broken-input corpus drives (the `adapter_frame` target of the fuzz
+/// workspace, tehas-app/tehas-factory#3352).
 pub fn decode(bytes: &[u8]) -> Result<Frame, Bad> {
     let head = bytes.get(..4).ok_or(Bad::Truncated)?;
     let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;

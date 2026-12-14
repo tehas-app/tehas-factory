@@ -516,6 +516,9 @@ pub mod to {
             carrying_any: v.carrying_any.iter().map(mark).collect(),
             kind: v.kind.as_ref().map(kind),
             target: v.target.as_ref().map(|x| x.as_str().to_string()),
+            blocker: v.blocker.as_ref().map(ticket_key),
+            part: v.part.as_ref().map(ticket_key),
+            mention: v.mention.as_ref().map(ticket_key),
         }
     }
 
@@ -1031,6 +1034,7 @@ pub mod to {
             marks_held: v.marks_held.iter().map(mark_held).collect(),
             target: v.target.as_ref().map(target_name),
             author: v.author.as_ref().map(account),
+            author_relation: v.author_relation.as_ref().map(relation),
             parent: v.parent.as_ref().map(ref_ticket_key),
             stable_id: v.stable_id.as_ref().map(|s| s.as_str().to_string()),
             url: v.url.as_ref().map(|u| u.as_str().to_string()),
@@ -1794,6 +1798,9 @@ pub mod from {
                 .collect::<p::Got<Vec<_>>>()?,
             kind: v.kind.map(kind).transpose()?,
             target: v.target.map(p::TargetId::new),
+            blocker: v.blocker.map(ticket_key).transpose()?,
+            part: v.part.map(ticket_key).transpose()?,
+            mention: v.mention.map(ticket_key).transpose()?,
         })
     }
 
@@ -2329,6 +2336,7 @@ pub mod from {
             .collect::<p::Got<Vec<_>>>()?;
         out.target = v.target.map(target_name).transpose()?;
         out.author = v.author.map(account).transpose()?;
+        out.author_relation = v.author_relation.map(relation).transpose()?;
         out.parent = v.parent.map(ref_ticket_key).transpose()?;
         // A stable id that breaks the rule, or a url that is no web link,
         // is an answer that cannot be read.

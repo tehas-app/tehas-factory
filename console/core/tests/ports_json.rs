@@ -294,6 +294,30 @@ fn a_filter_stored_without_carrying_any_reads_as_narrowing_nothing() {
 }
 
 #[test]
+fn a_filter_stored_without_the_shapes_reads_as_narrowing_nothing() {
+    let filter = read!(
+        Filter,
+        r#"{"open":true,"carrying":[],"carrying_any":[],"kind":null,"target":null}"#
+    );
+    assert_eq!(
+        [
+            filter.blocker.as_ref(),
+            filter.part.as_ref(),
+            filter.mention.as_ref()
+        ],
+        [None, None, None],
+        "a filter stored before the shapes existed names none of them"
+    );
+    let shaped = Filter {
+        blocker: Some(TicketKey::Number(nz(7))),
+        part: Some(TicketKey::Number(nz(3))),
+        mention: Some(TicketKey::Number(nz(11))),
+        ..Filter::default()
+    };
+    round!(shaped);
+}
+
+#[test]
 fn a_change_digest_carries_its_base_commit_update_and_what_its_text_closes() {
     let commit = |c: char| CommitId::new(c.to_string().repeat(40)).unwrap();
     let mut d = ChangeDigest::new(
@@ -343,6 +367,27 @@ fn a_ticket_digest_stored_without_a_parent_reads_as_none() {
     let back: TicketDigest = serde_json::from_value(json).unwrap();
     assert_eq!(back, d);
     d.parent = Some(here(1));
+    round!(d);
+}
+
+/// A ticket digest stored before the standing reads as none: the field
+/// arrived after the digests people keep, and the served road carries it
+/// beside the author, so an answer with or without one must both read.
+#[test]
+fn a_ticket_digest_stored_without_a_standing_reads_as_none() {
+    let mut d = TicketDigest::new(
+        TicketKey::Number(nz(3)),
+        TicketState::Open,
+        At::new(1),
+        At::new(2),
+        Revision::new("r"),
+        WebLink::new("https://example.test/t/3").unwrap(),
+    );
+    let mut json = serde_json::to_value(&d).unwrap();
+    json.as_object_mut().unwrap().remove("author_relation");
+    let back: TicketDigest = serde_json::from_value(json).unwrap();
+    assert_eq!(back, d);
+    d.author_relation = Some(Relation::Member);
     round!(d);
 }
 

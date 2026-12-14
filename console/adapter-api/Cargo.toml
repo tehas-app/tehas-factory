@@ -14,6 +14,13 @@ edition = "2021"
 rust-version = "1.97"
 publish = false
 
+[features]
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It needs no dependency of its own: the
+# request gate is the crate's own. A production build gains no new surface.
+fuzzing = []
+
 [dependencies]
 # The types and traits the world is written from, and the shim answers.
 tehas-ports = { path = "../ports" }
