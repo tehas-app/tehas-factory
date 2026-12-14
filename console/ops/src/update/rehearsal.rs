@@ -27,14 +27,26 @@ const RECORDED_REPO: &str = "tehas-app/tehas-rec-releases";
 const EXCHANGES: &str =
     include_str!("../../../adapter/tests/fixtures/github-replay/exchanges.json");
 
+/// Where the laws keep their stubs: the build's scratch of the package, beside
+/// the test binaries and off the tests' TMPDIR, which the gate holds empty.
+fn scratch() -> PathBuf {
+    env::var_os("CARGO_TARGET_TMPDIR")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("CARGO_TARGET_DIR").map(|d| PathBuf::from(d).join("tmp")))
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp"))
+        .join("rehearsal")
+}
+
 /// The stubs every law runs against, in one directory of its own that outlives
 /// the laws' own: the minisign that only accepts the key built into tehas and
 /// refuses a signature saying so, a docker that answers nothing, and the
 /// instance whose settings every law carries over alike. All laws ask the same
 /// values, so the process-wide settings they set answer alike whichever of
-/// them runs.
-fn stubs() {
-    let dir = std::env::temp_dir().join("tehas-facb3-rehearsal");
+/// them runs. The instance directory comes back for the law that reads the
+/// settings by path: another module's laws set and unset the setting in this
+/// process too.
+fn stubs() -> PathBuf {
+    let dir = scratch();
     fs::create_dir_all(&dir).unwrap();
     let key = dir.join("built-in.pub");
     put(&key, built_in::KEY, false);
@@ -52,8 +64,15 @@ fn stubs() {
     let instance = dir.join("instance");
     fs::create_dir_all(&instance).unwrap();
     put(&instance.join("instance.env"), "TEHAS_KNOWN=1\n", false);
-    env::set_var("TEHAS_INSTANCE_DIR", &instance);
-    env::set_var("TEHAS_RELEASE_REPO", RECORDED_REPO);
+    // Set once for the process: other laws of this crate set and unset these
+    // settings too, and every writer of them widens the window of the others.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let inst = instance.clone();
+    ONCE.call_once(move || {
+        env::set_var("TEHAS_INSTANCE_DIR", &inst);
+        env::set_var("TEHAS_RELEASE_REPO", RECORDED_REPO);
+    });
+    instance
 }
 
 /// Write `body` when the file is not there with it already, through a name of
@@ -65,11 +84,12 @@ fn put(path: &Path, body: &str, exe: bool) {
         return;
     }
     use std::os::unix::fs::PermissionsExt;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let temp = path.with_extension(format!("{}.{}", std::process::id(), now));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = path.with_extension(format!(
+        "{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     fs::write(&temp, body).unwrap();
     if exe {
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o755)).unwrap();
@@ -267,14 +287,10 @@ fn a_2_1_update_asked_from_a_2_0_install_is_taken_and_its_steps_run_in_the_order
 /// switch to 2.1.
 #[test]
 fn the_2_1_run_carries_the_instance_settings_and_appends_to_the_history() {
-    stubs();
+    let settings = stubs().join("instance.env");
     let d = dir("rehearsal-carries");
     let host = home_2_0(&d);
     stage_2_1(&d);
-    let settings = std::env::var("TEHAS_INSTANCE_DIR")
-        .map(PathBuf::from)
-        .unwrap()
-        .join("instance.env");
     let before = fs::read(&settings).unwrap();
     let world = world_2_1();
     let (_asks, site) = recorder(&world);
