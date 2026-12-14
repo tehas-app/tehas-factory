@@ -77,10 +77,15 @@ struct Door {
     dir: PathBuf,
     connects: Arc<AtomicUsize>,
     asks: Arc<Mutex<Vec<Ask>>>,
+    /// The law's own test directory, held for the door's whole life: when
+    /// the law ends it takes the sock directory away with it, so a passed
+    /// run leaves nothing under the cargo tmp.
+    _keep: TestDir,
 }
 
 fn a_door(name: &str, script: Script) -> Door {
-    let dir = TestDir::new(name).join("socks");
+    let keep = TestDir::new(name);
+    let dir = keep.path().join("socks");
     std::fs::create_dir_all(&dir).expect("the sock directory is there");
     let connects = Arc::new(AtomicUsize::new(0));
     let asks = Arc::new(Mutex::new(Vec::new()));
@@ -89,6 +94,7 @@ fn a_door(name: &str, script: Script) -> Door {
             dir,
             connects,
             asks,
+            _keep: keep,
         };
     }
     let answer = match &script {
@@ -131,6 +137,7 @@ fn a_door(name: &str, script: Script) -> Door {
         dir,
         connects,
         asks,
+        _keep: keep,
     }
 }
 
