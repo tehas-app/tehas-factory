@@ -1653,6 +1653,46 @@ out together.
 A host set up before this release has its view at 0750: run
 `sudo ./bootstrap.sh plugins <user>` once and the view becomes 2750.
 
+## v2.1.0-beta.8 (2026-12-14)
+
+### Changes
+
+- A plan start and a development start on an instance that keeps the
+  adapter host run again: core mints the session's token itself, in the
+  starting process, and the start's fetch of the issue's linked images
+  carries it, so the images of a private repository come with the session
+  (#4986).
+- The holder is wired: the host program asks the door now. When the
+  `plugins` switch is on and a pinned plugin's manifest names the start
+  hook, the dispatcher asks the door once for the issue before it starts
+  a cycle. No answer is never `allow`: a refusal drops the start as the
+  plugin's own answer refused it, and every other ending holds the start.
+  A held issue is booked once, in the order first held, in the kept gate
+  book; the status page and the health step read that book, so the held
+  book names the issue, says the plugin and the reason, and gives the
+  clearing words; and when systemd gives up restarting the operator, the
+  crash loop alert names each held issue once and in that order. A
+  person's lift, `tehas phase lift <issue>`, always works, with the
+  operator down or not: it touches only the kept book, the door's socket
+  is never opened by it, the start goes by with the door never asked, and
+  the lift is spent once it has carried its start, after which a later
+  no-answer can hold the issue again. Nothing turns the gate on by
+  itself: pins are opt-in, and a plugin whose manifest names no start
+  hook is never the gate's (tehas-app/tehas-factory#3300).
+- The located rule now admits the account read by id with a variable only
+  when the table declares that variable a number or a big id: a variable of
+  any other declared type, and a path variable the table never declared, are
+  refused at load, while the literal of decimal digits keeps its place. The
+  read of the account of a login is as before. A law holds the two admitted
+  types and the refusals around them. (tehas-app/tehas-factory#4889)
+- The changes list now answers from a time cursor, oldest first, with the
+  comments written or edited since it, so a follower reads forward and
+  never rereads the past (tehas-app/tehas-factory#4897).
+
+### Adopter action
+
+None.
+
 ## v2.1.0-beta.7 (2026-12-14)
 
 ### Changes
