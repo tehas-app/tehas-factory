@@ -1,8 +1,11 @@
 //! attach: the files attached to an issue, fetched and judged by a program and
 //! not by the shell, and what a cycle was given, said as text. tehas-cycle
 //! runs it as $TEHAS_HOME/libexec/attach for tehas work, and the console for
-//! tehas plan, tehas dev and the item store. It reads no setting: the caller
-//! passes each as a flag, the approval word (rule 5) among them. Only `issue` and
+//! tehas plan, tehas dev and the item store. It reads no setting save
+//! the one every opener reads: the adapter host's rule (the socket
+//! directory of the environment or of the dispatcher's drop in) says who
+//! answers the issue read of `issue`. The caller passes each other as a
+//! flag, the approval word (rule 5) among them. Only `issue` and
 //! `answer` hold GH_TOKEN and reach the network, through curl and gh, and they
 //! read what was fetched through `sniff` and `unpack` run as a child with no
 //! environment (src/take.rs).
@@ -40,7 +43,10 @@
 //!   attach issue <issue> <dir> --approved WORD --record PATH --repo R
 //!       --images 0|1 --files 0|1 --zips 0|1 --attach PATH
 //!     Remake <dir> from what the issue links, with a manifest.json. The issue
-//!     as JSON on standard input, or nothing to read it with gh. --approved is
+//!     as JSON on standard input; given nothing, the read asks this instance's
+//!     operator's tickets port where it has one, and the host's tool elsewhere;
+//!     a refusal of the operator is the answer, with no read of our own behind
+//!     it. --approved is
 //!     the word `approved`, or the links of an outsider's issue are left out.
 //!     --attach is this program, run as the child that reads what was fetched.
 //!     GH_TOKEN goes to github.com on curl's standard input. Answers "why":
@@ -265,7 +271,48 @@ fn issue_verb(args: &[String]) {
         token: &token,
         program,
     };
-    answer("issue", json!({"why": take::issue(&run, &net).err()}));
+    let home = std::env::var_os("TEHAS_HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from);
+    let why = take::issue_entry(
+        &run,
+        &net,
+        None,
+        &tehas_core::features::env_lookup,
+        home.as_deref(),
+        &operator_site,
+    )
+    .err();
+    answer("issue", json!({"why": why}));
+}
+
+/// Open this instance's operator site to read its issues: the console's
+/// own caller socket, at the directory the entry settled, asking as the
+/// factory. The checker records no project of its own: it is given the
+/// issue to speak of, so the site is asked bare. A host that is down or
+/// silent is the refusal, in its own words: the read then asks GitHub no
+/// other way.
+fn operator_site(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    dir: &str,
+) -> Result<Box<dyn tehas_ports::Site>, String> {
+    let ask = |name: &str| {
+        if name == tehas_adapter_api::operator::SOCK_DIR {
+            Some(dir.to_string())
+        } else {
+            lookup(name)
+        }
+    };
+    tehas_adapter_api::operator::connect_with(
+        &ask,
+        tehas_adapter_api::sockets::Socket::Console,
+        Ok(None),
+        home.and_then(|home| tehas_core::accounts::bot(home).1),
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+    )
+    .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
+    .map_err(|down| down.why)
 }
 
 fn answer_verb(args: &[String]) {
