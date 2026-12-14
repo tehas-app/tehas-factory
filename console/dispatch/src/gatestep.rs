@@ -132,16 +132,18 @@ pub fn poll_the_gate_with(
     // The plugins pinned for this instance. Pins nothing sane names gate
     // nothing.
     let pins = pins_of(&get(PLUGINS_VAR), MAX_DEFAULT).unwrap_or_default();
-    let mut gated: Vec<(Pin, Manifest)> = Vec::new();
+    let mut gated: Vec<(Pin, Option<Manifest>)> = Vec::new();
     for pin in pins {
-        let m = match pinned_manifest(home, x, &pin) {
-            Some(m) => m,
-            None => continue,
-        };
-        if manifest::cycle_started_hooks(&m).is_empty() {
-            continue;
+        let m = pinned_manifest(home, x, &pin);
+        if let Ok(m) = &m {
+            if manifest::cycle_started_hooks(m).is_empty() {
+                continue;
+            }
         }
-        gated.push((pin, m));
+        // An unreadable manifest is no answer of its own: the poll cannot
+        // know whether it holds the hook, so the plugin stands gated blind
+        // and the ask below answers for it with no answer, never an allow.
+        gated.push((pin, m.ok()));
     }
     if gated.is_empty() {
         return GateStep {
@@ -155,18 +157,41 @@ pub fn poll_the_gate_with(
     // The person's lifts that stand in the kept book, read once for the
     // tick: a lifted issue goes by without the door being asked at all,
     // which is how the lift always works, with the operator down or not.
-    let lifted: Vec<u64> = gate::read_book_file(home)
-        .1
-        .into_iter()
+    // A lift is honoured only once its spend stands in the book: a start
+    // carried by a lift alone stands on nothing else, so a spend the book
+    // could not record honours no lift — its start falls through to the
+    // door as if never lifted, and the lift is left standing for a later
+    // tick whose book can be written.
+    let entries = gate::read_book_file(home).1;
+    let lifted: Vec<u64> = entries
+        .iter()
         .filter(|e| e.lifted)
         .map(|e| e.issue)
         .collect();
+    let start_issues: Vec<u64> = starts.iter().map(|(_, n)| *n).collect();
+    let lift_of_starts: Vec<u64> = lifted
+        .into_iter()
+        .filter(|n| start_issues.contains(n))
+        .collect();
+    let honoured: Vec<u64> = if lift_of_starts.is_empty() {
+        Vec::new()
+    } else {
+        let mut entries = entries.clone();
+        for issue in &lift_of_starts {
+            gate::spend_lifted(&mut entries, *issue);
+        }
+        if gate::write_book(home, &entries).is_ok() {
+            lift_of_starts
+        } else {
+            Vec::new()
+        }
+    };
     // One ask per issue and plugin per tick: the same issue asked twice by
     // two starts of one tick is asked once.
     let mut asked: HashMap<(String, u64), Gated> = HashMap::new();
     let mut step = GateStep::default();
     for (i, issue) in &starts {
-        if lifted.contains(issue) {
+        if honoured.contains(issue) {
             step.proceed.push(*i);
             step.spent.push(*issue);
             continue;
@@ -174,13 +199,21 @@ pub fn poll_the_gate_with(
         let mut held: Option<(String, String)> = None;
         let mut refused: Option<String> = None;
         for (pin, m) in &gated {
-            let key = (pin.name.clone(), *issue);
-            let gate = match asked.get(&key) {
-                Some(g) => g.clone(),
-                None => {
-                    let g = ask_the_door(home, &sock, x, pin, m, *issue, now);
-                    asked.insert(key, g.clone());
-                    g
+            // A manifest the poll cannot read is no answer: the plugin is
+            // gated blind, held for want of the answer it cannot give, and
+            // the door is asked nothing of it.
+            let gate = match m {
+                None => Gated::Unavailable(NoAnswer::Failed),
+                Some(m) => {
+                    let key = (pin.name.clone(), *issue);
+                    match asked.get(&key) {
+                        Some(g) => g.clone(),
+                        None => {
+                            let g = ask_the_door(home, &sock, x, pin, m, *issue, now);
+                            asked.insert(key, g.clone());
+                            g
+                        }
+                    }
                 }
             };
             match gate {
@@ -218,10 +251,12 @@ pub fn poll_the_gate_with(
 }
 
 /// The plugin's manifest at its pinned commit, read from its own `repo.git`.
-/// None: the plugin is not there, not readable, or not a manifest.
-fn pinned_manifest(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Option<Manifest> {
-    let bytes = blob(home, x, pin, fetch::MANIFEST, manifest::BYTES_MAX)?;
-    manifest::read(&bytes, &pin.name).ok()
+/// Err: the plugin is not there, not readable, or not a manifest. An
+/// unreadable manifest is no answer of its own, so the caller gates the
+/// plugin blind rather than reading it as one that holds no hook.
+fn pinned_manifest(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<Manifest, ()> {
+    let bytes = blob(home, x, pin, fetch::MANIFEST, manifest::BYTES_MAX).ok_or(())?;
+    manifest::read(&bytes, &pin.name).map_err(|_| ())
 }
 
 /// One file of the pinned commit, at most `max` bytes. None: the commit

@@ -5,7 +5,9 @@
 //! reads it and answers as the law scripts it.
 
 use std::collections::HashMap;
+use std::fs;
 use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,7 +21,7 @@ use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::plugin::door::{
     read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
 };
-use tehas_core::plugin::exec::fake::{ok, Fake};
+use tehas_core::plugin::exec::fake::{fails, ok, Fake};
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
@@ -493,8 +495,10 @@ fn the_persons_lift_lets_the_start_proceed_with_the_door_down() {
     );
     let (_, entries) = gate::read_book_file(home.path());
     assert!(
-        entries.iter().any(|e| e.issue == 7 && e.lifted),
-        "the lift of a start not yet carried stands"
+        entries.iter().all(|e| !(e.issue == 7 && e.lifted)),
+        "the lift is spent in the book by the very poll that let its start \
+         through, so no crash between the tick and the book can carry a \
+         second start on the same lift"
     );
 }
 
@@ -530,4 +534,91 @@ fn a_lift_carries_the_start_once_and_the_next_tick_holds_again() {
     let (held, entries) = gate::read_book_file(home.path());
     assert_eq!(held.issues(), &[7], "and books it for the health step");
     assert_eq!(entries.len(), 1, "once, as ever");
+}
+
+/// An unreadable manifest is no answer and never an allow (part 1.2): a
+/// pinned plugin whose manifest the poll cannot read at its pinned commit
+/// is gated blind, since the poll cannot know whether that manifest names
+/// the point before a cycle starts. The start holds for want of the answer
+/// the manifest cannot give, and the door is asked nothing of it.
+#[test]
+fn an_unreadable_manifest_holds_the_start_and_never_reads_as_allow() {
+    let door = a_door("manifest-blind", Script::Bytes(ALLOW));
+    let mut x = Fake::new();
+    // The pinned commit answers for the driver but not for the manifest:
+    // git itself refuses the manifest blob.
+    x.on(
+        &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
+        fails("fatal: not a valid object name"),
+    );
+    x.on(&format!("cat-file blob {COMMIT}:{DRIVER}"), ok("(component)"));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "an unreadable manifest never reads as allow"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the unreadable manifest holds the start"
+    );
+    assert_eq!(step.held[0].issue, 7, "the hold names the issue");
+    assert_eq!(
+        step.held[0].plugin, PLUGIN,
+        "and the plugin whose manifest cannot be read"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a manifest the poll cannot read asks the door nothing"
+    );
+}
+
+/// A lift carries a start only while its spend stands in the kept book:
+/// the start that goes by with the door never asked stands on the lift
+/// alone, so a lift whose spend the book could not record is no lift. Its
+/// start falls through to the door as if never lifted, a silent door holds
+/// it, and the standing lift stays in the book for a later tick whose book
+/// can be written.
+#[test]
+fn a_lift_whose_spend_cannot_be_written_holds_the_start() {
+    let home = TestDir::new("gate-lift-unwritable");
+    let (mut held, mut entries) = gate::read_book_file(home.path());
+    gate::keep(
+        &mut held,
+        &mut entries,
+        7,
+        PLUGIN,
+        "plugin guard unavailable: the plugin operator is not running",
+    );
+    assert!(gate::lift(&mut entries, 7), "the lift marks the hold");
+    gate::write_book(home.path(), &entries).expect("the book stands while the place is free");
+    // The kept place refuses every write: the spend cannot be persisted.
+    fs::set_permissions(home.path().join("state"), fs::Permissions::from_mode(0o500))
+        .expect("the kept place is sealed");
+    let door = a_door("lift-unwritable", Script::Silent);
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(7)], &door, true, &mut x);
+    fs::set_permissions(home.path().join("state"), fs::Permissions::from_mode(0o700))
+        .expect("the kept place opens again");
+    assert!(
+        step.proceed.is_empty(),
+        "a lift whose spend could not be written carries no start"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the unrecordable lift holds the start"
+    );
+    assert_eq!(step.held[0].issue, 7, "and names the issue");
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        1,
+        "the fallen-through start is asked of the door, as an unlifted one is"
+    );
+    let (_, entries) = gate::read_book_file(home.path());
+    assert!(
+        entries.iter().any(|e| e.issue == 7 && e.lifted),
+        "the unrecorded spend leaves the lift standing for a freer tick"
+    );
 }
