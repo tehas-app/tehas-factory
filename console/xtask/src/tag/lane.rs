@@ -337,6 +337,7 @@ mod tests {
     const VERIFY: &str = include_str!("../../../../.github/workflows/verify.yml");
     const RELEASE: &str = include_str!("../../../../.github/workflows/release.yml");
     const FUZZ: &str = include_str!("../../../../.github/workflows/fuzz.yml");
+    const VERIFY_SH: &str = include_str!("../../../../scripts/verify.sh");
 
     #[test]
     fn the_release_gate_workflow_is_the_one_this_reads() {
@@ -933,6 +934,17 @@ mod tests {
         assert!(
             FUZZ.contains("fail-fast: false"),
             "one crashing target would stop the others"
+        );
+    }
+
+    /// The gate keeps the fuzz lock current: a merge that moves a console
+    /// crate under the lock fails a pull request, not only a campaign
+    /// (tehas-app/tehas-factory#2283 recorded a stale lock no step saw).
+    #[test]
+    fn the_gate_checks_the_fuzz_workspace_lock() {
+        assert!(
+            VERIFY_SH.contains("cargo metadata --locked --manifest-path fuzz/Cargo.toml"),
+            "verify.sh does not check the fuzz workspace's lock"
         );
     }
 
