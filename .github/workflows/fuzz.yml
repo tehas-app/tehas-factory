@@ -1,0 +1,125 @@
+# Nightly fuzzing of the fuzz workspace (#3352): every cargo-fuzz target
+# that fuzz/Cargo.toml names runs on a clean GitHub-hosted runner, once a
+# day and whenever a person asks. The target list is read from the
+# manifest, so a pull request that adds a [[bin]] target joins the nightly
+# without touching this file. Each run takes its target's corpus folder as
+# the seed, fuzzes for the run's seconds, and keeps any crash as an
+# artifact for a week; a person moves a repro file into corpora/ with a
+# pull request, so the gate's corpus tests hold it forever.
+#
+# The job publishes nothing and pushes nothing: it holds read access to the
+# repository's contents and uses no secret. cargo-fuzz needs a nightly
+# compiler for the sanitizer flags, so the nightly toolchain and cargo-fuzz
+# are pinned to exact versions below; rustup itself comes from the pins of
+# host/versions.env, and every download is retried and checked against its
+# sum. A run reaches the network for those pinned downloads and for the
+# crates of the fuzz lockfile, and for nothing else.
+name: fuzz
+on:
+  schedule:
+    # Once a day at a quiet hour, in UTC: about half an hour of fuzzing
+    # per target, and a morning run leaves its crashes for the day.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds of fuzzing per target
+        required: true
+        type: number
+        default: 1800
+permissions:
+  contents: read
+# A manual run of the same branch waits for the one already running
+# rather than cancelling it: a half-run says nothing.
+concurrency:
+  group: fuzz-nightly
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  targets:
+    # The list comes from the manifest, not from a list written here: one
+    # job reads every [[bin]] name and hands it to the matrix below.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the targets of the fuzz workspace
+        id: list
+        run: |
+          names=$(awk '/^\[\[bin\]\]/ { in_bin = 1; next }
+            /^\[/ { in_bin = 0 }
+            in_bin && /^name = / { gsub(/[" ]/, "", $3); print $3 }' fuzz/Cargo.toml)
+          [ -n "$names" ] || { echo "fuzz/Cargo.toml names no [[bin]] target" >&2; exit 1; }
+          matrix=$(printf '%s\n' $names | awk '
+            BEGIN { printf "[" }
+            { if (n++) printf "," }
+            { printf "\"%s\"", $0 }
+            END { printf "]" }')
+          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+          echo "nightly targets: $(printf '%s ' $names)"
+  fuzz:
+    needs: targets
+    strategy:
+      # A target that crashes tonight still gets the others their run.
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    # A clean GitHub-hosted runner, gone after the job: the fuzzed inputs
+    # reach the parsers here, not on a runner that holds anything of ours.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # Pinned by date, and at an exact version: both were the newest the
+      # publishers served on 2026-12-12. cargo-fuzz builds the dependency
+      # tree with -Z build-std, so the toolchain carries rust-src beside it.
+      NIGHTLY: nightly-2026-12-11
+      CARGO_FUZZ_VERSION: 0.13.2
+      TARGET: ${{ matrix.target }}
+      FUZZ_SECONDS: ${{ inputs.seconds || 1800 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the nightly toolchain and cargo-fuzz at the pinned versions
+        run: |
+          # rustup at its pinned version and hash, in homes of the job's
+          # own, as in the other workflows: the image's toolchain is not
+          # the one that builds.
+          . host/versions.env
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -fsSL --proto '=https' --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          "$CARGO_HOME/bin/rustup" toolchain install "$NIGHTLY" --profile minimal --component rust-src
+          # cargo-fuzz at an exact version, built with its own lockfile.
+          "$CARGO_HOME/bin/cargo" install --locked --version "$CARGO_FUZZ_VERSION" \
+            --root "$RUNNER_TEMP/cargo-fuzz" cargo-fuzz
+          echo "$RUNNER_TEMP/cargo-fuzz/bin" >> "$GITHUB_PATH"
+      - name: the target runs its corpus and fuzzes
+        working-directory: fuzz
+        run: |
+          # cargo-fuzz takes corpus folders as plain arguments and the
+          # libFuzzer flags after --. The seconds bound the run, so a
+          # parser that goes non-linear ends its job, not the schedule.
+          [[ $FUZZ_SECONDS =~ ^[0-9]+$ ]] || { echo "not a number of seconds: $FUZZ_SECONDS" >&2; exit 1; }
+          cargo +"$NIGHTLY" fuzz run --locked "$TARGET" "corpora/$TARGET" -- -max_total_time="$FUZZ_SECONDS"
+      - name: the crashes of the run, if any
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crashes-${{ matrix.target }}
+          path: |
+            fuzz/artifacts/
+            fuzz/fuzz/artifacts/
+          retention-days: 7
+          if-no-files-found: ignore
