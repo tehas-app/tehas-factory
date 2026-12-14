@@ -324,7 +324,9 @@ pages is kept in under 60 s, each in under 256 MiB. A page of a 2.x view
 (`view:<id>`) gets the kit's import map as its first script, at the place
 kept with its policy, and the policy names it by its hash: it sends `solid-js` and `@solidjs/web` to the kit's
 Solid at `/_kit/_v/<kit version>/vendor/solid.js`, so a view written in Solid JSX and
-compiled by its builder runs on the kit. The gate serves the kit to a plugin
+compiled by its builder runs on the kit, and plain handlers given as values,
+anchors and forms work there too, since the kit's Solid exports `addEvent`
+and `claimElement`. The gate serves the kit to a plugin
 with a 2.x view granted, and to a v1 plugin that asks for it. A 2.x view's
 entry is an HTML page in the plugin's `dist/view/`, and the page loads the
 view's scripts.

@@ -498,6 +498,15 @@ pub struct Filter {
     pub kind: Option<Kind>,
     /// Tickets of this target.
     pub target: Option<TargetId>,
+    /// Tickets that wait on the named one: the items it blocks. These
+    /// are the tickets whose own blockers hold the named ticket.
+    pub blocker: Option<TicketKey>,
+    /// Tickets that are parts of the named one: its parts. These are the
+    /// tickets whose parent is the named ticket.
+    pub part: Option<TicketKey>,
+    /// Tickets whose text mentions the named one. What the site reads as
+    /// a mention of the ticket is the site's own.
+    pub mention: Option<TicketKey>,
 }
 
 /// A ticket to file.

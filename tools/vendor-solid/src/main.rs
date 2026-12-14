@@ -94,7 +94,9 @@ const EXPORTS: [(&str, &[&str]); 3] = [
     (
         "@solidjs/web",
         &[
+            "addEvent",
             "className",
+            "claimElement",
             "createComponent",
             "delegateEvents",
             "effect",
