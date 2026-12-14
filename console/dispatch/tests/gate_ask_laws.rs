@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use tehas_core::home::Home;
 use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::plugin::door::{
     read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
@@ -594,12 +595,14 @@ fn a_lift_whose_spend_cannot_be_written_holds_the_start() {
     assert!(gate::lift(&mut entries, 7), "the lift marks the hold");
     gate::write_book(home.path(), &entries).expect("the book stands while the place is free");
     // The kept place refuses every write: the spend cannot be persisted.
-    fs::set_permissions(home.path().join("state"), fs::Permissions::from_mode(0o500))
+    // The place is named through the home itself, as the book names it.
+    let kept = Home::new(home.path()).state_dir();
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o500))
         .expect("the kept place is sealed");
     let door = a_door("lift-unwritable", Script::Silent);
     let mut x = a_fake(&manifest_of(true));
     let step = the_gate_in(home.path(), vec![start(7)], &door, true, &mut x);
-    fs::set_permissions(home.path().join("state"), fs::Permissions::from_mode(0o700))
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o700))
         .expect("the kept place opens again");
     assert!(
         step.proceed.is_empty(),
