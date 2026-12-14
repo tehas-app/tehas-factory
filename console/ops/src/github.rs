@@ -2094,88 +2094,22 @@ pub fn give_gh_the_app() -> Result<(), u8> {
     Ok(())
 }
 
-/// The operator's site a law holds for the served session ask, as the
-/// cycle's and the dispatcher's verbs hold theirs: a law of the tests
-/// beside this module puts its own site here and the served branch asks it
-/// instead of connecting, so no socket is opened. Production holds nothing
-/// here and connects on the console's own caller socket.
-#[cfg(test)]
-static SESSION_SITE: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
-    std::sync::Mutex::new(None);
-
-/// A law holds `site` for the served session ask.
-#[cfg(test)]
-pub(crate) fn hold_the_session_site(site: std::sync::Arc<dyn tehas_ports::Site>) {
-    *SESSION_SITE.lock().unwrap_or_else(|e| e.into_inner()) = Some(site);
-}
-
-/// The law is done with its site.
-#[cfg(test)]
-pub(crate) fn clear_the_session_site() {
-    *SESSION_SITE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-}
-
-/// The site a law holds, if one stands held: production never does.
-fn held_session_site() -> Option<std::sync::Arc<dyn tehas_ports::Site>> {
-    #[cfg(test)]
-    {
-        SESSION_SITE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-    #[cfg(not(test))]
-    {
-        None
-    }
-}
-
-// The clock a law sets for the served session ask's expiry check: with one
-// set, an answer's expiry is ahead or past by the law's choice alone. The
-// command always runs with none, which reads the clock.
-#[cfg(test)]
-thread_local! {
-    static LAW_NOW: std::sync::Mutex<Option<i64>> = const { std::sync::Mutex::new(None) };
-}
-
-/// The time the served session ask reads: a law's fixed time where one is
-/// set, else the clock.
-fn session_now() -> i64 {
-    #[cfg(test)]
-    {
-        if let Some(at) = LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner())) {
-            return at;
-        }
-    }
-    time::now()
-}
-
-/// A law sets the clock the served session ask reads.
-#[cfg(test)]
-pub(crate) fn set_law_now(at: i64) {
-    LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(at));
-}
-
-/// The law is done with its clock.
-#[cfg(test)]
-pub(crate) fn clear_law_now() {
-    LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = None);
-}
-
-/// The session's token from the GitHub adapter, as the operator's site
-/// answers it (tehas-factory #4884), where the instance keeps the adapter
-/// host: the operator's site is asked for a token of the session's scope
-/// and `Ok(Some(token))` is its answer, kept in the session's directory
-/// beside the mount the container reads. `Ok(None)` says no adapter host
-/// stands for this home (or its callers run on the gh of their own PATH):
-/// the caller's direct helpers run as today. `Err` is the status whose
-/// reason was said on standard error: a grant the site refused, an answer
-/// with no token or no expiry ahead in it, a drop in that names no usable
-/// directory, or a host that cannot be reached. None of them puts anything
-/// in the environment. The App key is read nowhere on this branch and no
-/// App endpoint is asked. The renewer, which is the App path's own, does
-/// not run here either: the answer lives as long as the site's expiry says.
-fn adapter_session_token(who: &'static str) -> Result<Option<String>, u8> {
+/// The session's token on a host that keeps the adapter host (tehas-factory
+/// #4986), minted by core in this process as the site's design says (plugin
+/// spec 10.2: no secret crosses the socket, core mints the tokens): the
+/// operator's site is asked nothing and its refusal of the token ask is
+/// never met, because the ask is never made. `Ok(Some(token))` is the
+/// minted token, kept in the session's directory beside the mount the
+/// container reads, the same names and marks the direct path keeps. `Ok(None)`
+/// says no adapter host stands for this home (or its callers run on the gh
+/// of their own PATH): the caller's direct helpers run as today. `Err` is
+/// the status whose reason was said on standard error: a drop in that names
+/// no usable directory, a mint that answers with no token, an answer past
+/// its expiry, or a directory that cannot be kept in. The container's names
+/// come down before the mint, so a refusal holds nothing in the environment,
+/// and a failed mint keeps nothing beside the mount; the mint's own refusals
+/// are not asked again inside their minute.
+fn core_session_token(who: &'static str) -> Result<Option<String>, u8> {
     // Suites and lab builds keep their callers on the gh of their own
     // PATH, as every other caller of the adapter host does there.
     let get = |name: &str| env_lookup(name).unwrap_or_default();
@@ -2186,107 +2120,48 @@ fn adapter_session_token(who: &'static str) -> Result<Option<String>, u8> {
     if !tehas_core::features::adapter_installed_in(&env_lookup, home.as_deref()) {
         return Ok(None);
     }
-    let site = match held_session_site() {
-        Some(site) => site,
-        None => {
-            let dir = match tehas_core::features::adapter_sock_dir(&env_lookup) {
-                Ok(Some(dir)) => dir,
-                Ok(None) => return Ok(None),
-                Err(why) => {
-                    eprintln!("tehas: {who}: {why}");
-                    return Err(78);
-                }
-            };
-            // The ask writes nothing, so no id is asked for to pin it.
-            match operator_site(&env_lookup, home.as_deref(), &dir, Ok(None)) {
-                Ok(site) => std::sync::Arc::from(site),
-                Err(why) => {
-                    eprintln!("tehas: {who}: the adapter is not reachable: {why}");
-                    return Err(78);
-                }
-            }
-        }
-    };
-    use tehas_ports::{Actor, Caller, Scope};
-    let answer = match site
-        .identity(&Actor::Ours(Scope::Session), Caller::new(who))
-        .map(|mut handle| handle.token(Scope::Session))
-    {
-        Ok(Ok(token)) => token,
-        Ok(Err(why)) | Err(why) => {
-            eprintln!(
-                "tehas: the session's token was not granted by the adapter: {}",
-                why.line()
-            );
-            return Err(1);
-        }
-    };
-    if answer.secret.expose().is_empty() {
-        eprintln!(
-            "tehas: the session's token was not granted by the adapter: its answer held no token"
-        );
-        return Err(1);
-    }
-    // An answer the clock has passed is the refusal it is: no expired
-    // token is handed to a container or kept beside its mount.
-    let now = session_now();
-    if answer.until.secs() <= now {
-        eprintln!("tehas: the session's token was not granted by the adapter: its answer held no expiry ahead");
-        return Err(1);
-    }
-    let token = answer.secret.expose().to_string();
-    let dir = token_dir(TokenDir::Session);
-    if fs::create_dir_all(&dir).is_err() {
-        eprintln!(
-            "tehas: the session's token directory could not be made in {}",
-            dir.display()
-        );
-        return Err(1);
-    }
-    // A token of the other path goes before this one, as on every path: no
-    // reader ever sees a token beside the upstream's mark, and a mark that
-    // will not come down keeps no token.
-    let mark = dir.join(UPSTREAM_MARK);
-    if fs::symlink_metadata(&mark).is_ok() {
-        for name in ["token", "token.expires"] {
-            let _ = fs::remove_file(dir.join(name));
-        }
-        if fs::remove_file(&mark).is_err() && mark.exists() {
-            eprintln!(
-                "tehas: the upstream's mark would not come down in {}",
-                dir.display()
-            );
-            return Err(1);
+    // The host stands where its socket directory is settled, the same
+    // rule the rest of the callers follow: a drop in that names no usable
+    // directory stops the start here, fail closed.
+    match tehas_core::features::adapter_sock_dir(&env_lookup) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(None),
+        Err(why) => {
+            eprintln!("tehas: {who}: {why}");
+            return Err(78);
         }
     }
-    if !keep(&dir, &token, answer.until.secs(), Some(read_only::on())) {
-        eprintln!(
-            "tehas: the adapter's session token could not be kept in {}",
-            dir.display()
-        );
-        return Err(1);
-    }
+    // The names come down before the ask: a mint that refuses leaves no
+    // token in the environment, and the App's own token never stands in
+    // `GH_TOKEN` on this branch.
+    env::remove_var("GH_TOKEN");
+    env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
+    let token = session_token_env().inspect_err(|_| {
+        eprintln!("{who}: the session's token was not minted for the container");
+    })?;
     Ok(Some(token))
 }
 
 /// Give this process the two tokens a planning turn's or a dev session's
-/// container is started with, the one owner of that pair. Where the
-/// operator's site was kept the App is asked nothing and the adapter's
-/// answer is all the container is given, the same name as today. With an
-/// upstream named the App is asked nothing either: the host's own name
-/// comes down and the session's mint through the port is all the container
-/// is given. Without one the App's token stands in `GH_TOKEN` and the
-/// narrowed one in the container's name. `who` names the asking command
-/// in the lines said on standard error; `Err` is the status whose reason
-/// was said there.
+/// container is started with, the one owner of that pair. On a host that
+/// keeps the adapter host core mints the session's token in this process,
+/// as the site's design says: nothing is asked of the site's socket, the
+/// container's name holds the minted token alone and nothing of the App's
+/// own stands in `GH_TOKEN`. With an upstream named the App is asked
+/// nothing either: the host's own name comes down and the session's mint
+/// through the port is all the container is given. Without one the App's
+/// token stands in `GH_TOKEN` and the narrowed one in the container's
+/// name. `who` names the asking command in the lines said on standard
+/// error; `Err` is the status whose reason was said there.
 pub fn give_session_tokens(who: &'static str) -> Result<(), u8> {
-    // Where the operator's site was kept, its answer is all the container
-    // is given, under the same name as today. A refusal stops here, with
-    // nothing of it in the environment.
-    if let Some(token) = adapter_session_token(who)? {
-        env::remove_var("GH_TOKEN");
-        env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
+    // On a host that keeps the adapter host, core mints the session's
+    // token here: the container's name holds it alone, under the same
+    // name as today. A refusal stops here, with nothing in the
+    // environment.
+    if let Some(token) = core_session_token(who)? {
         env::set_var(tehas_core::sandbox::CYCLE_TOKEN, token);
+        // The container reads it from its directory for as long as it runs.
+        renew_session();
         return Ok(());
     }
     if names_upstream() {
