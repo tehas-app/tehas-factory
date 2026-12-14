@@ -78,7 +78,8 @@
             "title": "v2"
           },
           "title": "Ship the importer",
-          "updated": 1770120000
+          "updated": 1770120000,
+          "author_relation": "Member"
         },
         "history": {
           "items": [
@@ -439,7 +440,8 @@
             "title": "v2"
           },
           "title": "Ship the importer",
-          "updated": 1770120000
+          "updated": 1770120000,
+          "author_relation": "Member"
         },
         "history": {
           "items": [],
@@ -612,7 +614,8 @@
             "title": "v2"
           },
           "title": "Ship the importer",
-          "updated": 1770120000
+          "updated": 1770120000,
+          "author_relation": "Member"
         },
         "history": {
           "items": [
@@ -804,7 +807,8 @@
           "state": "Open",
           "target": null,
           "title": "Read the old export",
-          "updated": 1769940030
+          "updated": 1769940030,
+          "author_relation": "Member"
         },
         "history": {
           "items": [],
@@ -866,7 +870,8 @@
           "state": "Open",
           "target": null,
           "title": "Read the old export",
-          "updated": 1769940030
+          "updated": 1769940030,
+          "author_relation": "Member"
         },
         "history": {
           "items": [

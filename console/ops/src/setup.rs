@@ -2044,11 +2044,24 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // Whether this run has an upstream to act through, by the load's one
     // reading of the setting the load just carried into the environment.
     let upstream = load::names_upstream(&vars.text("TEHAS_ADAPTER_UPSTREAM"));
+    // The socket directory is the host's word, not the shell's: where the
+    // settings left the name unset, the file bootstrap.sh wrote beside the
+    // credential file gives it, kept in `vars` so it travels to every child
+    // the way the other setup environment facts do. The run's first gh is
+    // the product clone, whose token the shim mints through the port the
+    // host serves: without the name in the child's environment the mint
+    // sees no host and the fresh run dies on the clone. A name the settings
+    // do set stands as set, empty included, as the pin's own ask holds it.
+    if !vars.is_set(crate::github::ADAPTER_SOCK_NAME) {
+        if let Some(dir) = crate::github::adapter_sock_from_file() {
+            vars.set(crate::github::ADAPTER_SOCK_NAME, dir);
+        }
+    }
     give_the_run_the_app_shim(upstream, vars, shell.bash, libexec)?;
     give_the_bot_an_identity(vars, &done.bot)?;
 
     shell.load(vars)?;
-    if let Some(line) = missing_setting(vars).or_else(|| unassignable_owner(vars)) {
+    if let Some(line) = missing_setting(vars) {
         eprintln!("tehas: {line}");
         return Err(Stop(78));
     }
@@ -2074,6 +2087,17 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     }
     if upstream {
         the_run_asks_only_the_factory_s_shim(vars)?;
+    }
+    // The assignee's ask is the factory's to make, so it runs once the
+    // shim stands: the hygiene has taken the person's credentials away,
+    // and a gh of the person's would answer 401 to an owner GitHub
+    // assigns. Through the shim the ask carries a minted token, and a
+    // valid TEHAS_ASSIGNEE no longer stops a fresh upstream run before
+    // the install. It still runs before the clone, as the shell's law
+    // holds it.
+    if let Some(line) = unassignable_owner(vars) {
+        eprintln!("tehas: {line}");
+        return Err(Stop(78));
     }
     say_the_mint_is_owed(upstream);
     clone_the_product(vars)?;

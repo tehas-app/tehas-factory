@@ -86,7 +86,14 @@ pub const VERSION_MAX: usize = 32;
 pub const ABOUT_MAX: usize = 120;
 /// The chat hosts of the host's own parts a skill may go to. An annex's
 /// chat is named by the annex's name, by [`is_chat`] (#4479).
-pub const CHATS: [&str; 3] = ["wizard", "assistant", "plugin"];
+pub const CHATS: [&str; 2] = ["assistant", "plugin"];
+/// The chat of industry's ticket wizard, which 2.1 drops
+/// (tehas-app/tehas-factory#4886). It names no chat and no annex: a skill
+/// that still lists it is read with the name left out and a note that it
+/// is ignored, and `tehas plugin skills --chat wizard` answers that the
+/// chat is gone. Deprecated for removal in v3.0: from then the name is
+/// refused as any word off the grammar is.
+pub const GONE_CHAT: &str = "wizard";
 /// A call's seconds, of a 1.x tool.
 pub const TOOL_TIMEOUT: (u64, u64) = (1, 10);
 
@@ -630,10 +637,11 @@ pub(crate) fn is_annex_name(word: &str) -> bool {
 }
 
 /// Whether `word` names a chat host a skill may go to: one of [`CHATS`]
-/// or the name of an annex, by [`is_annex_name`] (#4479). Whether an annex
-/// of that name is on the host is what the chat host asks, not this.
+/// or the name of an annex, by [`is_annex_name`] (#4479), never
+/// [`GONE_CHAT`]. Whether an annex of that name is on the host is what the
+/// chat host asks, not this.
 pub fn is_chat(word: &str) -> bool {
-    CHATS.contains(&word) || is_annex_name(word)
+    word != GONE_CHAT && (CHATS.contains(&word) || is_annex_name(word))
 }
 
 /// `top` or `bottom`, an area of industry's shell (tehas-industry#2227).
@@ -5054,7 +5062,10 @@ mod tests {
             assert!(!super::is_annex_name(not), "{not:?}");
             assert!(!super::is_chat(not), "{not:?} is no chat");
         }
-        assert_eq!(super::CHATS, ["wizard", "assistant", "plugin"]);
+        assert_eq!(super::CHATS, ["assistant", "plugin"]);
+        // 2.1 drops industry's ticket wizard (tehas-app/tehas-factory#4886):
+        // its name is no chat.
+        assert!(!super::is_chat(super::GONE_CHAT));
     }
 
     /// #4145 and industry's view list (tehas-industry#2227): a view takes

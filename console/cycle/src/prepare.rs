@@ -2417,6 +2417,74 @@ mod tests {
         );
     }
 
+    /// The two environment names the bot answer reads, held against the
+    /// other tests of this binary while a case sets them, and put back as
+    /// they were.
+    struct BotEnv {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        kept: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl BotEnv {
+        fn set(upstream: Option<&str>, bot: Option<&str>) -> BotEnv {
+            let lock = FAULT_ENV.lock().unwrap_or_else(|e| e.into_inner());
+            let names = ["TEHAS_ADAPTER_UPSTREAM", "TEHAS_BOT_LOGIN"];
+            let kept = names
+                .iter()
+                .map(|n| (*n, std::env::var_os(n)))
+                .collect::<Vec<_>>();
+            for (name, value) in names.into_iter().zip([upstream, bot]) {
+                match value {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
+            BotEnv { _lock: lock, kept }
+        }
+    }
+
+    impl Drop for BotEnv {
+        fn drop(&mut self) {
+            for (name, value) in &self.kept {
+                match value {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    /// The fault of an upstream run names the line the load exported, not
+    /// the file of its own accord: with the file holding the App of an
+    /// earlier era and the environment the upstream's login, the record
+    /// reads the environment. With no line it names no login at all.
+    #[test]
+    fn the_fault_of_an_upstream_run_names_the_line_the_load_exported() {
+        let _env = BotEnv::set(
+            Some("https://adapter.example.org"),
+            Some("acme-gateway[bot]"),
+        );
+        let d = tehas_core::testdir::TestDir::new("push-fault-upstream-bot");
+        let kept = Home::new(d.path()).state(State::BotLogin);
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(kept, "old-app[bot]\n").unwrap();
+        record_fault(d.path(), "remote: Permission denied", 123);
+        let v: Value =
+            serde_json::from_str(fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end())
+                .unwrap();
+        assert_eq!(
+            v["login"], "acme-gateway[bot]",
+            "the record names the line the load exported, not the file"
+        );
+        // With no line, no login answers: not the file either.
+        std::env::remove_var("TEHAS_BOT_LOGIN");
+        record_fault(d.path(), "remote: Permission denied", 124);
+        let v: Value =
+            serde_json::from_str(fs::read_to_string(d.join(PUSH_FAULT)).unwrap().trim_end())
+                .unwrap();
+        assert_eq!(v["login"], "", "no line answers no bot");
+    }
+
     #[test]
     fn only_a_start_of_the_supervisor_has_an_attempt_to_end() {
         for yes in ["1", "2", "999999999"] {

@@ -345,6 +345,29 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         let import = resolve.wasm_signature(AbiVariant::GuestImport, f);
         let export = resolve.wasm_signature(AbiVariant::GuestExport, f);
         let params: Vec<&str> = export.params.iter().map(|t| wasm(*t)).collect();
+        if f.name == "configure-instance" {
+            // The naming of the instance: the site is told the served
+            // repository once, and answers nothing. The probe receives
+            // it and holds nothing: the laws of this crate name no
+            // repository (the host that names is the adapter host, and
+            // its naming laws sit there); the export stands so that the
+            // world of the full contract resolves and the encoder has
+            // the export to lift. The four numbers are the two strings
+            // of the instance's words, as the canonical ABI lays them.
+            assert!(f.result.is_none(), "the naming answers nothing");
+            assert_eq!(
+                params.as_slice(),
+                &["i32"; 4],
+                "the naming takes the two strings of the words by numbers"
+            );
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#configure-instance\") (param {}))",
+                params.join(" ")
+            )
+            .unwrap();
+            continue;
+        }
         let import_params: Vec<&str> = import.params.iter().map(|t| wasm(*t)).collect();
         writeln!(
             imports,

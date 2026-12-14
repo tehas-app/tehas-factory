@@ -552,6 +552,50 @@ mod wiring {
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
 
+    /// The settle of the operator's site, the shape of
+    /// `tehas_ops::github::operator_site_in`: the environment `lookup`, the
+    /// instance's `home` and the project's `pin` on record answer the site,
+    /// its absence, or the refusal. A law of the plan drives its own settle,
+    /// as the start's laws drive the read beside it.
+    pub(crate) type Settle = fn(
+        &dyn Fn(&str) -> Option<String>,
+        Option<&std::path::Path>,
+        Result<Option<tehas_ports::ProjectId>, String>,
+    )
+        -> Result<Option<std::boxed::Box<dyn tehas_ports::Site>>, String>;
+
+    /// What the settle of the plan's writes gave, the three answers:
+    /// `Direct` is today's path, the host's gh and the handles of
+    /// `blueprints`; `Refused` is the line naming why the operator's site
+    /// cannot be had, and on a refusal no gh runs; `Site` is the operator's
+    /// site, whose handles the notices and the filing ask.
+    pub(crate) enum Settled {
+        Direct,
+        Refused(String),
+        Site(std::boxed::Box<dyn tehas_ports::Site>),
+    }
+
+    /// The one settle the plan's writes follow, beside `blueprints`: the
+    /// branch of the start, held as one function a law can drive. The pair
+    /// (`home`, `pin`) is `home_pin`'s, given by the caller so a law hands
+    /// its own, and `ask` is `tehas_ops::github::operator_site_in` where the
+    /// command runs. The console reads no socket directory of its own: the
+    /// settle is the start's rule, the environment first and then the
+    /// dispatcher's drop in, and its refusals pass through in their own
+    /// words.
+    pub(crate) fn settle(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        home: Option<&std::path::Path>,
+        pin: Result<Option<tehas_ports::ProjectId>, String>,
+        ask: Settle,
+    ) -> Settled {
+        match ask(lookup, home, pin) {
+            Ok(None) => Settled::Direct,
+            Ok(Some(site)) => Settled::Site(site),
+            Err(why) => Settled::Refused(why),
+        }
+    }
+
     /// The gh of the release read: the host's, handed the release read's own
     /// token when the instance has one (`github::release_token`, Contents
     /// read on TEHAS_RELEASE_REPO alone), so it asks the host's token of

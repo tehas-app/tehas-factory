@@ -1984,6 +1984,21 @@ impl RepositoryAnswer {
             )),
         }
     }
+
+    /// The repository the answer was asked for: owner and name as the
+    /// caller asked it, which the code host's `full_name` confirmed byte
+    /// for byte. Read-only, like the fields it reads.
+    pub fn asked(&self) -> &str {
+        &self.asked
+    }
+
+    /// The numeric repository id the code host answered for
+    /// [`RepositoryAnswer::asked`], rendered in decimal as
+    /// `api/plugins-blessed` holds it. Read-only: the pair the
+    /// constructor tied stays the pair its caller reads.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 /// The numeric repository id, as `api/plugins-signers` and

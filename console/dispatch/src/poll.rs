@@ -624,7 +624,7 @@ fn adopt_login(home: &Path, settings: &Settings) -> Option<Settings> {
     if !settings.bot_login.is_empty() {
         return None;
     }
-    let login = tehas_core::settings::bot_login(home)?;
+    let login = tehas_core::settings::adoptable_login(home)?;
     let mut now = settings.clone();
     now.bot_login = login.clone();
     if now.millwright.is_empty() {

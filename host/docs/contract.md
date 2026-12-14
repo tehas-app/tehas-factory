@@ -568,6 +568,23 @@ are named by role: adopters (who run a factory), people on an issue, the
 consumer that runs many factories, the consumer that reads
 the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
 
+- **The wizard's chat is gone: `wizard` names no chat of a skill.**
+  tehas-app/tehas-factory#4886, 2026-12-13.
+  2.1 drops industry's ticket wizard, so the factory keeps no way to it.
+  A one off exception to the add only rule, for the wizard's names only.
+  The chat hosts of a skill are `assistant`, `plugin` and an annex by its
+  name; `wizard` leaves the enum of `chat` and of a skill's `chats` in
+  `api/plugin-skills.schema.json`, and no listing names it.
+  `tehas plugin skills --chat wizard` is a bad argument (64) that says the
+  chat is gone. A skill whose frontmatter still lists `wizard` is not
+  refused: `tehas update` keeps the plugin ready, the name is ignored, the
+  skill shows in its other chats, and `tehas plugin check` prints a
+  `note:` line that says so. The answer and the tolerance are deprecated
+  for removal in v3.0, when `wizard` is refused as any word off the chat
+  grammar.
+  Readers: plugins, the industry UI layer.
+  Adopter action: take `wizard` out of each skill's `chats`.
+
 - **`versions.harness` names the program the cycles run in, in place of
   `versions.rukas`.** #4241, 2026-12-07.
   `tehas status --json` carries `versions.harness`: `name` (`pi-rukas`
@@ -2100,7 +2117,9 @@ names none.
 
 `flags.adapter-upstream` is `true` while `TEHAS_ADAPTER_UPSTREAM` is unset,
 empty, `direct` or a well formed upstream: naming an upstream never turns
-the feature off.
+the feature off. `flags.adapter-upstream` reports that this release has the
+feature, and `TEHAS_ADAPTER_UPSTREAM` says which upstream the adapter host
+speaks to.
 
 The mint port exists and the factory's own calls use it: with an
 upstream named, the token of a cycle, a planning turn or a session, the
@@ -2122,8 +2141,10 @@ setting does, naming the name: the setting is wrong, and no host is
 missing. The adapter host's unit carries the four when `bootstrap.sh`
 writes them on it; the host then loads them when it starts, the
 certificate and its key as systemd credentials, stops with exit 78 when
-one is missing or malformed, and sends nothing to an upstream until the
-factory asks.
+one is missing or malformed. With an upstream named the host sends
+through it, over the pinned mutual TLS those files hold, the requests
+its adapters make and the token mint the factory asks for; with
+`direct` it sends nothing to an upstream.
 
 - `tehas api --json` has the words `adapter-upstream` and
   `adapter-upstream-login` in `features`.
@@ -2132,8 +2153,11 @@ factory asks.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
   a host name in lower case of 1 to 253 bytes, labels of 1 to 63, its last
   label neither all digits nor `0x` with only hex digits after it, so no IP
-  address in any spelling; a port from 1 to 65535 with no leading zero; and
-  nothing after it.
+  address in any spelling (the rule holds the shape, not the route:
+  `https://localhost` and `https://gw.localhost` are names it takes, and
+  many resolvers send them to the loopback address without a lookup; the
+  pins still bind the target); a port from 1 to 65535 with no leading
+  zero; and nothing after it.
 - `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
   upstream's server key, 64 lower case hex characters each, one space
   apart and never the same twice.

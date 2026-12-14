@@ -309,7 +309,7 @@ fn listed() -> String {
 /// What an issue's digest is read from, as [`GitHub::digest_from`] reads
 /// a [`Node`].
 pub(crate) fn digest_fields() -> String {
-    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
+    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} authorAssociation issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
 }
 
 /// The ticket an issue is a part of, if any.
@@ -477,6 +477,11 @@ pub(crate) struct Node {
     created_at: String,
     updated_at: String,
     pub(crate) author: Option<Who>,
+    /// How its author stands to the project, as the site records it with
+    /// the item: the answer of the standing asked beside the author node.
+    /// An answer that carries no word is the site not saying.
+    #[serde(default)]
+    author_association: Option<String>,
     issue_type: Option<Name>,
     pub(crate) milestone: Option<Milestone>,
     pub(crate) labels: Page<Name>,
@@ -1520,6 +1525,7 @@ impl GitHub {
             .milestone
             .map(|m| TargetName::new(TargetId::new(m.number.to_string()), m.title));
         digest.author = author;
+        digest.author_relation = n.author_association.as_deref().map(crate::port::relation);
         digest.parent = n.parent.as_ref().map(|p| self.named(p)).transpose()?;
         Ok(digest)
     }
@@ -1680,6 +1686,67 @@ mod tests {
             digest_fields().contains("labels(first: 100) { totalCount nodes { id name } }"),
             "{}",
             digest_fields()
+        );
+    }
+
+    /// The standing is asked beside the author node, exactly where and
+    /// how the pull documents of the corpus ask it: every document of
+    /// these fields answers its digest's standing (#4911).
+    #[test]
+    fn the_digest_fields_ask_the_standing_beside_the_author() {
+        assert!(
+            digest_fields().contains(&format!("author {{ {ACTOR} }} authorAssociation")),
+            "{}",
+            digest_fields()
+        );
+    }
+
+    /// The word beside the author fills the digest's standing through the
+    /// table the change digest road uses; an answer without the word
+    /// answers the standing absent, the site not saying (#4911).
+    #[test]
+    fn the_standing_word_fills_the_digest_and_its_absence_leaves_it() {
+        let read = |word: Option<&str>| {
+            let mut answer = serde_json::json!({
+                "number": 7,
+                "title": "t",
+                "body": "b",
+                "state": "OPEN",
+                "stateReason": null,
+                "url": "https://github.test/acme/widget/issues/7",
+                "createdAt": "2026-12-01T00:00:00Z",
+                "updatedAt": "2026-12-01T00:00:00Z",
+                "author": { "__typename": "User", "login": "alice", "databaseId": 9 },
+                "issueType": null,
+                "milestone": null,
+                "labels": { "totalCount": 0, "nodes": [] },
+                "parent": null,
+            });
+            if let Some(w) = word {
+                answer["authorAssociation"] = serde_json::json!(w);
+            }
+            let n: Node = serde_json::from_value(answer).expect("a node");
+            GitHub::new("acme/widget", Box::new(NoAsk))
+                .digest_from(n)
+                .expect("the answer parses")
+        };
+        assert_eq!(
+            read(Some("MEMBER")).author_relation,
+            Some(tehas_ports::Relation::Member)
+        );
+        assert_eq!(
+            read(Some("NONE")).author_relation,
+            Some(tehas_ports::Relation::Outside)
+        );
+        assert_eq!(
+            read(Some("STRANGE")).author_relation,
+            Some(tehas_ports::Relation::Unknown),
+            "a word the adapter does not know counts as none of these"
+        );
+        assert_eq!(
+            read(None).author_relation,
+            None,
+            "no word is the site not saying"
         );
     }
 

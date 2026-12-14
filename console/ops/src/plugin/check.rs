@@ -79,6 +79,7 @@ impl Checked {
             out.push("refused:".to_string());
             out.extend(self.reading.refusals.iter().map(|r| format!("  {r}")));
         }
+        out.extend(self.reading.notes.iter().map(|n| format!("note: {n}")));
         out.extend(
             self.left
                 .iter()
@@ -286,6 +287,46 @@ mod tests {
         let text = c.text();
         assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");
         assert!(text.last().unwrap().starts_with("not checked here:"));
+    }
+
+    /// An upgrade from 2.0 keeps a plugin whose skill still lists the
+    /// wizard's chat, which 2.1 drops (tehas-app/tehas-factory#4886): the
+    /// plugin is not refused, the skill shows in its other chats, and the
+    /// check says the name is ignored. Deprecated for removal in v3.0.
+    #[test]
+    fn a_skill_that_lists_the_gone_wizard_chat_is_kept_and_the_name_ignored() {
+        let with_skill = manifest(r#""skill:grill""#).replace(
+            "\"asks\"",
+            "\"skills\": [\"skills/grill/SKILL.md\"], \"asks\"",
+        );
+        let d = folder(
+            "gone-chat",
+            &[
+                ("tehas-plugin.json", &with_skill),
+                (
+                    "skills/grill/SKILL.md",
+                    "---\ndescription: Grill\nchats: [obeya, wizard]\n---\n### Grill\n",
+                ),
+            ],
+        );
+        let c = check(&d, None).unwrap();
+        assert!(c.refusals().is_empty(), "{:?}", c.refusals());
+        let text = c.text();
+        assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");
+        assert!(
+            text.contains(
+                &"note: skill \"skills/grill/SKILL.md\": the wizard chat is gone from 2.1 and is ignored"
+                    .to_string()
+            ),
+            "{text:?}"
+        );
+        let f =
+            tehas_core::plugin::skill::read(&fs::read(d.join("skills/grill/SKILL.md")).unwrap())
+                .unwrap();
+        assert_eq!(
+            (f.chats, f.ignored),
+            (vec!["obeya".to_string()], vec!["wizard".to_string()])
+        );
     }
 
     /// The ways `value` breaks a schema whose JSON text is `schema`, as

@@ -309,6 +309,10 @@ fn read_digest(
     digest.marks = marks;
     digest.target = target;
     digest.author = author;
+    // The read brings the author's standing beside the author itself; the
+    // word table of the change digest road reads it, and its absence says
+    // the site does not tell.
+    digest.author_relation = text("author_association").map(crate::port::relation);
     Some(digest)
 }
 
