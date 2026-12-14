@@ -675,6 +675,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         entries: vec![DefaultEntry {
             plugin: "github".to_string(),
             list_serial: 1,
+            expires: None,
             entry: entry("3333333333333333333333333333333333333333"),
         }],
     };
@@ -1000,6 +1001,7 @@ fn blessed_fixture() -> (VettedList, Defaults) {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 8,
+            expires: None,
             entry: list.plugins[0].vetted.clone().expect("vetted"),
         }],
     };
@@ -1112,6 +1114,7 @@ fn a_renamed_or_moved_repository_keeps_its_id_and_stays_blessed() {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 8,
+            expires: None,
             entry: list.plugins[0].vetted.clone().expect("vetted"),
         }],
     };
@@ -1164,6 +1167,7 @@ fn entries_that_disagree_on_the_mark_bless_nothing() {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 8,
+            expires: None,
             entry: unmarked_entry,
         }],
     };
@@ -3886,6 +3890,7 @@ fn which_entry_names_the_release_refusal() {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 9,
+            expires: None,
             entry: named_entry(&moved, "review"),
         }],
     };
@@ -6213,7 +6218,7 @@ fn the_release_default_entry_is_taken_only_when_the_port_answers() {
     assert_eq!(taken.record.serial(), 1);
     assert_eq!(taken.entry.commit, COMMIT);
     for f in [VerifyFailure::Signature, VerifyFailure::BundleFormat] {
-        let unsigned = Fake(VerifyOutcome::Rejected(f));
+        let unsigned = Fake(VerifyOutcome::Rejected(f.clone()));
         assert_eq!(
             taken_by(&unsigned, &defaults, &AcceptedRecord::initial()),
             Err(TakeRefusal::Discard(Discard::Verify(f))),
