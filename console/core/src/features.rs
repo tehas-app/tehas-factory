@@ -473,7 +473,6 @@ pub fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
     )
 }
 
-
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
 /// every other run of it to `off`. Read when this crate is compiled, never
 /// while a program runs; rustc names it in the build's dependencies, so cargo

@@ -918,7 +918,9 @@ mod corpora {
     //! cleaning that loops fails the gate without a campaign. The long
     //! nightly runs are the fuzz workspace's; this is the floor.
 
-    use super::{door_ask, fs_open, git_show, log_lines, model_chat, run_clean, run_module, wasm_load};
+    use super::{
+        door_ask, fs_open, git_show, log_lines, model_chat, run_clean, run_module, wasm_load,
+    };
     use std::path::PathBuf;
 
     /// The files of one corpus, in name order.
