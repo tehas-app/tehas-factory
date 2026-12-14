@@ -73,8 +73,9 @@ tehas setup --app-client-id <Client ID> --app-secret-file <file>
 ```
 
 Setup checks the rest as on any run, then writes the two files, mode 600.
-Remove the file you copied the secret into. Plugins are still being built in
-this release: nothing reads the two files until the gate runs.
+Remove the file you copied the secret into. Plugins has shipped and
+lifted: the gate reads the two files, so nothing reads them until the
+feature is on and the gate runs.
 
 [tehas setup](/tools-setup#tehas-setup) lists every step. Setup ends with
 `tehas github check`.
@@ -202,10 +203,14 @@ are refused: any command stops with exit 78 and says
 `<NAME> is no longer used: the factory acts as a GitHub App.` Take them out,
 make or give the app as above, and run any command again.
 `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and
-`TEHAS_MILLWRIGHT_LOGIN` are not settings: the installation is looked up and
-both logins are the one in `~/tehas/state/github/login`, unless
-`TEHAS_MILLWRIGHT_APP` names a second app as the millwright. Since tehas 1.0
-a line that sets one stops every command with exit 78; take them out too.
+`TEHAS_MILLWRIGHT_LOGIN` are not settings, except `TEHAS_BOT_LOGIN` with an
+upstream named: then it is the bot's login, a line the factory's manager
+writes and the load reads in place of `state/github/login`
+([adapter-upstream](/contract#adapter-upstream)). Without an upstream named
+the installation is looked up and both logins are the one in
+`~/tehas/state/github/login`, unless `TEHAS_MILLWRIGHT_APP` names a second
+app as the millwright. Since tehas 1.0 a line that sets one with no upstream
+named stops every command with exit 78; take them out too.
 `tehas setup --token-file` and `--app-installation` are unknown options (exit 64).
 
 ## What tehas does with it

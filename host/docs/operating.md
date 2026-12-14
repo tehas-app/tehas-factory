@@ -2019,7 +2019,11 @@ answer `millwright` for a run recorded under the old word. The `plan.json` of
 api`](/api#tehas-api) names it `millwright`.
 
 - **By default, it is the bot.** The millwright is the factory's GitHub App,
-  the login in `~/tehas/state/github/login`; it is not a setting. `tehasbot
+  the login in `~/tehas/state/github/login`; it is not a setting, except
+  `TEHAS_BOT_LOGIN` with an upstream named: then it is the bot's login, a
+  line the factory's manager writes and the load reads in place of
+  `state/github/login`, and it gives the bot and the millwright
+  ([adapter-upstream](/contract#adapter-upstream)). `tehasbot
   github-token --check` prints it (`acting as <slug>[bot]`), and so does
   `tehasbot github-token --login`. GitHub's REST API names an App with
   `[bot]` and its GraphQL API without, so tehas takes the two as one account,
@@ -2425,7 +2429,10 @@ most stop every command with 78; the exceptions are noted:
 - `TEHAS_CONTAINER_MEMORY`, `TEHAS_CYCLE_CPUS`, `TEHAS_CYCLE_CEILING`: the
   automatic cycle count is removed. `TEHAS_MAX_CYCLES` sets the count.
 - `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN`: the bot and the millwright are
-  the GitHub App's login, or the app `TEHAS_MILLWRIGHT_APP` names.
+  the GitHub App's login, or the app `TEHAS_MILLWRIGHT_APP` names, except
+  `TEHAS_BOT_LOGIN` with an upstream named: then it is the bot's login, a
+  line the factory's manager writes and the load reads in place of
+  `state/github/login` ([adapter-upstream](/contract#adapter-upstream)).
 - `TEHAS_GITHUB_APP_INSTALLATION`: the installation is looked up from
   `TEHAS_GITHUB_APP_ID`.
 - `TEHAS_REFRESH_CONFLICTS`, `TEHAS_REFRESH_EVERY`: nothing looks for
@@ -2533,24 +2540,37 @@ Two things run there:
   `TEHAS_TEST_MEMORY_MAX` set from the runner's own cores and memory, then
   builds the sandbox base image and the sandbox image with
   `host/sandbox/build.sh`, as a host builds them, and runs vipune, jq and
-  codebase-memory-mcp in the image offline. A second job checks the names
-  list on a GitHub-hosted runner, so the list never reaches the lane. A
-  third runs the Kani proofs beside the code (`#[cfg(kani)]` modules), with
-  Kani at the version it pins, on a runner of its own,
-  `[self-hosted, kani]`. It is three jobs, `proofs (1)` to `proofs (3)`:
-  each takes every third harness and checks four at a time, so with three
-  `kani` runners they run side by side, and with fewer they queue. The
-  proofs run only here, not in `scripts/verify.sh` or on pull requests.
-  With no `kani` runner online the jobs wait, and the run is not green
-  until all three have run. The run's title is `release-gate <commit>`.
-  An alpha or a beta skips the proofs: `tag-release` starts its run with
-  `proofs=false`, titled `release-gate <commit> without proofs`, and such a
-  run gates only an alpha or a beta. A release candidate or a release needs
-  a run with the proofs.
-- **Express batches.** `verify.yml` runs a pull request whose title starts
-  with `Express Lane` on `[self-hosted, speedlane]`. Every other pull request
-  into main or a `release/` branch, and every push to them, runs where it
-  always has. A pull request onto another branch runs no gate.
+  codebase-memory-mcp in the image offline. The run's other jobs, named
+  and not numbered: `build` makes the programs as `release.yml` makes them,
+  on a GitHub-hosted runner, so a green run is a tree the release can
+  build. `names` checks the names list on a GitHub-hosted runner, so the
+  list is kept away from the machines that run pull requests' code.
+  `properties` runs the property tests of the page models
+  (`test/*_props_test.mjs`) at the larger number each writes beside its
+  check, with `TEHAS_PROPERTY_RUNS=larger`, on a GitHub-hosted runner.
+  `proofs` runs the Kani proofs beside the code (`#[cfg(kani)]` modules),
+  with Kani at the version it pins, on a runner of its own,
+  `[self-hosted, kani]`, and it needs every other job of the run before it
+  starts: std4 §7 runs the proofs last, so a quicker failure is reported
+  first and no proof minute goes to a commit that fails anyway. It is
+  three jobs, `proofs (1)` to `proofs (3)`: each takes every third harness
+  and checks four at a time, so with three `kani` runners they run side by
+  side, and with fewer they queue. The proofs run only here, not in
+  `scripts/verify.sh` or on pull requests; the property tests run their
+  pull request number of 100 cases there, and their larger number only in
+  this run. With no `kani` runner online the jobs wait, and the run is not
+  green until all three have run. The run's title is
+  `release-gate <commit> with proofs and property tests`. An alpha or a
+  beta skips the proofs and the property tests: `tag-release` starts its
+  run with `proofs=false`, titled `release-gate <commit> without proofs`,
+  and such a run gates only an alpha or a beta. A release candidate or a
+  release needs a run with both.
+- **Express batches.** `verify.yml` runs a pull request whose head branch
+  starts with `choo-choore-` or `epic-express-` on `[self-hosted, speedlane]`,
+  with its full gate. Every other pull request into main or a `release/`
+  branch runs on `[self-hosted, tehas]` with only the checks the change can
+  affect, and every push to them runs the full gate where it always has. A
+  pull request onto another branch runs no gate.
 
 ### How a release is gated and tagged
 
@@ -2561,12 +2581,17 @@ its own. With none, or only red ones, it starts one
 (`gh workflow run release-gate.yml --ref main -f commit=<sha>`) and waits for
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
 seconds (30) for up to `--gate-wait` minutes (90). A run it waited for that
-fails, or no green run in time, tags nothing and exits 1. `tag-release` still
+fails, or no green run in time, tags nothing and exits 1. The proofs run last
+in the run, so a release that needs them wants a longer bound: 180 covers the
+gate's 90 minutes and the proofs' 60. `tag-release` still
 pushes the tag itself, so `release.yml` starts as before.
 
 `--local-gate` runs `scripts/verify.sh` on the laptop instead, as before the
 lane: use it when no `speedlane` runner is online. `--no-verify` runs no gate
-at all. The gate before a pull request `tag-release` opens (polyfills, changelog
+at all. std4 §7 tags a release candidate or a final only on a release gate run
+in which every Kani proof passed, and no option skips them: `tag-release`
+refuses both options for a release candidate and a final, and keeps them for
+an alpha and a beta. The gate before a pull request `tag-release` opens (polyfills, changelog
 fragments, pins) still runs where `tag-release` runs.
 
 ### Registering a speedlane runner

@@ -14,6 +14,10 @@
 pub mod auth;
 pub mod catalog;
 pub mod csp;
+/// The cases of which entry runs, built only at the vetted seam, and the
+/// code host read that gives them their one immutable id (plugin spec
+/// 2.0.0, part 4.1; tehas-app/tehas-factory#4497).
+pub mod entries;
 pub mod frame;
 /// What the gate asks GitHub, and the access check it shares with a call.
 /// A person's sign-in is not among these questions: it goes through

@@ -18,6 +18,15 @@ fi
 # file is chmod 600 and stays outside the tehas tree.
 # shellcheck source=/dev/null
 if [ -r "$HOME/.config/tehas/env" ]; then set -a; . "$HOME/.config/tehas/env"; set +a; fi
+# The adapter host's socket directory, which bootstrap.sh plugins writes for
+# the login user beside the credential file, and exports from there: the
+# person's commands reach the mint port the way the instance's units do.
+# A link, a pipe or a directory at the name is not sourced: the first would
+# be read from wherever it points, and the others would block the login
+# shell. Only the regular file bootstrap.sh wrote is read.
+sock_env="$HOME/.config/tehas/adapter-sock.env"
+# shellcheck source=/dev/null
+if [ ! -L "$sock_env" ] && [ -f "$sock_env" ] && [ -r "$sock_env" ]; then set -a; . "$sock_env"; set +a; fi
 # Instance settings: the served repository, who may label, limits, the model
 # for every pi-rukas role, the sandbox image. A broken instance.env prints one
 # line here and leaves the shell usable; the commands refuse to run until it

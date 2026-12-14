@@ -88,12 +88,12 @@
     },
     {
       "case": "a rest path of an account by its id from the argument",
-      "loads": false,
+      "loads": true,
       "route": {"operation": "accounts.get", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number", "source": "argument"}]}
     },
     {
       "case": "a rest path of an account by a literal id",
-      "loads": false,
+      "loads": true,
       "route": {"operation": "accounts.get", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/583231", "pools": ["calls"], "credential": "none", "variables": []}
     },
     {

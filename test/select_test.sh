@@ -132,7 +132,9 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
 # check of scripts/test.sh as its own test-task, no sibling's program. The
 # adapter host's one call finds the component beside its program, no program
 # either. The adapter's config law runs its own test binary again as a child,
-# with TEHAS_ADAPTER_LAW_FROM_ENV set, no sibling's program.
+# with TEHAS_ADAPTER_LAW_FROM_ENV set, no sibling's program. The operator site's
+# session laws run their own test binary again as a child that holds the site
+# and reads the environment, no sibling's program.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -149,8 +151,14 @@ own_ops=$T_ROOT/console/ops/src/github/tests/upstream_tests.rs
 t_contains "$(grep -A3 current_exe "$own_ops")" 'github::tests::upstream_tests::the_child_says_the_ask'
 own_holds=$T_ROOT/console/ops/src/holds.rs
 t_contains "$(grep -A3 current_exe "$own_holds")" 'holds::tests::the_child_says_the_verb'
+own_view=$T_ROOT/console/ops/src/plugin/narrow_tests.rs
+t_contains "$(grep -A8 current_exe "$own_view")" 'plugin::narrow::tests::the_view_has_no_other_bits'
+own_setup=$T_ROOT/console/ops/src/setup.rs
+t_contains "$(grep -A3 current_exe "$own_setup")" 'setup::tests::the_files_home_child'
+own_session=$T_ROOT/console/ops/src/github/tests/served_session_tests.rs
+t_contains "$(grep -A3 current_exe "$own_session")" 'github::tests::served_session_tests::the_child_gives_a_served_session'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_session" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

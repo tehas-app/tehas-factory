@@ -16,9 +16,9 @@ use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
 use tehas_core::time::iso;
 use tehas_ports::{
-    Account, AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeState, Edit, Got,
-    Happened, Kind, Mark, OpenWork, Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, Unread,
-    Whole, WorkItem,
+    Account, AccountKind, At, BlockerState, BlueprintNo, ChangeDigest, ChangeEvent, ChangeHappened,
+    ChangeItem, ChangeState, Edit, Got, Happened, Kind, Mark, Mergeable, NotMergeable, OpenWork,
+    Outcome, Ref, Refusal, Ticket, TicketEvent, TicketKey, TicketState, Unread, Whole, WorkItem,
 };
 
 /// How the site spells what today's shapes name by text.
@@ -333,6 +333,137 @@ pub fn history(read: &EditsRead, n: u64) -> Value {
 /// own, or none for a fork's.
 fn head_repo<'a>(c: &ChangeDigest, words: &Words<'a>) -> Option<&'a str> {
     (!c.from_fork).then_some(words.repo)
+}
+
+/// The open changes carrying the refreshing mark, as the list the clean-up
+/// of the marks reads them: each its number and its labels by name. A mark
+/// with no label names nothing and is left out.
+pub(super) fn refreshing_items(items: &[ChangeItem], mark: &dyn Fn(&Mark) -> String) -> Vec<Value> {
+    items
+        .iter()
+        .map(|i| {
+            let labels = (i.change.marks.iter())
+                .map(mark)
+                .filter(|l| !l.is_empty())
+                .map(|l| json!({"name": l}))
+                .collect::<Vec<_>>();
+            json!({"number": i.change.no.get(), "labels": labels})
+        })
+        .collect()
+}
+
+/// A change's events as the REST events list gives them, the shape
+/// `github::events` writes from a page's timeline: labeled and unlabeled,
+/// each with its label, actor and stamp. An event of a mark with no label
+/// is left out there and here.
+pub(super) fn change_activity(events: &[ChangeEvent], mark: &dyn Fn(&Mark) -> String) -> Value {
+    Value::Array(
+        events
+            .iter()
+            .filter_map(|e| {
+                let event = match &e.what {
+                    ChangeHappened::Marked(m) => ("labeled", Some(m)),
+                    ChangeHappened::Unmarked(m) => ("unlabeled", Some(m)),
+                    _ => return None,
+                };
+                let label = match event.1 {
+                    None => None,
+                    Some(m) => {
+                        let name = mark(m);
+                        if name.is_empty() {
+                            return None;
+                        }
+                        Some(json!({"name": name}))
+                    }
+                };
+                Some(json!({
+                    "event": event.0,
+                    "label": label,
+                    "actor": e.by.as_ref().map(|a| json!({"login": a.login.as_str()})),
+                    "created_at": stamp(e.at),
+                }))
+            })
+            .collect(),
+    )
+}
+
+/// Whether a ticket is open, in the page's word: the word the pull
+/// request's closing nodes carry the state in.
+fn ticket_state_word(state: &TicketState) -> &'static str {
+    match state {
+        TicketState::Open => "OPEN",
+        _ => "CLOSED",
+    }
+}
+
+/// One change as the pull request node the refresh rules read: the fields
+/// of GraphQL's pull request, the closing information taken from the
+/// board's `work` the queue read of the same poll (the state of each issue
+/// it closes, its labels by name, and the open changes that close it). A
+/// closing issue whose item the board failed, or whose open list came back
+/// holding more than it took, fails the node: a closing list that cannot
+/// be trusted is no answer about conflicts.
+pub(super) fn pull(c: &ChangeDigest, work: &OpenWork, words: &Words) -> Value {
+    let named = |marks: &[Mark]| -> Vec<Value> {
+        marks
+            .iter()
+            .map(words.mark)
+            .filter(|l| !l.is_empty())
+            .map(|l| json!({"name": l}))
+            .collect()
+    };
+    let mut nodes = Vec::new();
+    for r in &c.closes {
+        let Ref::Here(no) = r else { continue };
+        let n = no.get();
+        let item = (work.items.items().iter())
+            .find(|(k, _)| matches!(k, TicketKey::Number(k) if k.get() == n));
+        match item {
+            // An issue the open page does not name is closed, as the page
+            // reads every issue it does not hold.
+            None => nodes.push(json!({
+                "number": n, "state": "CLOSED", "labels": {"nodes": []},
+                "closedByPullRequestsReferences": {"nodes": []},
+            })),
+            Some((_, Err(_))) => return json!({"failed": true}),
+            Some((_, Ok(i))) => {
+                if i.changes.more {
+                    return json!({"failed": true});
+                }
+                let open: Vec<Value> = (i.changes.items.iter())
+                    .filter(|d| d.state == ChangeState::Open)
+                    .map(|d| json!({"number": d.no.get(), "state": "OPEN"}))
+                    .collect();
+                nodes.push(json!({
+                    "number": n,
+                    "state": ticket_state_word(&i.ticket.digest.state),
+                    "labels": {"nodes": named(&i.ticket.digest.marks)},
+                    "closedByPullRequestsReferences": {"nodes": open},
+                }));
+            }
+        }
+    }
+    let mergeable = match c.merge_state {
+        Mergeable::Yes => "MERGEABLE",
+        Mergeable::No(NotMergeable::Conflict) => "CONFLICTING",
+        Mergeable::No(_) => "MERGEABLE",
+        Mergeable::Unknown => "UNKNOWN",
+    };
+    json!({
+        "number": c.no.get(),
+        "url": c.link.as_str(),
+        "state": state_word(&c.state),
+        "isDraft": c.draft,
+        "isCrossRepository": c.from_fork,
+        "headRefOid": c.head_commit.as_str(),
+        "baseRefName": c.base.as_str(),
+        "baseRefOid": c.base_commit.as_str(),
+        "mergeable": mergeable,
+        "author": account!(&c.author),
+        "headRepository": {"nameWithOwner": head_repo(c, words)},
+        "labels": {"nodes": named(&c.marks)},
+        "closingIssuesReferences": {"totalCount": nodes.len(), "nodes": nodes},
+    })
 }
 
 /// An issue type's name as the site writes it, as `Kind::named` reads it.

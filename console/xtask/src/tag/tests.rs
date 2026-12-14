@@ -2,7 +2,11 @@
 //! remote, its code host the ports' fake: the polyfills, the pinned tools
 //! and the changelog fragments, each case as test/tag_release_test.sh ran it
 //! through the script. That file keeps the script's glue and the release
-//! gate's runs.
+//! gate's runs. Here the release gate answers through a gh stub in bin/: a
+//! green run with the proofs on every commit the remote holds, so a case
+//! that reaches the final gate passes it. What skips that gate is refused
+//! for a release candidate and a final, and the two cases that name the
+//! skips say so.
 
 use super::*;
 use std::fs;
@@ -26,6 +30,8 @@ fn the_arguments_are_read_in_order() {
     assert_eq!(args(&[]), Args::default());
     let a = args(&[
         "--minor",
+        "--pre",
+        "beta",
         "--no-verify",
         "--message",
         "by hand",
@@ -48,7 +54,7 @@ fn the_arguments_are_read_in_order() {
         parse(&s(&["--pre"]), Path::new("/")),
         Err("--pre needs alpha, beta or rc".into())
     );
-    let a = args(&["--local-gate", "--gate-wait", "5"]);
+    let a = args(&["--pre", "alpha", "--local-gate", "--gate-wait", "5"]);
     assert!(a.local_gate && a.verify);
     assert_eq!(a.gate_wait, 5);
     assert!(!Args::default().local_gate);
@@ -372,6 +378,19 @@ impl Remote {
         // identity on a runner.
         r.git(&["-C", "work", "config", "user.name", "t"]);
         r.git(&["-C", "work", "config", "user.email", "t@example.com"]);
+        // The release gate on the speed lane: this gh answers a green run
+        // with the proofs on every commit the remote holds, so a case that
+        // reaches the final gate passes it. It also reads the verify_hook
+        // of the local gate stub, so a case can move the pi-rukas under the
+        // gate however the gate is run.
+        fs::create_dir_all(r.at("calls")).unwrap();
+        let d = r.dir.display();
+        r.exe(
+            "bin/gh",
+            &format!(
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+            ),
+        );
         r
     }
 
@@ -399,9 +418,10 @@ impl Remote {
         self.git(&["-C", "up", "push", "--quiet", "origin", "main"]);
     }
 
+    /// The task over the remote. Nothing skips the final gate: the gh stub
+    /// in bin/ answers a green run with the proofs on the head, so a case
+    /// reaches its decisions without naming the gate.
     fn run(&self, v: &[&str]) -> u8 {
-        let mut v = v.to_vec();
-        v.push("--no-verify");
         let (code, up) = (self.code.clone(), self.up_world.borrow().clone());
         let site = move |p: &str| -> Arc<dyn Site> {
             Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
@@ -410,7 +430,7 @@ impl Remote {
             project_of: &|_| Some(PROJECT.to_string()),
             site: &site,
         };
-        run(&args(&v), &self.dir.join("work"), &hosts, &self.programs())
+        run(&args(v), &self.dir.join("work"), &hosts, &self.programs())
     }
 
     /// What the task runs, as the operator's environment would name it: no
@@ -769,6 +789,57 @@ fn only_an_alpha_or_a_beta_skips_the_proofs() {
     assert!(needs_proofs(None));
 }
 
+#[test]
+fn a_release_candidate_and_a_final_refuse_the_options_that_skip_the_proofs() {
+    for base in [&[][..], &["--pre", "rc"][..]] {
+        for opt in ["--no-verify", "--local-gate"] {
+            let mut v = s(base);
+            v.push(opt.into());
+            assert_eq!(
+                parse(&v, Path::new("/")),
+                Err(skip_refused(opt)),
+                "{v:?}: the refusal names the option and says why",
+            );
+        }
+    }
+    // The refusal is in the reading of the options, so it comes with a dry
+    // run too: no option of the tagging tool skips them, nothing tagged.
+    assert_eq!(
+        parse(&s(&["--dry-run", "--local-gate"]), Path::new("/")),
+        Err(skip_refused("--local-gate"))
+    );
+}
+
+#[test]
+fn an_alpha_and_a_beta_still_take_the_options_that_skip_the_proofs() {
+    for (stage, pre) in [("alpha", Pre::Alpha), ("beta", Pre::Beta)] {
+        let a = args(&["--pre", stage, "--no-verify", "--local-gate"]);
+        assert!(!a.verify && a.local_gate && a.pre == Some(pre), "{stage}");
+    }
+}
+
+#[test]
+fn an_alpha_tags_with_its_local_gate_and_asks_no_release_gate() {
+    let r = Remote::new();
+    r.released();
+    let (status, heard) = r.tag(&["--pre", "alpha", "--local-gate"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v0.1.1-alpha.1"), "{}", r.tags());
+    assert_eq!(r.calls("verify"), "ran\n", "the gate ran here");
+    assert_eq!(r.calls("gh"), "", "no release gate was asked");
+}
+
+#[test]
+fn a_beta_with_no_verify_runs_no_gate_and_asks_none() {
+    let r = Remote::new();
+    r.released();
+    let (status, heard) = r.tag(&["--pre", "beta", "--no-verify"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v0.1.1-beta.1"), "{}", r.tags());
+    assert_eq!(r.calls("verify"), "");
+    assert_eq!(r.calls("gh"), "");
+}
+
 // --- The polyfills, on the ports' fake (from test/tag_release_test.sh) -------
 
 /// The pi-rukas commit the console's `rukas` names, and the next one.
@@ -890,11 +961,11 @@ impl Remote {
         *self.up_world.borrow_mut() = up;
     }
 
-    /// The task as the script runs it, with the gate here: its status and
-    /// what it said.
+    /// The task as the script runs it, with the gate as it stands: its
+    /// status and what it said. The final gate is the release gate: the gh
+    /// stub in bin/ answers a green run with the proofs on the commit. The
+    /// gate before a pull request the task opens runs here, as it did.
     fn tag(&self, v: &[&str]) -> (u8, String) {
-        let mut v = v.to_vec();
-        v.push("--local-gate");
         let code = self.code.clone();
         let up = self.up_world.borrow().clone();
         let site = move |p: &str| -> Arc<dyn Site> {
@@ -905,7 +976,7 @@ impl Remote {
             site: &site,
         };
         listen();
-        let status = run(&args(&v), &self.dir.join("work"), &hosts, &self.programs());
+        let status = run(&args(v), &self.dir.join("work"), &hosts, &self.programs());
         (status, heard())
     }
 
@@ -968,7 +1039,15 @@ fn a_polyfill_whose_feature_pi_rukas_still_lacks_is_kept_and_the_head_is_tagged(
     // The upstream issue and pull request were asked of the code host.
     assert!(r.up_world.borrow().sent() > 0);
     assert!(!heard.contains("is merged"), "{heard}");
-    assert_eq!(r.calls("verify"), "ran\n");
+    // The final gate was the release gate: the gh stub was asked, and no
+    // gate ran here.
+    assert!(
+        r.calls("gh")
+            .starts_with("run list --workflow release-gate.yml"),
+        "{}",
+        r.calls("gh")
+    );
+    assert_eq!(r.calls("verify"), "");
     assert_eq!(r.calls("docker"), "");
     let message = r.origin(&["tag", "-l", "--format=%(contents)", "v0.1.1"]);
     assert!(
@@ -1518,7 +1597,7 @@ fn fragments_without_an_adopter_action_and_none_in_the_file_make_no_tag() {
     r.fragmented();
     r.git(&["-C", "up", "rm", "--quiet", "changelog.d/12.md"]);
     r.commit("one fragment");
-    let (status, heard) = r.tag(&["--no-verify"]);
+    let (status, heard) = r.tag(&[]);
     assert_eq!(status, 1, "{heard}");
     says(&heard, "needs an \"### Adopter action\"");
     assert_eq!(r.tags(), "v0.1.0");

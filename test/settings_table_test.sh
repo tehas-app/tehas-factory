@@ -113,10 +113,10 @@ t_case "the rows that name no setting of TABLE are the ones said above"
 for name in $exceptions; do
   has "$name" "$manual" || t_bad "$name is no longer a row of the manual's table"
 done
-# The app names the bot and the millwright, so neither is a setting an instance
-# sets: a row for the bot's login, refused with 78 since the factory became one
-# app, would tell an operator to set a thing that stops every command.
-has TEHAS_BOT_LOGIN "$manual" && t_bad "TEHAS_BOT_LOGIN is a row again: the app names the bot"
+# The app names the millwright, so that login is no setting an instance sets.
+# The bot's login is a setting where an upstream is named: the manager's line
+# takes the row, and the load still refuses the line with 78 where no upstream
+# is named (the laws of load.rs and the pair in config_test.sh keep both).
 has TEHAS_MILLWRIGHT_LOGIN "$manual" &&
   t_bad "TEHAS_MILLWRIGHT_LOGIN is a row again: the app names the millwright"
 has TEHAS_GITHUB_APP_INSTALLATION "$manual" &&
