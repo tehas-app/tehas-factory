@@ -14,7 +14,10 @@
 //! non-naming and never a hold.
 
 wasmtime::component::bindgen!({
-    // Made by `build.rs` from `../../api/adapter` on every build.
+    // Made by `build.rs` from `../../api/adapter`. The recipe names the
+    // files it writes here, so a tree that comes without them calls the
+    // recipe back to make them before this macro reads them
+    // (tehas-app/tehas-factory#4940).
     path: "host-wit",
     world: "adapter",
     // The laws compare answers.
