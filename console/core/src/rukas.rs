@@ -6,6 +6,10 @@
 //! The call upstream is the caller's: this holds the rules, and a call that
 //! gets no answer is `None`.
 
+/// The oldest pi-rukas lean runs on (0.16.0's endings, #3548). An image that
+/// says an older version, or none that can be read, does not run lean.
+pub const LEAN_FLOOR: &str = "0.16.0";
+
 /// The commit `follow` names in `repo`, and what it is: "release v1.2.3",
 /// "the head of main" or "pinned". `ls_remote` is given the arguments of `git ls-remote`.
 /// `release` takes the newest vX.Y.Z tag, `release:<line>` the newest of that

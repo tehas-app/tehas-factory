@@ -1312,6 +1312,17 @@ fn the_retry_after_an_outage_that_never_ran_names_no_time_of_approval_the_poll_d
 }
 
 #[test]
+fn the_classic_start_after_lean_declined_that_never_ran_names_no_time_of_approval_the_poll_decided_it(
+) {
+    let mut w = World::new("park-never-fallback");
+    never_ran(&mut w, false);
+    from_unit(&mut w, tehas_core::driver::LEAN_FALLBACK, DECIDED, &[]);
+    let said = w.report_said();
+    has(&said, "alice approved this start;");
+    lacks(&said, "2026-10-24T12:00:00Z");
+}
+
+#[test]
 fn a_start_that_never_ran_leaves_no_approval_record_and_its_line_of_history_still_names_how_it_was_authorised(
 ) {
     let mut w = World::new("park-never-record");

@@ -139,11 +139,13 @@ pi-rukas's: its `docs/lean.md` is the reference.
 ### The lean driver's settings
 
 Only the lean driver reads `.pi/work.json`, at the run's base commit, never from
-the working tree. Without it lean takes its defaults, and they name no
-`verify.test`: a spec with a `test` criterion then ends not ready, `no test
-runner configured`. tehas's comment on the issue then says the repository needs
-the setting and that the issue's text is fine. A person writes it: it is under `.pi/`, so a cycle never
-changes it (AGENTS.md rule 7).
+the working tree. Lean checks it before it reads the issue. With no file, a file
+that does not load, no `verify.test`, or a runner that writes no test report lean
+can read, lean stops there (runner exit 10, kind `setup`), whatever the issue
+says. tehas parks the issue with a comment that says the repository's
+`.pi/work.json` cannot run lean and that the issue's text is fine. A person
+writes the file: it is under `.pi/`, so a cycle never changes it (AGENTS.md
+rule 7).
 
 ```json
 {
@@ -155,6 +157,10 @@ changes it (AGENTS.md rule 7).
   }
 }
 ```
+
+This example sets no `verify.test`, so lean would stop on it as above. Add
+`verify.test`, and `verify.roster` for a runner that is not pytest, as the list
+below says.
 
 - `version` must be `1`.
 - `autoMerge`, default `false`, lets lean merge its own pull request. Without

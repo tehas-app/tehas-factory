@@ -16,7 +16,8 @@
 //! command relies on: the host handoff channel, the cycle deadline when one is
 //! given and, with --restart, a restart that clears needs-human-attention. On
 //! lean the flags are the work-lean verb's, the features leanHandoffHost and
-//! leanDeadline, and workLeanResultSchema is 5; an image without them leaves
+//! leanDeadline, workLeanResultSchema is 5 and pi-rukas is at
+//! rukas::LEAN_FLOOR or later; an image without them leaves
 //! state/cycles/<issue>.lean-refused and never runs classic in lean's place.
 //! A lean restart passes no --restart: work-lean takes none, and every cycle is
 //! a fresh clone with no lean state to discard.

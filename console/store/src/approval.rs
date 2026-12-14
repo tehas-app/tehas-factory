@@ -54,10 +54,11 @@ pub struct Record {
     /// What `body_sha` sums: `raw` for the text as the site holds it, None
     /// for a form not on record.
     pub body_form: Option<&'static str>,
-    /// The `at` of the root row a retry row rests on: given with
-    /// `--how outage-retry` alone. The row's proof, event id and label id
-    /// are copied from that row, which must be a proven row; the retry row
-    /// is no base of its own.
+    /// The `at` of the root row a derived row rests on: given with
+    /// `--how outage-retry` or `--how lean-fallback`, and required with
+    /// either. The row's proof, event id and label id are copied from that
+    /// row, which must be a proven row; the derived row is no base of its
+    /// own.
     pub rests_issue_at: Option<i64>,
 }
 
@@ -72,7 +73,8 @@ pub const MILLWRIGHT: &str = tehas_core::grammar::MILLWRIGHT;
 /// approval. Each list is a JSON array and `refresh_of` an object or null;
 /// the readers check the entries. `driver` is written only when it is
 /// `DRIVER`: no driver means classic, which is every record written before it
-/// existed.
+/// existed. `driver_by` is written only when it is `BY_DEFAULT`: the host's
+/// default chose lean, and no label did.
 const INPUT_LISTS: [&str; 2] = ["links", "retry_context"];
 const INPUT_BOUND: u64 = tehas_core::file::READ_BOUND;
 const DRIVER: &str = "lean";
@@ -80,11 +82,19 @@ const DRIVER: &str = "lean";
 /// label list read whole, and this approval answers it. Only true is
 /// written: a start without it may not take the label off.
 pub const ATTENTION: &str = "attention";
+const BY_DEFAULT: &str = tehas_core::driver::BY_DEFAULT;
+
+/// The how of the classic start of a lean run the default chose that stopped
+/// before any model call (#3551). Like an outage's retry it rests on the
+/// approval of the start before it.
+pub const LEAN_FALLBACK: &str = tehas_core::driver::LEAN_FALLBACK;
 
 /// The kinds of approval a person gave, which a millwright or refresh start rests on.
-/// The host's approval is one of them. `outage-retry` is not: a retry row is no
+/// The host's approval is one of them, and so is the classic start of a
+/// lean run the default chose that lean declined (#3551): it rests on the
+/// approval of the start before it. `outage-retry` is not: a retry row is no
 /// base of its own, it points at its root with `rests_issue_at`.
-const BASES: &str = "('approved', 'host', 'answer', 'reply')";
+const BASES: &str = "('approved', 'host', 'answer', 'reply', 'lean-fallback')";
 
 /// The hows of this release: what `approval-record` takes, in the order a
 /// refusal prints them (the case in `verbs_tests.rs` pins that string). The
@@ -252,13 +262,21 @@ fn record_args(rest: &[String]) -> Result<Call, String> {
         }
     }
     // A retry row is no base of its own: it names the root row it rests on,
-    // and the store copies the root's proof to it. Nothing else takes the flag.
+    // and the store copies the root's proof to it. The classic start a lean
+    // run lean declined (#3551) rests on the approval of the start before
+    // it the same way. Nothing else takes the flag.
     let rests_issue_at = a.strict("--rests-issue-at", "a Unix time", verbs::unix)?;
-    if rests_issue_at.is_some() && how != "outage-retry" {
-        return Err(a.usage("--rests-issue-at", "is given only with --how outage-retry"));
+    if rests_issue_at.is_some() && how != "outage-retry" && how != LEAN_FALLBACK {
+        return Err(a.usage(
+            "--rests-issue-at",
+            "is given only with --how outage-retry or --how lean-fallback",
+        ));
     }
-    if rests_issue_at.is_none() && how == "outage-retry" {
-        return Err(a.usage("--rests-issue-at", "is required with --how outage-retry"));
+    if rests_issue_at.is_none() && (how == "outage-retry" || how == LEAN_FALLBACK) {
+        return Err(a.usage(
+            "--rests-issue-at",
+            "is required with --how outage-retry or --how lean-fallback",
+        ));
     }
     // The mark of an easy merge belongs to a refresh and to nothing else: a
     // row of another how is no approval that was owed one, and taking the flag
@@ -344,6 +362,8 @@ fn read_input(path: &Path, issue: i64) -> Result<String, Fail> {
             value == DRIVER
         } else if key == ATTENTION {
             value == &Value::Bool(true)
+        } else if key == "driver_by" {
+            value == BY_DEFAULT
         } else {
             return Err(bad(&format!(
                 "holds a key it may not: {}",
@@ -1098,13 +1118,17 @@ pub fn view_of(answer: &Value, want: Option<i64>) -> Result<String, Fail> {
     if !at_input("driver").is_null() {
         p.push(("driver", at_input("driver").to_string()));
     }
+    if !at_input("driver_by").is_null() {
+        p.push(("driver_by", at_input("driver_by").to_string()));
+    }
     if !holds_nothing(at_input("retry_context"))? {
         p.push(("retry_context", at_input("retry_context").to_string()));
     }
-    // A derived row (the retry of a parked cycle) is no base of its own: the
-    // cycle reads the root it points at, as the millwright's and the refresh's
-    // read the base they rest on.
-    if matches!(how, MILLWRIGHT | "refresh" | "outage-retry") {
+    // A derived row (the retry of a parked cycle, the classic start a lean
+    // run lean declined) is no base of its own: the cycle reads the root it
+    // points at, as the millwright's and the refresh's read the base they
+    // rest on.
+    if matches!(how, MILLWRIGHT | "refresh" | "outage-retry" | LEAN_FALLBACK) {
         p.push(("rests_on", rests_on));
     }
     if how == "refresh" {

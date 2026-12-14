@@ -60,7 +60,7 @@ pub const RUN_FIELDS: [Field; 39] = [
     (
         "how",
         Shape::Text,
-        "What started it: approved, refresh, outage-retry, millwright, host, answer, reply, refine or hand.",
+        "What started it: approved, refresh, outage-retry, millwright, host, answer, reply, lean-fallback, refine or hand.",
     ),
     ("started", Shape::Time, "When it started, UTC."),
     (

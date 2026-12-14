@@ -321,6 +321,13 @@ mod tests {
     }
 
     #[test]
+    fn a_classic_start_after_lean_declined_is_a_shape_it_reads() {
+        let mut r = approved("Words.", None);
+        r["how"] = json!(crate::driver::LEAN_FALLBACK);
+        assert_eq!(hold(Some(&r), Some("Words."), None), Ok(()));
+    }
+
+    #[test]
     fn every_way_of_approving_is_a_shape_it_reads() {
         for how in [
             "approved",

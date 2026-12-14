@@ -13,6 +13,7 @@
 //!   xtask kani-shard <kani-list.json> <index> <count>
 //!   xtask lean-test --root <dir> <file>
 //!   xtask lean-roster --root <dir> --report <file>
+//!   xtask lean-format <file>
 //!   xtask plugin-types --root <dir>
 //!   xtask plugin-shapes --root <dir>
 //!   xtask adapter-shapes --root <dir>
@@ -94,6 +95,7 @@ fn main() -> ExitCode {
         Some("lean-test") => lean_test(&args[1..]),
         Some("lean-roster") => lean_roster(&args[1..]),
         Some("config-check") => config_check(&args[1..]),
+        Some("lean-format") => lean_format(&args[1..]),
         Some("plugin-types") => plugin_types(&args[1..]),
         Some("plugin-shapes") => shapes_task("plugin-shapes", &shapes::PLUGIN, &args[1..]),
         Some("adapter-shapes") => shapes_task("adapter-shapes", &shapes::ADAPTER, &args[1..]),
@@ -115,6 +117,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask lean-test --root <dir> <file>");
             eprintln!("       xtask lean-roster --root <dir> --report <file>");
             eprintln!("       xtask config-check --settings <instance dir> [--env <file>]");
+            eprintln!("       xtask lean-format <file>");
             eprintln!("       xtask plugin-types --root <dir>");
             eprintln!("       xtask plugin-shapes --root <dir>");
             eprintln!("       xtask adapter-shapes --root <dir>");
@@ -300,6 +303,14 @@ fn lean_test(args: &[String]) -> ExitCode {
     let prefix = format!("{}/", root.display());
     let file = file.strip_prefix(&prefix).unwrap_or(file);
     ExitCode::from(lean::run_test(&root, &all, file))
+}
+
+fn lean_format(args: &[String]) -> ExitCode {
+    let [file] = args else {
+        eprintln!("xtask: usage: xtask lean-format <file>");
+        return ExitCode::from(64);
+    };
+    ExitCode::from(lean::run_format(std::path::Path::new(file)))
 }
 
 fn lean_roster(args: &[String]) -> ExitCode {

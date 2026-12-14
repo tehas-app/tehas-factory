@@ -1,0 +1,89 @@
+{
+  "buildCommit": "ec611fa089b1c4d5c421184890bdf9215e578970",
+  "buildVersion": "0.16.0",
+  "subcommand": "work-lean",
+  "issue": 7,
+  "exitCode": 10,
+  "state": "handed-back",
+  "summary": "work-lean #7: handed-back (exit 10)",
+  "steps": 3,
+  "schemaVersion": 5,
+  "issues": [
+    {
+      "issue": 7,
+      "status": "handoff",
+      "stateFile": ".pi/lean-state/7.json",
+      "durationMs": 390000,
+      "steps": [
+        {
+          "step": "ready",
+          "startedAt": "2026-11-01T09:24:20.000Z",
+          "endedAt": "2026-11-01T09:24:50.000Z"
+        },
+        {
+          "step": "specify",
+          "startedAt": "2026-11-01T09:25:20.000Z",
+          "endedAt": "2026-11-01T09:25:50.000Z"
+        },
+        {
+          "step": "handback",
+          "startedAt": "2026-11-01T09:30:20.000Z",
+          "endedAt": "2026-11-01T09:30:50.000Z"
+        }
+      ],
+      "exitCode": 10,
+      "resumable": false,
+      "driver": "lean",
+      "usage": {
+        "input": 1200,
+        "output": 300,
+        "cacheRead": 50,
+        "cacheWrite": 0,
+        "cost": 0,
+        "turns": 6,
+        "dispatches": 1,
+        "byRole": {
+          "developer": {
+            "input": 1200,
+            "output": 300,
+            "cacheRead": 50,
+            "cacheWrite": 0,
+            "cost": 0,
+            "turns": 6,
+            "dispatches": 1
+          }
+        }
+      },
+      "branch": "lean/issue-7",
+      "prState": "none",
+      "failure": {
+        "kind": "red-test-gap",
+        "message": "criterion AC2 has no red test",
+        "step": "handoff",
+        "role": "developer"
+      },
+      "handoff": {
+        "channel": "host",
+        "marker": "<!-- pi-rukas:handoff issue=7 cap=none -->",
+        "labelApplied": false,
+        "labelSkipped": "host-channel",
+        "body": "<!-- pi-rukas:handoff issue=7 cap=none -->\n\nwork-lean: issue #7 is handed back — this is still needed:\n\n```text\ncriterion AC2 has no red test; tests/ac2.test.ts exited 1 on base for a reason that is not the criterion\n```\n\nFrozen acceptance tests:\n- none were recorded\n\nPR: no PR yet"
+      },
+      "gates": {
+        "specify": {
+          "frozen": null,
+          "tests": null
+        },
+        "challenge": null,
+        "verify": [],
+        "review": null,
+        "handback": {
+          "reason": "handback comment not posted: the host delivers it",
+          "head": null,
+          "verified": null,
+          "unshipped": null
+        }
+      }
+    }
+  ]
+}

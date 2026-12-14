@@ -596,3 +596,66 @@ fn an_issue_that_carries_tehas_awaiting_merge_and_tehas_question_has_both_taken_
         w.writes_of(7)
     );
 }
+
+/// Under TEHAS_DRIVER=lean, the last cycle of #7 was the classic start after
+/// lean declined (#3551), on a text that holds a `pi-spec v1` block. Its
+/// refresh stays classic: the default would pick lean for the block.
+///
+/// The world is the record the rules leave behind: #7 leans declined (a park
+/// of `lean-declined` on the default's start), then rule 4c spends one start
+/// on classic (the `lean-fallback` row, which rests on that approval and so
+/// is proven), its cycle ends, and then the refresh request of #7 arrives.
+#[test]
+fn a_refresh_after_the_classic_start_lean_declined_stays_classic() {
+    use sha2::{Digest, Sha256};
+    const DECLINED: &str = "lean-declined";
+    let w = refresh_world("lean-fallback", &["TEHAS_LEAN=on", "TEHAS_DRIVER=lean"]);
+    w.env("TEHAS_TEST_FEATURES", "lean");
+    let body = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```\n\nMake it fast.";
+    let sum = format!("{:x}", Sha256::digest(body.as_bytes()));
+    w.fx_json(
+        "edit-7.json",
+        &json!({"data": {"repository": {"issue": {"lastEditedAt": null, "editor": null, "body": body}}}}),
+    );
+    // The lean cycle of #7 ran on alice's approval of `tehas:ready` and
+    // lean declined it before any model call. The setup's past approval
+    // stands for it: it is the approval of record at 2026-10-01.
+    w.fx_json(
+        "events-7.json",
+        &json!([{"event": "labeled", "label": {"name": READY_MARK, "id": "LA_ready"},
+                 "actor": {"login": "alice"}}]),
+    );
+    w.t_park(7, DECLINED, "-", &[]);
+    // Rule 4c spends one start of the lean decline on classic: its
+    // `lean-fallback` row rests on the approval above, and its cycle ends.
+    // The record reads the approval off the store and names it, as the
+    // dispatcher does; the store copies the root's proof to the row.
+    let view = w.row(&["approval-current", "7"]);
+    let root_at = view["rests_on"]["at"]
+        .as_i64()
+        .expect("the record names no approval to rest on");
+    w.t_approve(
+        7,
+        "alice",
+        "lean-fallback",
+        epoch("2026-10-02T00:00:00Z"),
+        &["--body-sha", &sum, "--rests-issue-at", &root_at.to_string()],
+    );
+    w.t_started(7, None, &[]);
+    let end = format!(
+        r#"flock -w 5 "$T_CYCLES/7.lock" "$T/store-bin" cycle-end 7 --attempt {} --status handoff >/dev/null"#,
+        w.attempt(7)
+    );
+    let r = w.sh(&end);
+    assert_eq!(r.rc, 0, "the store refused the end of #7: {}", r.out);
+    // The refresh request arrives after the classic start ended; the poll
+    // starts the refresh, and it stays classic.
+    request(&w, "2026-10-17T09:00:00Z");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    assert_eq!(
+        w.approval("[.how, .driver] | tostring", 7),
+        r#"["refresh",null]"#
+    );
+}

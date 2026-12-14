@@ -203,6 +203,18 @@ fn the_readers_answer_with_the_words_the_jq_answered_with() {
 }
 
 #[test]
+fn a_classic_start_after_lean_declined_is_a_record_of_the_shape() {
+    let mut rec = record();
+    rec["how"] = json!(tehas_core::driver::LEAN_FALLBACK);
+    rec["links"] = json!([]);
+    let record: Record = serde_json::from_value(rec).unwrap();
+    assert_eq!(
+        left_out_manifest(&json!(7), &record, "r", "g", None).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn an_earlier_manifest_of_the_approval_keeps_its_entries_in_its_order() {
     let dir = TestDir::new("attach-given");
     let file = dir.join("7.manifest.json");

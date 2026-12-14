@@ -1,6 +1,6 @@
 {
-  "buildCommit": null,
-  "buildVersion": "0.14.53",
+  "buildCommit": "ec611fa089b1c4d5c421184890bdf9215e578970",
+  "buildVersion": "0.16.0",
   "subcommand": "work-lean",
   "issue": 7,
   "exitCode": 11,
@@ -17,17 +17,18 @@
       "steps": [
         {
           "step": "ready",
-          "startedAt": "2026-11-01T09:51:20.000Z",
-          "endedAt": "2026-11-01T09:51:50.000Z"
+          "startedAt": "2026-11-01T09:26:20.000Z",
+          "endedAt": "2026-11-01T09:26:50.000Z"
         },
         {
           "step": "decline",
-          "startedAt": "2026-11-01T09:52:20.000Z",
-          "endedAt": "2026-11-01T09:52:50.000Z"
+          "startedAt": "2026-11-01T09:27:20.000Z",
+          "endedAt": "2026-11-01T09:27:50.000Z"
         }
       ],
       "exitCode": 11,
       "resumable": false,
+      "driver": "lean",
       "usage": {
         "input": 0,
         "output": 0,
@@ -35,6 +36,8 @@
         "cacheWrite": 0,
         "cost": 0,
         "turns": 0,
+        "toolCalls": 0,
+        "toolErrors": 0,
         "dispatches": 0,
         "byRole": {}
       },
@@ -45,7 +48,22 @@
         "marker": "<!-- pi-rukas:handoff issue=7 cap=none -->",
         "labelApplied": false,
         "labelSkipped": "host-channel",
-        "body": "<!-- pi-rukas:handoff issue=7 cap=none -->\n\nno pi-spec v1 block"
+        "body": "<!-- pi-rukas:handoff issue=7 cap=none -->\n\nno acceptance criteria"
+      },
+      "gates": {
+        "specify": {
+          "frozen": null,
+          "tests": null
+        },
+        "challenge": null,
+        "verify": [],
+        "review": null,
+        "handback": {
+          "reason": null,
+          "head": null,
+          "verified": null,
+          "unshipped": null
+        }
       }
     }
   ]

@@ -100,10 +100,24 @@ pub fn refresh_setup(w: &World, more: &[&str]) {
     );
     fs::create_dir_all(w.cycles_dir()).unwrap();
     request(w, "2026-10-17T09:00:00Z");
-    // The marks read answers with the ready mark's id, as on a host.
+    // The marks read answers with every granting label's pinned id, as on a
+    // host that ran `tehas labels`: a pinned label the read left out is
+    // refused, and no application of it counts (the pins of reset()).
+    let pins: tehas_core::label_pins::Pins = tehas_core::label_pins::GRANTING
+        .iter()
+        .map(|l| {
+            (
+                l.to_string(),
+                format!("LA_{}", l.trim_start_matches("tehas:")),
+            )
+        })
+        .collect();
     w.fx_json(
         "labels.json",
-        &json!([{"id": "LA_ready", "name": READY_MARK}]),
+        &json!(pins
+            .iter()
+            .map(|(name, id)| json!({"id": id, "name": name}))
+            .collect::<Vec<_>>()),
     );
     // alice's label started the last cycle, which waits for a merge.
     w.past(7, "alice", "approved", "2026-10-01T00:00:00Z", &[]);

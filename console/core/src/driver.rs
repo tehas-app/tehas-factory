@@ -4,6 +4,19 @@
 
 use serde_json::Value;
 
+/// The park reason of a lean run the host's default chose that lean declined
+/// before any model call, its `failure.kind` `setup` or `no-spec`: such a
+/// park is owed one classic start.
+pub const LEAN_DECLINED: &str = "lean-declined";
+
+/// The how of the one classic start of an issue whose lean run, which the
+/// host's default chose, stopped before any model call.
+pub const LEAN_FALLBACK: &str = "lean-fallback";
+
+/// A record's `driver_by` when the host's default chose lean, not a
+/// person's label. A label's choice writes no `driver_by`.
+pub const BY_DEFAULT: &str = "default";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
     Classic,

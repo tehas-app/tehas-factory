@@ -198,6 +198,9 @@ pub enum How {
     Answer,
     /// A person ran it by hand.
     Hand,
+    /// The classic start of a lean run the default chose that stopped
+    /// before any model call.
+    LeanFallback,
     /// A word this copy does not know.
     #[serde(other)]
     Unknown,
