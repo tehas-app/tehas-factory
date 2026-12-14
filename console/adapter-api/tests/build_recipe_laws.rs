@@ -60,6 +60,14 @@ fn restore_wit() {
     );
 }
 
+/// Whether the recipe names `<dir>/<name>` back to cargo, spelled out
+/// or through one template of a `WIT` loop (the reproduction law below
+/// is what proves the template truly reaches every file).
+fn names_back(recipe: &str, dir: &str, name: &str) -> bool {
+    recipe.contains(&format!("cargo:rerun-if-changed={dir}/{name}"))
+        || recipe.contains(&format!("cargo:rerun-if-changed={dir}/{{name}}"))
+}
+
 /// Every file the recipe writes into the tree, it must also name for
 /// cargo as a reason to run again: a product of the recipe that cargo
 /// never misses is a product a warm cache can leave missing.
@@ -68,7 +76,7 @@ fn the_recipe_reruns_for_every_file_it_writes_into_the_tree() {
     let recipe = include_str!("../build.rs");
     for name in WIT {
         assert!(
-            recipe.contains(&format!("cargo:rerun-if-changed=host-wit/{name}")),
+            names_back(recipe, "host-wit", name),
             "the recipe writes host-wit/{name} into the tree but never asks cargo \
              to call it back when that file is missing"
         );
@@ -76,7 +84,7 @@ fn the_recipe_reruns_for_every_file_it_writes_into_the_tree() {
     // The world behind the copy still stands, and the recipe itself.
     for name in WIT {
         assert!(
-            recipe.contains(&format!("cargo:rerun-if-changed=../../api/adapter/{name}")),
+            names_back(recipe, "../../api/adapter", name),
             "the recipe stops answering for the world's own file {name}"
         );
     }
