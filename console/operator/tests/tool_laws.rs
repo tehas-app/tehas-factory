@@ -203,3 +203,66 @@ fn the_models_answer_rides_the_doors_frames_whole() {
     wait_until("the door holds no finished run", || service.running() == 0);
 }
 
+/// Law: a finished run leaves nothing standing. The door's slot is free
+/// again — with a door that holds one run at a time, the next run of
+/// the very same plugin takes the slot and answers — and the run's
+/// directories are gone from the operator's runs set, with nothing of
+/// the run left in the plugin's own state directory, where the service
+/// keeps files between its runs.
+#[test]
+fn the_run_leaves_nothing_standing_after_its_answer() {
+    let (service, path, op, _keep) = open_door(1);
+    let answer = one_object();
+    let (asked, _frames) = ask_the_door(
+        &path,
+        &law_ask("tool-law", 1),
+        &answer,
+        Duration::from_secs(30),
+    );
+    let bytes = asked.expect("the first run answered");
+    assert_eq!(
+        bytes,
+        answer.as_bytes(),
+        "the first answer did not arrive whole"
+    );
+    wait_until("the door holds no finished run", || service.running() == 0);
+    wait_until(
+        "the run's set is gone from the runs set",
+        || match fs::read_dir(op.join("runs")) {
+            Ok(entries) => entries.count() == 0,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        },
+    );
+    let state = op.join("state").join("tool-law");
+    if state.exists() {
+        // The plugin's own directory stands between its runs by the
+        // operator's design; what must not stand in it are the leavings
+        // of a run that ended.
+        assert_eq!(
+            fs::read_dir(&state)
+                .expect("the plugin's state directory reads")
+                .count(),
+            0,
+            "a finished run left files in the plugin's state directory"
+        );
+    }
+    // The slot and the plugin's place are free again: with a door that
+    // holds one run at a time, the next run of the very same plugin
+    // takes them.
+    let (asked, _frames) = ask_the_door(
+        &path,
+        &law_ask("tool-law", 2),
+        &answer,
+        Duration::from_secs(30),
+    );
+    let bytes = asked.expect("the next run took the freed slot");
+    assert_eq!(
+        bytes,
+        answer.as_bytes(),
+        "the second answer did not arrive whole"
+    );
+    wait_until("the door holds no finished run", || service.running() == 0);
+    assert_eq!(service.started(), 2, "the door did not start both runs");
+}
+
