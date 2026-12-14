@@ -1685,13 +1685,11 @@ A host set up before this release has its view at 0750: run
   refused at load, while the literal of decimal digits keeps its place. The
   read of the account of a login is as before. A law holds the two admitted
   types and the refusals around them. (tehas-app/tehas-factory#4889)
-- The changes list now answers from a time cursor, oldest first, with the
-  comments written or edited since it, so a follower reads forward and
-  never rereads the past (tehas-app/tehas-factory#4897).
+- The changes list now answers from a time cursor, oldest first, so a follower reads forward and never rereads the past (tehas-app/tehas-factory#4897). In this beta its comments come back empty and a change made during a read can be missed; both are fixed for the first release candidate (tehas-app/tehas-factory#5006).
 
 ### Adopter action
 
-None.
+- On a host with the `plugins` switch on, a pinned plugin whose manifest names the start hook holds every start in this beta, because the start gate cannot yet run the plugin's answer: leave such plugins unpinned on hosts that start work, or clear each start with `tehas phase lift <issue>`, until the fix lands (tehas-app/tehas-factory#5007).
 
 ## v2.1.0-beta.7 (2026-12-14)
 
