@@ -33,7 +33,7 @@ const OPERATIONS: &str = include_str!("../../tests/fixtures/github-replay/operat
 const COPIED: [(&str, &str); 3] = [
     (
         EXCHANGES,
-        "c79d4f614af739c3624d05745ff500bf3f6a4ce22421615c247ee2f9bbba3f66",
+        "56af1340fd504cec099eca90ac61403585268eb9481bde454fc29efa8c61dfd4",
     ),
     (
         ROUTES,
@@ -41,7 +41,7 @@ const COPIED: [(&str, &str); 3] = [
     ),
     (
         OPERATIONS,
-        "0ecdefaa550c2ca78d05ac19d4fa2621fbf0247f233821c5d8acb05e3f1e9ede",
+        "d39eb7f537d310a5abd53d00891317313e2f8e28a1b14d5d33dfa70a8a0a50d9",
     ),
 ];
 

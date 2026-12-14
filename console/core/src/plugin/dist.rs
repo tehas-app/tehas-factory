@@ -1135,11 +1135,11 @@ mod tests {
         let got = with(
             base.clone(),
             "dist/operations.json",
-            list.replace("\"corpus\": 1", "\"corpus\": 2").into(),
+            list.replace("\"corpus\": 2", "\"corpus\": 1").into(),
         );
         assert_eq!(
             refused(&m, &got),
-            ["dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it"]
+            ["dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it"]
         );
         let got = with(base, "dist/view/operations.json", list.into());
         assert_eq!(
@@ -1254,7 +1254,7 @@ mod tests {
             "routes": [{"operation": "issues.get", "kind": "rest", "origin": "api",
                 "pools": ["calls"], "credential": "factory"}]}"#;
         let bad_routes = SAMPLE_ROUTES.replace("\"mapping\": 1", "\"mapping\": 2");
-        let bad_ops = SAMPLE_OPS.replace("\"corpus\": 1", "\"corpus\": 2");
+        let bad_ops = SAMPLE_OPS.replace("\"corpus\": 2", "\"corpus\": 1");
         let missing = graphql_route("operation", "TicketNotes");
         let mutation = graphql_route("type", "mutation");
         let cases: [(&str, Option<&str>, Option<&str>); 10] = [
@@ -1265,9 +1265,9 @@ mod tests {
             (&missing, Some(SAMPLE_OPS), Some(UNNAMED)),
             (&mutation, Some(SAMPLE_OPS), Some(RETYPED)),
             (&bad_routes, Some(SAMPLE_OPS), Some("dist/routes.json: mapping is 1, as api/adapter-routes.schema.json has it")),
-            (SAMPLE_ROUTES, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
-            (&missing, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
-            (&bad_routes, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+            (SAMPLE_ROUTES, Some(&bad_ops), Some("dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it")),
+            (&missing, Some(&bad_ops), Some("dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it")),
+            (&bad_routes, Some(&bad_ops), Some("dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it")),
         ];
         for (n, (r, o, want)) in cases.into_iter().enumerate() {
             let read = read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();

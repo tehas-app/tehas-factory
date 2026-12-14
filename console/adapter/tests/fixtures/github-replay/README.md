@@ -1,14 +1,20 @@
 # The GitHub adapter's replayed exchanges
 
 Three files of tehas-app/tehas-plugin-github, copied byte for byte from
-its rc.5 candidate (the line after v1.0.0-rc.4), for the host's replay
-law (`console/adapter/src/host/replay_tests.rs`):
+its rc.5 candidate (the line after v1.0.0-rc.4) and kept with it, for
+the host's replay law (`console/adapter/src/host/replay_tests.rs`).
+The copy of the operations list follows the corpus the adapter ships:
+it was re-taken byte for byte from that corpus, which stands byte for
+byte too at the plugin's line
+b23bd13bdf2684d6c77f50ee7ee1e418a32261b0, and the one exchange key
+that named the ticket list document moved with that corpus's revision;
+nothing else in the two copies changed:
 
 | file | from the plugin | sha256 |
 | --- | --- | --- |
-| `exchanges.json` | `tests/replay/exchanges.json` | `c79d4f614af739c3624d05745ff500bf3f6a4ce22421615c247ee2f9bbba3f66` |
+| `exchanges.json` | `tests/replay/exchanges.json`, with the one moved key | `56af1340fd504cec099eca90ac61403585268eb9481bde454fc29efa8c61dfd4` |
 | `routes.json` | `src/routes.json` | `658fff111cce58b4705e5a9e9e2c1a2590a1244d59d7e8fbc1a6ec2a50bd7f6c` |
-| `operations.json` | `src/operations.json` | `0ecdefaa550c2ca78d05ac19d4fa2621fbf0247f233821c5d8acb05e3f1e9ede` |
+| `operations.json` | `src/operations.json`, as the shipped corpus | `d39eb7f537d310a5abd53d00891317313e2f8e28a1b14d5d33dfa70a8a0a50d9` |
 
 Each graphql exchange names the body the host sends for a port call: the
 operation's name and every variable of its route, the owner and the name
