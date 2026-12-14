@@ -385,13 +385,13 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    `v_versions`. In `runs.how`, `retry-tick` becomes `reply` and `fixer`
    becomes `millwright`, and with step 7 `label` becomes `approved`; in
    `runs.outcome`, `pr` becomes `offered` with step 7.
-5. **pi-rukas.** A checkout follows pi-rukas's 1.0 line
-   (`PI_RUKAS_FOLLOW=release:1.0`). 2.0 needs pi-rukas v0.15.9 or later.
+5. **pi-rukas.** A checkout follows pi-rukas's 1.x line
+   (`PI_RUKAS_FOLLOW=release:1`). 2.0 needs pi-rukas v0.15.9 or later.
    From 2.1 the sandbox base needs the bundles pi-rukas's `install.sh`
    builds, so pi-rukas v0.16.11 or later, the line whose `install.sh`
    writes them. 2.1 runs the classic driver as the verb `work-classic`,
    which pi-rukas has from v0.17.0, so a sandbox image needs v0.17.0 or
-   later; the line it follows is 1.0.
+   later; the line it follows is 1.
 6. **Build and host steps.** These change nothing a program sees. A host
    that builds tehas without `bootstrap.sh` needs Rust 1.100. When
    `tehas update` ends with a `later:` line that names `bootstrap.sh user`,
@@ -1854,15 +1854,28 @@ command with exit 78 and says to take the line out or set it to on.
 
 - `tehas api --json` has `"lean": true` in `flags`, and the word `lean` in
   `features`.
-- `TEHAS_DRIVER` takes `classic` and `lean`; with `lean` a start with no
-  driver label runs lean when the issue's text holds a `pi-spec v1` block.
-- `tehas work --driver lean` runs lean. `--driver classic` works as before.
+- `TEHAS_DRIVER` loads with an empty value or with `lean`; a line of
+  `classic` stops every command with exit 78 and says the lean driver is
+  the only driver since 2.2: take the line out or set it to lean. The word
+  stays in the rules file as an inert name through 2.x.
+- A start with no driver label runs lean. A start asked for by a label on
+  an issue whose text holds no `pi-spec v1` block starts nothing and asks
+  for the block; a retry tick and a refresh follow the record of the start
+  they follow.
+- `tehas work --driver lean` runs lean; `--driver classic` is refused with
+  the same words, and the flag keeps its name through 2.x.
 - The labels `tehas:lean` and `tehas:classic` stay in the label set, so
   `tehas labels` does not remove them. `tehas:lean` from an allowed account
-  starts the issue on lean, `tehas:classic` on classic, and an issue with
+  starts the issue on lean. `tehas:classic` starts nothing: a poll asked to
+  start on it says the lean driver is the only driver since 2.2 and asks a
+  person of `TEHAS_ALLOWED_LABELERS` to take the label off. An issue with
   both labels starts nothing.
-- An approval record that names driver `lean` runs lean; `tehas work` never
-  runs it as classic.
+- An approval record that names driver `lean` runs lean, and a record of a
+  start approved before 2.2 that names no driver runs lean. A record that
+  names driver `classic` runs nothing: `tehas work` stops with exit 78 and
+  says the lean driver is the only driver since 2.2 and to raise the
+  approval again, and the poll says the same on the issue. The store keeps
+  the word in old records, and history and analytics keep reading it.
 - No command, no `--json` field, no MCP tool.
 
 [Choosing the driver](/operating#choosing-the-driver) says how the driver is
