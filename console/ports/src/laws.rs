@@ -751,11 +751,12 @@ pub mod tickets {
     /// does, with the closer its `Ticket.closer` gives, None while it is
     /// open. The fixture holds `keys`, closed and open. The fields a
     /// read answers only when it knows them (`stable_id`, `url`,
-    /// `parent_stable_id`) are absent when unknown, so one read may
-    /// answer None where another knows the value: here each of them
-    /// passes when either read leaves it absent, and breaks the law when
-    /// both answer it and the answers differ. Every other field compares
-    /// exactly.
+    /// `parent_stable_id`, and the author's standing, which a read answers
+    /// only where its document asks the site for the word) are absent when
+    /// unknown, so one read may answer None where another knows the value:
+    /// here each of them passes when either read leaves it absent, and
+    /// breaks the law when both answer it and the answers differ. Every
+    /// other field compares exactly.
     pub fn several_carries_each_closer(h: &mut dyn Tickets, keys: &[TicketKey]) -> Law {
         const LAW: &str = "tickets::several_carries_each_closer";
         let plain = h.several(keys);
@@ -776,11 +777,13 @@ pub mod tickets {
             }
             let known = agree(&d.stable_id, &digest.stable_id)
                 && agree(&d.url, &digest.url)
-                && agree(&d.parent_stable_id, &digest.parent_stable_id);
+                && agree(&d.parent_stable_id, &digest.parent_stable_id)
+                && agree(&d.author_relation, &digest.author_relation);
             let rest = |mut x: TicketDigest| {
                 x.stable_id = None;
                 x.url = None;
                 x.parent_stable_id = None;
+                x.author_relation = None;
                 x
             };
             hold(known && rest(d) == rest(digest), LAW, || {

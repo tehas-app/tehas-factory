@@ -658,6 +658,16 @@ fn writes(
     Ok(writes)
 }
 
+/// The host a finish run asks, from a `PATH` value: the two lookups decide
+/// on whether the preflight kept the operator's site. Where it did, the
+/// finish builds its host and asks its ports with the tool not on the path,
+/// and a call that names the tool is refused by the host itself; the push
+/// keeps the host's git credential either way. Where it did not, both
+/// lookups and every run stay as they are.
+fn finish_host(path: &str) -> Result<finish::Live, String> {
+    finish::Live::on_path(path, served())
+}
+
 /// What a finish asks of the code host, from the GitHub adapter's site acting
 /// as the factory's account, its gh the host's own under the finish's bound.
 /// On the adapter branch the handles come from the operator's site
@@ -1022,7 +1032,7 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
         }
     };
     ports_start(&plan.home);
-    let mut host = match finish::Live::new() {
+    let mut host = match finish_host(&std::env::var("PATH").unwrap_or_default()) {
         Ok(host) => host,
         Err(e) => fail(e),
     };
@@ -1140,7 +1150,7 @@ mod tests {
     use super::{adapter_on, finish_ports, handles, preflight, writes};
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use tehas_adapter_api::caller::{Connection, End};
@@ -1560,6 +1570,65 @@ mod tests {
         drop(served);
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&installed_home);
+    }
+
+    /// A `PATH` value of one directory holding the git program and nothing
+    /// else: the path the lookups are asked with when the other tool is
+    /// meant not to stand.
+    fn toolless_path(dir: &Path) -> String {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("the directory is made");
+        let git = std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .map(|d| PathBuf::from(d).join(tehas_core::testing::GIT_BIN))
+            .find(|p| p.is_file())
+            .expect("git is on PATH");
+        std::os::unix::fs::symlink(&git, bin.join(tehas_core::testing::GIT_BIN))
+            .expect("git stands in the directory");
+        bin.display().to_string()
+    }
+
+    /// The finish's host follows the verb's preflight: served, the lookups
+    /// build it with the tool not on the path; direct, they refuse the run
+    /// before it begins, as they do today.
+    #[test]
+    fn the_finish_host_follows_the_verb_preflight() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let dir = temp("finishhost");
+        let path = toolless_path(&dir);
+        let home = installed();
+        let w = World::new().named(REPO);
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, sock) = served.env();
+        preflight(&lookup(&[NAMED, (name, sock.to_str().unwrap())]), &home)
+            .expect("the operator answers");
+        assert!(super::served());
+        super::finish_host(&path).expect("served, the finish builds its host without the tool");
+        // Direct: the lookup refuses the run before it begins, as today.
+        clear();
+        let why = super::finish_host(&path).expect_err("direct, the tool is wanted");
+        assert!(why.contains("gh is not on PATH"), "{why}");
+        clear();
+        drop(served);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The host the finish built served without the tool still refuses a
+    /// call that names it, in the words the host has always used for a tool
+    /// that is not there. The name of the tool comes from its one owner, as
+    /// every caller takes it.
+    #[test]
+    fn a_served_host_built_without_the_tool_refuses_a_call_that_names_it() {
+        let dir = temp("served-no-tool-call");
+        let mut host = super::finish::Live::on_path(&toolless_path(&dir), true)
+            .expect("served, the tool's absence is no refusal");
+        let d = super::finish::Host::run(&mut host, tehas_github::host_gh(), &[], &dir);
+        assert!(!d.ok(), "{d:?}");
+        assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

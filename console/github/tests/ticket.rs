@@ -21,8 +21,8 @@ use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
     Act, Actor, Bound, ChangeNo, Closer, CommitId, Depth, Filter, Got, HappenedKind, Mark,
-    MarkName, Outcome, Part, Passing, Pool, Refusal, Sent, State, TargetId, Ticket, TicketDigest,
-    TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
+    MarkName, Outcome, Part, Passing, Pool, Refusal, Relation, Sent, State, TargetId, Ticket,
+    TicketDigest, TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
 };
 
 /// A project of 102 open tickets, for a list of more than a page.
@@ -831,6 +831,43 @@ const REST: &str = r#"{"number":7,"title":"T","state":"closed","state_reason":"c
 "user":{"login":"alice","id":101,"type":"User"},"assignees":[],"body":null,
 "created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-03T00:00:00Z","closed_at":"2026-01-03T00:00:00Z",
 "html_url":"https://github.com/acme/widget/issues/7"}"#;
+
+/// The built-in site answers the standing on its own read: the digest fill
+/// takes the word the REST answer brings beside its author, the same words
+/// the change digest road reads, and an answer that brings no word leaves
+/// the standing absent.
+#[test]
+fn the_rest_read_answers_the_standing_beside_its_author() {
+    for (word, want) in [
+        (Some("OWNER"), Some(Relation::Owner)),
+        (Some("MEMBER"), Some(Relation::Member)),
+        (Some("COLLABORATOR"), Some(Relation::Collaborator)),
+        (Some("CONTRIBUTOR"), Some(Relation::Outside)),
+        (Some("FIRST_TIME_CONTRIBUTOR"), Some(Relation::Outside)),
+        (Some("NONE"), Some(Relation::Outside)),
+        (Some("SOMETHING_NEW"), Some(Relation::Unknown)),
+        (None, None),
+    ] {
+        let answer = match word {
+            Some(w) => REST.replacen(
+                "\"user\"",
+                &format!("\"author_association\":\"{w}\",\"user\""),
+                1,
+            ),
+            None => REST.to_string(),
+        };
+        let (mut gh, _) = stub(vec![
+            Ok(answer),
+            Ok(
+                r#"{"data":{"repository":{"databaseId":7001,"s0":{"number":7,"parent":null}}}}"#
+                    .to_string(),
+            ),
+        ]);
+        let (_, got) = gh.several(&[key(7)]).remove(0);
+        let d = got.unwrap_or_else(|e| panic!("{word:?}: {e:?}"));
+        assert_eq!(d.author_relation, want, "{word:?}");
+    }
+}
 
 fn beside(closes: &str, blocked: &str, mentions: &str) -> Result<String, &'static str> {
     issue(&format!(

@@ -10,8 +10,8 @@ use crate::{
     unknown, Account, AccountId, Applied, At, Body, Bound, ChangeDigest, ChangeNo, ChangeToken,
     Cites, Closed, Comment, CommentId, CommitId, Cursor, Depth, Did, Edit, Got, Item, ItemName,
     Kind, Mark, MarkId, MarkName, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, Outcome,
-    Posted, Priority, ProjectName, Ref, Reports, Revision, StableId, TargetId, TicketKey, Took,
-    WebLink, Whole, Window, Within,
+    Posted, Priority, ProjectName, Ref, Relation, Reports, Revision, StableId, TargetId, TicketKey,
+    Took, WebLink, Whole, Window, Within,
 };
 
 /// Whether a ticket is open, and why it closed.
@@ -71,6 +71,10 @@ pub struct TicketDigest {
     pub target: Option<TargetName>,
     /// Who filed it; None where the site names nobody.
     pub author: Option<Account>,
+    /// How its author stands to the project, as the site records it with
+    /// the item; None where the site does not say.
+    #[serde(default)]
+    pub author_relation: Option<Relation>,
     /// The ticket it is a part of: P exactly when the `parts` read of P
     /// holds this ticket. None when it is a part of none.
     #[serde(default)]
@@ -121,6 +125,7 @@ new!(
     marks_held,
     target,
     author,
+    author_relation,
     parent,
     stable_id,
     url,

@@ -1821,6 +1821,27 @@ fn a_board_left_to_the_host_joins_a_ticket_and_its_blueprint_through_the_callers
     );
 }
 
+/// Every ticket the fake's own board answers with must carry its author's
+/// standing: the world gives every ticket an author, so the fill is there
+/// to cross. The whole comparisons beside these assertions then hold each
+/// crossed shape to the fake's own answer entire, standing and all.
+fn filled_item(i: &tehas_ports::Got<tehas_ports::WorkItem>, what: &str) {
+    assert!(
+        i.as_ref()
+            .map_or(true, |i| i.ticket.digest.author_relation.is_some()),
+        "{what}: the fake answered a ticket with no standing"
+    );
+}
+
+/// Every ticket of the open work answers with its standing filled.
+fn filled_open(o: &tehas_ports::Got<tehas_ports::OpenWork>) {
+    if let Ok(o) = o {
+        for (k, i) in o.items.items() {
+            filled_item(i, &format!("open work {k:?}"));
+        }
+    }
+}
+
 #[test]
 fn a_board_left_to_the_host_on_a_same_item_setup_answers_as_before() {
     let w = World::same_item();
@@ -1837,8 +1858,12 @@ fn a_board_left_to_the_host_on_a_same_item_setup_answers_as_before() {
     let ask = BoardAsk::new(Depth::All);
     let item = h.work_item(&w.key(1), &ask);
     assert_eq!(blueprint_nos(&item), vec![1], "one item, its own plan");
-    assert!(item == want.work_item(&w.key(1), &ask));
-    assert!(h.open_work(&ask, b(50)) == want.open_work(&ask, b(50)));
+    let want_item = want.work_item(&w.key(1), &ask);
+    filled_item(&want_item, "the same item");
+    assert!(item == want_item);
+    let want_work = want.open_work(&ask, b(50));
+    filled_open(&want_work);
+    assert!(h.open_work(&ask, b(50)) == want_work);
     let got = h.open_changes(&closing(), b(50));
     assert!(got == want.open_changes(&closing(), b(50)), "{got:?}");
     assert_eq!(

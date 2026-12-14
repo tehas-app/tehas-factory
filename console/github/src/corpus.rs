@@ -238,10 +238,19 @@ pub fn render() -> Result<String, String> {
             })
         })
         .collect();
-    let file = serde_json::json!({ "corpus": 1, "operations": ops });
+    let file = serde_json::json!({ "corpus": 2, "operations": ops });
     serde_json::to_string_pretty(&file)
         .map(|s| s + "\n")
         .map_err(|e| e.to_string())
+}
+
+/// The bytes of the standing ask of a digest document: the word beside
+/// the author node, asked exactly where and how the pull documents ask it.
+/// Every document that asks the digest fields must hold these bytes, so a
+/// corpus move that drops the ask is a red law and never a quiet absent
+/// standing (#4911).
+pub fn standing_ask() -> String {
+    format!("author {{ {} }} authorAssociation", crate::ticket::ACTOR)
 }
 
 /// The texts of the corpus, made once.

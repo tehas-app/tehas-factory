@@ -141,8 +141,8 @@ pub fn read(bytes: &[u8]) -> Result<Operations, String> {
             "{why}, as api/adapter-operations.schema.json has it"
         ))
     };
-    if l.corpus != 1 {
-        return say("corpus is 1");
+    if l.corpus != 2 {
+        return say("corpus is 2");
     }
     if l.operations.is_empty() {
         return say("operations hold one or more");
@@ -194,7 +194,7 @@ mod tests {
     fn a_read_gives_back_the_list_s_values() {
         let sample = api("adapter-operations.sample.json");
         let l = read(sample.to_string().as_bytes()).unwrap();
-        assert_eq!(l.corpus, 1);
+        assert_eq!(l.corpus, 2);
         assert_eq!(l.operations.len(), 2);
         for (o, want) in l
             .operations
@@ -253,7 +253,7 @@ mod tests {
         assert!(fits(&sample, &schema));
         assert_eq!(refused(sample.to_string().as_bytes()), None);
         let bent: [(&str, Value); 9] = [
-            ("/corpus", json!(2)),
+            ("/corpus", json!(1)),
             ("/operations", json!([])),
             ("/operations/0/name", json!("9Ticket")),
             ("/operations/0/name", json!("Ticket.extras")),
