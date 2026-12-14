@@ -17,7 +17,6 @@ path = "src/lib.rs"
 [features]
 mask = [
     "dep:regex",
-    "dep:sha2",
     "dep:html5ever",
     "dep:oxc_allocator",
     "dep:oxc_ast",
@@ -86,7 +85,11 @@ serde_json = "1"
 # The reader of TOML, which reads the root tehas.toml of a repository for
 # the left out paths of its plugin table (src/plugin/narrow.rs).
 toml = { version = "1.2.2", default-features = false, features = ["parse", "serde"] }
-sha2 = { version = "0.10", optional = true }
+# The sha256 of bytes (src/sum.rs). The rules of the signed list take a
+# digest over the candidate bytes they hand the verifier, and those rules
+# build without the mask (tehas-app/tehas-factory#4792), so the helper and
+# its crate are always built, never held behind a feature.
+sha2 = "0.10"
 # The headings and HTML of a plugin's skill as CommonMark reads them
 # (src/plugin/skill.rs). The same version as tehas-wiki-render, with no
 # feature: only the parser.

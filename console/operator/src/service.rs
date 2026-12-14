@@ -442,7 +442,7 @@ impl Model for Bundle {
 /// the module's own calls follow no handle, because no load hands one
 /// out. `wasm.load`'s success case would carry the module's handle as a
 /// number; no refusal of the door ever answers one.
-fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
+pub(crate) fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
     imports.func("wasm.load", |_data, (_name,): (String,)| {
         Ok((
             || -> Result<u32, Error> {
@@ -458,7 +458,7 @@ fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()
 
 /// `run.module`: the JavaScript engine's row, standing in and naming the
 /// engine it waits on (issue #4200).
-fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
+pub(crate) fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
     imports.func(
         "run.module",
         |_data, (_entry, _argv, _env): (String, Vec<String>, Vec<(String, String)>)| {
