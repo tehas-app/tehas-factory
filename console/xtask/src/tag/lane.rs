@@ -336,6 +336,8 @@ mod tests {
     const GATE: &str = include_str!("../../../../.github/workflows/release-gate.yml");
     const VERIFY: &str = include_str!("../../../../.github/workflows/verify.yml");
     const RELEASE: &str = include_str!("../../../../.github/workflows/release.yml");
+    const FUZZ: &str = include_str!("../../../../.github/workflows/fuzz.yml");
+    const VERIFY_SH: &str = include_str!("../../../../scripts/verify.sh");
 
     #[test]
     fn the_release_gate_workflow_is_the_one_this_reads() {
@@ -622,15 +624,15 @@ mod tests {
 
     /// The release repoints the adapter's default entry and its pin to
     /// the one published candidate: the pin names the plugin release
-    /// v1.0.0-rc.7 at its commit, the pin's asset hash is that release's
+    /// v1.0.0-rc.9 at its commit, the pin's asset hash is that release's
     /// published asset digest, and the default entry names the same
     /// release, by the tag without its v and by that commit. The two
     /// files name one release or the release does not ship (tehas-app/tehas-factory#4792).
     #[test]
     fn the_release_repoints_the_default_adapter_to_the_published_candidate() {
-        const TAG: &str = "v1.0.0-rc.7";
-        const COMMIT: &str = "2f8e013d026f3e7061a1d10146748365dff96ee4";
-        const ASSET: &str = "927d08359564fc2026cdb442e11234d6b38b65d9e9d956c0f2ad83439bcdc7ac";
+        const TAG: &str = "v1.0.0-rc.9";
+        const COMMIT: &str = "6fe635b0f4b7f83efd4f919b8eb40f97f1517d5f";
+        const ASSET: &str = "f5c597d86ce44331ff7cf90b0a367b8c52c80db66960ea7c7d66c085b0e7b8f4";
         let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
             .expect("the release carries api/adapter/component.pin");
         let pin =
@@ -888,6 +890,101 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The nightly fuzz job reads the repository only and holds no
+    /// secret: what a fuzzed input reaches has no credential to reach,
+    /// and the run starts from a schedule and a manual ask alone.
+    #[test]
+    fn the_nightly_fuzz_workflow_reads_only_and_holds_no_secret() {
+        assert!(FUZZ.contains("permissions:\n  contents: read\n"));
+        assert!(!FUZZ.contains("contents: write"));
+        assert!(!FUZZ.contains("secrets."));
+        assert!(FUZZ.contains("\n  schedule:\n"));
+        assert!(FUZZ.contains("\n  workflow_dispatch:\n"));
+        assert_eq!(
+            FUZZ.lines()
+                .filter(|l| l.trim_start().starts_with("- cron:"))
+                .count(),
+            1,
+            "the nightly runs on one cron line"
+        );
+        assert!(
+            FUZZ.contains("runs-on: ubuntu-24.04\n"),
+            "the fuzzing runs on a hosted runner, not one of ours"
+        );
+    }
+
+    /// The pin law above covers the three workflows named there; this one
+    /// holds the nightly fuzz workflow to the same rule.
+    #[test]
+    fn every_action_of_the_nightly_fuzz_workflow_is_pinned_to_a_commit() {
+        for line in FUZZ.lines().filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("- uses:") || t.starts_with("uses:")
+        }) {
+            let at = line.split('@').nth(1).unwrap_or_default();
+            let (sha, tag) = at.split_once(" # ").unwrap_or((at, ""));
+            assert!(
+                sha.len() == 40
+                    && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    && tag.starts_with('v'),
+                "fuzz: {line}"
+            );
+        }
+    }
+
+    /// The nightly matrix reads the target list from the fuzz manifest,
+    /// so a pull request that adds a [[bin]] target joins the nightly
+    /// without editing the workflow: no target name is written in it,
+    /// and one crash does not stop the other targets.
+    #[test]
+    fn the_nightly_fuzz_matrix_reads_the_target_list_from_the_manifest() {
+        let manifest = std::fs::read_to_string(repo_root().join("fuzz/Cargo.toml"))
+            .expect("the fuzz workspace holds its manifest");
+        let mut in_bin = false;
+        let mut seen = 0;
+        for line in manifest.lines() {
+            if line == "[[bin]]" {
+                in_bin = true;
+                continue;
+            }
+            if line.starts_with('[') {
+                in_bin = false;
+            }
+            if let Some(rest) = in_bin
+                .then_some(line)
+                .and_then(|l| l.strip_prefix("name = "))
+            {
+                let name = rest.trim_matches('"');
+                assert!(!name.is_empty(), "an empty [[bin]] name");
+                seen += 1;
+                assert!(
+                    !FUZZ.contains(name),
+                    "the workflow names the target {name} itself, so a new target would need an edit"
+                );
+            }
+        }
+        assert!(seen > 0, "the manifest names no [[bin]] target");
+        assert!(
+            FUZZ.contains("fuzz/Cargo.toml"),
+            "the workflow never reads the manifest for its list"
+        );
+        assert!(
+            FUZZ.contains("fail-fast: false"),
+            "one crashing target would stop the others"
+        );
+    }
+
+    /// The gate keeps the fuzz lock current: a merge that moves a console
+    /// crate under the lock fails a pull request, not only a campaign
+    /// (tehas-app/tehas-factory#2283 recorded a stale lock no step saw).
+    #[test]
+    fn the_gate_checks_the_fuzz_workspace_lock() {
+        assert!(
+            VERIFY_SH.contains("cargo metadata --locked --manifest-path fuzz/Cargo.toml"),
+            "verify.sh does not check the fuzz workspace's lock"
+        );
     }
 
     #[test]
