@@ -64,7 +64,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tehas-adapter-api",
  "tehas-core",
+ "tehas-ports",
 ]
 
 [[package]]
@@ -1916,6 +1918,7 @@ name = "tehas-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-operator",
  "tehas-plugin",

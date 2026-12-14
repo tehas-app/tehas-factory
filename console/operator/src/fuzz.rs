@@ -1,11 +1,16 @@
 //! The fuzz surface (#3352): the bodies the cargo-fuzz targets of the
 //! workspace in ../../fuzz drive and the fixed-corpus tests at the foot of
 //! this module run, one per reader of the operator this build reaches: the
-//! door's ask reader, the no-follow opens of the run's files, and the
-//! cleaning of a run's directories. Each body holds the property of its
+//! door's ask reader, the no-follow opens of the run's files, the
+//! cleaning of a run's directories, the log lines of the run, the git
+//! reader's `show`, the model's `chat`, and the two rows that stand in
+//! until their engines are linked, `wasm.load` and `run.module` (part
+//! 1.4 of the operator's spec, the standing-in rows of
+//! tehas-app/tehas-factory#3298). Each body holds the property of its
 //! reader, so the target, the corpus and the law have one owner. The
-//! default-off `fuzzing` feature names this module for the fuzz workspace,
-//! and `test` for the corpora: a build for shipping leaves it out.
+//! default-off `fuzzing` feature names this module for the fuzz
+//! workspace, and `test` for the corpora: a build for shipping leaves it
+//! out.
 //!
 //! The two file bodies build their trees under a fresh directory of
 //! `std::env::temp_dir`, named for the process, a counter and the clock,
@@ -17,19 +22,36 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{self as rfs, AtFlags, Mode, OFlags};
+use wasmtime::component::Component;
 
+use tehas_core::plugin::channel::{
+    read_frame, Answer, Call, ChatAnswer as CoreAnswer, ErrorName, Frame, Reply, Request,
+    ANSWER_MAX,
+};
+use tehas_plugin_api::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest, Message, Role};
+use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
-use tehas_plugin_api::grant::{Grants, RunPath};
-use tehas_plugin_api::port::Fs;
+use tehas_plugin_api::grant::{Grant, Grants, RunPath};
+use tehas_plugin_api::host::Host;
+use tehas_plugin_api::port::{Fs, Log};
 
 use crate::files::{Files, Roots};
+use crate::hostfns::{add_git, add_model};
+use crate::imports::Imports;
+use crate::lines::{Lines, LINE_MAX, TOTAL_MAX};
+use crate::run::Operator;
 use crate::rundirs;
 use crate::service;
-use crate::service::{COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX};
+use crate::service::{
+    add_run_standin, add_wasm_standin, COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX,
+};
+use crate::{CoreChannel, Limits};
 
 /// How long a fuzz body waits of a stream that has stopped talking. The
 /// ask is written whole before the reader starts and the writer is closed
@@ -417,6 +439,476 @@ pub fn run_clean(data: &[u8]) {
     sweep(&keep);
 }
 
+/// How the `log_lines` body splits its bytes into the lines one run logs:
+/// the first byte chooses the mode, an even byte feeding the rest as one
+/// line and an odd byte feeding the pieces between newlines, so one
+/// corpus reaches the port both as a single huge line and as a flood.
+/// Bytes no UTF-8 decoder accepts ride in as their lossy reading, which
+/// is as good a hostile string as any.
+fn fed_lines(data: &[u8]) -> Vec<String> {
+    let Some((mode, rest)) = data.split_first() else {
+        return Vec::new();
+    };
+    if mode % 2 == 0 {
+        vec![String::from_utf8_lossy(rest).into_owned()]
+    } else {
+        rest.split(|byte| *byte == b'\n')
+            .map(|piece| String::from_utf8_lossy(piece).into_owned())
+            .collect()
+    }
+}
+
+/// The bytes of one fed line the port owes when there was `left` of the
+/// total left to fill: at most the cap of one field, at most what is left
+/// of the total minus its separator, and never inside a character.
+fn owed_len(line: &str, left: usize) -> usize {
+    let mut at = line.len().min(LINE_MAX).min(left - 1);
+    while !line.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The body of the `log_lines` target: the run's log port, driven as its
+/// own tests drive it, over arbitrary bytes read as the lines a run
+/// logs. No bytes make it panic, and what it keeps is what its docs owe:
+/// every kept line within the cap of one field, the kept lines and their
+/// separators within the total of a run's output, the line that would
+/// cross the total cut to what is left and never inside a character, and
+/// nothing kept once the total is reached.
+pub fn log_lines(data: &[u8]) {
+    let fed = fed_lines(data);
+    let mut port = Lines::new();
+    for line in &fed {
+        port.log(line.clone());
+    }
+    let kept = port.taken();
+    // What the port owed, line by line, from its docs: each line whole
+    // to the field cap, the line that crosses the total cut to the
+    // remainder, and every later line dropped.
+    let mut owed: Vec<&str> = Vec::new();
+    let mut bytes = 0usize;
+    for line in &fed {
+        if bytes == TOTAL_MAX {
+            break;
+        }
+        let left = TOTAL_MAX - bytes;
+        owed.push(&line[..owed_len(line, left)]);
+        bytes = if line.len().min(LINE_MAX) >= left {
+            TOTAL_MAX
+        } else {
+            bytes + owed[owed.len() - 1].len() + 1
+        };
+    }
+    assert_eq!(
+        kept.len(),
+        owed.len(),
+        "the port kept {} lines where its docs owe {}",
+        kept.len(),
+        owed.len()
+    );
+    for (n, (got, want)) in kept.iter().zip(owed.iter()).enumerate() {
+        assert_eq!(got, want, "line {n} is not what the log port owes");
+    }
+    // The caps read straight off the kept lines, not only off the model:
+    // no field past its cap, and no total past the whole of them.
+    for line in &kept {
+        assert!(
+            line.len() <= LINE_MAX,
+            "a kept line of {} bytes passes the cap of one field",
+            line.len()
+        );
+    }
+    let cost: usize = kept.iter().map(|line| line.len() + 1).sum();
+    assert!(
+        cost <= TOTAL_MAX,
+        "the kept lines and their separators cost {cost}, past the total"
+    );
+}
+
+/// The core's end of a run's channel for the two host-call bodies: it
+/// records every frame it is sent and answers every one with `reply`,
+/// as the scripted side of the operator's own laws does. The record is
+/// the body's evidence: a call the host's rules stopped never appears
+/// in it, and a call let through appears exactly once, carrying exactly
+/// what the plugin asked.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<Frame>>>);
+
+impl Seen {
+    fn count(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    /// The one frame the run sent, with the law beside it that says
+    /// exactly one call reached the channel.
+    fn only(&self) -> Frame {
+        let frames = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(
+            frames.len(),
+            1,
+            "the channel was sent {} frames, not the one call",
+            frames.len()
+        );
+        frames[0].clone()
+    }
+}
+
+/// A channel whose core answers every call with `reply` and records
+/// every frame it is sent.
+fn scripted(reply: Reply) -> (CoreChannel, Seen) {
+    let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
+    theirs
+        .set_write_timeout(Some(WAIT))
+        .expect("a bounded writer");
+    let seen = Seen::default();
+    let record = seen.clone();
+    thread::spawn(move || {
+        while let Ok(frame) = read_frame(&mut theirs) {
+            record
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(frame.clone());
+            let body = reply
+                .encode(frame.call)
+                .expect("the script's reply encodes for its call");
+            let answer = Frame {
+                call: frame.call,
+                id: frame.id,
+                body,
+            };
+            let _ = theirs.write_all(&answer.encode().expect("a frame"));
+        }
+    });
+    (CoreChannel::new(ours), seen)
+}
+
+/// The revision and path one `git_show` program asks to see: the bytes
+/// to the first newline are the revision, the rest the path. Newlines
+/// inside either are the point of the corpus: the git rules judge the
+/// whole text, and nothing that looks like an option or a step out of
+/// the repository may reach the core.
+fn git_pair(data: &[u8]) -> (String, String) {
+    let text = String::from_utf8_lossy(data);
+    let (rev, path) = match text.split_once('\n') {
+        Some((rev, path)) => (rev, path),
+        None => (text.as_ref(), ""),
+    };
+    (rev.to_string(), path.to_string())
+}
+
+/// The body of the `git_show` target: the bytes name a revision and a
+/// path, and the run's `git.show` goes through the canonical ABI onto
+/// the scripted channel, which fails every call it is sent. A revision
+/// or path the git rules stop spends no call and writes nothing to the
+/// channel; every other answer rides exactly one `show` frame that
+/// carries exactly the pair the plugin asked. Nothing ever answers Ok:
+/// the scripted core fails every call, so an Ok would be the host
+/// making an answer up.
+pub fn git_show(data: &[u8]) {
+    let (rev, path) = git_pair(data);
+    let (channel, seen) = scripted(Reply::Failure(
+        ErrorName::Unavailable,
+        "the script stands in for the core".to_string(),
+    ));
+    let operator = Operator::new(1).expect("an operator");
+    let component = Component::new(
+        operator.engine(),
+        include_str!("../tests/git_laws/probe.wat"),
+    )
+    .expect("the git probe compiles");
+    let mut imports = Imports::new(&operator);
+    add_git(&mut imports).expect("the git functions link");
+    let grants = Grants::new(vec![Grant::History]);
+    let budget = Budget::new(&grants);
+    let answer = operator
+        .run(
+            &component,
+            &imports,
+            Limits::for_timeout(Duration::from_secs(30)),
+            Host::with_budget(grants, channel, budget),
+            |exports| {
+                exports
+                    .call::<_, (Result<Vec<u8>, Error>,)>("git-show", (rev.clone(), path.clone()))
+            },
+        )
+        .expect("the run ends well: no revision or path ends a run")
+        .0;
+    match answer {
+        Err(Error::NotGranted(_)) | Err(Error::Refused(_)) => {
+            assert_eq!(
+                seen.count(),
+                0,
+                "a call the rules stopped still reached the channel: {rev:?} {path:?}"
+            );
+        }
+        Err(Error::Unavailable(_)) => {
+            let frame = seen.only();
+            assert_eq!(frame.call, Call::Show, "the frame is no show call");
+            match Request::decode(frame.call, &frame.body).expect("the frame carries its request") {
+                Request::Show {
+                    rev: sent_rev,
+                    path: sent_path,
+                } => {
+                    assert_eq!(sent_rev, rev, "the frame carried another revision");
+                    assert_eq!(sent_path, path, "the frame carried another path");
+                }
+                other => panic!("a show frame carried {other:?}"),
+            }
+        }
+        Err(other) => panic!("git.show answered {other:?} for {rev:?} {path:?}"),
+        Ok(_) => panic!("the scripted core failed every call, and git.show answered Ok"),
+    }
+}
+
+/// The request one `model_chat` program asks: a leading zero byte makes
+/// one message of the rest and an ask of one token; a leading one byte
+/// makes the next four the token ask, little endian, and the rest the
+/// messages split at newlines, the role cycling system, user, assistant
+/// as the operator's own laws cycle it. Any other leading byte joins
+/// the message the rest makes. Empty bytes make the empty request.
+fn model_request(data: &[u8]) -> ChatRequest {
+    match data.first() {
+        None => ChatRequest {
+            messages: Vec::new(),
+            max_tokens: 1,
+        },
+        Some(1) => {
+            let take = (data.len() - 1).min(4);
+            let mut word = [0u8; 4];
+            word[..take].copy_from_slice(&data[1..1 + take]);
+            let messages: Vec<Message> = std::string::String::from_utf8_lossy(&data[1 + take..])
+                .split('\n')
+                .enumerate()
+                .map(|(at, content)| Message {
+                    role: [Role::System, Role::User, Role::Assistant][at % 3],
+                    content: content.to_string(),
+                })
+                .collect();
+            ChatRequest {
+                messages,
+                max_tokens: u32::from_le_bytes(word),
+            }
+        }
+        Some(_) => ChatRequest {
+            messages: vec![Message {
+                role: Role::User,
+                content: std::string::String::from_utf8_lossy(&data[1..]).into_owned(),
+            }],
+            max_tokens: 1,
+        },
+    }
+}
+
+/// The body of the `model_chat` target: the bytes decode to a chat
+/// request, and the run's `model.chat` goes through the canonical ABI
+/// onto the scripted channel, which answers every call it is sent with
+/// one short answer. A request the chat rules stop: no grant, an empty
+/// request, an ask past the token cap, a prompt past the message or
+/// byte caps, a hold past the pool: spends no call and writes nothing
+/// to the channel. A request let through rides exactly one `chat` frame
+/// carrying exactly the messages and ask it made, and comes back with
+/// the answer the core gave, its text within the answer cap. The
+/// credential, the endpoint and the model name have no place on a
+/// frame, and the frame carries no more than the request made.
+pub fn model_chat(data: &[u8]) {
+    let request = model_request(data);
+    let (channel, seen) = scripted(Reply::Answer(Answer::Chat(CoreAnswer {
+        text: "the script answers".to_string(),
+        tokens: 1,
+    })));
+    let want: Vec<(&'static str, String)> = request
+        .messages
+        .iter()
+        .map(|m| (bindgen_role(&m.role), m.content.clone()))
+        .collect();
+    let want_tokens = request.max_tokens;
+    let operator = Operator::new(1).expect("an operator");
+    let component = Component::new(
+        operator.engine(),
+        include_str!("../tests/model_laws/probe.wat"),
+    )
+    .expect("the model probe compiles");
+    let mut imports = Imports::new(&operator);
+    add_model(&mut imports).expect("the model function links");
+    let answer = operator
+        .run(
+            &component,
+            &imports,
+            Limits::for_timeout(Duration::from_secs(30)),
+            Host::new(Grants::new(vec![Grant::Model { tokens: 100_000 }]), channel),
+            |exports| exports.call::<_, (Result<ChatAnswer, Error>,)>("model-chat", (request,)),
+        )
+        .expect("the run ends well: no request ends a run")
+        .0;
+    match answer {
+        Ok(answer) => {
+            assert!(
+                answer.text.len() <= ANSWER_MAX,
+                "an answer past the cap came back: {} bytes",
+                answer.text.len()
+            );
+            let frame = seen.only();
+            assert_eq!(frame.call, Call::Chat, "the frame is no chat call");
+            match Request::decode(frame.call, &frame.body).expect("the frame carries its request") {
+                Request::Chat(sent) => {
+                    assert_eq!(sent.max_tokens, want_tokens, "another ask rode");
+                    assert_eq!(sent.messages.len(), want.len(), "another count rode");
+                    for (got, (role, content)) in sent.messages.iter().zip(&want) {
+                        assert_eq!(&got.content, content, "another text rode");
+                        assert_eq!(core_role(&got.role), *role, "another role rode");
+                    }
+                }
+                other => panic!("a chat frame carried {other:?}"),
+            }
+        }
+        Err(Error::NotGranted(_))
+        | Err(Error::Refused(_))
+        | Err(Error::TooLarge(_))
+        | Err(Error::Budget(_)) => {
+            assert_eq!(
+                seen.count(),
+                0,
+                "a request the chat rules stopped still reached the channel"
+            );
+        }
+        Err(other) => panic!("model.chat answered {other:?}"),
+    }
+}
+
+/// The core's role, named.
+fn core_role(role: &tehas_core::plugin::channel::Role) -> &'static str {
+    match role {
+        tehas_core::plugin::channel::Role::System => "system",
+        tehas_core::plugin::channel::Role::User => "user",
+        tehas_core::plugin::channel::Role::Assistant => "assistant",
+    }
+}
+
+/// The world's role, named, so the two roles compare without their
+/// types meeting.
+fn bindgen_role(role: &Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
+/// The entry, arguments and environment one `run_module` program runs:
+/// the first byte's low two bits name them, bit 0 puts the entry in as
+/// the one argument and bit 1 names one variable whose key and value
+/// are the entry's own bytes; the rest of the bytes are the entry.
+fn run_program(data: &[u8]) -> (String, Vec<String>, Vec<(String, String)>) {
+    let (flags, entry) = match data.split_first() {
+        Some((head, rest)) => (
+            *head & 3,
+            std::string::String::from_utf8_lossy(rest).into_owned(),
+        ),
+        None => (0, String::new()),
+    };
+    let argv: Vec<String> = if flags & 1 != 0 {
+        vec![entry.clone()]
+    } else {
+        Vec::new()
+    };
+    let env: Vec<(String, String)> = if flags & 2 != 0 {
+        vec![(entry.clone(), entry.clone())]
+    } else {
+        Vec::new()
+    };
+    (entry, argv, env)
+}
+
+/// The body of the `wasm_load` target: the bytes name a module, and the
+/// run's `wasm.load` asks the door for its handle. The row stands in
+/// until part 1.1's engine is linked: no name of any shape, empty,
+/// dashed, dotted, overlong or unprintable, ever answers a handle, and
+/// every answer is the named `unavailable` refusal naming the engine.
+/// The run goes on after the call, whatever the name was.
+pub fn wasm_load(data: &[u8]) {
+    let name = std::string::String::from_utf8_lossy(data).into_owned();
+    let operator = Operator::new(1).expect("an operator");
+    let component = Component::new(operator.engine(), include_str!("fuzz_probe.wat"))
+        .expect("the standing-in probe compiles");
+    let mut imports = Imports::new(&operator);
+    add_wasm_standin(&mut imports).expect("the standing-in row links");
+    add_run_standin(&mut imports).expect("the standing-in row links");
+    let (answer, went_on) = operator
+        .run(
+            &component,
+            &imports,
+            Limits::for_timeout(Duration::from_secs(30)),
+            (),
+            |exports| {
+                let answer = exports
+                    .call::<_, (Result<u32, Error>,)>("wasm-load", (name,))?
+                    .0;
+                let after = exports.call::<(), (i32,)>("after", ())?.0;
+                Ok((answer, after))
+            },
+        )
+        .expect("the run ends well: no name ends a run");
+    match answer {
+        Err(Error::Unavailable(_)) => {}
+        Err(other) => panic!(
+            "wasm.load answered {other:?} for a name of {} bytes",
+            data.len()
+        ),
+        Ok(handle) => panic!(
+            "wasm.load handed out handle {handle} for a name of {} bytes",
+            data.len()
+        ),
+    }
+    assert_eq!(went_on, 7, "the run did not go on after its load");
+}
+
+/// The body of the `run_module` target: the bytes decode to an entry
+/// with arguments and environment, and the run's `run.module` asks the
+/// door to run them. The row stands in until part 1.2's JavaScript
+/// engine is linked: no entry of any shape, with or without arguments
+/// and environment, ever answers an exit, and every answer is the named
+/// `unavailable` refusal naming the engine. The run goes on after the
+/// call, whatever the program was.
+pub fn run_module(data: &[u8]) {
+    let (entry, argv, env) = run_program(data);
+    let operator = Operator::new(1).expect("an operator");
+    let component = Component::new(operator.engine(), include_str!("fuzz_probe.wat"))
+        .expect("the standing-in probe compiles");
+    let mut imports = Imports::new(&operator);
+    add_wasm_standin(&mut imports).expect("the standing-in row links");
+    add_run_standin(&mut imports).expect("the standing-in row links");
+    let (answer, went_on) = operator
+        .run(
+            &component,
+            &imports,
+            Limits::for_timeout(Duration::from_secs(30)),
+            (),
+            |exports| {
+                let answer = exports
+                    .call::<_, (Result<Exit, Error>,)>("run-module", (entry, argv, env))?
+                    .0;
+                let after = exports.call::<(), (i32,)>("after", ())?.0;
+                Ok((answer, after))
+            },
+        )
+        .expect("the run ends well: no program ends a run");
+    match answer {
+        Err(Error::Unavailable(_)) => {}
+        Err(other) => panic!(
+            "run.module answered {other:?} for {} bytes of program",
+            data.len()
+        ),
+        Ok(exit) => panic!(
+            "run.module answered an exit, code {}, for {} bytes of program",
+            exit.code,
+            data.len()
+        ),
+    }
+    assert_eq!(went_on, 7, "the run did not go on after its module call");
+}
+
 #[cfg(test)]
 mod corpora {
     //! The fixed corpora of #3352, run as ordinary tests in CI: every file
@@ -426,7 +918,9 @@ mod corpora {
     //! cleaning that loops fails the gate without a campaign. The long
     //! nightly runs are the fuzz workspace's; this is the floor.
 
-    use super::{door_ask, fs_open, run_clean};
+    use super::{
+        door_ask, fs_open, git_show, log_lines, model_chat, run_clean, run_module, wasm_load,
+    };
     use std::path::PathBuf;
 
     /// The files of one corpus, in name order.
@@ -471,5 +965,30 @@ mod corpora {
     #[test]
     fn the_run_clean_corpus_leaves_the_sentinel_whole() {
         run("run_clean", run_clean);
+    }
+
+    #[test]
+    fn the_log_lines_corpus_keeps_only_what_the_caps_allow() {
+        run("log_lines", log_lines);
+    }
+
+    #[test]
+    fn the_git_show_corpus_sends_only_the_calls_its_rules_let_through() {
+        run("git_show", git_show);
+    }
+
+    #[test]
+    fn the_model_chat_corpus_sends_and_keeps_only_what_the_caps_allow() {
+        run("model_chat", model_chat);
+    }
+
+    #[test]
+    fn the_wasm_load_corpus_never_gets_a_module_handle() {
+        run("wasm_load", wasm_load);
+    }
+
+    #[test]
+    fn the_run_module_corpus_never_gets_an_exit() {
+        run("run_module", run_module);
     }
 }

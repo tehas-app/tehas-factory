@@ -482,6 +482,7 @@ mod tests {
 
     #[test]
     fn the_wait_of_the_analytics_is_a_small_number_or_the_limit() {
+        let _held = crate::testenv::hold();
         std::env::set_var("TEHAS_ANALYTICS_WAIT", "soon");
         assert_eq!(analytics_wait(), 5);
         std::env::set_var("TEHAS_ANALYTICS_WAIT", "7");

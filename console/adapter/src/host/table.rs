@@ -41,9 +41,12 @@ const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin"
 enum Held {
     /// The release's own: the routes hash of the default entry it ships
     /// for the adapter's plugin holds the file, and the component beside
-    /// it is held to the sha256 the release's pin names. The instance's
-    /// own vetted entry sits in the state store the host's unit hides
-    /// from it (10.5), so the release's entry is the host's source.
+    /// it is held to the sha256 the release's pin names. The entry is
+    /// taken through the vetted list's acceptance path, the verifier
+    /// port answering for the list it rides
+    /// (tehas-app/tehas-factory#4792). The instance's own vetted entry
+    /// sits in the state store the host's unit hides from it (10.5), so
+    /// the release's entry is the host's source.
     Release,
     /// A hash a law gives of its own, beside a table of its own.
     #[cfg(test)]
@@ -69,14 +72,24 @@ const ADAPTER_WASM: &str = "dist/wasm/adapter.wasm";
 /// `api/adapter/component.pin` and `defaults` its `api/plugins-default`:
 /// the host passes its own compiled-in copies, and a law its own.
 /// `component_sha` is the sha256 of the installed component's own
-/// bytes. The checks run in this order: the release's pin and its
-/// default entry are one release (another commit or version, or a
-/// component the entry does not name, holds the adapter: a build that
-/// ships them apart is refused); the installed component is the release's
-/// pinned one (another holds the adapter, whatever bytes it reads as);
-/// and the routes file is the entry's (its hash is given back for
-/// `Table::load` to hold the file to). An entry of no routes hash holds
-/// the adapter too, and the table is never loaded.
+/// bytes. The entry is not used straight from the file: the host takes
+/// it through the vetted list's own acceptance path
+/// (`tehas_core::plugin::vetted::take_release_default`,
+/// tehas-app/tehas-factory#4792) — the verifier port (the release's own
+/// bytes' verifier, which answers for those bytes and nothing else)
+/// must answer for the list the entry rides, and the accept rule's
+/// serial floor and equal-serial check and the revocation merge run
+/// beside it. The newest entry of the adapter's plugin that is not
+/// revoked is the one taken; an unsigned list is refused, and with no
+/// entry left the adapter is held with the cause named. The checks run
+/// in this order: the release's pin and its default entry are one
+/// release (another commit or version, or a component the entry does not
+/// name, holds the adapter: a build that ships them apart is refused);
+/// the installed component is the release's pinned one (another holds
+/// the adapter, whatever bytes it reads as); and the routes file is the
+/// entry's (its hash is given back for `Table::load` to hold the file
+/// to). An entry of no routes hash holds the adapter too, and the table
+/// is never loaded.
 fn release_routes_sha256(
     pin: &str,
     defaults: &[u8],
@@ -86,12 +99,29 @@ fn release_routes_sha256(
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
     let read = tehas_core::plugin::vetted::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
-    let of = read
-        .entries
-        .iter()
-        .find(|d| d.plugin == ADAPTER_PLUGIN)
-        .ok_or("the release's default entries name no entry of the adapter's plugin")?;
-    let entry = &of.entry;
+    use tehas_core::plugin::vetted::{AcceptedRecord, Now, TakeCase, TakeRefusal};
+    let port = tehas_core::plugin::vetted::ReleaseDefaultVerifier::new(&read, ADAPTER_PLUGIN);
+    let taken = tehas_core::plugin::vetted::take_release_default(
+        &port,
+        &TakeCase {
+            defaults: &read,
+            plugin: ADAPTER_PLUGIN,
+            bundle: &[],
+            allowed: &[],
+            accepted: &AcceptedRecord::initial(),
+            now: Now(0),
+        },
+    )
+    .map_err(|why| match why {
+        TakeRefusal::NoEntry =>
+            "the release's default entries name no entry of the adapter's plugin".to_string(),
+        TakeRefusal::AllRevoked =>
+            "the release's default entry of the adapter's plugin is revoked: no entry is left to run"
+                .to_string(),
+        TakeRefusal::Discard(d) =>
+            format!("the release's default entry is refused from the vetted list: {d}"),
+    })?;
+    let entry = &taken.entry;
     if entry.commit != pinned.commit {
         return Err(
             "the release's adapter pin and its default entry name another commit".to_string(),
@@ -542,8 +572,9 @@ fn account_key(key: &str) -> bool {
 /// a label's name is not one. A query key named for a repository or an
 /// account (`account_key`) is refused: the adapter gives its value. On
 /// every kind of route the first segment is a plain literal. A rest route
-/// is under `/repos/` of the instance's repository alone (`under_repos`)
-/// or one of the two account reads (`account_read`), the account of an id
+/// is under `/repos/` of the instance's repository alone (`under_repos`),
+/// the changes search page the rule admits (`changes_search_page`), or
+/// one of the two account reads (`account_read`), the account of an id
 /// and the account of a login, read only and credential gated as the
 /// repository reads are; a graphql route is a POST to the endpoint alone,
 /// its path compared exactly; a sink's path is held by `sink_path`.
@@ -587,6 +618,7 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
     }
     match r.kind {
         routes::RouteKind::Rest => match under_repos(&segments, repository, &instance)
+            || changes_search_page(r)
             || account_read(&segments, r.method)
         {
             true => Ok(()),
@@ -645,6 +677,35 @@ fn under_repos(
         && !places[2..].iter().any(|s| {
             s.contains('%') || s.eq_ignore_ascii_case("repos") || s.eq_ignore_ascii_case("networks")
         })
+}
+
+/// Whether the rest route `r` is the search page of the changes delta
+/// that the rule admits (tehas-app/tehas-factory#4897): a GET to exactly
+/// the search of issues, both words as written, holding no variable, and
+/// naming its search words: one `q` key of a text, which the gate holds
+/// to the instance's repository alone by the factory's own search rule,
+/// so the only repository the read can name is the instance's. The page
+/// answers the changes after the point in time a cursor names, oldest
+/// first, under the same credential and page rules as the pages by
+/// position. Every other path under the search word keeps the
+/// `under_repos` refusal.
+fn changes_search_page(r: &routes::Route) -> bool {
+    if r.method != Some(routes::Method::Get) || !r.variables.is_empty() {
+        return false;
+    }
+    let segments: Vec<&str> = match r.path.as_deref() {
+        Some(p) => p.split('/').collect(),
+        None => return false,
+    };
+    let [_, first, item] = segments[..] else {
+        return false;
+    };
+    if first != "search" || item != "issues" {
+        return false;
+    }
+    r.keys.iter().any(|(k, ty)| {
+        k == "q" && matches!(typed(ty), Ok((Type::Text(_), false, false)))
+    })
 }
 
 /// Whether a rest path is one of the two account reads the rule admits
