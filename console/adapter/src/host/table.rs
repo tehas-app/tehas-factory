@@ -41,9 +41,12 @@ const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin"
 enum Held {
     /// The release's own: the routes hash of the default entry it ships
     /// for the adapter's plugin holds the file, and the component beside
-    /// it is held to the sha256 the release's pin names. The instance's
-    /// own vetted entry sits in the state store the host's unit hides
-    /// from it (10.5), so the release's entry is the host's source.
+    /// it is held to the sha256 the release's pin names. The entry is
+    /// taken through the vetted list's acceptance path, the verifier
+    /// port answering for the list it rides
+    /// (tehas-app/tehas-factory#4792). The instance's own vetted entry
+    /// sits in the state store the host's unit hides from it (10.5), so
+    /// the release's entry is the host's source.
     Release,
     /// A hash a law gives of its own, beside a table of its own.
     #[cfg(test)]
@@ -69,14 +72,24 @@ const ADAPTER_WASM: &str = "dist/wasm/adapter.wasm";
 /// `api/adapter/component.pin` and `defaults` its `api/plugins-default`:
 /// the host passes its own compiled-in copies, and a law its own.
 /// `component_sha` is the sha256 of the installed component's own
-/// bytes. The checks run in this order: the release's pin and its
-/// default entry are one release (another commit or version, or a
-/// component the entry does not name, holds the adapter: a build that
-/// ships them apart is refused); the installed component is the release's
-/// pinned one (another holds the adapter, whatever bytes it reads as);
-/// and the routes file is the entry's (its hash is given back for
-/// `Table::load` to hold the file to). An entry of no routes hash holds
-/// the adapter too, and the table is never loaded.
+/// bytes. The entry is not used straight from the file: the host takes
+/// it through the vetted list's own acceptance path
+/// (`tehas_core::plugin::vetted::take_release_default`,
+/// tehas-app/tehas-factory#4792) — the verifier port (the release's own
+/// bytes' verifier, which answers for those bytes and nothing else)
+/// must answer for the list the entry rides, and the accept rule's
+/// serial floor and equal-serial check and the revocation merge run
+/// beside it. The newest entry of the adapter's plugin that is not
+/// revoked is the one taken; an unsigned list is refused, and with no
+/// entry left the adapter is held with the cause named. The checks run
+/// in this order: the release's pin and its default entry are one
+/// release (another commit or version, or a component the entry does not
+/// name, holds the adapter: a build that ships them apart is refused);
+/// the installed component is the release's pinned one (another holds
+/// the adapter, whatever bytes it reads as); and the routes file is the
+/// entry's (its hash is given back for `Table::load` to hold the file
+/// to). An entry of no routes hash holds the adapter too, and the table
+/// is never loaded.
 fn release_routes_sha256(
     pin: &str,
     defaults: &[u8],
@@ -86,12 +99,29 @@ fn release_routes_sha256(
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
     let read = tehas_core::plugin::vetted::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
-    let of = read
-        .entries
-        .iter()
-        .find(|d| d.plugin == ADAPTER_PLUGIN)
-        .ok_or("the release's default entries name no entry of the adapter's plugin")?;
-    let entry = &of.entry;
+    use tehas_core::plugin::vetted::{AcceptedRecord, Now, TakeCase, TakeRefusal};
+    let port = tehas_core::plugin::vetted::ReleaseDefaultVerifier::new(&read, ADAPTER_PLUGIN);
+    let taken = tehas_core::plugin::vetted::take_release_default(
+        &port,
+        &TakeCase {
+            defaults: &read,
+            plugin: ADAPTER_PLUGIN,
+            bundle: &[],
+            allowed: &[],
+            accepted: &AcceptedRecord::initial(),
+            now: Now(0),
+        },
+    )
+    .map_err(|why| match why {
+        TakeRefusal::NoEntry =>
+            "the release's default entries name no entry of the adapter's plugin".to_string(),
+        TakeRefusal::AllRevoked =>
+            "the release's default entry of the adapter's plugin is revoked: no entry is left to run"
+                .to_string(),
+        TakeRefusal::Discard(d) =>
+            format!("the release's default entry is refused from the vetted list: {d}"),
+    })?;
+    let entry = &taken.entry;
     if entry.commit != pinned.commit {
         return Err(
             "the release's adapter pin and its default entry name another commit".to_string(),

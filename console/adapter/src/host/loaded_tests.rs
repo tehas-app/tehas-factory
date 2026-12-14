@@ -824,3 +824,69 @@ fn a_recorded_release_document_makes_pin_and_entry_one_release() {
         .expect_err("an installed component that is not the document's");
     assert!(why.contains("not the one this release pins"), "{why}");
 }
+
+/// The release's entry of the adapter's plugin, its list word set to
+/// `state` and its commit to `commit` (the hex `commit` only when it is
+/// not empty), made at `at`: an older or newer sibling beside the
+/// release's own entry, for the revocation arms of the take.
+fn entry_sibling(commit: &str, at: &str, state: &str) -> Vec<serde_json::Value> {
+    let all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entries = all["entries"].as_array().expect("a list of entries");
+    let mut extra = entries[0].clone();
+    if !commit.is_empty() {
+        extra["entry"]["commit"] = serde_json::json!(commit);
+    }
+    extra["entry"]["at"] = serde_json::json!(at);
+    extra["entry"]["state"] = serde_json::json!(state);
+    vec![extra]
+}
+
+/// On a revoked commit the host falls back to the newest entry of the
+/// adapter's plugin that is not revoked (4.1): the release's own entry
+/// stands behind the revoked newer sibling, and the host runs it. With
+/// none left the adapter is held and the hold names the cause: nothing
+/// revoked runs, and a silent pass over a revoked entry is the defect
+/// this law keeps out.
+#[test]
+fn a_revoked_default_entry_falls_back_and_none_left_holds_the_adapter() {
+    let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    // A revoked newer sibling: the release's own entry is the newest
+    // that is not revoked, and it gives the host its routes hash.
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let own = all["entries"].as_array().expect("the release entry").clone();
+    let mut arr = entry_sibling(&"f".repeat(40), "2026-12-20T00:00:00Z", "revoked");
+    arr.extend(own);
+    all["entries"] = serde_json::Value::Array(arr);
+    let sha = release_routes_sha256(COMPONENT_PIN, &all.to_string().into_bytes(), &pinned.component)
+        .expect("the newest entry that is not revoked runs");
+    assert_eq!(sha.len(), 64, "{sha}");
+    // With none left, the hold names the cause.
+    let mut dead: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    dead["entries"][0]["entry"]["state"] = serde_json::json!("revoked");
+    let why = release_routes_sha256(COMPONENT_PIN, &dead.to_string().into_bytes(), &pinned.component)
+        .expect_err("a revoked entry is no entry to run");
+    assert!(why.contains("revoked"), "{why}");
+}
+
+/// An expired list keeps the last approved adapter running: the entry
+/// whose list expiry has passed still gives the host the routes hash of
+/// its own entry, and the installed component is still held to the pin.
+/// The expiry turns off the auto-approval of new commits alone, as the
+/// vetted module itself rules.
+#[test]
+fn an_expired_default_list_keeps_the_routes_hash_of_its_entry() {
+    let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let routes = all["entries"][0]["entry"]["routes_sha256"]
+        .as_str()
+        .expect("the entry gives a routes hash")
+        .to_string();
+    all["entries"][0]["expires"] = serde_json::json!("2020-01-01T00:00:00Z");
+    let sha = release_routes_sha256(COMPONENT_PIN, &all.to_string().into_bytes(), &pinned.component)
+        .expect("an expired release list still stands for its own entry");
+    assert_eq!(sha, routes, "the same entry's routes hash, expired or not");
+}
