@@ -1653,6 +1653,290 @@ out together.
 A host set up before this release has its view at 0750: run
 `sudo ./bootstrap.sh plugins <user>` once and the view becomes 2750.
 
+## v2.1.0-beta.7 (2026-12-14)
+
+### Changes
+
+- Security: a plugin that cannot answer never lets work past its gate.
+  The operator gains a door: it listens on the socket given on its
+  standard input, checks with the kernel who connects before it reads
+  the ask, takes the run's place from its own cap, and runs the
+  component with the four ports it links, `fs`, `log`, `git` and
+  `model`; the other two of the six the world imports, `wasm` and
+  `run`, are stand ins that refuse by name. Only the instance's login user,
+  holding the instance's group, gets a run. The answer comes back keyed
+  to its ask, so a reply left by an earlier ask never reads as this
+  ask's answer. A gate asks the door one way and reads the ending the
+  same way everywhere: every ending other than an answer that came back
+  and says `allow` holds the act, whatever the grant's policy, and the
+  held line says the reason. A core or an operator that dies before an
+  answer, or halfway through one, leaves no answer on the channel: the
+  call is cut and reads unavailable, and nothing of what came is read as
+  an answer (tehas-app/tehas-factory#3300). The operator's unit
+  starts the door mode now, with a start limit: a crash of the door is
+  restarted by systemd, and a crash loop stays stopped. Until a host
+  gives the door its socket on standard input the door stops on that
+  setting and the unit stays down. The door is still off by default: no
+  host program asks it yet. When systemd gives up restarting the
+  operator, `tehasbot health` raises the crash loop as a host message of
+  level alert and says core runs on; the message goes when the unit is
+  out of the loop. The alert names each issue the gates hold for want of
+  an answer, once each and in the order first held, when the holder
+  wiring fills the tracker: the tracker is kept where the hold is
+  decided, and no host program asks the door yet, so until that wiring
+  lands the alert says core runs on and names no issue.
+- On a host where the adapter host is installed and on, `tehas init-product`
+  opens the product's first pull request through the code host port instead
+  of running `gh pr create`. The base branch, the head, the title and the
+  body it carries are the same, and the words the command says and the exits
+  it takes are unchanged. On every other host it runs the gh line as before
+  (tehas-app/tehas-factory#4373).
+- The update's list of settings that are still being built now reads every
+  line of instance.env the way the settings load reads it: the load runs the
+  file as shell, and the list now decides each line from the values that
+  shell left. A line whose value is empty once its comment and its quotes
+  are off, like `TEHAS_ADAPTER_EGRESS_DENY= # none`, loads quietly and is no
+  longer listed as a setting that is set (tehas-app/tehas-factory#4666).
+- Every cargo-fuzz target of the fuzz workspace runs every night on a
+  GitHub-hosted runner: each seeds itself from its corpus folder and
+  fuzzes for 1800 seconds, and a crash is kept as an artifact for a week
+  until a pull request moves the repro file into its corpus folder, where
+  the gate runs it forever. A new target joins the nightly with its
+  `[[bin]]` entry alone (tehas-app/tehas-factory#3352).
+- Every pull request now checks the fuzz workspace's lock against the
+  manifests it was built from, so a lock left stale by a merge fails the
+  gate instead of a campaign (tehas-app/tehas-factory#3352).
+- The attachment checker asks its operator for its issue. Where the
+  instance has an adapter host settled, the checker's read of an issue it
+  was not given is one ask of the tickets port, and the command line tool
+  starts no process; when that operator cannot be reached, or its drop in
+  names no socket directory, the read refuses with the operator's own words
+  and asks GitHub no other way. Where no adapter host stands for the
+  instance, the read runs the host's tool exactly as before, and every
+  answer on that road is unchanged.
+- The host now takes the release's default entry of the adapter's
+  plugin through the signed vetted list's own acceptance path, not
+  through the release signature alone (tehas-app/tehas-factory#4792).
+  The entry rides a candidate list that carries its serial and, when
+  the release's file names one, its expiry; the verifier port must
+  answer for it as for any other candidate, an unsigned list is
+  refused with the port's own word, and the serial floor holds the
+  candidate only at or over the highest accepted serial. On a revoked
+  entry the host falls back to the newest entry that is not revoked,
+  and with none left the adapter is held with the cause named. An
+  expired taken list turns off the auto-approval of new commits alone:
+  the last approved adapter keeps running on its entry. Part of
+  tehas-app/tehas-factory#4792.
+- `tehas update` now fetches the package of each default entry of the
+  release before it moves any code. The package is read over https from
+  the entry's own repository, at the tag of the entry's own version,
+  under the name the published packages use, and with no credential:
+  the anonymous read is the only one asked, and a repository that
+  refuses it ends the run instead of being asked again with a token.
+  The staged package is unpacked under firm bounds: plain files only,
+  no links or hard links, no absolute or parent paths, nothing outside
+  the dist area but the package's own two root marks, and within size
+  limits. The files under `dist/` are
+  hashed by the same listing rule that draws the entry's dist hash,
+  and must be the files the entry's own dist hash names. A package
+  that holds no dist file at all is refused too, as is any file that
+  stands outside the dist area. The check runs while the update still
+  holds its lock and has stopped and started nothing of the host, so a
+  package that
+  is not the one its entry names, or one that cannot be fetched,
+  refuses the run with a reason that names the package and the
+  disagreement, and no unit is restarted. With the plugins feature off
+  the update asks the entries' repositories nothing
+  (tehas-app/tehas-factory#4792).
+- The narrow view a plugin reads is readable by its owner and the
+  operator's group and by no one else, and every mode of it is set after
+  the whole view is written.
+- Core refuses a view root that is not a setgid directory closed to
+  others: bootstrap makes it. A view made before this change is made
+  again.
+- The contract's adapter-upstream lead and the upstream comment of the
+  example settings file now say what the adapter host sends, now that
+  the unit hands the four upstream settings over to it: with an
+  upstream named the host sends, through that upstream and over the
+  pinned mutual TLS, the requests its adapters make and the token mint
+  the factory asks for; with `direct` it sends nothing to an upstream
+  (tehas-app/tehas-factory#4851).
+- The update's package check admits the two plain files every real
+  plugin package carries at its root, the list of digests and the
+  plugin's manifest: each stands admitted by its exact name, is held
+  to the read bound of its kind, and is read out and hashed never.
+  A plugin host updates to the package its entry names instead of
+  refusing every published package it was ever given. A link or a
+  place standing under either name, and every other member outside
+  the dist place, still refuse the whole package
+  (tehas-app/tehas-factory#4959).
+- With an upstream named, every part of the factory now agrees on the bot it
+  acts as. The preview chooser, a preview run and its verdicts, the push
+  fault a cycle records and the dispatcher's push probe all answer the bot
+  login the settings give, the line a person writes in instance.env, and
+  none of them reads the older login kept in
+  state/github/login of its own accord. Without an upstream that file
+  answers as before.
+- A first `tehas setup` with an upstream named can now clone the product
+  repository on a host that was set up by bootstrap.sh: the run carries the
+  adapter host's socket directory, read from the file bootstrap.sh wrote,
+  into the commands that ask the factory's gh for a token, so the clone's
+  mint reaches the host instead of dying on the clone. A run with an
+  assignee set likewise asks the factory once the gh shim stands, so a
+  valid TEHAS_ASSIGNEE no longer stops a fresh upstream setup.
+- The release gate now fetches the adapter component that the release pin
+  names and holds it to the adapter's world, the same comparison the pack
+  itself makes, on every gated commit, proofs or no proofs. A cut that
+  pins a component which is not of the world now fails the gate itself,
+  instead of failing later, after the whole gate has passed, in the pack.
+
+
+### Adopter action
+
+None.
+
+## v2.1.0-beta.6 (2026-12-14)
+
+### Changes
+
+- The release's default entry for the GitHub adapter and the adapter's
+  component pin now name the published candidate v1.0.0-rc.9 of
+  tehas-app/tehas-plugin-github in place of v1.0.0-rc.7: the pin's tag,
+  its commit, the published asset digest and the entry's package digest
+  and made-at time come from that release, and a law holds the two files
+  to that one release so neither moves without the other. The entry is
+  the release's default; the signed vetted entry of the final is a
+  release step at the finals. (tehas-app/tehas-factory#3326)
+- On a host with the adapter host installed and on, the image notices of a
+  planning session and a refine session's filing of the drafted plan now
+  ask the adapter host's operator, so they work where an upstream is named
+  (tehas-app/tehas-factory#4762).
+- `tehas plan` now refuses as `tehas start` does where the adapter host's
+  socket directory cannot be settled (a drop in that names none), running
+  no gh (tehas-app/tehas-factory#4762).
+- The release's default entry for the GitHub adapter and the adapter's
+  component pin now name the published candidate v1.0.0-rc.7 of
+  tehas-app/tehas-plugin-github in place of v1.0.0-rc.6: the pin's tag,
+  its commit, the published asset digest and the entry's package digest
+  and made-at time come from that release, and a law holds the two files
+  to that one release so neither moves without the other. The entry is
+  the release's default; the signed vetted entry of the final is a
+  release step at the finals. (tehas-app/tehas-factory#4792)
+- Where the operator's site is served, a finish run no longer needs the
+  command line tool on its path: the finish builds its host and asks its
+  ports with the tool not on the path, and a call that names the tool
+  there is refused by the host itself. The push keeps the host's git
+  credential as before. Where the site is not served, a run without the
+  tool is still refused before it begins, as it is today (#4882).
+- Where an instance keeps the adapter host, a development start and a
+  plan start now take the session's GitHub token from that host as an
+  answer instead of minting one from the app's credentials: the answer
+  goes to the container under the same name as before, and a host that
+  refuses the grant, answers with no token or no expiry ahead, or
+  cannot be reached stops the session with a named line and puts no
+  token anywhere. Where no adapter host stands, the start works exactly
+  as before. The adapter host does not answer this ask yet, so on a
+  host that keeps it the session stops named until it does. Part of
+  #4373.
+- The update no longer lets a second list in under an accepted serial.
+  A candidate that carries the stored list's own serial in different
+  bytes is the double signing of one serial over two lists, which the
+  reader already refuses beside its own state: the update's step now
+  refuses it too, discards it, says it with both serials named, and the
+  stored pair stays in force. A candidate that brings the accepted list
+  again, byte for byte, still verifies and stands, as before.
+- Three fuzz targets cover the adapter's request path: the URL and path
+  builder, the request and answer header filters, and the origin and host
+  name rules of the grants. Their fixed corpora run as ordinary tests of
+  the gate, so a parser on that path that starts accepting what the spec
+  refuses fails the gate without a campaign (#3352).
+- Two more fuzz targets cover the adapter's GraphQL side: the persisted
+  operation reader and the adapter's own body reader, and the search rule
+  that holds every search to the instance's repository. Their fixed
+  corpora run as ordinary tests of the gate, as the three before them do
+  (#3352).
+- The frame codec of the adapter's local socket gains its fuzz target: the
+  decoder, a stream of frames through the connection's numbering and call
+  rules, and a frame's body through the typed reader. Its fixed corpus runs
+  as an ordinary test of the gate, among them the decoder's refusals of a
+  float, a tag, an indefinite length and an integer past `i64` (#3352).
+- When the plugin gate decides which entry runs, it now builds every
+  case through the one blessed seam and never by hand, and the
+  immutable id behind the blessed mark is read from the code host's own
+  answer for the repository the plugin's entries name, never from the
+  plugin, the manifest or the vetted list's text; where the host cannot
+  ask, the gate passes none and the seam answers not blessed. A law at
+  the gate proves a hand built case cannot reach the decision. No host
+  program calls that decision yet: the switch's caller arrives with the
+  rest of the plugin line (tehas-app/tehas-factory#4497, part of
+  tehas-app/tehas-factory#4479).
+- Every remaining plugin schema name is frozen for 2.1: the names and
+  fields of the seventeen plugin schemas stay as the release ships them,
+  and a later release adds to them and renames none
+  (tehas-app/tehas-factory#4528).
+- The host's located read rule admits the two account reads the plugin
+  asks wait on: the account of a number by its account id, and the
+  account of a name by its login. Each is a read alone, a single account
+  segment under the user paths, credential gated as the repository reads
+  are. Writes to those paths, anything deeper than the account segment,
+  and every other shape stay refused as before. With the rule in place
+  the plugin can answer what a person stands as to a project, who may be
+  assigned, and what an account is, each after resolving a login or an
+  id as the factory itself resolves them; the plugin's own mirror of the
+  rule travels with its rounds.
+- The host can now answer a read of a project's changes from a cursor:
+  the page that lists the changes after the point in time the cursor
+  names, oldest first, is admitted beside the pages by position, under
+  the same credential and page rules. Its words hold the instance's
+  repository alone, as the factory's own search rule reads a
+  repository's name, and the two words of its order, `sort` and
+  `order`, are held to their words: the time it was made or last
+  changed, and up or down. A search that names no repository, or
+  another, is refused, so the read never leaves the instance. Part of
+  tehas-app/tehas-factory#4897.
+- The list of work answers may name a blocker, a part or a mention of a
+  ticket (tehas-app/tehas-factory#4898). Each names the tickets whose
+  relation to it is the named shape: the tickets that wait on it, the
+  tickets that are parts of it, and the tickets whose text mentions it.
+  A field narrows as every other field of the filter narrows, and a
+  copy that names none of the three reads a stored filter and lists
+  exactly as it did before.
+- The GitHub port asks no word of its own for the three shapes, so a
+  filter that names one is answered refused of unsupported before any
+  request, beside the kind and target refusals the reads already
+  carried. The adapter plugin answers the shapes on the routes its own
+  table names, under the credential and page rules the lists already
+  carry.
+- The adapter host now names the served repository to the plugin once,
+  at load, before the instance hears its first call. The words come from
+  the instance's own setting, and only the release's own rules for a
+  repository are accepted; a setting that gives none names none. With
+  the naming in place the plugin can write the repository into the words
+  it answers with: the cite of an item, its page, the page that files a
+  ticket, the files a text links to, and the meter, instead of answering
+  them unwired. A plugin built before the naming carries no such export:
+  it still loads and serves exactly as it did, and the host names it
+  nothing for that.
+- The build of the adapter host's typed bindings no longer depends on a
+  copy of the world left standing by an earlier build. The recipe that
+  makes that copy named only the world's own files as reasons to run
+  again, so a checkout that arrived without the copy on a runner with a
+  warm build cache never got one, and the bindings failed over the
+  missing directory. The recipe now answers for the copy it makes: the
+  copy missing from the tree calls the recipe back, so a fresh checkout
+  builds on a warm cache as it always did on a cold one.
+  Fixes tehas-app/tehas-factory#4940.
+- A plugin view written in Solid JSX now checks when it binds a handler
+  as a value or draws a link or a form. The kit's Solid exports the two
+  helpers its compiler writes for them, `addEvent` and `claimElement`,
+  so `tehas plugin check` no longer refuses `onClick={props.press}`,
+  `<a href>` and `<form action>` for importing a name the kit lacks
+  (#4756).
+
+### Adopter action
+
+None.
+
 ## v2.0.1 (2026-12-03)
 
 ### Changes
