@@ -52,11 +52,89 @@ fn plugins_on() -> bool {
 /// package is the one its entry names; the named reasons of the first that
 /// is not. The staging place is removed whether the package stands or not.
 pub(crate) fn holds(defaults: &str, host: &Host, site: Releases) -> Result<(), Vec<String>> {
-    // Red proof (tehas-app/tehas-factory#4792): this is the whole of the
-    // rule before the fetch exists — the laws below run against exactly
-    // this, and their real failures are captured in the log named in the
-    // commit's body.
-    let _ = (defaults, host, site);
+    if !plugins_on() {
+        return Ok(());
+    }
+    let entries = match tehas_core::plugin::vetted::parse_defaults(defaults.as_bytes()) {
+        Ok(d) => d.entries,
+        Err(why) => {
+            return Err(vec![format!(
+                "update: the release's default entries are refused, so the entry packages cannot be checked: {why}"
+            )])
+        }
+    };
+    let tmp = host.home.join("tmp");
+    let _ = fs::create_dir_all(&tmp);
+    for d in &entries {
+        let (tag, package) = package_of(&d.plugin, &d.entry.version);
+        let stage = match temp_dir(&tmp, "entry.") {
+            Ok(dir) => dir,
+            Err(_) => {
+                return Err(vec![format!(
+                    "update: could not make a place to stage the entry package {package}: nothing was changed"
+                )])
+            }
+        };
+        // The fetch and the hash answer together: whatever the fetch
+        // could not bring, or whatever the bytes are not, the staging
+        // place goes away with the reason.
+        let got = fetch(site, &d.entry.repo, &tag, &package, &stage)
+            .and_then(|()| checked(&stage, &package, &d.entry.dist_sha256));
+        let _ = fs::remove_dir_all(&stage);
+        if let Err(whys) = got {
+            return Err(whys);
+        }
+        say(&format!(
+            "update: the entry package {package} of {} is fetched and its hash is the entry's",
+            d.entry.repo
+        ));
+    }
+    Ok(())
+}
+
+/// The package of the entry's own repository and version, read on the
+/// anonymous handle: the entry packages are public, and the update carries
+/// no credential for them. A repository that answers 401 to the anonymous
+/// read is refused with its reason, never retried with a token.
+fn fetch(
+    site: Releases,
+    repo: &str,
+    tag: &str,
+    package: &str,
+    into: &Path,
+) -> Result<(), Vec<String>> {
+    let refused = |why: String| {
+        vec![format!(
+            "update: could not fetch the entry package {package} of {repo}: {why}; nothing was changed"
+        )]
+    };
+    let at = TagName::new(tag).map_err(|_| refused("not a tag".to_string()))?;
+    let file = FileName::new(package).map_err(|_| refused("not a file name".to_string()))?;
+    let mut handle = site(&Actor::Anonymous, repo, Duration::from_secs(PACKAGE_LIMIT))
+        .map_err(|why| refused(why.line().to_string()))?;
+    let mut out = match fs::File::create(into.join(package)) {
+        Ok(f) => f,
+        Err(_) => return Err(refused("could not write it here".to_string())),
+    };
+    handle
+        .download(&at, &file, PACKAGE_MAX, &mut out)
+        .map_err(|why| refused(why.line().to_string()))
+}
+
+/// The staged package, hashed against the entry's own dist hash: the two
+/// must be the same bytes before anything of the host moves.
+fn checked(dir: &Path, package: &str, want: &str) -> Result<(), Vec<String>> {
+    let bytes = fs::read(dir.join(package)).map_err(|_| {
+        vec![format!(
+            "update: the entry package {package} was not staged whole; nothing was changed"
+        )]
+    })?;
+    let got = sha256_hex(&bytes);
+    if got != want {
+        return Err(vec![format!(
+            "update: the entry package {package} is refused: its sha256 {got} does not match the entry's {want}; nothing was changed"
+        )]);
+    }
     Ok(())
 }
 
@@ -116,8 +194,9 @@ mod tests {
     /// names, and the dist hash it binds. The laws of the real path read
     /// these instead of naming them here.
     fn release_entry() -> (String, String, String, String) {
-        let d = tehas_core::plugin::vetted::parse_defaults(crate::plugin::RELEASE_DEFAULTS.as_bytes())
-            .expect("the release's own default entries parse");
+        let d =
+            tehas_core::plugin::vetted::parse_defaults(crate::plugin::RELEASE_DEFAULTS.as_bytes())
+                .expect("the release's own default entries parse");
         let d = d.entries.first().expect("the release names one entry");
         let (tag, package) = package_of(&d.plugin, &d.entry.version);
         (
@@ -201,10 +280,7 @@ mod tests {
         /// recorded with the actor that asked for it.
         fn site(&self) -> impl Fn(&Actor, &str, Duration) -> Got<Box<dyn CodeHost + Send>> + '_ {
             move |by, repo, _bound| {
-                self.asked
-                    .lock()
-                    .unwrap()
-                    .push((who(by), repo.to_string()));
+                self.asked.lock().unwrap().push((who(by), repo.to_string()));
                 if repo == self.entry_repo {
                     Ok(Box::new(FixtureHost {
                         fixture: self.clone(),
@@ -347,11 +423,7 @@ mod tests {
         let plan = PathBuf::from(env::var("TEHAS_ENTRY_PLAN").expect("the law's plan"));
         let stublog = PathBuf::from(env::var("TEHAS_ENTRY_STUBLOG").expect("the law's stub log"));
         let (entry_repo, served, fail) = match law {
-            "mismatch" => (
-                release_entry().0,
-                TAMPERED_BYTES,
-                None,
-            ),
+            "mismatch" => (release_entry().0, TAMPERED_BYTES, None),
             "unauthorized" => (release_entry().0, PACKAGE_BYTES, Some(Outcome::SignedOut)),
             "feature-off" => (release_entry().0, PACKAGE_BYTES, None),
             "match" => (FIX_REPO.to_string(), PACKAGE_BYTES, None),
@@ -376,7 +448,12 @@ mod tests {
                     from: String::new(),
                 };
                 let defaults = if law == "match" {
-                    defaults_of(FIX_REPO, FIX_PLUGIN, FIX_VERSION, &sha256_hex(PACKAGE_BYTES))
+                    defaults_of(
+                        FIX_REPO,
+                        FIX_PLUGIN,
+                        FIX_VERSION,
+                        &sha256_hex(PACKAGE_BYTES),
+                    )
                 } else {
                     "{ not the default entries".to_string()
                 };
@@ -441,9 +518,7 @@ mod tests {
         for program in [SYSTEMCTL_BIN, DOCKER_BIN] {
             write_exe(
                 stubs.join(program),
-                format!(
-                    "#!/bin/sh\necho \"{program} $*\" >> \"$TEHAS_ENTRY_STUBLOG\"\nexit 0\n"
-                ),
+                format!("#!/bin/sh\necho \"{program} $*\" >> \"$TEHAS_ENTRY_STUBLOG\"\nexit 0\n"),
             )
             .unwrap();
         }
@@ -479,10 +554,7 @@ mod tests {
             "the child ended {}: {said}{err}",
             out.status.code().unwrap_or(-1)
         );
-        (
-            said.lines().map(|l| l.to_string()).collect(),
-            err,
-        )
+        (said.lines().map(|l| l.to_string()).collect(), err)
     }
 
     /// Lines of a law's child that begin with a prefix.
@@ -513,9 +585,7 @@ mod tests {
              under the name the published packages use: {lines:?}"
         );
         assert!(
-            lines
-                .iter()
-                .any(|l| l == &format!("ASK anonymous {repo}")),
+            lines.iter().any(|l| l == &format!("ASK anonymous {repo}")),
             "the fetch asked with no credential: {lines:?}"
         );
         assert!(
@@ -574,7 +644,10 @@ mod tests {
         installed_host(&d);
         let (lines, err) = spawn("unauthorized", &d, true);
         let (repo, _tag, package, _want) = release_entry();
-        let asks: Vec<&str> = said(&lines, "ASK").into_iter().filter(|l| l.ends_with(&repo)).collect();
+        let asks: Vec<&str> = said(&lines, "ASK")
+            .into_iter()
+            .filter(|l| l.ends_with(&repo))
+            .collect();
         assert_eq!(
             asks,
             [format!("ASK anonymous {repo}").as_str()],
@@ -636,7 +709,10 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
-        assert!(left.is_empty(), "the update's staging place is its own: {left:?}");
+        assert!(
+            left.is_empty(),
+            "the update's staging place is its own: {left:?}"
+        );
     }
 
     /// With the plugins feature off, the update asks the entries'
@@ -648,7 +724,9 @@ mod tests {
         let (lines, _err) = spawn("feature-off", &d, false);
         let (repo, _tag, _package, _want) = release_entry();
         assert!(
-            !lines.iter().any(|l| l.starts_with("ASK") && l.ends_with(&repo)),
+            !lines
+                .iter()
+                .any(|l| l.starts_with("ASK") && l.ends_with(&repo)),
             "the entries' repository was asked nothing: {lines:?}"
         );
         assert!(
