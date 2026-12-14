@@ -12,7 +12,10 @@
 //! and the check reads the files under `dist/` out of it — never its raw
 //! bytes — within the bounds vetting reads files at: plain files only, no
 //! links or hard links, no absolute or parent paths, nothing outside
-//! `dist/`, each file within the read bound of its kind and the whole dist
+//! `dist/` but the two plain marks every published plugin package carries
+//! at its root (`tehas-package.sha256` and `tehas-plugin.json`, admitted
+//! by those names, held to the read bound of their kinds and read out
+//! never), each file within the read bound of its kind and the whole dist
 //! within a bound of its own. Those files are hashed by the core's
 //! own rule, the listing digest the entry's dist hash is drawn from, and
 //! must be the files the entry names. A package that disagrees, one the
@@ -40,6 +43,12 @@ const PACKAGE_MAX: u64 = 1 << 26;
 /// package's dist, so a package listing more is refused as a flood rather
 /// than unpacked.
 const DIST_FILES_MAX: usize = 1024;
+/// The two plain files every real plugin package carries at its root
+/// beside its dist: the plugin's manifest and the package's own list of
+/// digests. The check admits them by these names and no other, holds each
+/// to the read bound of its kind, and reads neither out: the dist alone
+/// is what the entry's number names.
+const ROOT_FILES: [&str; 2] = ["tehas-package.sha256", "tehas-plugin.json"];
 /// The most bytes the unpack will read out of one package in all: a few
 /// times the fetch's own bound, held over the whole dist and not only the
 /// file at hand, so no listing's sizes nor a member's answer can lead the
@@ -149,8 +158,11 @@ fn fetch(
 /// path, a name absolute or climbing through a parent step, a file past
 /// the read bound of its kind, more bytes under dist than the whole allows
 /// together, more files than the check counts, or no file under `dist/` at
-/// all. Nothing outside `dist/` is ever written or hashed: a member that
-/// stands there refuses the whole package.
+/// all. Nothing outside `dist/` is ever written or hashed: the two plain
+/// files a real package carries at its root, [`ROOT_FILES`], stand
+/// admitted by name within their read bounds and are read out never; any
+/// other member outside the dist place, and either root name standing as
+/// a link or a place, refuses the whole package.
 fn unpack(
     dir: &Path,
     package: &str,
@@ -215,12 +227,20 @@ fn unpack(
             )));
         }
         let climbs = name.starts_with('/') || name.split('/').any(|part| part == "..");
-        if climbs || !(name == "dist" || name == "dist/" || name.starts_with("dist/")) {
+        // The two marks a real package carries at its root are admitted by
+        // these names and no other; nothing else stands outside the dist.
+        let root = ROOT_FILES.contains(&name.as_str());
+        if climbs || !(root || name == "dist" || name == "dist/" || name.starts_with("dist/")) {
             return Err(refused(format!(
                 "the package holds {name}, a file outside the dist place"
             )));
         }
         if kind == 'd' {
+            if root {
+                return Err(refused(format!(
+                    "the package holds {name} as a place, where a real package keeps a plain file"
+                )));
+            }
             continue;
         }
         let size = fields[2].parse::<u64>().map_err(|_| {
@@ -233,6 +253,12 @@ fn unpack(
             return Err(refused(format!(
                 "the package holds {name} at {size} bytes, over the read bound {bound} of its kind"
             )));
+        }
+        if root {
+            // Seen, sized within the bound of its kind, and left in the
+            // package: the check reads out and hashes the dist alone, so
+            // the entry's number keeps naming the dist files only.
+            continue;
         }
         total = total.saturating_add(size);
         if total > TOTAL_UNPACKED_MAX {
@@ -347,8 +373,11 @@ mod tests {
     const DIST_FILE: &str = "dist/wasm/adapter.wasm";
     const WASM_BYTES: &[u8] = b"the plugin's own wasm\n";
     const TAMPERED_BYTES: &[u8] = b"wasm answering for another\n";
-    /// A file a package may carry beside its dist, which the check reads
-    /// never.
+    /// A file no package carries beside its dist: outside the dist place
+    /// and named by nothing the check admits, it refuses the whole
+    /// package. The two files a real package does carry at its root, the
+    /// manifest and the list of digests named by [`ROOT_FILES`], are plain
+    /// files admitted by name.
     const SIDE_FILE: &str = "README.md";
     const SIDE_BYTES: &[u8] = b"a readme beside the dist\n";
 
@@ -437,6 +466,17 @@ mod tests {
     /// plain file outside dist, which the unpack lets stand nowhere.
     fn a_package_beyond_dist() -> Vec<u8> {
         a_package(&[(DIST_FILE, WASM_BYTES), (SIDE_FILE, SIDE_BYTES)])
+    }
+
+    /// The named package as the plugin's releases really publish it: the
+    /// one dist file, whole, beside the two plain files every package
+    /// carries at its root, the list of digests and the manifest.
+    fn a_package_as_published() -> Vec<u8> {
+        a_package(&[
+            (DIST_FILE, WASM_BYTES),
+            ("tehas-package.sha256", b"the package's own list of digests\n"),
+            ("tehas-plugin.json", b"{\"plugin\":\"github\"}\n"),
+        ])
     }
 
     /// The named package with a link standing in its dist: a member that
@@ -778,6 +818,7 @@ mod tests {
             "unauthorized" => (release_entry().0, named.clone(), Some(Outcome::SignedOut)),
             "feature-off" => (release_entry().0, named.clone(), None),
             "match" | "differ" => (FIX_REPO.to_string(), named.clone(), None),
+            "published" => (FIX_REPO.to_string(), a_package_as_published(), None),
             "no-dist" => (FIX_REPO.to_string(), a_package_without_dist(), None),
             "beyond" => (FIX_REPO.to_string(), a_package_beyond_dist(), None),
             "linked" => (FIX_REPO.to_string(), a_package_with_a_link(), None),
@@ -800,8 +841,8 @@ mod tests {
         };
         let site = fixture.site();
         match law {
-            "match" | "differ" | "no-dist" | "beyond" | "linked" | "parent" | "oversized"
-            | "too-many" | "hardlink" | "bomb" | "bad-defaults" => {
+            "match" | "differ" | "published" | "no-dist" | "beyond" | "linked" | "parent"
+            | "oversized" | "too-many" | "hardlink" | "bomb" | "bad-defaults" => {
                 let host = Host {
                     home,
                     image: String::new(),
@@ -1071,6 +1112,29 @@ mod tests {
         // The package's unpacked dist listed to the entry's own: the law
         // above stands only because the files were read out of the staged
         // package, so the fetch wrote it whole.
+        assert!(
+            left_staging(&d).is_empty(),
+            "the update's staging place is its own: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// Law: the package as the plugin's releases really publish it stands.
+    /// Every published package carries its list of digests and the
+    /// plugin's manifest at its root beside the dist tree: the check
+    /// admits those two plain files by name, holds each to the read bound
+    /// of its kind, and reads out and hashes the dist alone. Refusing
+    /// them, the check once refused every real package and a plugin host
+    /// could not update out.
+    #[test]
+    fn a_package_as_published_with_its_root_files_beside_the_dist_stands() {
+        let d = dir("entry-published");
+        let (lines, _err) = spawn("published", &d, true);
+        assert!(
+            lines.iter().any(|l| l == "HOLDS ok"),
+            "the package published whole, root files and dist, is refused: {lines:?}"
+        );
+        one_fetch(&lines);
         assert!(
             left_staging(&d).is_empty(),
             "the update's staging place is its own: {:?}",
