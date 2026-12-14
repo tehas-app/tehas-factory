@@ -3,7 +3,8 @@
 //! link, name and byte here is the input of anyone who can write on the issue.
 //!
 //! This process holds GH_TOKEN, so it reads no hostile bytes. curl and gh are
-//! child processes. What was fetched is read by this program run again as a
+//! child processes, and the served read of `issue_entry` starts neither: it
+//! is one ask of the operator's tickets port. What was fetched is read by this program run again as a
 //! child: no token and no other environment, and the same 60 seconds of a read
 //! or a fetch, so a panic or a hang is the archive's fault and leaves it out.
 //!
@@ -27,7 +28,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use tehas_ports::{Depth, Outcome, Relation, TicketKey, Tickets};
+use tehas_ports::{Actor, Caller, Depth, Outcome, Relation, Scope, Site, TicketKey, Tickets};
 
 const LIMIT: i64 = 10 * 1024 * 1024;
 const MOST_IMAGES: i64 = 8;
@@ -1023,6 +1024,89 @@ pub fn issue_served(
     tickets: &mut dyn Tickets,
 ) -> Result<(), String> {
     issue_read(run, net, Some(tickets), None)
+}
+
+/// The entry of the `attach issue` verb, one function a law can drive.
+/// The environment `lookup` and the instance `home` settle the branch, by
+/// the rule every opener follows: under a test's gh stub the tool answers,
+/// where no adapter host is installed for this home the tool answers, and
+/// where the host is installed the socket directory `adapter_sock_dir`
+/// settles decides: none named, the tool answers; one named, `connect`
+/// opens the operator's site there and the read is the tickets port's,
+/// through [`issue_served`]. A refusal of the branch is said in the words
+/// the host or the drop in gave, and no reader of our own stands behind
+/// it: the refusal names it and the command answers nothing fetched.
+/// `connect` is the opening of the site and `program` the read's program,
+/// which the command itself never names: only a case gives one.
+/// The opening of the operator's site at the settled socket directory,
+/// given to the entry so a law drives the answers a host would give.
+type SiteOpener<'a> = dyn Fn(
+    &dyn Fn(&str) -> Option<String>,
+    Option<&std::path::Path>,
+    &str,
+) -> Result<Box<dyn Site>, String>;
+
+pub fn issue_entry(
+    run: &IssueRun,
+    net: &dyn Net,
+    program: Option<&str>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    connect: &SiteOpener,
+) -> Result<(), String> {
+    let get = |name: &str| lookup(name).unwrap_or_default();
+    if tehas_core::features::gh_stub_in(&get) {
+        return issue_read(run, net, None, program);
+    }
+    if !tehas_core::features::adapter_installed_in(lookup, home) {
+        return issue_read(run, net, None, program);
+    }
+    match tehas_core::features::adapter_sock_dir(lookup)? {
+        // The plugin part never ran for this instance: the tool answers,
+        // as every caller of the host does there.
+        None => issue_read(run, net, None, program),
+        // The instance has an operator: its site answers, or its refusal
+        // does. No reader of ours stands behind either answer.
+        Some(dir) => {
+            let site = connect(lookup, home, &dir)?;
+            match site.tickets(&Actor::Ours(Scope::Full), Caller::new("attach")) {
+                Ok(mut tickets) => issue_served(run, net, tickets.as_mut()),
+                Err(_) => Err("no site serves the tickets port".to_string()),
+            }
+        }
+    }
+}
+
+/// Open this instance's operator site to read its issues: the console's
+/// own caller socket, at the directory the entry settled, asking as the
+/// factory. The checker records no project of its own: it is given the
+/// issue to speak of, so the site is asked bare. Where the home settles
+/// no bot id the open names no bot, and where the environment names no
+/// upstream it lends no token: what the host then answers stands as the
+/// host's own word. A host that is down or silent is the refusal, in its
+/// own words: the read then asks GitHub no other way. Beside the entry it
+/// opens, so one law drives the pair.
+pub fn operator_site(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    dir: &str,
+) -> Result<Box<dyn Site>, String> {
+    let ask = |name: &str| {
+        if name == tehas_adapter_api::operator::SOCK_DIR {
+            Some(dir.to_string())
+        } else {
+            lookup(name)
+        }
+    };
+    tehas_adapter_api::operator::connect_with(
+        &ask,
+        tehas_adapter_api::sockets::Socket::Console,
+        Ok(None),
+        home.and_then(|home| tehas_core::accounts::bot(home).1),
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+    )
+    .map(|site| Box::new(site) as Box<dyn Site>)
+    .map_err(|down| down.why)
 }
 
 /// The read of the unserved path names the tool once; `program` replaces
