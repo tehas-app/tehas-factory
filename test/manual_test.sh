@@ -172,7 +172,8 @@ done
 # `## tehasbot review` went with the review loop in 2.0, `## tehasbot protolab`
 # with the Protolab, `## tehas outsource` with outsource, `## tehasbot top` with
 # the host panel, `## tehas console` with the tail verb, `## tehas preview` with
-# the previews read, `## tehas config` with the live change of the counts and `## tehas phase` when the lift of a gate hold got its own front verb.
+# the previews read, `## tehas config` with the live change of the counts and
+# `## tehas phase` when the lift of a gate hold got its own front verb.
 t_case "the tools pages hold the 49 sections of the commands, each once"
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 49
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
