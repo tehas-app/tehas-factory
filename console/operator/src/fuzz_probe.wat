@@ -1,7 +1,7 @@
 ;; The standing-in probe: a component that imports `load` of
 ;; `tehas:plugin/wasm` and `module` of `tehas:plugin/run` of the world
 ;; tehas:plugin@2.0.0 and exports each again, so the fuzz bodies at the
-;; foot of src/fuzz.rs reach the door's standing-in rows the way a plugin
+;; foot of the operator's fuzz module reach the door's standing-in rows the way a plugin
 ;; does, through the canonical ABI. `load` would hand out a module handle;
 ;; the standing-in row never does, and a handle is a number, so the probe
 ;; asks for one and reads the refusal. The two rows stand in until their
