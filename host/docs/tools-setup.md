@@ -320,10 +320,13 @@ should check it. With no guess, `.pi/verify-cmd` holds only a comment, and
 
 The work is done in a fresh clone under `~/tehas/tmp`. The files are committed
 to the branch `tehas/init-product`, pushed with gh's credentials, and the bot
-opens the pull request against the default branch. It never commits to the
-default branch. Exit 0 when the pull request is open or nothing is missing, 1
-when git or gh failed or `tehas/init-product` is already on origin, 64 on a
-wrong argument, 78 when the settings are missing or malformed, the checkout is
-not a clone of `TEHAS_REPO`, or no console stands beside the command. The
-command loads the settings and checks the checkout; the rest is the console's
-(`console init-product`, `console/src/product.rs`).
+opens the pull request against the default branch. Where the adapter host is
+installed and on, that open goes through the operator's code host port and no
+`gh` runs for it; the push keeps the host's git credential either way. It
+never commits to the default branch. Exit 0 when the pull request is open or
+nothing is missing, 1 when git or gh failed, the open was refused, or
+`tehas/init-product` is already on origin, 64 on a wrong argument, 78 when the
+settings are missing or malformed, the checkout is not a clone of
+`TEHAS_REPO`, no console stands beside the command, or the operator's adapter
+cannot be reached. The command loads the settings and checks the checkout; the
+rest is the console's (`console init-product`, `console/src/product.rs`).

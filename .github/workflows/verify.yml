@@ -190,6 +190,10 @@ jobs:
           # --changed reads its base as a ref, and the checkout has
           # fetch-depth 0, so origin/<base> is here, as the names job reads.
           TEHAS_VERIFY_BASE: origin/${{ github.base_ref }}
+          # The whole log of every task, which the script copies into this
+          # directory and names on its last line, lives where the artifact
+          # step below can reach it after a red.
+          TEHAS_VERIFY_LOGS: ${{ runner.temp }}/verify-logs
         run: |
           case "$EVENT" in
             push)
@@ -206,6 +210,65 @@ jobs:
               esac
               ;;
           esac
+      - name: the pinned adapter component is of this world, before it merges
+        env:
+          EVENT: ${{ github.event_name }}
+          # The changed-file read uses the same base the verify step above
+          # uses, and the checkout has fetch-depth 0, so origin/<base> is
+          # here for it.
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # The same comparison the release gate step makes, and the one
+          # scripts/pack-release.sh makes through its pack: the asset is the
+          # one the pin names, the component inside it is the one the pin
+          # names, and xtask adapter-component holds that component to the
+          # world in api/adapter. Before a merge is its only chance: a
+          # request that moves the world without a fitting component in the
+          # pin must go red here and never land. It runs only for requests
+          # whose changes touch the world files, an interface declaration of
+          # the console's adapter package, or the pin line itself; every
+          # other request asks nothing and fetches nothing, and on a push the
+          # gate at the cut keeps the authority.
+          if [ "$EVENT" != pull_request ]; then
+            echo "not a pull request: the release gate holds the pin at the cut"
+            exit 0
+          fi
+          changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          if ! grep -qE '^api/adapter/|^console/adapter-api/.*\.wit$' <<<"$changed"; then
+            echo "no world file, interface declaration or pin line in the change: the hold stands down"
+            exit 0
+          fi
+          pin=api/adapter/component.pin
+          tag=$(sed -n 's/^tag=//p' "$pin")
+          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
+          component=$(sed -n 's/^component-sha256=//p' "$pin")
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ && $component =~ ^[0-9a-f]{64}$ ]] ||
+            { echo "$pin names no plugin tag and sums" >&2; exit 1; }
+          dir=$RUNNER_TEMP/adapter-check
+          mkdir -p "$dir"
+          tgz=$dir/github-$tag.plugin.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
+          echo "$asset  $tgz" | sha256sum -c -
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          echo "$component  $dir/dist/wasm/adapter.wasm" | sha256sum -c -
+          cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
+            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm"
+      - name: the full log of a red gate, kept as an artifact
+        # A red check prints only the tail of each task; the script keeps the
+        # whole lines of every task in one log and names its file on its last
+        # line, and that file dies with the runner when the job ends. On a
+        # failed run only, the log comes with the run, so the reader of a red
+        # finds the per-file refusals the console never showed. A run that
+        # passes uploads nothing, and a failure before the gate wrote any log
+        # uploads nothing either.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-log
+          path: ${{ runner.temp }}/verify-logs
+          retention-days: 7
+          if-no-files-found: ignore
   names:
     # The private list of names, on a hosted runner that is gone after the job.
     # It is never written on our runners, which run a pull request's code. On a
