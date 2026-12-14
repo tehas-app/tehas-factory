@@ -6,7 +6,7 @@
 //! a query rooted at the instance's repository, at `search`, at `viewer`
 //! or at `nodes(ids:)`, names no fragment spread, aliases no proof key,
 //! classifies every response key, and selects its references' identity.
-//! On top of it: the own replay of all 57 operations, a synthesized own
+//! On top of it: the own replay of all 58 operations, a synthesized own
 //! answer per operation that passes the host's request path byte equal,
 //! and every recorded GraphQL answer of the factory's own tests among
 //! them.
@@ -124,7 +124,7 @@ fn classified(name: &str) -> bool {
 /// classifies it here. `A` is the anchored root the request proves, `N`
 /// the ids by `nodes(ids:)`, `R` reference positions of stubs alone,
 /// `V` the credential's own account.
-const GROUPS: [(&str, &str); 57] = [
+const GROUPS: [(&str, &str); 58] = [
     ("BoardMoreFiles", "A"),
     ("BodiesHistory", "A"),
     ("BodyEdit", "A"),
@@ -151,6 +151,7 @@ const GROUPS: [(&str, &str); 57] = [
     ("BoardPulls", "A R"),
     ("BoardPullsFiles", "A R"),
     ("ChangeEdits", "A R"),
+    ("DeltaPulls", "A R"),
     ("IssueBlockers", "A R"),
     ("IssueEvents", "A R"),
     ("IssueEventsLast", "A R"),
@@ -695,7 +696,7 @@ fn root_law(p: &Parsed) -> Result<(), String> {
     Ok(())
 }
 
-/// The classification law: the corpus is the 57 operations the groups
+/// The classification law: the corpus is the 58 operations the groups
 /// list, each a query whose roots the request anchors, with no named
 /// fragment spread, no alias that is or shadows a proof key, every
 /// object-valued key classified, every reference branch selecting its
@@ -705,7 +706,7 @@ fn root_law(p: &Parsed) -> Result<(), String> {
 #[test]
 fn every_operation_of_the_corpus_is_classified() {
     let ops = corpus().expect("the corpus reads");
-    assert_eq!(ops.len(), GROUPS.len(), "the corpus is 57 operations");
+    assert_eq!(ops.len(), GROUPS.len(), "the corpus is 58 operations");
     let listed: BTreeMap<&str, &str> = GROUPS.into_iter().collect();
     for p in &ops {
         let group = *listed
@@ -759,7 +760,7 @@ fn all_keys(sel: &Selection) -> Vec<String> {
 }
 
 // ------------------------------------------------------------ the own
-// replay of all 57 operations.
+// replay of all 58 operations.
 
 /// The number that answers every `databaseId` of a synthesized answer,
 /// the root's and every reference's: they are equal, so each reference
@@ -968,14 +969,14 @@ fn own_answer_of(p: &Parsed) -> String {
     format!("{{{top}}}")
 }
 
-/// The own replay of all 57 operations: a synthesized own answer per
+/// The own replay of all 58 operations: a synthesized own answer per
 /// operation, from its parsed selection, passes the host's request path
 /// byte equal. The four reads of `nodes(ids:)` answer as none of their
 /// ids resolved, with their errors beside them, and pass.
 #[test]
 fn every_operation_replays_own_through_the_host() {
     let ops = corpus().expect("the corpus reads");
-    assert_eq!(ops.len(), 57);
+    assert_eq!(ops.len(), 58);
     for p in &ops {
         let body = own_answer_of(p);
         let why = refused_persisted_answer(body.as_bytes(), Some(REPO));
@@ -1053,9 +1054,9 @@ fn every_name_of_the_corpus_has_a_replay_case() {
 /// with the kind of why. `NO_JSON` bytes are no GraphQL answer at all:
 /// the HTTP dumps, empty and truncated bodies, JSON arrays and notes
 /// the factory's own tests recorded beside the answers. `RESOLVED_IDS`
-/// carries one answer with an item of `nodes(ids:)` the token resolved:
-/// the ids come from the adapter, so no request anchored that node, and
-/// the answer is refused whoever it is. `CLOSER_PAGES` are the
+/// carries the two answers with an item of `nodes(ids:)` the token
+/// resolved: the ids come from the adapter, so no request anchored that
+/// node, and the answer is refused whoever it is. `CLOSER_PAGES` are the
 /// instance's own list reads whose page holds a closing pull request of
 /// another repository: that closer arrives whole, past a stub's
 /// coordinates, and one such node holds the whole read of its page.
@@ -1064,7 +1065,7 @@ fn every_name_of_the_corpus_has_a_replay_case() {
 ///
 /// The bytes that are no JSON object at all, the rest fixtures, dumps
 /// and bodies of the factory's own tests.
-const NO_JSON: [&str; 223] = [
+const NO_JSON: [&str; 232] = [
     "activity/branch-settled/branch-main.fail",
     "activity/branch-settled/repo.fail",
     "activity/branch/branch-forbidden.fail",
@@ -1115,6 +1116,15 @@ const NO_JSON: [&str; 223] = [
     "closers/several-4.fail",
     "closers/several-5.fail",
     "code-host/big/changes-OPEN_CLOSED_MERGED.fail",
+    "code-host/delta/delta-comments-2026-01-01T00_10_00Z-1.json",
+    "code-host/delta/delta-comments-2026-01-01T00_11_00Z-1.json",
+    "code-host/delta/delta-comments-2026-01-01T00_20_00Z-1.json",
+    "code-host/delta/delta-comments-2026-01-01T00_25_00Z-1.json",
+    "code-host/delta/delta-comments-2026-01-01T00_30_00Z-1.json",
+    "code-host/delta/delta-comments-2026-01-01T00_40_00Z-1.json",
+    "code-host/delta/delta-comments-2026-01-01T00_42_00Z-1.json",
+    "code-host/delta/delta-comments-2026-01-01T00_50_00Z-1.json",
+    "code-host/delta/delta-comments-none-1.json",
     "code-host/down/changes-OPEN.fail",
     "code-host/down/checks-e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1-1.fail",
     "code-host/down/repo.fail",
@@ -1290,9 +1300,12 @@ const NO_JSON: [&str; 223] = [
     "work/timeout/work-first.fail",
 ];
 
-/// The one answer with a resolved item of `nodes(ids:)`, with the count
-/// of nodes the check holds in it, which its reason names.
-const RESOLVED_IDS: [(&str, usize); 1] = [("edits/live/nodes.answer.json", 1)];
+/// The answers with a resolved item of `nodes(ids:)`, each with the
+/// count of nodes the check holds in it, which its reason names.
+const RESOLVED_IDS: [(&str, usize); 2] = [
+    ("code-host/delta/delta-edits-Q29tbWVudDEwMg.json", 1),
+    ("edits/live/nodes.answer.json", 1),
+];
 
 /// The own list reads held only by closing pull requests of another
 /// repository that carry content: the host cuts each of those closers
@@ -1319,7 +1332,7 @@ const CLOSER_PAGES: [(&str, usize); 1] = [("numbers/refresh/pull-21-closers.json
 
 /// The recorded answers that replay byte equal: the walk proves exactly
 /// this many, no more and none fewer.
-const REPLAYED: usize = 471;
+const REPLAYED: usize = 472;
 
 /// The value of `key` in an object, once: the first entry of the name, as
 /// the strict reader kept a name that came twice.
