@@ -474,7 +474,10 @@ mod tests {
     fn a_package_as_published() -> Vec<u8> {
         a_package(&[
             (DIST_FILE, WASM_BYTES),
-            ("tehas-package.sha256", b"the package's own list of digests\n"),
+            (
+                "tehas-package.sha256",
+                b"the package's own list of digests\n",
+            ),
             ("tehas-plugin.json", b"{\"plugin\":\"github\"}\n"),
         ])
     }
