@@ -21,6 +21,7 @@ use serde_json::json;
 use tehas_core::features::ADAPTER_SOCK_VAR;
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{fails, ok, Fake};
+use tehas_core::plugin::exec::Done;
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
@@ -29,11 +30,16 @@ use tehas_dispatch::Settings;
 use tehas_operator::service::{cred_of, Peer, Service};
 use tehas_operator::Operator;
 
-/// The probe of the door's own laws: a component of the plugin world that
-/// compiles, links every port the door links, and whose driver answers
-/// the one gate allow this repository's schema gives, reading nothing of
-/// the ctx and keeping no answer to its host calls.
-const PROBE: &str = include_str!("service_laws/probe.wat");
+/// The gate probe: one component of the plugin world that compiles,
+/// links every port the door links, and whose driver answers the one
+/// gate allow this repository's schema gives, reading nothing of the ctx
+/// and keeping no answer to its host calls. It is committed compiled,
+/// the way the file at a plugin's hook entry stands in its commit, and
+/// the law hands the door these very bytes: no law here compiles text at
+/// test time, and nothing stands between these bytes and the shipped
+/// door's own component loader. The text source sits beside it, at
+/// `service_laws/probe.wat`, for the reader of the fixture alone.
+const PROBE: &[u8] = include_bytes!("service_laws/probe.wasm");
 /// The browser's script: what a manifest's driver names, and what no
 /// door can compile.
 const DRIVER_JS: &str = "export function run(ctx) { return ctx; }";
@@ -41,26 +47,37 @@ const DRIVER_JS: &str = "export function run(ctx) { return ctx; }";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLUGIN: &str = "guard";
 const DRIVER: &str = "dist/driver/main.js";
-const ENTRY: &str = "dist/hook/before.wat";
+const ENTRY: &str = "dist/wasm/before.wasm";
 
 /// The manifest of the pinned plugin: gated, holding the point, its hook
-/// naming the entry the door must be able to run.
+/// naming the entry the door must be able to run, and carrying that
+/// entry as a module in its own list: the one dist file vetting admits
+/// at an install, and the one kind the door compiles.
 fn manifest_text() -> String {
     json!({
         "plugin": 2, "spec": "2.0.0-r8", "name": PLUGIN, "label": "Guard",
         "asks": ["product", "hook:before:cycle.started"],
         "driver": DRIVER, "timeout": 30,
         "hooks": [{"at": "hook:before:cycle.started", "entry": ENTRY}],
+        "wasm": {"gate": {"path": ENTRY}},
     })
     .to_string()
 }
 
-/// The instance's record that the plugin stands served.
+/// The instance's record that the plugin stands served: the enablement
+/// of the instance and the fetch's own state, ready at the pin: the gate
+/// reads the same readiness every other run of the plugin's code wants.
 fn served(home: &Path, name: &str) {
     let dir = home.join("plugins").join(name);
     fs::create_dir_all(&dir).expect("the plugin's place");
     fs::write(dir.join("enablement.json"), Enablement::on().json())
         .expect("the record of served stands");
+    fs::write(
+        dir.join("state.json"),
+        tehas_core::plugin::state::State::new(tehas_core::plugin::state::Word::Ready, COMMIT)
+            .json(),
+    )
+    .expect("the record of ready stands");
 }
 
 /// A door that stands: the operator's own service, accepting on its own
@@ -122,17 +139,25 @@ fn start(issue: u64) -> Action {
     }))
 }
 
-/// git answering for the pinned commit: its manifest, its browser driver
-/// and the hook entry, standing in for the file at the path the hook
-/// names.
-fn a_fake(entry: &str) -> Fake {
+/// git answering for the pinned commit as a fetched one does: the commit
+/// itself, its manifest, its browser driver and the hook entry, standing
+/// in for the compiled module at the path the hook names.
+fn a_fake(entry: &[u8]) -> Fake {
     let mut x = Fake::new();
+    x.on(&format!("cat-file -t {COMMIT}"), ok("commit\n"));
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         ok(&manifest_text()),
     );
     x.on(&format!("cat-file blob {COMMIT}:{DRIVER}"), ok(DRIVER_JS));
-    x.on(&format!("cat-file blob {COMMIT}:{ENTRY}"), ok(entry));
+    x.on(
+        &format!("cat-file blob {COMMIT}:{ENTRY}"),
+        Done {
+            ok: true,
+            out: entry.to_vec(),
+            err: String::new(),
+        },
+    );
     x
 }
 
@@ -154,6 +179,12 @@ fn the_gate(home: &Path, door: &Door, x: &mut Fake, clock: &dyn Fn() -> Duration
     v.insert(
         ADAPTER_SOCK_VAR.to_string(),
         door.sock_dir.display().to_string(),
+    );
+    // The host's grants for the pin: the gate reads them before it asks,
+    // as every other run of the plugin's code does.
+    v.insert(
+        tehas_core::plugin::grants_setting(PLUGIN),
+        format!("{COMMIT} product"),
     );
     poll_the_gate_with(
         home,
@@ -216,7 +247,7 @@ fn a_gate_ask_carrying_the_drivers_js_compiles_to_nothing_and_starts_no_run() {
     let home = TestDir::new("gate-real-js");
     // The hook entry itself now holds the browser's script: the only way
     // JS can reach the door, and the way the gate must never send.
-    let mut x = a_fake(DRIVER_JS);
+    let mut x = a_fake(DRIVER_JS.as_bytes());
     let step = the_gate(home.path(), &door, &mut x, &no_elapsed);
     assert!(
         step.proceed.is_empty(),

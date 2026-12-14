@@ -26,16 +26,17 @@ use tehas_core::plugin::door::{
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{fails, ok, Fake};
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
-use tehas_core::plugin::MAX_DEFAULT;
+use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::{grants_setting, MAX_DEFAULT};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
-use tehas_dispatch::gatestep::{book_report, keep, poll_the_gate_with, GateHold, GateStep};
+use tehas_dispatch::gatestep::{book_report, keep, poll_the_gate_with, said, GateHold, GateStep};
 use tehas_dispatch::Settings;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLUGIN: &str = "guard";
 const DRIVER: &str = "dist/driver/main.js";
-const ENTRY: &str = "dist/hook/before.js";
+const ENTRY: &str = "dist/wasm/before.wasm";
 const COMPONENT: &[u8] = b"(component)";
 const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
 const REFUSE: &[u8] = br#"{"api":1,"answer":"refuse","why":"the disk is full"}"#;
@@ -64,11 +65,17 @@ fn manifest_timed(gated: bool, timeout_secs: u64) -> String {
             json!([{"at": "hook:after:change.offered", "entry": "dist/hook/main.js"}]),
         )
     };
-    json!({
+    let mut m = json!({
         "plugin": 2, "spec": "2.0.0-r8", "name": PLUGIN, "label": "Guard",
         "asks": asks, "driver": DRIVER, "timeout": timeout_secs, "hooks": hooks,
-    })
-    .to_string()
+    });
+    if gated {
+        // The gated hook's entry is a core module the manifest itself
+        // lists: the door compiles components and runs no script, so a
+        // hook the gate may ask names a module under `wasm`.
+        m["wasm"] = json!({"gate": {"path": ENTRY}});
+    }
+    m.to_string()
 }
 
 /// The instance's record that the plugin stands served: the gate reads
@@ -79,6 +86,15 @@ fn served(home: &Path, name: &str) {
     fs::create_dir_all(&dir).expect("the plugin's place");
     fs::write(dir.join("enablement.json"), Enablement::on().json())
         .expect("the record of served stands");
+    // The fetch's own state, ready at the pin: the gate reads the same
+    // readiness every other run of the plugin's code requires, so the
+    // laws that speak of gating stand it up too. A law that speaks of
+    // another state overwrites the file itself.
+    fs::write(
+        dir.join("state.json"),
+        State::new(Word::Ready, COMMIT).json(),
+    )
+    .expect("the record of ready stands");
 }
 
 /// The poll's own clock as the laws give it: a poll that has asked for no
@@ -192,13 +208,21 @@ fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
         "TEHAS_ADAPTER_SOCK_DIR".to_string(),
         sock.display().to_string(),
     );
+    // The host's grants for the pin: the gate asks the door with these
+    // words, never the manifest's own asks. A law that speaks of other
+    // grants names them in its own additions.
+    v.insert(grants_setting(PLUGIN), format!("{COMMIT} product"));
     v
 }
 
-/// git answering for the pinned commit: its manifest, its driver (the
-/// browser's JS) and the hook entry's component the gate ask must carry.
+/// git answering for the pinned commit as a fetched one does: the commit
+/// itself, its manifest, its driver (the browser's JS) and the hook
+/// entry's component the gate ask must carry. The `cat-file -t` answer is
+/// what makes this pin fetched; a law of the not-yet-fetched window
+/// refuses that one line.
 fn a_fake(manifest: &str) -> Fake {
     let mut x = Fake::new();
+    x.on(&format!("cat-file -t {COMMIT}"), ok("commit\n"));
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         ok(manifest),
@@ -366,7 +390,7 @@ fn a_cycle_start_of_a_plugin_holding_the_cycle_started_hook_asks_the_door_before
     assert_eq!(
         a.grants,
         vec![Grant::Product],
-        "the ask carries the manifest's grants the wire can carry"
+        "the ask carries the host's grant words for the pin, as far as the wire can carry them"
     );
     assert_eq!(
         a.timeout_ms, 30_000,
@@ -684,32 +708,48 @@ fn a_lift_carries_the_start_once_and_the_next_tick_holds_again() {
     assert_eq!(entries.len(), 1, "once, as ever");
 }
 
-/// What the poll cannot read of the pinned commit gates nothing blind: a
-/// pinned plugin whose manifest the poll cannot read at its pinned commit
-/// starts as if it were not the gate's, since the poll cannot know whether
-/// that manifest names the point before a cycle starts. It is never read
-/// as an allow by the gate, and nothing of it reaches the door.
+/// What the poll cannot read of the pinned commit is no answer that
+/// nothing stands gated: an enabled pinned plugin whose manifest the poll
+/// cannot read at a commit this host has fetched holds its starts, named
+/// for the plugin and the why, until the manifest can be read again. It
+/// is never read as an allow by the gate, the door is asked nothing, and
+/// nothing of the plugin's code reaches anywhere.
 #[test]
-fn an_unreadable_manifest_gates_nothing_and_never_reads_as_allow() {
+fn an_unreadable_manifest_at_a_fetched_pin_holds_the_start_and_never_reads_as_allow() {
     let door = a_door("manifest-blind", Script::Bytes(ALLOW));
-    let mut x = Fake::new();
-    // The pinned commit answers for the entry but not for the manifest:
-    // git itself refuses the manifest blob.
+    let mut x = a_fake(&manifest_timed(true, 30));
+    // The commit stands fetched: its manifest alone cannot be read.
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: not a valid object name"),
     );
-    x.on(
-        &format!("cat-file blob {COMMIT}:{ENTRY}"),
-        ok("(component)"),
-    );
     let step = the_gate(vec![start(7)], &door, true, &mut x);
-    assert_eq!(
-        step.proceed,
-        vec![0],
-        "an unreadable manifest gates nothing"
+    assert!(
+        step.proceed.is_empty(),
+        "an unreadable manifest lets no start through"
     );
-    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert!(
+        step.refused.is_empty(),
+        "nothing was answered, so nothing was refused"
+    );
+    assert_eq!(step.held.len(), 1, "the unreadable manifest holds");
+    assert_eq!(step.held[0].issue, 7, "the hold names the issue");
+    assert_eq!(
+        step.held[0].plugin, PLUGIN,
+        "the hold names the plugin behind the read that failed"
+    );
+    assert!(
+        step.held[0]
+            .text
+            .starts_with("the gate cannot read plugin guard"),
+        "the hold says what the poll cannot read: {}",
+        step.held[0].text
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "a hold at a fetched pin is no skip: {:?}",
+        step.skipped
+    );
     assert_eq!(
         door.connects.load(Ordering::SeqCst),
         0,
@@ -720,6 +760,313 @@ fn an_unreadable_manifest_gates_nothing_and_never_reads_as_allow() {
         "the unreadable plugin's code is read nowhere: {:?}",
         x.ran
     );
+}
+
+/// The same hold when the manifest reads as bytes but is no manifest: the
+/// reader's own refusals ride in the hold's text, and the door still
+/// stands unasked.
+#[test]
+fn a_manifest_that_will_not_parse_holds_the_start_in_the_readers_words() {
+    let door = a_door("manifest-unreadable", Script::Bytes(ALLOW));
+    let mut x = a_fake("not a manifest at all");
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a manifest that will not parse lets no start through"
+    );
+    assert_eq!(step.held.len(), 1, "the unreadable manifest holds");
+    assert!(
+        step.held[0]
+            .text
+            .starts_with("the gate cannot read plugin guard"),
+        "the hold carries the reader's refusals: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The one exception the rule allows: `tehas update` writes the
+/// enablement record before it fetches, so a pin whose commit this host
+/// has not fetched yet gates nothing and holds nothing: the plugin is
+/// skipped, and the skip says its line in the poll's words.
+#[test]
+fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing() {
+    let door = a_door("pin-unfetched", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    // Nothing of the pin is in the repository yet: neither the commit nor
+    // any file of it reads.
+    x.on(
+        &format!("cat-file -t {COMMIT}"),
+        fails("fatal: not a valid object name"),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
+        fails("fatal: not a valid object name"),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the window the update itself opens holds no start"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: its pinned commit is not fetched here")],
+        "the skip says so, in the poll's words"
+    );
+    assert!(
+        said(&step).contains(&format!(
+            "skipped: {PLUGIN}: its pinned commit is not fetched here"
+        )),
+        "the poll's log carries the skip: {:?}",
+        said(&step)
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "an unfetched pin asks the door nothing"
+    );
+}
+
+/// The not-yet-fetched exception covers every unreadable readiness of the
+/// pin, not the manifest alone: grants for another commit at a pin this
+/// host has not fetched skip, they do not hold.
+#[test]
+fn readiness_that_cannot_be_read_at_an_unfetched_pin_skips_rather_than_holds() {
+    let door = a_door("unfetched-grants", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    x.on(
+        &format!("cat-file -t {COMMIT}"),
+        fails("fatal: not a valid object name"),
+    );
+    let other = "0000000000000000000000000000000000000000";
+    let home = TestDir::new("unfetched-grants-home");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{other} product");
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[(gs.as_str(), gv.as_str())],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "a pin not fetched yet is the update's own window, whatever else cannot be read"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: its pinned commit is not fetched here")],
+        "and the skip says its line"
+    );
+}
+
+/// The state file of the fetch is one of the two reads every other run of
+/// the plugin's code requires: a plugin whose `state.json` is no state at
+/// all holds its starts, with the update named, and asks the door nothing.
+#[test]
+fn a_state_that_is_no_state_holds_the_start_and_names_the_update() {
+    let door = a_door("state-no-state", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-no-state");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        "not a state at all",
+    )
+    .expect("the unreadable state stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(step.proceed.is_empty(), "no state is no allow");
+    assert_eq!(step.held.len(), 1, "the unreadable state holds");
+    assert!(
+        step.held[0]
+            .text
+            .contains("its state.json is no state: run tehas update"),
+        "the hold says what to do: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The state must speak of the pin's own commit: a plugin whose state is
+/// of another commit is not ready at this pin, holds, and is told to run
+/// the update.
+#[test]
+fn a_state_of_another_commit_holds_the_start_and_names_the_update() {
+    let door = a_door("state-other", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-other");
+    served(home.path(), PLUGIN);
+    let other = "0000000000000000000000000000000000000000";
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::new(Word::Ready, other).json(),
+    )
+    .expect("the stale state stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "a state of another commit is no allow"
+    );
+    assert_eq!(step.held.len(), 1, "the stale state holds");
+    assert!(
+        step.held[0]
+            .text
+            .contains("its state is of another commit: run tehas update"),
+        "the hold says what to do: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// Ready means ready: a plugin still unbuilt at its pin holds its starts
+/// with the word the state carries, and the door hears nothing.
+#[test]
+fn a_plugin_unbuilt_at_its_pin_holds_the_start() {
+    let door = a_door("state-unbuilt", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-unbuilt");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::new(Word::Unbuilt, COMMIT).json(),
+    )
+    .expect("the unbuilt state stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(step.proceed.is_empty(), "unbuilt at the pin is no allow");
+    assert_eq!(step.held.len(), 1, "the unbuilt state holds");
+    assert!(
+        step.held[0].text.contains("it is unbuilt"),
+        "the hold carries the word of the state: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A refused plugin says so at the pin: the hold carries the refusal the
+/// state recorded, and no start of it goes.
+#[test]
+fn a_refused_plugin_names_its_refusal_in_the_hold() {
+    let door = a_door("state-refused", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-refused");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, "vetting refused the dist").json(),
+    )
+    .expect("the refused state stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(step.proceed.is_empty(), "refused at the pin is no allow");
+    assert_eq!(step.held.len(), 1, "the refused state holds");
+    assert!(
+        step.held[0]
+            .text
+            .contains("it is refused: vetting refused the dist"),
+        "the hold carries the refusal's own why: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The host's grants for the pin are the second of the two reads: grants
+/// written for another commit grant nothing, hold every start, and are
+/// never read as an answer that nothing stands gated.
+#[test]
+fn grants_for_another_commit_hold_the_start() {
+    let door = a_door("grants-other", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let other = "0000000000000000000000000000000000000000";
+    let home = TestDir::new("grants-other");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{other} product");
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[(gs.as_str(), gv.as_str())],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "grants of another commit allow nothing"
+    );
+    assert_eq!(step.held.len(), 1, "the mismatching grants hold");
+    assert!(
+        step.held[0].text.contains("the grants are not for the pin"),
+        "the hold says why: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// And grants the host cannot read hold too: an unreadable grants setting
+/// is no answer that the plugin may run ungated, whatever the manifest
+/// and the state say.
+#[test]
+fn grants_the_host_cannot_read_hold_the_start() {
+    let door = a_door("grants-unreadable", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("grants-unreadable");
+    let gs = grants_setting(PLUGIN);
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[(gs.as_str(), "no commit, no grants")],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "grants the host cannot read allow nothing"
+    );
+    assert_eq!(step.held.len(), 1, "the unreadable grants hold");
+    assert!(
+        step.held[0]
+            .text
+            .starts_with("the gate cannot read plugin guard"),
+        "the hold names the plugin and the reading's why: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }
 
 /// A lift carries a start only while its spend stands in the kept book:
@@ -1193,4 +1540,199 @@ fn the_bound_running_out_midway_holds_only_the_asks_that_never_went() {
         "the door met one ask, the one that ran"
     );
     assert_eq!(door.asks.lock().expect("the asks").len(), 1);
+}
+
+/// A gated manifest hooking the point at a given entry, with the module
+/// list the manifest carries when the law names one. Laws that speak of
+/// what the door can compile give the entry and the list they need.
+fn manifest_hooking(entry: &str, wasm: Option<Value>) -> String {
+    let mut m = json!({
+        "plugin": 2, "spec": "2.0.0-r8", "name": PLUGIN, "label": "Guard",
+        "asks": ["product", "hook:before:cycle.started"],
+        "driver": DRIVER, "timeout": 30,
+        "hooks": [{"at": "hook:before:cycle.started", "entry": entry}],
+    });
+    if let Some(w) = wasm {
+        m["wasm"] = w;
+    }
+    m.to_string()
+}
+
+/// The door compiles components and runs no script: a gated plugin whose
+/// hook at the point names a JavaScript file has no way to answer its
+/// gate. That holds every start, with the reason said, and never passes:
+/// the door is connected no once and the script is never even read.
+#[test]
+fn a_gated_hook_whose_entry_is_javascript_holds_the_start_and_asks_nothing() {
+    let door = a_door("hook-js", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a script hook answers no gate: its starts go nowhere"
+    );
+    assert!(step.refused.is_empty(), "no answer came to refuse anything");
+    assert_eq!(step.held.len(), 1, "the ungatable hook holds");
+    assert!(
+        step.held[0].text.contains(
+            "dist/hook/before.js is not a core module the manifest lists: the door runs no script"
+        ),
+        "the hold says what the door cannot run: {}",
+        step.held[0].text
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a hook the door cannot run asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/before.js")),
+        "the script itself is never read: {:?}",
+        x.ran
+    );
+}
+
+/// Listing the extension is not enough: a `.wasm` entry the manifest does
+/// not itself carry in its module list is no module the poll may send,
+/// and holds exactly as a script does.
+#[test]
+fn a_gated_hook_entry_the_manifest_does_not_list_holds_the_start() {
+    let door = a_door("hook-unlisted", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        "dist/wasm/rogue.wasm",
+        Some(json!({"gate": {"path": "dist/wasm/kept.wasm"}})),
+    ));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a module the manifest does not list gates nothing of its own"
+    );
+    assert_eq!(step.held.len(), 1, "the unlisted entry holds");
+    assert!(
+        step.held[0]
+            .text
+            .contains("dist/wasm/rogue.wasm is not a core module the manifest lists"),
+        "the hold names the entry and the missing list: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/rogue.wasm")),
+        "the unlisted module is never read: {:?}",
+        x.ran
+    );
+}
+
+/// The ask of the door carries the host's grant words for the pin, never
+/// the manifest's own asks: the manifest asks only `product` and its
+/// hook word, while the host granted product and a model budget at the
+/// pin, and the run the gate drives may reach exactly what the host
+/// granted.
+#[test]
+fn the_gate_ask_carries_the_host_grants_and_not_the_manifests_asks() {
+    let door = a_door("host-grants", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("host-grants");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{COMMIT} product model:5000");
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[(gs.as_str(), gv.as_str())],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(step.proceed, vec![0], "the allowed start proceeds");
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert_eq!(
+        asks[0].grants,
+        vec![Grant::Product, Grant::Model { tokens: 5000 }],
+        "the words that ride are the host's grants for the pin"
+    );
+}
+
+/// A plugin the host keeps off is skipped, and the skip says its line:
+/// the poll's log names the plugin and the list it stands off on.
+#[test]
+fn a_skip_of_an_off_plugin_says_its_line() {
+    let door = a_door("skip-off", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("skip-off");
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[("TEHAS_PLUGINS_OFF", PLUGIN)],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(step.proceed, vec![0], "an off plugin is not the gate's");
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: kept off on TEHAS_PLUGINS_OFF")],
+        "the skip says the plugin stands off"
+    );
+    assert!(
+        said(&step).contains(&format!("skipped: {PLUGIN}: kept off on TEHAS_PLUGINS_OFF")),
+        "the poll's log carries the skip: {:?}",
+        said(&step)
+    );
+}
+
+/// A plugin the instance does not serve is skipped with a line of its
+/// own: the poll read no manifest and asked nothing, and the log says the
+/// instance serves it not.
+#[test]
+fn a_skip_of_an_unserved_plugin_says_its_line() {
+    let door = a_door("skip-unserved", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("skip-unserved");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "an unserved plugin is not the gate's"
+    );
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: the instance serves it not")],
+        "the skip says the instance serves it not"
+    );
+    assert!(
+        said(&step).contains(&format!("skipped: {PLUGIN}: the instance serves it not")),
+        "the poll's log carries the skip: {:?}",
+        said(&step)
+    );
+}
+
+/// A served, ready plugin whose manifest holds no hook at the point is
+/// skipped too, and its skip says so: gated nothing by its own words, it
+/// meets the door no once.
+#[test]
+fn a_skip_of_a_plugin_without_the_hook_says_its_line() {
+    let door = a_door("skip-nohook", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(false));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "a plugin with no hook gates nothing");
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: no hook at the point")],
+        "the skip says the plugin holds no hook at the point"
+    );
+    assert!(
+        said(&step).contains(&format!("skipped: {PLUGIN}: no hook at the point")),
+        "the poll's log carries the skip: {:?}",
+        said(&step)
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }
