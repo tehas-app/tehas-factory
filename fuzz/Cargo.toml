@@ -89,3 +89,27 @@ name = "day_book"
 path = "fuzz_targets/day_book.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "git_show"
+path = "fuzz_targets/git_show.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "model_chat"
+path = "fuzz_targets/model_chat.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wasm_load"
+path = "fuzz_targets/wasm_load.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "run_module"
+path = "fuzz_targets/run_module.rs"
+test = false
+doc = false

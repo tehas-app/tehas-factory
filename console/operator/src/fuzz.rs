@@ -472,4 +472,24 @@ mod corpora {
     fn the_run_clean_corpus_leaves_the_sentinel_whole() {
         run("run_clean", run_clean);
     }
+
+    #[test]
+    fn the_git_show_corpus_sends_only_the_calls_its_rules_let_through() {
+        run("git_show", git_show);
+    }
+
+    #[test]
+    fn the_model_chat_corpus_sends_and_keeps_only_what_the_caps_allow() {
+        run("model_chat", model_chat);
+    }
+
+    #[test]
+    fn the_wasm_load_corpus_never_gets_a_module_handle() {
+        run("wasm_load", wasm_load);
+    }
+
+    #[test]
+    fn the_run_module_corpus_never_gets_an_exit() {
+        run("run_module", run_module);
+    }
 }
