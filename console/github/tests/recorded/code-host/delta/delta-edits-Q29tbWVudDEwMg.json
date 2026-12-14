@@ -1,0 +1,19 @@
+{
+ "data": {
+  "repository": {
+   "databaseId": 7040
+  },
+  "nodes": [
+   {
+    "__typename": "IssueComment",
+    "id": "Q29tbWVudDEwMg",
+    "lastEditedAt": "2026-01-01T00:42:00Z",
+    "editor": {
+     "__typename": "User",
+     "login": "bob",
+     "databaseId": 102
+    }
+   }
+  ]
+ }
+}

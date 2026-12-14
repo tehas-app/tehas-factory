@@ -66,11 +66,12 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 39] = [
+const VERBS: [&str; 40] = [
     "work",
     "index",
     "dispatch",
     "plan",
+    "phase",
     "dev",
     "check-product",
     "status",
@@ -128,6 +129,9 @@ fn tehas(words: &[String]) -> Go {
     }
     match command {
         "status" | "disk" | "top" | "console" | "preview" | "dev" => Go::Verb,
+        // The person's lift of a gate hold: one file of the home, no
+        // settings and no call to the door (src/phase.rs).
+        "phase" => Go::Verb,
         "github" if words[1..] == ["check"] => Go::Run,
         "github" => Go::Verb,
         "mcp" if word(1) != Some("serve") => Go::Verb,

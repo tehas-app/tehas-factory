@@ -21,8 +21,8 @@ use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
     Actor, At, Author, Bound, ChangeDigest, ChangeFilter, ChangeNo, ChangeStates, CheckStatus,
-    Checks, CodeHost, CommitId, Conclusion, Facts, Got, Mark, MarkName, Outcome, Overall, Refusal,
-    State, Unread, Whole, ALL_MAX,
+    Checks, CodeHost, CommitId, Conclusion, Cursor, Facts, Got, Mark, MarkName, Outcome, Overall,
+    Refusal, State, Unread, Whole, ALL_MAX,
 };
 
 fn here() -> PathBuf {
@@ -53,7 +53,11 @@ struct Replay {
 /// for the question of pull requests by number, the first and last of the
 /// question it was recorded for: a slot question of numbers within them
 /// is answered from it, its aliases renamed to the slots (`slots`), the
-/// narrowest such recording first. The states, the branch, the cursor and
+/// narrowest such recording first, `delta-pulls[-cursor=<cursor>]` for the
+/// delta's question of changes, `delta-edits-<ids>` for its question of
+/// edited comments, and `delta-comments-<since>-<page>` for the REST list
+/// of the repository's comments since a time (`none` without one).
+/// The states, the branch, the cursor and
 /// the order are the question's fields; its states are named in the order
 /// the question's text held them when it was recorded.
 /// `<read>.answer.json` beside a `.fail` is what gh printed as it failed.
@@ -61,6 +65,21 @@ fn recording(args: &[&str]) -> Option<(String, String)> {
     let field = |name: &str| slots::field(args, name).map(str::to_string);
     let (project, read) = if args.get(1) == Some(&"graphql") {
         let query = field("query")?;
+        if query.starts_with("query DeltaPulls") {
+            let mut read = "delta-pulls".to_string();
+            if let Some(c) = field("cursor") {
+                read.push_str(&format!("-cursor={c}"));
+            }
+            return Some((field("name")?, read));
+        }
+        if query.starts_with("query ChangeComments") {
+            let ids: Vec<&str> = args
+                .windows(2)
+                .filter(|w| w[0] == "-f")
+                .filter_map(|w| w[1].strip_prefix("ids[]="))
+                .collect();
+            return Some((field("name")?, format!("delta-edits-{}", ids.join("."))));
+        }
         if query.starts_with("query PullsByNumber") {
             let asked = slots::asked(args);
             let me = if query.contains("viewer") { "-me" } else { "" };
@@ -100,6 +119,30 @@ fn recording(args: &[&str]) -> Option<(String, String)> {
                 (project.to_string(), "pulls".to_string())
             }
             Some((project, rest)) => {
+                if let Some(q) = rest.strip_prefix("issues/comments?") {
+                    let mut page = String::new();
+                    let mut since = "none".to_string();
+                    for pair in q.split('&') {
+                        if let Some(p) = pair.strip_prefix("page=") {
+                            page = p.to_string();
+                        } else if let Some(s) = pair.strip_prefix("since=") {
+                            since = s
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() || c == '=' || c == '-' {
+                                        c
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .collect();
+                        }
+                    }
+                    return Some((
+                        project.to_string(),
+                        format!("delta-comments-{since}-{page}"),
+                    ));
+                }
                 if let Some(q) = rest.strip_prefix("actions/runs?head_sha=") {
                     let (commit, page) = q.split_once("&per_page=100&page=")?;
                     return Some((project.to_string(), format!("runs-{commit}-{page}")));
@@ -440,6 +483,177 @@ fn a_change_the_filter_leaves_out_is_not_read_whole() {
     assert_eq!(
         gh.changes(&all, Bound::new(10).unwrap()),
         Err(Outcome::Unread(Unread::Cut))
+    );
+}
+
+/// The delta's fixture `acme/delta`: five changes updated at ten, twenty,
+/// thirty, forty and fifty minutes of 2026-01-01, comments 101 and 103 on
+/// them, comment 102 written at twelve and edited at forty-two, and note
+/// 104 on a ticket, which is never a change's comment.
+#[test]
+fn the_changes_delta_pages_and_resumes() {
+    let (mut gh, _) = adapter("acme/delta");
+    for page in [1, 2] {
+        assert_eq!(
+            laws::delta::changes_page_on(&mut gh, None, Bound::new(page).unwrap()),
+            Ok(()),
+            "a page of {page}"
+        );
+    }
+}
+
+#[test]
+fn the_delta_reads_both_lists_oldest_first() {
+    let (mut gh, _) = adapter("acme/delta");
+    let whole = gh.delta(None, ALL_MAX).unwrap();
+    assert!(!whole.more);
+    let numbers: Vec<u64> = whole.changes.iter().map(|d| d.no.get()).collect();
+    assert_eq!(numbers, [11, 12, 13, 14, 15]);
+    let comments: Vec<(u64, &str)> = whole
+        .comments
+        .iter()
+        .map(|(n, c)| (n.get(), c.id.as_str()))
+        .collect();
+    assert_eq!(comments, [(11, "101"), (13, "103"), (12, "102")]);
+    // The ticket's note is never a change's comment.
+    assert!(whole.comments.iter().all(|(_, c)| c.id.as_str() != "104"));
+    // The edited comment holds the site's own edit time and editor; an
+    // unedited one holds neither.
+    let edited = &whole
+        .comments
+        .iter()
+        .find(|(n, _)| n.get() == 12)
+        .unwrap()
+        .1;
+    assert_eq!(edited.edited, Some(At::new(1_767_225_600 + 42 * 60)));
+    assert_eq!(
+        edited.editor.as_ref().map(|a| a.login.as_str()),
+        Some("bob")
+    );
+    let plain = &whole
+        .comments
+        .iter()
+        .find(|(n, _)| n.get() == 11)
+        .unwrap()
+        .1;
+    assert_eq!(plain.edited, None);
+    assert_eq!(plain.editor, None);
+}
+
+#[test]
+fn a_cut_page_resumes_where_it_stopped() {
+    let (mut gh, _) = adapter("acme/delta");
+    let first = gh.delta(None, Bound::new(1).unwrap()).unwrap();
+    assert!(first.more);
+    assert_eq!(first.changes.len(), 1);
+    assert_eq!(first.changes[0].no.get(), 11);
+    assert!(first.comments.is_empty());
+    // The cursor is the site's own, and the read after it holds the next
+    // item: nothing repeated, nothing skipped.
+    assert_eq!(first.next, Cursor::new("1767226200-c11"));
+    let next = gh.delta(Some(&first.next), Bound::new(1).unwrap()).unwrap();
+    assert!(next.more);
+    assert!(next.changes.is_empty());
+    assert_eq!(next.comments[0].0.get(), 11);
+    assert_eq!(next.comments[0].1.id.as_str(), "101");
+}
+
+#[test]
+fn the_delta_is_never_cut_past_the_bound() {
+    // A page past a small bound answers a page with `more`, never Cut.
+    let (mut gh, _) = adapter("acme/delta");
+    for bound in 1..=9 {
+        let got = gh.delta(None, Bound::new(bound).unwrap());
+        assert!(got.is_ok(), "bound {bound} answered {:?}", got.err());
+        let page = got.unwrap();
+        assert_eq!(page.more, bound < 8, "bound {bound}");
+    }
+}
+
+#[test]
+fn a_cursor_the_site_did_not_write_is_refused_by_name() {
+    // Words of another site's cursor, and words no cursor at all: refused
+    // as invalid, never read as the start, and nothing is sent.
+    for text in [
+        "",
+        "s3",
+        "yesterday",
+        "+7-c3",
+        "07-c3",
+        "7-c",
+        "7-x3",
+        "7-c-3",
+        "7-",
+    ] {
+        let (mut gh, asked) = adapter("acme/delta");
+        let cursor = Cursor::new(text);
+        assert_eq!(
+            gh.delta(Some(&cursor), Bound::new(2).unwrap()),
+            Err(Outcome::Refused(Refusal::Invalid)),
+            "{text:?}"
+        );
+        assert!(asked.lock().unwrap().is_empty(), "{text:?} sent a call");
+    }
+}
+
+/// A runner that answers the delta's question of changes with none and
+/// every page of the repository's comments of `acme/delta` with a full
+/// one of 100 notes on change 11: the comments read cannot finish.
+struct Flood {
+    asked: Asked,
+}
+
+impl GhRunner for Flood {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            return Ok(
+                r#"{"data":{"repository":{"databaseId":7040,"pullRequests":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#
+                    .to_string(),
+            );
+        }
+        let query = args
+            .get(1)
+            .and_then(|p| p.strip_prefix("repos/acme/delta/issues/comments?"))
+            .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("page=")))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        let page: usize = query.parse().map_err(|_| "no page of the comments")?;
+        let notes: Vec<String> = (1..=100)
+            .map(|i| {
+                let id = (page - 1) * 100 + i;
+                format!(
+                    r#"{{"id":{id},"html_url":"https://github.com/acme/delta/pull/11#issuecomment-{id}","body":"Note {id}.","created_at":"2026-01-01T00:11:00Z","updated_at":"2026-01-01T00:11:00Z","user":{{"login":"alice","id":101,"type":"User"}},"pull_request_url":"https://api.github.com/repos/acme/delta/pulls/11"}}"#
+                )
+            })
+            .collect();
+        Ok(format!("[{}]", notes.join(",")))
+    }
+}
+
+#[test]
+fn a_comments_read_that_reaches_its_bound_on_a_full_page_is_too_large() {
+    // The bound of the comments read is thirty pages: a read whose last
+    // page was full saw no end of the list, so it answers the refusal,
+    // as the changes side does, never its truncated delta as a whole
+    // page. And no thirty-first page is asked.
+    let asked = Asked::default();
+    let runner = Flood {
+        asked: Arc::clone(&asked),
+    };
+    let mut gh = GitHub::new("acme/delta", Box::new(runner));
+    assert_eq!(
+        gh.delta(None, ALL_MAX),
+        Err(Outcome::Unread(Unread::TooLarge))
+    );
+    let asked = asked.lock().unwrap();
+    let pages = asked
+        .iter()
+        .filter(|a| a.contains("issues/comments"))
+        .count();
+    assert_eq!(pages, 30, "the read took the bound of pages and no more");
+    assert!(
+        !asked.iter().any(|a| a.contains("page=31")),
+        "a thirty-first page was asked"
     );
 }
 

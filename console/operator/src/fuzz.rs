@@ -146,13 +146,8 @@ pub fn door_ask(data: &[u8]) {
         first.component.len() <= COMPONENT_MAX,
         "a component past its cap"
     );
-    let bounded = std::iter::once(&first.roots.out)
-        .chain(first.roots.product.as_ref())
-        .chain(first.roots.state.as_ref())
-        .chain(first.roots.feed.as_ref())
-        .chain(first.roots.live.as_ref())
-        .chain(first.roots.given.as_ref());
-    for path in bounded {
+    let bounded = [&first.product, &first.feed, &first.live, &first.given];
+    for path in bounded.into_iter().flatten() {
         assert!(
             path.to_string_lossy().len() <= PATH_MAX,
             "{path:?} is a path past its cap"

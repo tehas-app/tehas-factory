@@ -1,0 +1,231 @@
+{
+ "data": {
+  "repository": {
+   "databaseId": 7040,
+   "pullRequests": {
+    "totalCount": 5,
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": [
+     {
+      "number": 15,
+      "title": "Change 15",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRepository": {
+       "databaseId": 7040
+      },
+      "headRefName": "topic-15",
+      "headRefOid": "abababababababababababababababababababab",
+      "baseRefName": "main",
+      "baseRefOid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-01T00:50:00Z",
+      "mergedAt": null,
+      "closedAt": null,
+      "lastEditedAt": null,
+      "additions": 1,
+      "deletions": 0,
+      "changedFiles": 1,
+      "mergeable": "UNKNOWN",
+      "mergeStateStatus": "UNKNOWN",
+      "url": "https://github.com/acme/delta/pull/15",
+      "author": {
+       "__typename": "User",
+       "login": "alice",
+       "databaseId": 101
+      },
+      "authorAssociation": "MEMBER",
+      "editor": null,
+      "mergedBy": null,
+      "mergeCommit": null,
+      "body": "Body of change 15.",
+      "labels": {
+       "totalCount": 0,
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     },
+     {
+      "number": 14,
+      "title": "Change 14",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRepository": {
+       "databaseId": 7040
+      },
+      "headRefName": "topic-14",
+      "headRefOid": "abababababababababababababababababababab",
+      "baseRefName": "main",
+      "baseRefOid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-01T00:40:00Z",
+      "mergedAt": null,
+      "closedAt": null,
+      "lastEditedAt": null,
+      "additions": 1,
+      "deletions": 0,
+      "changedFiles": 1,
+      "mergeable": "UNKNOWN",
+      "mergeStateStatus": "UNKNOWN",
+      "url": "https://github.com/acme/delta/pull/14",
+      "author": {
+       "__typename": "User",
+       "login": "alice",
+       "databaseId": 101
+      },
+      "authorAssociation": "MEMBER",
+      "editor": null,
+      "mergedBy": null,
+      "mergeCommit": null,
+      "body": "Body of change 14.",
+      "labels": {
+       "totalCount": 0,
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     },
+     {
+      "number": 13,
+      "title": "Change 13",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRepository": {
+       "databaseId": 7040
+      },
+      "headRefName": "topic-13",
+      "headRefOid": "abababababababababababababababababababab",
+      "baseRefName": "main",
+      "baseRefOid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-01T00:30:00Z",
+      "mergedAt": null,
+      "closedAt": null,
+      "lastEditedAt": null,
+      "additions": 1,
+      "deletions": 0,
+      "changedFiles": 1,
+      "mergeable": "UNKNOWN",
+      "mergeStateStatus": "UNKNOWN",
+      "url": "https://github.com/acme/delta/pull/13",
+      "author": {
+       "__typename": "User",
+       "login": "alice",
+       "databaseId": 101
+      },
+      "authorAssociation": "MEMBER",
+      "editor": null,
+      "mergedBy": null,
+      "mergeCommit": null,
+      "body": "Body of change 13.",
+      "labels": {
+       "totalCount": 0,
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     },
+     {
+      "number": 12,
+      "title": "Change 12",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRepository": {
+       "databaseId": 7040
+      },
+      "headRefName": "topic-12",
+      "headRefOid": "abababababababababababababababababababab",
+      "baseRefName": "main",
+      "baseRefOid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-01T00:20:00Z",
+      "mergedAt": null,
+      "closedAt": null,
+      "lastEditedAt": null,
+      "additions": 1,
+      "deletions": 0,
+      "changedFiles": 1,
+      "mergeable": "UNKNOWN",
+      "mergeStateStatus": "UNKNOWN",
+      "url": "https://github.com/acme/delta/pull/12",
+      "author": {
+       "__typename": "User",
+       "login": "alice",
+       "databaseId": 101
+      },
+      "authorAssociation": "MEMBER",
+      "editor": null,
+      "mergedBy": null,
+      "mergeCommit": null,
+      "body": "Body of change 12.",
+      "labels": {
+       "totalCount": 0,
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     },
+     {
+      "number": 11,
+      "title": "Change 11",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRepository": {
+       "databaseId": 7040
+      },
+      "headRefName": "topic-11",
+      "headRefOid": "abababababababababababababababababababab",
+      "baseRefName": "main",
+      "baseRefOid": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-01T00:10:00Z",
+      "mergedAt": null,
+      "closedAt": null,
+      "lastEditedAt": null,
+      "additions": 1,
+      "deletions": 0,
+      "changedFiles": 1,
+      "mergeable": "UNKNOWN",
+      "mergeStateStatus": "UNKNOWN",
+      "url": "https://github.com/acme/delta/pull/11",
+      "author": {
+       "__typename": "User",
+       "login": "alice",
+       "databaseId": 101
+      },
+      "authorAssociation": "MEMBER",
+      "editor": null,
+      "mergedBy": null,
+      "mergeCommit": null,
+      "body": "Body of change 11.",
+      "labels": {
+       "totalCount": 0,
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     }
+    ]
+   }
+  }
+ }
+}

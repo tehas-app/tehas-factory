@@ -15,6 +15,12 @@
       "route": {"operation": "AccountOfIdVar", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid", "source": "argument"}]}
     },
     {
+      "case": "the account of an id by a variable declared a number",
+      "group": "id",
+      "port": "code-host.account_of_id_num",
+      "route": {"operation": "AccountOfIdNum", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number", "source": "argument"}]}
+    },
+    {
       "case": "the account of a login by a literal",
       "group": "login",
       "port": "code-host.account_of_login",
@@ -91,6 +97,80 @@
     {
       "case": "a repository by its id keeps its own refusal",
       "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/repositories/1", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+    }
+  ],
+  "refused_types": [
+    {
+      "case": "the account of an id by a variable declared a login",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "login", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a label",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "label", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a tag",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "tag", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a sha",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "sha", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a ref",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "ref", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a datetime",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "datetime", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a bool",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bool", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a text",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "text(10)", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared an id",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "id", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a number with a suffix",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number?", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a big id with a suffix",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid?", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a list of numbers",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "list(number)", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a list of big ids",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "list(bigid)", "source": "argument"}]}
+    }
+  ],
+  "refused_undeclared": [
+    {
+      "case": "the account of an id by a variable the table never declares",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
     }
   ],
   "credential": {
