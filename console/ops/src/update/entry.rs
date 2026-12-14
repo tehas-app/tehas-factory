@@ -81,9 +81,7 @@ pub(crate) fn holds(defaults: &str, host: &Host, site: Releases) -> Result<(), V
         let got = fetch(site, &d.entry.repo, &tag, &package, &stage)
             .and_then(|()| checked(&stage, &package, &d.entry.dist_sha256));
         let _ = fs::remove_dir_all(&stage);
-        if let Err(whys) = got {
-            return Err(whys);
-        }
+        got?;
         say(&format!(
             "update: the entry package {package} of {} is fetched and its hash is the entry's",
             d.entry.repo
@@ -239,6 +237,13 @@ mod tests {
         .to_string()
     }
 
+    /// One package read the fixture served: its repository, tag and file
+    /// name, and how many stop-or-start children the stubs had recorded
+    /// when it answered.
+    type FetchRecord = (String, String, String, usize);
+    /// The record of every package read, shared with the handles.
+    type Fetches = Arc<Mutex<Vec<FetchRecord>>>;
+
     /// Whether a handle was made with no credential.
     fn who(by: &Actor) -> String {
         if *by == Actor::Anonymous {
@@ -264,7 +269,7 @@ mod tests {
         served: Arc<Vec<u8>>,
         fail: Arc<Option<Outcome>>,
         asked: Arc<Mutex<Vec<(String, String)>>>,
-        fetched: Arc<Mutex<Vec<(String, String, String, usize)>>>,
+        fetched: Fetches,
         stublog: PathBuf,
         world: World,
     }
@@ -404,7 +409,7 @@ mod tests {
     /// already installed.
     fn installed_host(d: &super::super::testing::Dir) {
         d.file(
-            &format!("versions/{TEHAS_TAG}/VERSION"),
+            format!("versions/{TEHAS_TAG}/VERSION"),
             format!("{TEHAS_TAG}\n").as_str(),
         );
         symlink(format!("versions/{TEHAS_TAG}"), d.0.join("current")).unwrap();
@@ -458,10 +463,10 @@ mod tests {
                     "{ not the default entries".to_string()
                 };
                 match holds(&defaults, &host, &site) {
-                    Ok(()) => println!("HOLDS ok"),
+                    Ok(()) => tehas_core::outln!("HOLDS ok"),
                     Err(whys) => {
                         for why in whys {
-                            println!("HOLDS refused: {why}");
+                            tehas_core::outln!("HOLDS refused: {why}");
                         }
                     }
                 }
@@ -473,19 +478,19 @@ mod tests {
                     accept: Vec::new(),
                 };
                 match super::super::prepare(&plan, &asked, &site) {
-                    Ok(Prepared::Planned(_)) => println!("PREPARE planned"),
-                    Ok(Prepared::Over) => println!("PREPARE over"),
-                    Err(rc) => println!("PREPARE rc {rc}"),
+                    Ok(Prepared::Planned(_)) => tehas_core::outln!("PREPARE planned"),
+                    Ok(Prepared::Over) => tehas_core::outln!("PREPARE over"),
+                    Err(rc) => tehas_core::outln!("PREPARE rc {rc}"),
                 }
             }
         }
         for (by, repo) in fixture.asked.lock().unwrap().iter() {
-            println!("ASK {by} {repo}");
+            tehas_core::outln!("ASK {by} {repo}");
         }
         for (repo, tag, file, at) in fixture.fetched.lock().unwrap().iter() {
-            println!("FETCH {repo} {tag} {file} at={at}");
+            tehas_core::outln!("FETCH {repo} {tag} {file} at={at}");
         }
-        println!("STUBS {}", fixture.stub_lines());
+        tehas_core::outln!("STUBS {}", fixture.stub_lines());
         // The control: the same stub does record a restart when one is
         // asked for, so its silence above says something.
         let control = Command::new(SYSTEMCTL_BIN)
@@ -495,8 +500,8 @@ mod tests {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        println!("CONTROL ok:{control}");
-        println!("STUBS-AFTER {}", fixture.stub_lines());
+        tehas_core::outln!("CONTROL ok:{control}");
+        tehas_core::outln!("STUBS-AFTER {}", fixture.stub_lines());
     }
 
     /// The law's child: the same update path, in a process of its own whose
