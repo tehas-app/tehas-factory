@@ -1794,6 +1794,38 @@ mod tests {
         );
     }
 
+    /// The pin of outcome five, from the listing's own bytes: the serial
+    /// of the taken list is the adapter row's `vetted_serial` in
+    /// `tehas plugin --json` — the serial of the stored signed list when
+    /// its entry covers the pinned commit, and the release default
+    /// entry's list serial until a signed list stands.
+    #[test]
+    fn the_listing_json_shows_the_taken_list_serial_on_the_adapter_row() {
+        let home = TestDir::new("adapter-json-taken-serial");
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        // The release's own entry first: its file serial stands alone.
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, None);
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(
+            all["plugins"][0]["vetted_serial"], 1,
+            "the release default entry's list serial, before any signed list",
+        );
+        // The list the update stored under the state path is the taken
+        // one: its serial is what the listing shows for the adapter.
+        let taken = signed_list(12, "github", &pin.commit);
+        let at =
+            tehas_core::home::Home::new(home.path()).state(tehas_core::home::State::VettedList);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, serde_json::to_vec(&taken).unwrap()).unwrap();
+        let stored = stored_list(&home).expect("the stored list reads");
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, Some(&stored));
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(
+            all["plugins"][0]["vetted_serial"], 12,
+            "the serial of the taken list, as the listing shows it",
+        );
+    }
+
     /// The release's own pin is the source of the row: it parses, and the
     /// row's commit and asset digest are the pin's. The top level names the
     /// release's default with the selector unset or empty.
