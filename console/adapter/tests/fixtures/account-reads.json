@@ -139,6 +139,31 @@
       "case": "the account of an id by a variable declared a text",
       "group": "id",
       "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "text(10)", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared an id",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "id", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a number with a suffix",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number?", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a big id with a suffix",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid?", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a list of numbers",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "list(number)", "source": "argument"}]}
+    },
+    {
+      "case": "the account of an id by a variable declared a list of big ids",
+      "group": "id",
+      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "list(bigid)", "source": "argument"}]}
     }
   ],
   "refused_undeclared": [
