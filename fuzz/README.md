@@ -62,8 +62,6 @@ into `corpora/<target>/` so CI keeps running it forever.
 
 ## The waiting targets
 
-The parsers of the adapter path (URL and path builder, header filter, the
-frame codec, the egress answer readers) have no target yet: two gates
-compete for the request path, and the targets wait for that path to have
-one owner. When it lands, the targets are built the same way, in the
-file that holds each parser, so a target never forks the parser.
+The egress answer readers of the adapter path have no target yet.
+When it lands, the targets are built the same way, in the file that
+holds each parser, so a target never forks the parser.
