@@ -1600,3 +1600,209 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
         assert_eq!(faulty.calls(Op::Tickets(TicketsOp::Ticket)), 1);
     }
 }
+
+// --- The entry of the issue verb: the operator's site where the instance
+// has one, the tool where it has none, the named refusal where the site is
+// named and cannot be had (tehas-app/tehas-factory#4373) ---
+
+/// The fixed environment of a case, as the host's units leave it.
+fn fixed(pairs: &[(String, String)]) -> impl Fn(&str) -> Option<String> {
+    let owned = pairs.to_vec();
+    move |name| {
+        owned
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+}
+
+fn pair(name: &str, value: &str) -> (String, String) {
+    (name.to_string(), value.to_string())
+}
+
+/// A home as the plugin part leaves it for the adapter branch: the
+/// adapter's own program stands beside the checker.
+fn adapter_home(d: &TestDir, name: &str) -> std::path::PathBuf {
+    let home = d.join(name);
+    fs::create_dir_all(home.join("libexec")).unwrap();
+    fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
+    home
+}
+
+/// The `gh` stub of an entry case: its body answers the read, and its run
+/// touches `marker` so a law can say whether the tool ever stood up.
+fn logging_gh(d: &TestDir, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let marker = d.join("gh-ran");
+    let gh = d.join("gh");
+    tehas_core::testing::write_exe(
+        &gh,
+        format!("#!/bin/sh\ntouch '{}'\nprintf '%s' '{}'\n", marker.display(), body),
+    )
+    .unwrap();
+    (gh, marker)
+}
+
+/// The answer of the tool as GitHub holds the member's issue.
+const MEMBER_ANSWER: &str = r#"{"body":"See https://github.com/user-attachments/files/1/a.png","author_association":"MEMBER"}"#;
+
+#[test]
+fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "served-home");
+    let person = d.join("person-served");
+    fs::create_dir_all(&person).unwrap();
+    let link = file(1, "a.png");
+    let w = Box::leak(Box::new(served_site(&format!("See {link}"), "alice", Relation::Member)));
+    let dir = format!("{base}/images");
+    let net = Fake::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
+    let got = issue_entry(
+        &run,
+        &net,
+        Some(&gh.to_string_lossy()),
+        &fixed(&pairs),
+        Some(&home),
+        &|_lookup, _home, sock_dir| {
+            assert_eq!(sock_dir, "/run/under-law", "the entry hands the directory it settled");
+            Ok(Box::new(Faulty::new(FakeSite::new(w))) as Box<dyn Site>)
+        },
+    );
+    got.expect("the served site answers the read");
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    assert_eq!(m["images"][0]["link"], link, "the file came from the body the port answered");
+    assert_eq!(net.fetched.borrow().len(), 1, "the one link was fetched");
+    assert!(
+        !marker.exists(),
+        "a served checker starts no process of the tool"
+    );
+}
+
+#[test]
+fn a_refused_operator_refuses_by_name_and_starts_no_tool() {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "down-home");
+    let person = d.join("person-down");
+    fs::create_dir_all(&person).unwrap();
+    let dir = format!("{base}/images");
+    let net = Fake::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
+    let got = issue_entry(
+        &run,
+        &net,
+        Some(&gh.to_string_lossy()),
+        &fixed(&pairs),
+        Some(&home),
+        &|_lookup, _home, _dir| Err("the adapter host is down: no answer".to_string()),
+    );
+    assert_eq!(
+        got,
+        Err("the adapter host is down: no answer".to_string()),
+        "the refusal is said as the host said it"
+    );
+    assert!(!Path::new(&dir).join("manifest.json").exists(), "nothing was made");
+    assert!(!marker.exists(), "a refusal asks GitHub no other way: no tool stood up");
+}
+
+#[test]
+fn a_drop_in_that_names_no_socket_directory_refuses_by_name() {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "drop-home");
+    let person = d.join("person-drop");
+    let drop_in = person
+        .join(".config/systemd/user/tehas-dispatch.service.d")
+        .join("tehas-adapter.conf");
+    fs::create_dir_all(drop_in.parent().unwrap()).unwrap();
+    fs::write(&drop_in, "[Service]\nExecStart=/usr/bin/true\n").unwrap();
+    let dir = format!("{base}/images");
+    let net = Fake::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
+    let got = issue_entry(
+        &run,
+        &net,
+        Some(&gh.to_string_lossy()),
+        &fixed(&pairs),
+        Some(&home),
+        &|_lookup, _home, _dir| unreachable!("no directory was settled, so no host is asked"),
+    );
+    let why = got.expect_err("a drop in that names nothing is refused, not skipped");
+    assert!(
+        why.contains("names no TEHAS_ADAPTER_SOCK_VAR"),
+        "the refusal is the drop in's own words: {why}"
+    );
+    assert!(!marker.exists(), "the refusal sends no reader of its own");
+}
+
+#[test]
+fn unserved_the_entry_runs_the_tool_as_the_command_always_did() {
+    let (d, base) = scratch();
+    let dir = format!("{base}/images");
+    let net = Fake::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
+    let got = issue_entry(
+        &run,
+        &net,
+        Some(&gh.to_string_lossy()),
+        &fixed(&[]),
+        None,
+        &|_lookup, _home, _dir| unreachable!("the direct path asks no operator"),
+    );
+    got.expect("the tool answers as today");
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        m["images"][0]["link"],
+        "https://github.com/user-attachments/files/1/a.png",
+        "the tool's answer still names the file"
+    );
+    assert!(marker.exists(), "the unserved road still asks the tool");
+}
+
+#[test]
+fn an_installed_host_with_no_directory_named_runs_the_tool() {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "nodir-home");
+    let person = d.join("person-nodir");
+    fs::create_dir_all(&person).unwrap();
+    let dir = format!("{base}/images");
+    let net = Fake::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
+    let got = issue_entry(
+        &run,
+        &net,
+        Some(&gh.to_string_lossy()),
+        &fixed(&pairs),
+        Some(&home),
+        &|_lookup, _home, _dir| unreachable!("no directory was settled, so no host is asked"),
+    );
+    got.expect("with the plugin part never run, the read is the tool's, as today");
+    assert!(marker.exists(), "the read went to the tool, not to an operator");
+}
