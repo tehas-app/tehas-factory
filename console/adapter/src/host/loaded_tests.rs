@@ -855,19 +855,30 @@ fn a_revoked_default_entry_falls_back_and_none_left_holds_the_adapter() {
     // that is not revoked, and it gives the host its routes hash.
     let mut all: serde_json::Value =
         serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
-    let own = all["entries"].as_array().expect("the release entry").clone();
+    let own = all["entries"]
+        .as_array()
+        .expect("the release entry")
+        .clone();
     let mut arr = entry_sibling(&"f".repeat(40), "2026-12-20T00:00:00Z", "revoked");
     arr.extend(own);
     all["entries"] = serde_json::Value::Array(arr);
-    let sha = release_routes_sha256(COMPONENT_PIN, &all.to_string().into_bytes(), &pinned.component)
-        .expect("the newest entry that is not revoked runs");
+    let sha = release_routes_sha256(
+        COMPONENT_PIN,
+        &all.to_string().into_bytes(),
+        &pinned.component,
+    )
+    .expect("the newest entry that is not revoked runs");
     assert_eq!(sha.len(), 64, "{sha}");
     // With none left, the hold names the cause.
     let mut dead: serde_json::Value =
         serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
     dead["entries"][0]["entry"]["state"] = serde_json::json!("revoked");
-    let why = release_routes_sha256(COMPONENT_PIN, &dead.to_string().into_bytes(), &pinned.component)
-        .expect_err("a revoked entry is no entry to run");
+    let why = release_routes_sha256(
+        COMPONENT_PIN,
+        &dead.to_string().into_bytes(),
+        &pinned.component,
+    )
+    .expect_err("a revoked entry is no entry to run");
     assert!(why.contains("revoked"), "{why}");
 }
 
@@ -886,7 +897,11 @@ fn an_expired_default_list_keeps_the_routes_hash_of_its_entry() {
         .expect("the entry gives a routes hash")
         .to_string();
     all["entries"][0]["expires"] = serde_json::json!("2020-01-01T00:00:00Z");
-    let sha = release_routes_sha256(COMPONENT_PIN, &all.to_string().into_bytes(), &pinned.component)
-        .expect("an expired release list still stands for its own entry");
+    let sha = release_routes_sha256(
+        COMPONENT_PIN,
+        &all.to_string().into_bytes(),
+        &pinned.component,
+    )
+    .expect("an expired release list still stands for its own entry");
     assert_eq!(sha, routes, "the same entry's routes hash, expired or not");
 }

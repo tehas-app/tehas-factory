@@ -6205,10 +6205,11 @@ fn taken_by(
 #[test]
 fn the_release_default_entry_is_taken_only_when_the_port_answers() {
     let defaults = default_adapter(1, None, COMMIT, "2026-12-01", "vetted");
-    let bytes =
-        default_candidate(&defaults, "github").expect("the entry rides a candidate list");
+    let bytes = default_candidate(&defaults, "github").expect("the entry rides a candidate list");
     assert_eq!(
-        parse(&bytes).expect("the candidate stands as a list").serial,
+        parse(&bytes)
+            .expect("the candidate stands as a list")
+            .serial,
         1,
         "the candidate carries the file's own serial"
     );
@@ -6234,7 +6235,10 @@ fn the_release_default_entry_is_taken_only_when_the_port_answers() {
         taken_by(&fake, &none, &AcceptedRecord::initial()),
         Err(TakeRefusal::NoEntry),
     );
-    assert!(default_candidate(&none, "github").is_err(), "no entry, no candidate");
+    assert!(
+        default_candidate(&none, "github").is_err(),
+        "no entry, no candidate"
+    );
 }
 
 /// Outcome two: the release's default list is taken only at or over the
@@ -6249,7 +6253,10 @@ fn the_default_entry_honours_the_serial_floor() {
     let held = record_with(Vec::new(), Vec::new()); // the fixture's accepted serial 7
     assert_eq!(
         taken_by(&fake, &defaults, &held),
-        Err(TakeRefusal::Discard(Discard::SerialLower { got: 1, want: 7 })),
+        Err(TakeRefusal::Discard(Discard::SerialLower {
+            got: 1,
+            want: 7
+        })),
         "a candidate below the accepted serial is discarded",
     );
     let same = default_adapter(7, None, COMMIT, "2026-12-01", "vetted");
@@ -6269,8 +6276,8 @@ fn the_default_entry_honours_the_serial_floor() {
     let higher = default_adapter(8, None, COMMIT, "2026-12-01", "vetted");
     let higher_bytes = default_candidate(&higher, "github").expect("candidate");
     let higher_fake = Fake(accepted_outcome(&higher_bytes));
-    let taken = taken_by(&higher_fake, &higher, &held)
-        .expect("a serial over the accepted one is taken");
+    let taken =
+        taken_by(&higher_fake, &higher, &held).expect("a serial over the accepted one is taken");
     assert_eq!(taken.record.serial(), 8);
 }
 
@@ -6280,7 +6287,13 @@ fn the_default_entry_honours_the_serial_floor() {
 /// no readable moment is no defaults file.
 #[test]
 fn the_default_list_carries_the_entry_s_serial_and_expiry() {
-    let with = default_adapter(4, Some("2026-12-31T00:00:00Z"), COMMIT, "2026-12-01", "vetted");
+    let with = default_adapter(
+        4,
+        Some("2026-12-31T00:00:00Z"),
+        COMMIT,
+        "2026-12-01",
+        "vetted",
+    );
     let bytes = default_candidate(&with, "github").expect("candidate");
     let list = parse(&bytes).expect("the candidate stands as a list");
     assert_eq!(list.serial, 4);
@@ -6296,8 +6309,8 @@ fn the_default_list_carries_the_entry_s_serial_and_expiry() {
         COMMIT,
     );
     let without = default_adapter(4, None, COMMIT, "2026-12-01", "vetted");
-    let list =
-        parse(&default_candidate(&without, "github").expect("candidate")).expect("stands as a list");
+    let list = parse(&default_candidate(&without, "github").expect("candidate"))
+        .expect("stands as a list");
     assert_eq!(
         list.expires, NO_EXPIRY,
         "a release with no expiry gives the list its farthest moment",
@@ -6317,7 +6330,13 @@ fn the_default_list_carries_the_entry_s_serial_and_expiry() {
 /// approved entry keeps running.
 #[test]
 fn an_expired_default_list_still_runs_the_taken_entry_and_turns_off_approval() {
-    let defaults = default_adapter(1, Some("2025-01-01T00:00:00Z"), COMMIT, "2026-12-01", "vetted");
+    let defaults = default_adapter(
+        1,
+        Some("2025-01-01T00:00:00Z"),
+        COMMIT,
+        "2026-12-01",
+        "vetted",
+    );
     let bytes = default_candidate(&defaults, "github").expect("candidate");
     let fake = Fake(accepted_outcome(&bytes));
     let taken = taken_by(&fake, &defaults, &AcceptedRecord::initial())
@@ -6363,8 +6382,8 @@ fn a_revoked_default_entry_falls_back_and_names_the_cause_when_none_is_left() {
     let defaults = parse_defaults(file.as_bytes()).expect("the fixture defaults");
     let bytes = default_candidate(&defaults, "github").expect("the standing entry rides the list");
     let fake = Fake(accepted_outcome(&bytes));
-    let taken =
-        taken_by(&fake, &defaults, &AcceptedRecord::initial()).expect("the newest not revoked runs");
+    let taken = taken_by(&fake, &defaults, &AcceptedRecord::initial())
+        .expect("the newest not revoked runs");
     assert_eq!(
         taken.entry.commit, COMMIT,
         "the revoked newer entry is skipped, the older standing one is taken",
@@ -6389,7 +6408,10 @@ fn a_revoked_default_entry_falls_back_and_names_the_cause_when_none_is_left() {
     );
     // A revocation the accepted record knows stands for the list's word.
     let single = default_adapter(1, None, COMMIT, "2026-12-01", "vetted");
-    let held = record_with(vec![revoked("tehas-app/tehas-plugin-review", COMMIT)], Vec::new());
+    let held = record_with(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        Vec::new(),
+    );
     assert_eq!(
         taken_by(&fake, &single, &held),
         Err(TakeRefusal::AllRevoked),

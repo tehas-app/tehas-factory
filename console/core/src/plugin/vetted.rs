@@ -999,13 +999,12 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
 /// would discard is refused here, before the port is asked. Err names
 /// why: no entry of the plugin, or an entry that is no list row.
 pub fn default_candidate(defaults: &Defaults, plugin: &str) -> Result<Vec<u8>, String> {
-    let chosen = standing(defaults, plugin, &|e| e.state == Word::Revoked)
-        .ok_or_else(|| {
-            format!(
-                "the default entries name no standing entry of {}",
-                super::shown(plugin, true)
-            )
-        })?;
+    let chosen = standing(defaults, plugin, &|e| e.state == Word::Revoked).ok_or_else(|| {
+        format!(
+            "the default entries name no standing entry of {}",
+            super::shown(plugin, true)
+        )
+    })?;
     candidate_bytes(chosen)
 }
 
@@ -1030,10 +1029,7 @@ fn candidate_bytes(of: &DefaultEntry) -> Result<Vec<u8>, String> {
         api: 1,
         about: None,
         serial: of.list_serial,
-        expires: of
-            .expires
-            .clone()
-            .unwrap_or_else(|| NO_EXPIRY.to_string()),
+        expires: of.expires.clone().unwrap_or_else(|| NO_EXPIRY.to_string()),
         plugins: vec![Plugin {
             name: of.plugin.clone(),
             about: None,
@@ -1118,7 +1114,8 @@ pub fn take_release_default(
     verifier: &dyn VettedListVerifier,
     case: &TakeCase<'_>,
 ) -> Result<Taken, TakeRefusal> {
-    let revoked = |e: &Entry| e.state == Word::Revoked || case.accepted.is_revoked(&e.repo, &e.commit);
+    let revoked =
+        |e: &Entry| e.state == Word::Revoked || case.accepted.is_revoked(&e.repo, &e.commit);
     let of = standing(case.defaults, case.plugin, &revoked).ok_or_else(|| {
         let named: Vec<&DefaultEntry> = case
             .defaults
