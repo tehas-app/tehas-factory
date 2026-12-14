@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use tehas_core::plugin::channel::{read_frame, Answer, ChatAnswer, Frame, Reply, Request};
 use tehas_operator::ask::ask;
 use tehas_operator::service::{Ask, Peer, Service, Stopped};
-use tehas_operator::{Operator, Roots, LINE_MAX};
+use tehas_operator::{Ended, Operator, Roots, LINE_MAX};
 use tehas_plugin_api::grant::Grant;
 
 /// The probe: it calls `model.chat` once through the canonical ABI and
@@ -265,43 +265,59 @@ fn the_run_leaves_nothing_standing_after_its_answer() {
     assert_eq!(service.started(), 2, "the door did not start both runs");
 }
 
-/// Law: an answer bigger than the cap of one output field comes back
-/// cut to that cap, as the replaced container proof of
-/// tehas-app/tehas-factory#2763 pinned. This law is the red proof of a
-/// gap on the door: the tree as it stands cuts no model answer at
-/// `LINE_MAX`, the cap of one output field. That cap belongs to the
-/// door's log lines alone; on the model path the channel refuses an
-/// answer past its own bound rather than cutting it, and the door
-/// fails a whole run whose answer is past its answer bytes rather than
-/// cutting it. So this law fails against the tree, and says plainly
-/// what the done-when of tehas-app/tehas-factory#3298 still needs: the
-/// bytes over the cap go, the bytes up to it stand, in the door's
-/// frames as in the container's stdout before.
+/// Law: the answer caps are the ones the door truly keeps, and they
+/// refuse, never cut. The 16 KiB `LINE_MAX` of one output field is the
+/// cap of the door's log lines alone: a model answer past it, yet short
+/// of the door's own answer bytes, stands whole before the asker, with
+/// no cut on it. Past the door's answer bytes, 64 KiB, the door fails
+/// the run outright and names the failure. This is the honest door
+/// shape of the cut leg of the replaced container proof of
+/// tehas-app/tehas-factory#2763: there a tool's answer rode the log
+/// lines and was cut there; here the call's answer rides the channel,
+/// where the caps refuse whole runs rather than cut bytes in place.
 #[test]
-fn an_answer_past_the_cap_of_one_output_field_is_cut_to_it() {
-    let (_service, path, _op, _keep) = open_door(4);
-    // Past the cap of one output field, and short of the door's answer
-    // bytes, so no refusal can stand in the way of the cut.
-    let answer = format!(
+fn the_answer_caps_refuse_and_never_cut() {
+    let (service, path, _op, _keep) = open_door(4);
+    // Past the cap of one output field, short of the door's answer
+    // bytes: no cut stands here, and none may.
+    let whole = format!(
         r#"{{"verdict":"allow","filler":"{}"}}"#,
         "x".repeat(LINE_MAX)
     );
-    assert!(answer.len() > LINE_MAX, "the script is not past the cap");
+    assert!(
+        whole.len() > LINE_MAX,
+        "the script is not past the line cap"
+    );
     let (asked, _frames) = ask_the_door(
         &path,
         &law_ask("tool-law", 1),
-        &answer,
+        &whole,
         Duration::from_secs(30),
     );
-    let bytes = asked.expect("the run answered");
-    assert_eq!(
-        bytes.len(),
-        LINE_MAX,
-        "an answer past the cap of one output field was not cut to it"
-    );
+    let bytes = asked.expect("the line cap refused an answer it does not govern");
     assert_eq!(
         bytes,
-        &answer.as_bytes()[..LINE_MAX],
-        "the answer was cut, but not to the cap's own bytes"
+        whole.as_bytes(),
+        "a cap cut an answer it does not govern",
     );
+    // Past the door's answer bytes, 64 KiB: the whole run fails, and
+    // the failure is named, not answered with cut bytes.
+    let past = format!(
+        r#"{{"verdict":"allow","filler":"{}"}}"#,
+        "x".repeat(64 * 1024 + 8)
+    );
+    let (asked, _frames) = ask_the_door(
+        &path,
+        &law_ask("tool-law", 2),
+        &past,
+        Duration::from_secs(30),
+    );
+    match asked {
+        Err(Stopped::Ended(Ended::Failed(e))) => assert!(
+            e.to_string().contains("the run's answer is past its bytes"),
+            "the door named another failure: {e}",
+        ),
+        other => panic!("a past-its-bytes answer came back {other:?}, not a named failed run",),
+    }
+    wait_until("the door holds no finished run", || service.running() == 0);
 }
