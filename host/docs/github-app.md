@@ -287,10 +287,11 @@ field value. Reads are not logged and run as they always did. `gh api graphql`
 always sends POST, a query among them, so the shim reads its method for
 nothing: it reads the first word of the query instead, and logs the call only
 when that word is `mutation`. An idle poll asks GitHub nothing but queries, and
-so adds no line. Which call is a write, and the line, are decided by
-`console gh`, which the shim execs; a read goes on to gh at once. A host whose
-console is missing or cannot be run still has a working `gh`, with the token,
-and logs nothing until the console is repaired. The poll line of `tehas
+so adds no line. Which call is a write, and the line, are decided by the gh
+wrapper, `~/tehas/libexec/tehas-gh`, which the shim execs (`console gh` on a
+home installed before it); a read goes on to gh at once. A host whose wrapper
+and console are both missing or cannot be run still has a working `gh`, with
+the token, and logs nothing until they are repaired. The poll line of `tehas
 status` counts it, and `tehas github writes` shows the last day by hour and
 by its busiest minute against GitHub's limits. A write GitHub refuses for a
 rate limit is sent once more after a minute, and only that call

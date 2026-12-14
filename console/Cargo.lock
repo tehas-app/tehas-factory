@@ -4287,6 +4287,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-gh"
+version = "0.1.0"
+dependencies = [
+ "tehas-core",
+ "tehas-github",
+]
+
+[[package]]
 name = "tehas-github"
 version = "0.1.0"
 dependencies = [

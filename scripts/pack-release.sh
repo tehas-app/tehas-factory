@@ -23,7 +23,7 @@
 #
 # Usage: scripts/pack-release.sh <tag> <out dir> --console <path>
 #                               [--arch x86_64|aarch64]
-#                               [--analytics <path>] [--mcp <path>]
+#                               [--analytics <path>] [--mcp <path>] [--gh <path>]
 #                               [--store <path>] [--attach <path>]
 #                               [--dispatch <path>] [--cycle <path>]
 #                               [--plugin-gate <path>]
@@ -45,6 +45,10 @@
 #   --mcp        the built MCP server, copied to libexec/tehas-mcp; the two are
 #                the other programs install.sh puts in libexec, and a release
 #                packed without them installs without them
+#   --gh         the built tehas-gh, copied to libexec/tehas-gh: the one gh
+#                wrapper, which the host mounts into every container; a host
+#                installed from a release packed without it runs no gh call
+#                inside a container (tehas-app/tehas-factory#4860)
 #   --store      the built state store, copied to libexec/store. install.sh
 #                makes and migrates the host's database with it, so a release
 #                packed without it installs only on a host that has one
@@ -103,7 +107,7 @@
 # Exit: 0 the tarball and its .sha256 are written, their paths on two lines;
 #       64 a bad argument (the tag is not vX.Y.Z or a prerelease, --arch names neither
 #       architecture, --console is missing, is not a file or is the tree's own
-#       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate or --adapter names no program,
+#       build, --analytics, --mcp, --gh, --store, --attach, --dispatch, --cycle, --plugin-gate or --adapter names no program,
 #       --adapter or --component is given without the other, --component names no file,
 #       --front names no program, --engine or --engine-wit is given without the
 #       other or names no file,
