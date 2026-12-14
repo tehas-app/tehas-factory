@@ -100,6 +100,15 @@ fn main() {
         writeln!(out, "cargo:rerun-if-changed=../../api/adapter/{name}").expect("cargo reads");
     }
     writeln!(out, "cargo:rerun-if-changed=build.rs").expect("cargo reads");
+    // The copy of the world this recipe makes is the bindings' only
+    // source, and it is not in version control. A warm build cache can
+    // therefore hold the recipe fresh while a fresh checkout has no
+    // copy at all, and the bindings then fail on the missing directory
+    // (tehas-app/tehas-factory#4940). Naming the products back as
+    // things to watch is what calls the recipe again to make them.
+    for name in WIT {
+        writeln!(out, "cargo:rerun-if-changed=host-wit/{name}").expect("cargo reads");
+    }
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = here.join("../../api/adapter");
     let dst = here.join("host-wit");
@@ -150,7 +159,13 @@ fn main() {
         } else {
             text
         };
-        std::fs::write(dst.join(name), text)
-            .unwrap_or_else(|why| panic!("host-wit/{name} does not write: {why}"));
+        // A copy that already stands with these very bytes is left
+        // untouched: the recipe now watches its own products, and a
+        // rewrite that changes nothing would call it back for nothing.
+        let stood = std::fs::read(dst.join(name)).ok();
+        if stood.as_deref() != Some(text.as_bytes()) {
+            std::fs::write(dst.join(name), &text)
+                .unwrap_or_else(|why| panic!("host-wit/{name} does not write: {why}"));
+        }
     }
 }
