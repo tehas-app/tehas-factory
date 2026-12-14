@@ -1636,7 +1636,11 @@ fn logging_gh(d: &TestDir, body: &str) -> (std::path::PathBuf, std::path::PathBu
     let gh = d.join("gh");
     tehas_core::testing::write_exe(
         &gh,
-        format!("#!/bin/sh\ntouch '{}'\nprintf '%s' '{}'\n", marker.display(), body),
+        format!(
+            "#!/bin/sh\ntouch '{}'\nprintf '%s' '{}'\n",
+            marker.display(),
+            body
+        ),
     )
     .unwrap();
     (gh, marker)
@@ -1652,7 +1656,11 @@ fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
     let person = d.join("person-served");
     fs::create_dir_all(&person).unwrap();
     let link = file(1, "a.png");
-    let w = Box::leak(Box::new(served_site(&format!("See {link}"), "alice", Relation::Member)));
+    let w = Box::leak(Box::new(served_site(
+        &format!("See {link}"),
+        "alice",
+        Relation::Member,
+    )));
     let dir = format!("{base}/images");
     let net = Fake::default();
     let mut run = run_of(&dir, "", "");
@@ -1670,14 +1678,20 @@ fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
         &fixed(&pairs),
         Some(&home),
         &|_lookup, _home, sock_dir| {
-            assert_eq!(sock_dir, "/run/under-law", "the entry hands the directory it settled");
+            assert_eq!(
+                sock_dir, "/run/under-law",
+                "the entry hands the directory it settled"
+            );
             Ok(Box::new(Faulty::new(FakeSite::new(w))) as Box<dyn Site>)
         },
     );
     got.expect("the served site answers the read");
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
-    assert_eq!(m["images"][0]["link"], link, "the file came from the body the port answered");
+    assert_eq!(
+        m["images"][0]["link"], link,
+        "the file came from the body the port answered"
+    );
     assert_eq!(net.fetched.borrow().len(), 1, "the one link was fetched");
     assert!(
         !marker.exists(),
@@ -1714,8 +1728,14 @@ fn a_refused_operator_refuses_by_name_and_starts_no_tool() {
         Err("the adapter host is down: no answer".to_string()),
         "the refusal is said as the host said it"
     );
-    assert!(!Path::new(&dir).join("manifest.json").exists(), "nothing was made");
-    assert!(!marker.exists(), "a refusal asks GitHub no other way: no tool stood up");
+    assert!(
+        !Path::new(&dir).join("manifest.json").exists(),
+        "nothing was made"
+    );
+    assert!(
+        !marker.exists(),
+        "a refusal asks GitHub no other way: no tool stood up"
+    );
 }
 
 #[test]
@@ -1747,7 +1767,7 @@ fn a_drop_in_that_names_no_socket_directory_refuses_by_name() {
     );
     let why = got.expect_err("a drop in that names nothing is refused, not skipped");
     assert!(
-        why.contains("names no TEHAS_ADAPTER_SOCK_VAR"),
+        why.contains("names no TEHAS_ADAPTER_SOCK_DIR"),
         "the refusal is the drop in's own words: {why}"
     );
     assert!(!marker.exists(), "the refusal sends no reader of its own");
@@ -1773,8 +1793,7 @@ fn unserved_the_entry_runs_the_tool_as_the_command_always_did() {
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(
-        m["images"][0]["link"],
-        "https://github.com/user-attachments/files/1/a.png",
+        m["images"][0]["link"], "https://github.com/user-attachments/files/1/a.png",
         "the tool's answer still names the file"
     );
     assert!(marker.exists(), "the unserved road still asks the tool");
@@ -1804,5 +1823,8 @@ fn an_installed_host_with_no_directory_named_runs_the_tool() {
         &|_lookup, _home, _dir| unreachable!("no directory was settled, so no host is asked"),
     );
     got.expect("with the plugin part never run, the read is the tool's, as today");
-    assert!(marker.exists(), "the read went to the tool, not to an operator");
+    assert!(
+        marker.exists(),
+        "the read went to the tool, not to an operator"
+    );
 }
