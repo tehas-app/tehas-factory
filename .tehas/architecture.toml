@@ -490,3 +490,36 @@ files = ["host/fun/factory/*.model.js"]
 comment = "//"
 max = 0
 why = "New at the v3 move at 0: each model is (data, props, nowMs) to a model value, the clock given in as nowMs, the DOM and the network kept in the render and shell files; the browser test in test/browser runs the models and the wire against the kit demo. A model that reads the world is a rise."
+
+# std5 (tehas-standard std5/coding.md R11, R13): the three checks std5
+# adds. Their counts at the move are departures held as ratchets.
+
+[[check]]
+id = "kit-dom-outside-render"
+rule = "R11"
+what = "std5 R11: a page draws only in its render files and the kit: no createElement, appendChild, insertBefore, replaceChildren, .append(, .prepend(, .style. or setAttribute( elsewhere"
+pattern = '''\b(createElement|createElementNS|appendChild|insertBefore|replaceChildren|setAttribute)\s*\(|\.(append|prepend)\s*\(|\.style\.'''
+files = ["host/fun/**/*.js"]
+allowed = ["host/fun/kit/**", "host/fun/**/*.render.js"]
+comment = "//"
+max = 51
+why = "At the std5 move (v2.2.0-alpha.1): the legacy dashboard draws by hand in host/fun/dock.js (21), epics-view.js (16), versions.js (7), host-bridge.js (5), dom.js (1) and factory/tehas-factory-tail.js (1). The dashboard and the host bridge are frozen through 2.x and go in 3.0 (tehas-docs roadmap r30-legacy-ui); a ratchet that only falls."
+
+[[check]]
+id = "model-imports"
+rule = "R13"
+what = "std5 R13: a model or pure module imports only models and pure modules, so it is pure through every import"
+standard = "js-inward"
+files = ["host/fun/**/*.model.js", "host/fun/**/*.pure.js", "host/fun/**/*.pure.ts"]
+only = ["host/fun/**/*.model.js", "host/fun/**/*.pure.js", "host/fun/**/*.pure.ts"]
+max = 6
+why = "At the std5 move (v2.2.0-alpha.1): the five page models import host/fun/page-data.js (ago, webHref) and host/fun/console-tabs.js, small helpers not yet named as pure modules. Each becomes a *.pure.js with its property test, and the count falls to 0."
+
+[[check]]
+id = "model-property-test"
+rule = "R13"
+what = "std5 R13: every model and pure module has a property test (fast-check, test/fast_check.mjs)"
+standard = "js-property-test"
+files = ["host/fun/**/*.model.js", "host/fun/**/*.pure.js", "host/fun/**/*.pure.ts"]
+only = ["test/**/*_test.mjs"]
+max = 0
