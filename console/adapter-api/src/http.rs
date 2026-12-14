@@ -345,6 +345,23 @@ fn operation_body<'a>(
 
 include!("http/search_rule.rs");
 
+// The fuzz bodies (#3352) drive the two readers of a graphql route as the
+// gate calls them: the body reader and the search rule. Under the default
+// build both stay private to this module, as they were.
+#[cfg(any(feature = "fuzzing", test))]
+pub(crate) fn fuzz_operation_body<'a>(
+    routes: impl Iterator<Item = &'a Route>,
+    body: Option<&[u8]>,
+    repository: Option<&str>,
+) -> Result<(&'a Route, Vec<u8>), Rule> {
+    operation_body(routes, body, repository)
+}
+
+#[cfg(any(feature = "fuzzing", test))]
+pub(crate) fn fuzz_one_repository(q: &str, repo: &str) -> bool {
+    one_repository(q, repo)
+}
+
 /// The segments of `path`, each percent-decoded, lossily, in lowercase.
 fn plain_segments(path: &str) -> Vec<String> {
     path.split('/')

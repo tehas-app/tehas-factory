@@ -19,6 +19,8 @@ parser (behind its default-off `fuzzing` feature):
 | `adapter_url` | the request gate's URL and path builder: `path_ok`, `segment_of`, the fill of a template and the rebuild of one through the gate, the first byte choosing the mode | `tehas_adapter_api::fuzz::adapter_url` |
 | `adapter_headers` | the request and answer header filters: name, value and grant extras through `sent` and `read` | `tehas_adapter_api::fuzz::adapter_headers` |
 | `adapter_origin` | the grants' origin reader `Origin::new` and the host name check `dns_name` | `tehas_adapter_api::fuzz::adapter_origin` |
+| `graphql_operation` | the persisted operation reader `Operation::new` with a text and a kind bit, and the adapter's own body bytes through `operation_body`, the first byte choosing the reader | `tehas_adapter_api::fuzz::graphql_operation` |
+| `adapter_search` | the search rule `one_repository`: a fuzzed search string and a repository's name, split at NUL | `tehas_adapter_api::fuzz::adapter_search` |
 | `adapter_frame` | the wire profile: `frame::decode`, a stream of frames through `Connection::take` and `Calls`, and a frame's body through `typed::decode`, the first byte choosing the mode | `tehas_adapter_api::fuzz::adapter_frame` |
 
 This workspace is separate from the console workspace on purpose: the
