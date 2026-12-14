@@ -412,9 +412,7 @@ mod tests {
     fn tickets_of(site: &dyn tehas_ports::Site) -> Result<Box<dyn Tickets>, String> {
         site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
             .map(|h| h as Box<dyn Tickets>)
-            .map_err(|outcome| {
-                format!("no site serves the tickets port: {}", outcome.line())
-            })
+            .map_err(|outcome| format!("no site serves the tickets port: {}", outcome.line()))
     }
 
     /// The fake's read handle with the site's raw text taken away: a site

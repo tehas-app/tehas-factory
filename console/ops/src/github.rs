@@ -2087,9 +2087,7 @@ pub fn operator_tickets(
             use tehas_ports::{Actor, Caller, Scope};
             site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
-                .map_err(|outcome| {
-                    format!("no site serves the tickets port: {}", outcome.line())
-                })
+                .map_err(|outcome| format!("no site serves the tickets port: {}", outcome.line()))
         }
         None => Ok(direct()),
     }
