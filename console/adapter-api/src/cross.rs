@@ -516,6 +516,9 @@ pub mod to {
             carrying_any: v.carrying_any.iter().map(mark).collect(),
             kind: v.kind.as_ref().map(kind),
             target: v.target.as_ref().map(|x| x.as_str().to_string()),
+            blocker: v.blocker.as_ref().map(ticket_key),
+            part: v.part.as_ref().map(ticket_key),
+            mention: v.mention.as_ref().map(ticket_key),
         }
     }
 
@@ -1795,6 +1798,9 @@ pub mod from {
                 .collect::<p::Got<Vec<_>>>()?,
             kind: v.kind.map(kind).transpose()?,
             target: v.target.map(p::TargetId::new),
+            blocker: v.blocker.map(ticket_key).transpose()?,
+            part: v.part.map(ticket_key).transpose()?,
+            mention: v.mention.map(ticket_key).transpose()?,
         })
     }
 

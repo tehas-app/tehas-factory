@@ -1897,9 +1897,10 @@ flags of `tehas setup` below are frozen in `api/surface-2.1.txt` too: names
 only, and a later release adds to them and renames none.
 `api/plugin-check.schema.json` ships in 2.1: the shape is frozen at 2.1.0
 and is only added to after it, and its 8 fields are on the surface list now.
-The other plugin schemas stay open: the open list of
-`console/tests/surface.rs` keeps them off the surface, and they are not
-contract until they leave it. Off by default; `TEHAS_PLUGIN=on` or `1`
+The other plugin schemas are
+frozen in `api/surface-2.1.txt` too, names and fields as the release ships
+them, and a later release adds to them and renames none. Off by default;
+`TEHAS_PLUGIN=on` or `1`
 turns the feature on: the three verbs that need the feature run,
 `tehas update` fetches and prepares each pinned plugin and restarts the
 gate, and install.sh installs the gate and its unit. A person's access to

@@ -1899,6 +1899,25 @@ mod tests {
         );
     }
 
+    /// What Solid 2's JSX compiler writes for a handler given as a value and
+    /// for a link or a form: `addEvent` for `onClick={props.press}` and
+    /// `claimElement` for every `<a href>` and `<form action>`. A view that
+    /// imports both in the shape the compiler writes takes them, as it does
+    /// every other name the kit's Solid exports.
+    #[test]
+    fn a_view_takes_the_helpers_the_compiler_writes_for_handlers_and_links() {
+        let m = manifest(json!({}));
+        let kept = files(&[
+            ("dist/driver/main.js", MAIN),
+            (
+                "dist/view/a.js",
+                "import { addEvent as _$addEvent, claimElement as _$claimElement, template as _$template } from \"@solidjs/web\";\n\
+                 export const view = _$template(\"<a href=\\\"#top\\\">top</a>\");\n",
+            ),
+        ]);
+        assert!(refused(&m, &kept).is_empty(), "{:?}", refused(&m, &kept));
+    }
+
     /// A git upstream stands on a host the release names, github.com
     /// today: the fetch of part 3 would go there with no credential, and
     /// another host would take it where no rule of the request gate
