@@ -107,20 +107,33 @@ pub trait Host {
     fn clean(&mut self, dir: &Path);
 }
 
-/// The programs of a host: git and gh, found once, before anything is asked of
-/// them. A program that is not there is refused before the run begins.
+/// The programs of a host: git and gh, found once, before anything is asked
+/// of them. A program that is not there is refused before the run begins,
+/// except gh where the operator's adapter serves the ports: there the finish
+/// asks its ports and runs no gh, so the tool's absence stops nothing, and
+/// a call that names it is the refusal instead.
+#[derive(Debug)]
 pub struct Live {
     git: String,
     gh: String,
 }
 
 impl Live {
-    /// The programs of the host as it is: `git` and `gh`, found on `PATH`.
+    /// The programs of the host as it is: `git` and `gh`, found on the
+    /// `PATH` value `path`, as the wiring reads it from the environment.
     /// gh is still found while the push keeps the host's git credential.
-    pub fn new() -> Result<Live, String> {
+    /// `served` says whether the preflight kept the operator's site: there
+    /// gh's absence is no refusal, and an empty name stands for the tool
+    /// that is not there. A case asks it with a path of its own, where the
+    /// tool does not stand.
+    pub fn on_path(path: &str, served: bool) -> Result<Live, String> {
         Ok(Live {
-            git: found("git")?,
-            gh: found("gh")?,
+            git: found_in(path, "git")?,
+            gh: match found_in(path, "gh") {
+                Ok(gh) => gh,
+                Err(_) if served => String::new(),
+                Err(why) => return Err(why),
+            },
         })
     }
 
@@ -145,7 +158,15 @@ impl Host for Live {
                 return missing("a call of git was asked without the pins")
             }
             "git" => self.git.as_str(),
-            "gh" => self.gh.as_str(),
+            // Served, the tool may be nowhere: a call that names it is the
+            // refusal, in the words a found-and-missing lookup has always
+            // said. The ports answer what the run really asks.
+            "gh" => {
+                if self.gh.is_empty() {
+                    return missing("gh is not on PATH");
+                }
+                self.gh.as_str()
+            }
             "" => return missing("no program was named"),
             other => other,
         };
@@ -181,10 +202,9 @@ pub fn dir_exists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
 }
 
-/// The first `PATH` directory holding `name` as something runnable, as
-/// `command -v` answers.
-fn found(name: &str) -> Result<String, String> {
-    let path = std::env::var("PATH").unwrap_or_default();
+/// The first directory of the `PATH` value `path` holding `name` as
+/// something runnable, as `command -v` answers.
+fn found_in(path: &str, name: &str) -> Result<String, String> {
     path.split(':')
         .find_map(|dir| {
             let p = Path::new(dir).join(name);
