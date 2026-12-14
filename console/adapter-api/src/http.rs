@@ -61,7 +61,11 @@
 
 pub mod grant;
 pub mod held;
+// The fuzz bodies reach the same rules the gate calls.
+#[cfg(not(any(feature = "fuzzing", test)))]
 mod rules;
+#[cfg(any(feature = "fuzzing", test))]
+pub(crate) mod rules;
 pub mod wire;
 
 use std::collections::BTreeSet;
