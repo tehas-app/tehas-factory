@@ -542,8 +542,9 @@ fn account_key(key: &str) -> bool {
 /// a label's name is not one. A query key named for a repository or an
 /// account (`account_key`) is refused: the adapter gives its value. On
 /// every kind of route the first segment is a plain literal. A rest route
-/// is under `/repos/` of the instance's repository alone (`under_repos`)
-/// or one of the two account reads (`account_read`), the account of an id
+/// is under `/repos/` of the instance's repository alone (`under_repos`),
+/// the changes search page the rule admits (`changes_search_page`), or
+/// one of the two account reads (`account_read`), the account of an id
 /// and the account of a login, read only and credential gated as the
 /// repository reads are; a graphql route is a POST to the endpoint alone,
 /// its path compared exactly; a sink's path is held by `sink_path`.
@@ -587,6 +588,7 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
     }
     match r.kind {
         routes::RouteKind::Rest => match under_repos(&segments, repository, &instance)
+            || changes_search_page(r)
             || account_read(&segments, r.method)
         {
             true => Ok(()),
@@ -645,6 +647,35 @@ fn under_repos(
         && !places[2..].iter().any(|s| {
             s.contains('%') || s.eq_ignore_ascii_case("repos") || s.eq_ignore_ascii_case("networks")
         })
+}
+
+/// Whether the rest route `r` is the search page of the changes delta
+/// that the rule admits (tehas-app/tehas-factory#4897): a GET to exactly
+/// the search of issues, both words as written, holding no variable, and
+/// naming its search words: one `q` key of a text, which the gate holds
+/// to the instance's repository alone by the factory's own search rule,
+/// so the only repository the read can name is the instance's. The page
+/// answers the changes after the point in time a cursor names, oldest
+/// first, under the same credential and page rules as the pages by
+/// position. Every other path under the search word keeps the
+/// `under_repos` refusal.
+fn changes_search_page(r: &routes::Route) -> bool {
+    if r.method != Some(routes::Method::Get) || !r.variables.is_empty() {
+        return false;
+    }
+    let segments: Vec<&str> = match r.path.as_deref() {
+        Some(p) => p.split('/').collect(),
+        None => return false,
+    };
+    let [_, first, item] = segments[..] else {
+        return false;
+    };
+    if first != "search" || item != "issues" {
+        return false;
+    }
+    r.keys.iter().any(|(k, ty)| {
+        k == "q" && matches!(typed(ty), Ok((Type::Text(_), false, false)))
+    })
 }
 
 /// Whether a rest path is one of the two account reads the rule admits
