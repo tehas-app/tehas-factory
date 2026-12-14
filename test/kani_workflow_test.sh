@@ -27,7 +27,7 @@ t_contains "$job" 'ref: ${{ inputs.commit }}'
 t_contains "$job" 'test "$(git rev-parse HEAD)" = "$COMMIT"'
 
 t_case "the proofs have a runner of their own"
-t_contains "$job" '    runs-on: [self-hosted, kani]'
+t_contains "$job" '    runs-on: [self-hosted, "kani-shard-${{ matrix.shard }}"]'
 t_lacks "$job" 'speedlane'
 
 t_case "the proofs run last: they need every other job of the run"
