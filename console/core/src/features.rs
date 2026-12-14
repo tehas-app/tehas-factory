@@ -309,6 +309,93 @@ pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Optio
         && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
 }
 
+/// Where the adapter host's socket directory for this instance is, the
+/// three answers a caller of the adapter host acts on: `Ok(Some(dir))`
+/// names the directory its operator is asked at, `Ok(None)` means this
+/// instance has no adapter host and the caller reads GitHub directly, as
+/// the poll's callers do, and `Err` is the line naming what stands in the
+/// way, so a person can act on it.
+///
+/// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and naming a directory in `lookup`:
+///     that directory, any spaces about the value trimmed away. A value
+///     that is empty or only spaces counts as unset for the environment;
+///     a blank value in the drop in is refused by name under (b). (b)
+///     Else the drop in that
+///     `bootstrap.sh plugins` leaves for the dispatcher's unit,
+///     `HOME`/.config/systemd/user/tehas-dispatch.service.d/
+///     tehas-adapter.conf, read from the person's home as `lookup` gives
+///     it: the directory its `Environment` line names, spaces about it
+///     trimmed; a drop in that
+///     cannot be read, that names no `TEHAS_ADAPTER_SOCK_DIR`, or that
+///     names a blank one, is refused by name. Only the one form that
+///     `bootstrap.sh` writes is read, `Environment=TEHAS_ADAPTER_SOCK_DIR=
+///     <dir>`: any other form of the line is refused by name. (c) Else,
+///     with no drop in: no adapter host for this instance. The plugin
+///     part is what serves an instance with an adapter host: every
+///     release install carries the adapter's program in libexec, so
+///     that program alone is no evidence and the drop in is the one left.
+pub fn adapter_sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, String> {
+    if let Some(dir) = lookup(ADAPTER_SOCK_VAR)
+        .map(|dir| dir.trim().to_string())
+        .filter(|dir| !dir.is_empty())
+    {
+        return Ok(Some(dir));
+    }
+    // (b) The drop in of the dispatcher's unit, under the person's home:
+    // the units take the directory from that file, and a run from a login
+    // shell asks the same file when the environment names nothing.
+    let Some(home) = lookup("HOME").filter(|home| !home.is_empty()) else {
+        return Ok(None);
+    };
+    let drop_in = std::path::Path::new(&home)
+        .join(".config/systemd/user/tehas-dispatch.service.d")
+        .join("tehas-adapter.conf");
+    // What stands where the drop in should be is itself the answer only
+    // when it says it is gone: a directory on the path that gives no
+    // search, and a link whose target is gone, are not an absent drop in.
+    // Only the plain NotFound is the absence; every other failed sight,
+    // and every failed read of an entry that was sighted, is the refusal
+    // by name, so no half-seen drop in sends the caller to gh.
+    match std::fs::symlink_metadata(&drop_in) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(refuse_the_drop_in(&drop_in, "cannot be read")),
+        Ok(_) => {}
+    }
+    let text = std::fs::read_to_string(&drop_in)
+        .map_err(|_| refuse_the_drop_in(&drop_in, "cannot be read"))?;
+    // The line the units take the directory from, last one wins as the
+    // unit manager reads the file; one pair of surrounding double quotes
+    // comes off the value, the only wrapping such a line can carry.
+    let named = text.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix("Environment=TEHAS_ADAPTER_SOCK_DIR=")
+            .map(|value| value.trim().trim_matches('"').trim().to_string())
+    });
+    match named {
+        None => Err(refuse_the_drop_in(
+            &drop_in,
+            "names no TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) if dir.trim().is_empty() => Err(refuse_the_drop_in(
+            &drop_in,
+            "names a blank TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) => Ok(Some(dir)),
+    }
+}
+
+/// The reason a drop in that stands where the units' directory should be
+/// named gives none: the line names the file itself, the setting it should
+/// hold, and the directory the units take there. It never sends the person
+/// to unset the environment: on this branch that is no way to read GitHub.
+pub fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
+    format!(
+        "{}: the drop in of the tehas dispatcher unit at {} {said}; the tehas units take the adapter host's socket directory in that file, under /var/lib/tehas/<id>/sock; fix it and run again",
+        ADAPTER_SOCK_VAR,
+        path.display(),
+    )
+}
+
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
 /// every other run of it to `off`. Read when this crate is compiled, never
 /// while a program runs; rustc names it in the build's dependencies, so cargo
