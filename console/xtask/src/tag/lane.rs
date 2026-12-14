@@ -656,10 +656,7 @@ mod tests {
             TAG.strip_prefix('v').expect("a tag carries its v"),
             "the entry names the candidate's version"
         );
-        assert_eq!(
-            e.commit, COMMIT,
-            "the entry names the candidate's commit"
-        );
+        assert_eq!(e.commit, COMMIT, "the entry names the candidate's commit");
     }
 
     /// When the adapter's pin names a FINAL release, the default entry
