@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use tehas_core::plugin::channel::{read_frame, Answer, ChatAnswer, Frame, Reply, Request};
 use tehas_operator::ask::ask;
 use tehas_operator::service::{Ask, Peer, Service, Stopped};
-use tehas_operator::{Operator, Roots};
+use tehas_operator::{Operator, Roots, LINE_MAX};
 use tehas_plugin_api::grant::Grant;
 
 /// The probe: it calls `model.chat` once through the canonical ABI and
@@ -266,3 +266,43 @@ fn the_run_leaves_nothing_standing_after_its_answer() {
     assert_eq!(service.started(), 2, "the door did not start both runs");
 }
 
+/// Law: an answer bigger than the cap of one output field comes back
+/// cut to that cap, as the replaced container proof of
+/// tehas-app/tehas-factory#2763 pinned. This law is the red proof of a
+/// gap on the door: the tree as it stands cuts no model answer at
+/// `LINE_MAX`, the cap of one output field. That cap belongs to the
+/// door's log lines alone; on the model path the channel refuses an
+/// answer past its own bound rather than cutting it, and the door
+/// fails a whole run whose answer is past its answer bytes rather than
+/// cutting it. So this law fails against the tree, and says plainly
+/// what the done-when of tehas-app/tehas-factory#3298 still needs: the
+/// bytes over the cap go, the bytes up to it stand, in the door's
+/// frames as in the container's stdout before.
+#[test]
+fn an_answer_past_the_cap_of_one_output_field_is_cut_to_it() {
+    let (_service, path, _op, _keep) = open_door(4);
+    // Past the cap of one output field, and short of the door's answer
+    // bytes, so no refusal can stand in the way of the cut.
+    let answer = format!(
+        r#"{{"verdict":"allow","filler":"{}"}}"#,
+        "x".repeat(LINE_MAX)
+    );
+    assert!(answer.len() > LINE_MAX, "the script is not past the cap");
+    let (asked, _frames) = ask_the_door(
+        &path,
+        &law_ask("tool-law", 1),
+        &answer,
+        Duration::from_secs(30),
+    );
+    let bytes = asked.expect("the run answered");
+    assert_eq!(
+        bytes.len(),
+        LINE_MAX,
+        "an answer past the cap of one output field was not cut to it"
+    );
+    assert_eq!(
+        bytes,
+        &answer.as_bytes()[..LINE_MAX],
+        "the answer was cut, but not to the cap's own bytes"
+    );
+}
