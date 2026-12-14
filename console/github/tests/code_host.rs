@@ -583,6 +583,7 @@ fn a_cursor_the_site_did_not_write_is_refused_by_name() {
         "7-c",
         "7-x3",
         "7-c-3",
+        "7-",
     ] {
         let (mut gh, asked) = adapter("acme/delta");
         let cursor = Cursor::new(text);

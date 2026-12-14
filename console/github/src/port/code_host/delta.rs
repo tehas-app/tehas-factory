@@ -81,7 +81,7 @@ fn cursor_of(k: Key) -> Cursor {
 /// The key a cursor word names: None for words the site did not write.
 fn key_of(c: &Cursor) -> Option<Key> {
     let (secs, rest) = c.as_str().split_once('-')?;
-    let (tag, id) = rest.split_at(1);
+    let (tag, id) = rest.split_at_checked(1)?;
     let list = match tag {
         "c" => List::Change,
         "m" => List::Comment,
