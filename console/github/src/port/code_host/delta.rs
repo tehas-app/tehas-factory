@@ -270,6 +270,25 @@ impl GitHub {
         let next = merged
             .last()
             .map(|(k, _)| cursor_of(*k))
+            .or_else(|| {
+                // An empty page under a notes ceiling must not hold the
+                // cursor where it is: the pages would be read again
+                // forever and the unread tail would never be reached.
+                // Every unread note is newer than the ceiling, or
+                // shares its second under a higher id than any key the
+                // ceiling can name, and nothing was delivered, so the
+                // cursor may stand at the ceiling itself: the next
+                // read's since filter returns it and the tail moves.
+                note_ceil
+                    .filter(|c| after.is_none_or(|a| *c > a.at))
+                    .map(|c| {
+                        cursor_of(Key {
+                            at: c,
+                            list: List::Comment,
+                            id: u64::MAX,
+                        })
+                    })
+            })
             .or(after.map(cursor_of))
             .unwrap_or_else(|| {
                 cursor_of(Key {
@@ -517,6 +536,15 @@ impl GitHub {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
                 last = Some(id);
+                // The ceiling of the read comes from EVERY note it
+                // read, standing or not: the list is ordered by this
+                // time, so it bounds the unread tail whether or not
+                // this note stands on a change. A note of no issue at
+                // all is read too, and its time counts; one without a
+                // created_at is malformed, as the order says nothing
+                // without it.
+                let created = time(f.created_at.as_deref())?;
+                last_created = Some(created);
                 let (Some(issue), Some(link)) = (f.issue_url.as_deref(), f.html_url.as_deref())
                 else {
                     continue;
@@ -546,8 +574,6 @@ impl GitHub {
                 if !stands {
                     continue;
                 }
-                let created = time(f.created_at.as_deref())?;
-                last_created = Some(created);
                 let updated = time(f.updated_at.as_deref())?;
                 if updated < created {
                     return Err(Outcome::Unread(Unread::Inconsistent));

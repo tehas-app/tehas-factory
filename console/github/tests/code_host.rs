@@ -752,6 +752,135 @@ fn a_comments_list_past_its_cap_pages_with_a_next_that_resumes() {
     );
 }
 
+/// The time of the plain note `id`: one a second from
+/// 2026-01-01T00:00:01Z, so note 3000 closes the cap at 00:50:00 and
+/// note 3001 stands at 00:50:01.
+fn plain_at(id: usize) -> String {
+    let secs = id as i64;
+    format!(
+        "2026-01-01T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+/// A runner for `acme/delta` whose comments are the cap's thirty full
+/// pages of plain issue notes on issue 9 with one pull request note on
+/// change 12 at the head of the thirty-first page, and whose pull
+/// question answers change 12 alone, updated at 00:59:00: the capped
+/// comments read sees plain notes only. Only notes last edited at or
+/// after `since` stand in the list, as the host filters them.
+struct PlainFlood {
+    asked: Asked,
+}
+
+impl GhRunner for PlainFlood {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            return Ok(format!(
+                r#"{{"data":{{"repository":{{"databaseId":7040,"pullRequests":{{"totalCount":1,"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
+                delta_pull(12, "2026-01-01T00:59:00Z"),
+            ));
+        }
+        let query = args
+            .get(1)
+            .and_then(|p| p.strip_prefix("repos/acme/delta/issues/comments?"))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        let mut page = 0;
+        let mut since = String::new();
+        for pair in query.split('&') {
+            if let Some(p) = pair.strip_prefix("page=") {
+                page = p.parse().map_err(|_| "no page of the comments")?;
+            } else if let Some(s) = pair.strip_prefix("since=") {
+                since = s.to_string();
+            }
+        }
+        let from = match since.is_empty() {
+            true => 1,
+            false => (1..=3001)
+                .find(|id| plain_at(*id) >= since)
+                .unwrap_or(3002),
+        };
+        let first = (page - 1) * 100 + 1;
+        let notes: Vec<String> = (from + first - 1..=(from + page * 100 - 1).min(3001))
+            .map(|id| {
+                let at = plain_at(id);
+                let (issue_url, link) = match id {
+                    3001 => (
+                        "https://api.github.com/repos/acme/delta/issues/12".to_string(),
+                        format!("https://github.com/acme/delta/pull/12#issuecomment-{id}"),
+                    ),
+                    _ => (
+                        "https://api.github.com/repos/acme/delta/issues/9".to_string(),
+                        format!("https://github.com/acme/delta/issues/9#issuecomment-{id}"),
+                    ),
+                };
+                format!(
+                    r#"{{"id":{id},"html_url":"{link}","issue_url":"{issue_url}","body":"Note {id}.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}}}}"#
+                )
+            })
+            .collect();
+        Ok(format!("[{}]", notes.join(",")))
+    }
+}
+
+#[test]
+fn a_capped_notes_read_of_plain_issue_comments_never_loses_the_note_under_it() {
+    // The manager's decision 505 scenario, found by reading: after the
+    // cursor stand thirty full pages of plain issue notes and, on the
+    // page the cap stops before, one note of a pull request, with a
+    // change updated after them all. The ceiling comes from EVERY note
+    // read, plain or not: the capped read holds the change it cannot
+    // prove, hands a cursor past the notes it read, and the read after
+    // brings the note and the change, each once. A ceiling of standing
+    // notes only leaves the list ended at nothing, the change passes,
+    // the cursor names its time, and the note under the cap is excluded
+    // by the since filter for good.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/delta",
+        Box::new(PlainFlood {
+            asked: Arc::clone(&asked),
+        }),
+    )
+    .on_clock(delta_now);
+    let after = Cursor::new("1767225600-c0");
+    let first = gh
+        .delta(Some(&after), ALL_MAX)
+        .expect("a capped read of plain notes is a page, not a loss");
+    assert!(first.more, "the capped notes read ended the list");
+    assert!(
+        first.changes.is_empty(),
+        "a change of 00:59:00 stands under a notes ceiling of 00:50:00: the note beyond the cap would be passed over"
+    );
+    assert!(
+        first.comments.is_empty(),
+        "a plain issue note never stands on a change"
+    );
+    let second = gh
+        .delta(Some(&first.next), ALL_MAX)
+        .expect("the read after the held cursor resumes");
+    assert!(
+        second
+            .comments
+            .iter()
+            .any(|(no, c)| no.get() == 12 && c.id.as_str() == "3001"),
+        "the note on the thirty-first page was lost for good, next was {:?}",
+        first.next
+    );
+    assert!(
+        second.changes.iter().any(|d| d.no.get() == 12),
+        "the change was lost for good, next was {:?}",
+        first.next
+    );
+    assert!(
+        !second.more,
+        "the short reads after the held cursor do not end the delta"
+    );
+}
+
 /// A runner that answers the delta's questions of `acme/vast` with 5100
 /// open pull requests, number n updated minute n of 2026, in the order
 /// the question asks: newest first, or oldest first for the question the
