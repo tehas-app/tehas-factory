@@ -715,6 +715,12 @@ enum Probe {
     Count,
     /// The list of the tickets carrying the epic mark.
     CarryingOne,
+    /// The list of the tickets ticket 7 blocks.
+    BlockerOne,
+    /// The list of the tickets that are parts of ticket 7.
+    PartOne,
+    /// The list of the tickets that mention ticket 7.
+    MentionOne,
     /// The parts of ticket 7.
     Parts,
     /// The recorded tickets, several at once.
@@ -845,6 +851,33 @@ impl Probe {
             Probe::CarryingOne => {
                 let one = Filter {
                     carrying: vec![Mark::Epic],
+                    ..Filter::default()
+                };
+                s.tickets(&full(), C)
+                    .and_then(|mut h| h.list(&one, b(50)))
+                    .map(drop)
+            }
+            Probe::BlockerOne => {
+                let one = Filter {
+                    blocker: Some(k(7)),
+                    ..Filter::default()
+                };
+                s.tickets(&full(), C)
+                    .and_then(|mut h| h.list(&one, b(50)))
+                    .map(drop)
+            }
+            Probe::PartOne => {
+                let one = Filter {
+                    part: Some(k(7)),
+                    ..Filter::default()
+                };
+                s.tickets(&full(), C)
+                    .and_then(|mut h| h.list(&one, b(50)))
+                    .map(drop)
+            }
+            Probe::MentionOne => {
+                let one = Filter {
+                    mention: Some(k(7)),
                     ..Filter::default()
                 };
                 s.tickets(&full(), C)
@@ -1061,6 +1094,9 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
     ("tickets", L("count_is_the_lists_length"), Why::HostWords, &[P::Count]),
     ("tickets", L("carrying_any_takes_any_of_the_marks"), Why::HostWords, &[P::CarryingOne]),
+    ("tickets", L("blocker_takes_the_tickets_it_blocks"), Why::HostWords, &[P::BlockerOne]),
+    ("tickets", L("part_takes_the_parts_of_it"), Why::HostWords, &[P::PartOne]),
+    ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::HostWords, &[P::MentionOne]),
     ("tickets", L("a_parent_holds_its_parts"), Why::HostWords, &[P::Parts]),
     ("tickets", L("a_stable_id_survives_a_move"), Why::HostWords, &[P::Several]),
     ("tickets", L("stable_ids_are_each_ones"), Why::HostWords, &[P::Several]),
@@ -2003,6 +2039,22 @@ fn tickets_laws() {
             &[Mark::Epic, Mark::State(State::Running)],
             b(50),
         )
+    });
+    score.law("blocker_takes_the_tickets_it_blocks", || {
+        let mut h = open!("tickets", t());
+        // Ticket 7, tests/recorded/issue-7/issue.json.
+        laws::tickets::blocker_takes_the_tickets_it_blocks(h.as_mut(), &k(7), b(50))
+    });
+    score.law("part_takes_the_parts_of_it", || {
+        let mut h = open!("tickets", t());
+        // Ticket 7, tests/recorded/issue-7/issue.json.
+        laws::tickets::part_takes_the_parts_of_it(h.as_mut(), &k(7), b(50))
+    });
+    score.law("mention_takes_the_tickets_that_mention_it", || {
+        let mut h = open!("tickets", t());
+        // Ticket 7, tests/recorded/issue-7/issue.json; the law's row
+        // holds the call, so this ask stands for the shape it names.
+        laws::tickets::mention_takes_the_tickets_that_mention_it(h.as_mut(), &k(7), &[k(8)], b(50))
     });
     score.law("a_mark_event_names_the_marks_id", || {
         let mut h = open!("tickets", tw());

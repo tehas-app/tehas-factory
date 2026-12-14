@@ -1030,6 +1030,9 @@ fn a_list_asks_githubs_filter_and_holds_every_ticket_to_the_callers() {
         carrying_any: vec![],
         kind: None,
         target: Some(TargetId::new("3")),
+        blocker: None,
+        part: None,
+        mention: None,
     };
     // GitHub's filter narrows; a ticket it hands back that the caller's
     // filter does not take is left out.
@@ -1382,6 +1385,42 @@ fn the_count_is_the_searchs_own_figure() {
             "{filter:?}"
         );
         assert!(asked.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_filter_that_names_a_shape_is_refused() {
+    // The three shapes of the list: a blocker, a part and a mention name
+    // no site word this port can ask, so a filter that names one is
+    // refused before any request, never answered by tickets the filter
+    // does not narrow. The words are the stored form of the filter, so
+    // the refusal holds for a copy that spells the selector the same way.
+    let hold = r#""open":null,"carrying":[],"carrying_any":[],"kind":null,"target":null"#;
+    for selector in ["blocker", "part", "mention"] {
+        let words = format!(r#"{{{hold},"{selector}":{{"Number":7}}}}"#);
+        let filter: Filter = serde_json::from_str(&words).unwrap();
+        let (mut gh, asked) = stub(vec![]);
+        assert_eq!(
+            gh.list(&filter, bound(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.recent(&filter, first(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.count(&filter),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.closed_since(&filter, tehas_ports::At::new(0), bound(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert!(asked.lock().unwrap().is_empty(), "{filter:?}");
     }
 }
 

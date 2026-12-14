@@ -770,6 +770,7 @@ impl GitHub {
     /// read is then bounded by the tickets the marks name, not by every
     /// ticket of the project.
     pub(crate) fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        no_shapes(filter)?;
         if !filter.carrying_any.is_empty() {
             return self.list_marked(filter, bound);
         }
@@ -962,6 +963,18 @@ fn paged_search_question() -> String {
     )
 }
 
+/// The three shapes of the list, the ask of tehas-app/tehas-factory#4898:
+/// a blocker, a part and a mention name no word this port can ask of the
+/// site, of the search or of the list question, so a filter naming one is
+/// `Refused(Unsupported)` before any request. The plugin that reads the
+/// shapes answers them itself, on the routes its own table names.
+pub(crate) fn no_shapes(filter: &Filter) -> Got<()> {
+    if filter.blocker.is_some() || filter.part.is_some() || filter.mention.is_some() {
+        return Err(Outcome::Refused(Refusal::Unsupported));
+    }
+    Ok(())
+}
+
 /// Does the filter take this digest? The page is the site's, so every
 /// item of it is held to the caller's filter again.
 pub(crate) fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
@@ -990,6 +1003,7 @@ pub(crate) fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
     if filter.kind.is_some() || filter.target.is_some() {
         return Err(Outcome::Refused(Refusal::Unsupported));
     }
+    no_shapes(filter)?;
     let invalid = Outcome::Refused(Refusal::Invalid);
     let named = |m: &Mark| -> Got<String> {
         let word = table::label(m).ok_or_else(|| invalid.clone())?;

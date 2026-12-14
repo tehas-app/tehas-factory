@@ -620,6 +620,45 @@ mod tests {
         );
     }
 
+    /// The release repoints the adapter's default entry and its pin to
+    /// the one published candidate: the pin names the plugin release
+    /// v1.0.0-rc.9 at its commit, the pin's asset hash is that release's
+    /// published asset digest, and the default entry names the same
+    /// release, by the tag without its v and by that commit. The two
+    /// files name one release or the release does not ship (tehas-app/tehas-factory#4792).
+    #[test]
+    fn the_release_repoints_the_default_adapter_to_the_published_candidate() {
+        const TAG: &str = "v1.0.0-rc.9";
+        const COMMIT: &str = "6fe635b0f4b7f83efd4f919b8eb40f97f1517d5f";
+        const ASSET: &str = "f5c597d86ce44331ff7cf90b0a367b8c52c80db66960ea7c7d66c085b0e7b8f4";
+        let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
+            .expect("the release carries api/adapter/component.pin");
+        let pin =
+            tehas_core::features::AdapterPin::parse(&pin_text).expect("the adapter pin parses");
+        assert_eq!(pin.tag, TAG, "the pin names the published candidate");
+        assert_eq!(pin.commit, COMMIT, "the pin names the candidate's commit");
+        assert_eq!(
+            pin.asset, ASSET,
+            "the pin's asset hash is the published asset's digest"
+        );
+        let bytes = std::fs::read(repo_root().join("api/plugins-default"))
+            .expect("the release carries api/plugins-default");
+        let d = tehas_core::plugin::vetted::parse_defaults(&bytes)
+            .expect("the release's default entries parse");
+        let e = &d
+            .entries
+            .iter()
+            .find(|d| d.plugin == "github")
+            .expect("the release ships the adapter's entry")
+            .entry;
+        assert_eq!(
+            e.version,
+            TAG.strip_prefix('v').expect("a tag carries its v"),
+            "the entry names the candidate's version"
+        );
+        assert_eq!(e.commit, COMMIT, "the entry names the candidate's commit");
+    }
+
     /// When the adapter's pin names a FINAL release, the default entry
     /// names that same release and nothing else: the version is the
     /// pin's tag without the v and carries no alpha, beta or rc suffix,
