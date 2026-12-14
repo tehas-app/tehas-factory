@@ -26,6 +26,7 @@ tehas-core = { path = "../core", features = ["mask"] }
 # The tickets port: the served issue read asks it. Its fake answers the
 # served cases of this crate (#4880).
 tehas-ports = { path = "../ports" }
+tehas-adapter-api = { path = "../adapter-api" }
 
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
