@@ -37,20 +37,25 @@ own, `cargo test -p tehas-core --features mask` runs all of its corpora.
 
 ## Running a campaign
 
-Install the runner once:
+Install the runner once, at the pinned version (the newest at the time of
+pinning, and the one the nightly workflow installs):
 
 ```
-cargo install cargo-fuzz
+cargo install cargo-fuzz --locked --version 0.13.2
 ```
 
-Run a target from this directory (x86_64 Linux, as CI is):
+Run a target from this directory (x86_64 Linux, as CI is), with the
+pinned nightly toolchain and its `rust-src` component (cargo-fuzz needs a
+nightly compiler for the sanitizer flags). cargo-fuzz takes the corpus
+folder as a plain argument and the libFuzzer flags after `--`, as the
+nightly workflow runs it:
 
 ```
-cargo +stable fuzz run origins --corpus corpora/origins -max_total_time 3600
-cargo +stable fuzz run grant_paths --corpus corpora/grant_paths -max_total_time 3600
-cargo +stable fuzz run gate_answer --corpus corpora/gate_answer -max_total_time 3600
-cargo +stable fuzz run page_js --corpus corpora/page_js -max_total_time 3600
-cargo +stable fuzz run gate_paths --corpus corpora/gate_paths -max_total_time 3600
+cargo +nightly-2026-12-11 fuzz run --locked origins corpora/origins -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --locked grant_paths corpora/grant_paths -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --locked gate_answer corpora/gate_answer -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --locked page_js corpora/page_js -- -max_total_time=1800
+cargo +nightly-2026-12-11 fuzz run --locked gate_paths corpora/gate_paths -- -max_total_time=1800
 cargo +stable fuzz run door_ask --corpus corpora/door_ask -max_total_time 3600
 cargo +stable fuzz run fs_open --corpus corpora/fs_open -max_total_time 3600
 cargo +stable fuzz run run_clean --corpus corpora/run_clean -max_total_time 3600
@@ -58,9 +63,21 @@ cargo +stable fuzz run door_serve --corpus corpora/door_serve -max_total_time 36
 cargo +stable fuzz run day_book --corpus corpora/day_book -max_total_time 3600
 ```
 
-`-max_total_time 3600` caps one run at an hour: that is the nightly
-shape. A crash lands in `fuzz/artifacts/<target>/`; copy the repro file
-into `corpora/<target>/` so CI keeps running it forever.
+`-max_total_time=<seconds>` caps one run at that many seconds; the
+workflows cap it at 1800 and a dispatch asks for any other number. A
+crash lands in `fuzz/artifacts/<target>/`; copy the repro file into
+`corpora/<target>/` so CI keeps running it forever.
+
+## The nightly run
+
+Every target the manifest names runs each night on a clean hosted runner
+(`.github/workflows/fuzz.yml`): one job reads the `[[bin]]` names of
+`Cargo.toml` and hands them to the matrix, so a new target joins the
+nightly with no edit to the workflow. Each run seeds itself from
+`corpora/<target>/` and fuzzes for 1800 seconds; a person can start the
+same run at any other length. A crash is uploaded as an artifact kept for
+a week, and it moves into `corpora/<target>/` by a pull request: the job
+itself never touches the repository.
 
 ## The waiting targets
 
