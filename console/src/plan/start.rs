@@ -1062,10 +1062,7 @@ mod tests {
         let mut cmd = tokens_cmd(home);
         cmd.env(tehas_core::features::TEST_VAR, "adapter")
             .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"))
-            .env(
-                "TEHAS_GITHUB_APP_KEY",
-                home.join("no-such-key.pem"),
-            );
+            .env("TEHAS_GITHUB_APP_KEY", home.join("no-such-key.pem"));
         ran(&mut cmd)
     }
 

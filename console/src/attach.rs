@@ -388,7 +388,10 @@ fi
         }
         cmd.output().expect("the child runs");
         (
-            fs::read_to_string(&say).unwrap_or_default().trim().to_string(),
+            fs::read_to_string(&say)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
             fs::read_to_string(&record).unwrap_or_default(),
         )
     }
@@ -425,12 +428,21 @@ fi
         // repository answers.
         let (said, seen) = fetch_in_child(d.path(), None, Some(SESSION_TOKEN));
         assert_eq!(said, "rc=ok", "the session's mint did not answer the fetch");
-        assert_eq!(seen, SESSION_TOKEN, "the fetch did not take the session's mint");
+        assert_eq!(
+            seen, SESSION_TOKEN,
+            "the fetch did not take the session's mint"
+        );
         // The direct shape: the App's own stands in `GH_TOKEN` and the
         // fetch keeps taking it, as it did.
         let (said, seen) = fetch_in_child(d.path(), Some(APP_TOKEN), Some(SESSION_TOKEN));
-        assert_eq!(said, "rc=ok", "the run's own token no longer answers the fetch");
-        assert_eq!(seen, APP_TOKEN, "the fetch took another token than the run's own");
+        assert_eq!(
+            said, "rc=ok",
+            "the run's own token no longer answers the fetch"
+        );
+        assert_eq!(
+            seen, APP_TOKEN,
+            "the fetch took another token than the run's own"
+        );
         // No token at all: the private answer stops the fetch, named.
         let (said, seen) = fetch_in_child(d.path(), None, None);
         assert!(
