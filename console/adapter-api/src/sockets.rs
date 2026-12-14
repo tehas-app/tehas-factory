@@ -159,6 +159,89 @@ pub fn serves(socket: Socket, port: Port) -> bool {
     }
 }
 
+/// The ten port words the world exports, in the order the mains' laws of
+/// their sockets walk them when they open every port on their own socket.
+pub const WORLD_PORTS: [&str; 10] = [
+    "site",
+    "tickets",
+    "ticket-writes",
+    "blueprints",
+    "blueprint-writes",
+    "code-host",
+    "code-host-writes",
+    "identity",
+    "board",
+    "mint",
+];
+
+/// Whether one port, opened as `caller` over `socket` on a host served
+/// under `sock_dir`, stands opened: the read every main's law of its own
+/// socket makes when it holds each port to the table of 10.5.
+///
+/// The nine ports of the world open through the site's own method under
+/// the caller, and what comes back of the handle decides nothing: the
+/// opening stands or falls. The mint is the host's own port, asked by a
+/// cycle of its host alone: the socket a cycle works on serves it, the
+/// frame is answered on it, and with no upstream the end is the refusal
+/// the wire gives with none, unsent; a socket that does not serve it
+/// refuses the caller before anything is asked of the upstream, and only
+/// that Forbidden ending reads as not opened, so a socket that served
+/// the mint, or ended it any other way, reads as opened and fails against
+/// the table.
+pub fn opened_port(
+    site: &std::sync::Arc<dyn tehas_ports::Site>,
+    by: &tehas_ports::Actor,
+    caller: tehas_ports::Caller,
+    sock_dir: &std::path::Path,
+    socket: Socket,
+    port: Port,
+) -> bool {
+    use tehas_ports::{Outcome, Passing, Sent};
+    match port {
+        Port::Site => !site.realms().is_empty(),
+        Port::Tickets => site.tickets(by, caller).is_ok(),
+        Port::TicketWrites => site.ticket_writes(by, caller).is_ok(),
+        Port::Blueprints => site.blueprints(by, caller).is_ok(),
+        Port::BlueprintWrites => site.blueprint_writes(by, caller).is_ok(),
+        Port::CodeHost => site.code_host(by, caller).is_ok(),
+        Port::CodeHostWrites => site.code_host_writes(by, caller).is_ok(),
+        Port::Identity => site.identity(by, caller).is_ok(),
+        Port::Board => site.board(by, caller).is_ok(),
+        Port::Mint => {
+            let mut conn =
+                crate::caller::Connection::connect(sock_dir, socket).expect("the host is up");
+            let asked = conn.call(
+                Port::Mint,
+                "cycle",
+                vec![(
+                    "args".to_string(),
+                    crate::typed::encode(&(false,)).expect("a bool encodes"),
+                )],
+                None,
+                None,
+                &mut |_| None,
+            );
+            if serves(socket, Port::Mint) {
+                matches!(
+                    asked,
+                    Ok(crate::caller::End::Outcome(
+                        Outcome::Unavailable {
+                            why: Passing::Unreachable,
+                            sent: Sent::No,
+                        },
+                        None
+                    ))
+                )
+            } else {
+                !matches!(
+                    asked,
+                    Ok(crate::caller::End::Outcome(Outcome::Forbidden, None))
+                )
+            }
+        }
+    }
+}
+
 /// The listeners of the five sockets, in [`NAMES`]' order.
 pub struct Listeners {
     bound: Vec<(Socket, std::os::unix::net::UnixListener)>,
