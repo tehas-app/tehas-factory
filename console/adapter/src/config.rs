@@ -140,7 +140,22 @@ pub fn load(
         .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()))
         .map(|id| (id.to_string(), PathBuf::from(format!("{RUNS}/{id}/sock"))));
     let (id, sock_dir) = match lookup(SOCK_DIR) {
-        Some(dir) if !dir.trim().is_empty() => {
+        // The two refusals the callers already make (`operator::sock_dir`),
+        // word for word: a value set but empty, and bytes that are no text
+        // (a valid text holding the replacement character cannot be told
+        // from a lossy read), are refused by name. Only no value at all
+        // keeps the directory derived from the account name.
+        Some(dir) if dir.contains('\u{FFFD}') => {
+            return Err(format!(
+                "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text, or unset it to read GitHub directly"
+            ));
+        }
+        Some(dir) if dir.trim().is_empty() => {
+            return Err(format!(
+                "{SOCK_DIR} is set but empty: name the adapter host's socket directory, or unset it to read GitHub directly"
+            ));
+        }
+        Some(dir) => {
             let dir = PathBuf::from(dir.trim());
             let id = dir
                 .parent()
@@ -151,7 +166,7 @@ pub fn load(
                 .to_string();
             (id, dir)
         }
-        _ => derived.ok_or_else(|| {
+        None => derived.ok_or_else(|| {
             format!(
                 "{own} is no adapter host user (its name must be {USER_PREFIX}<id>) and no {SOCK_DIR} was given"
             )
@@ -237,8 +252,15 @@ pub fn from_env(own_uid: u32) -> Result<Config, String> {
     let read = |path: &str| {
         std::fs::read_to_string(path).map_err(|why| format!("{path} does not read: {why}"))
     };
+    // The socket directory is read as the callers read theirs
+    // (`operator::env`): a value whose bytes are no text is given back
+    // lossily, so `load` sees it and refuses it by name, never as unset.
+    let var = |name: &str| match name {
+        SOCK_DIR => std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()),
+        _ => std::env::var(name).ok(),
+    };
     load(
-        &|name| setting(&|n| std::env::var(n).ok(), name),
+        &|name| setting(&var, name),
         own_uid,
         &read("/etc/passwd")?,
         &read("/etc/group")?,
@@ -248,10 +270,12 @@ pub fn from_env(own_uid: u32) -> Result<Config, String> {
 /// The setting `name` as the host reads it from its environment, `var`.
 /// The upstream and its pinned keys are read as they are, so their own
 /// reader refuses a value of spaces alone: read as unset, it would be the
-/// direct path. Every other setting of spaces alone is read as unset.
+/// direct path. The socket directory too: read as unset, it would be the
+/// directory derived from the account name, while the callers refuse such
+/// a value by name. Every other setting of spaces alone is read as unset.
 fn setting(var: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
     let value = var(name);
-    if name == UPSTREAM || name == UPSTREAM_SPKI {
+    if name == UPSTREAM || name == UPSTREAM_SPKI || name == SOCK_DIR {
         return value;
     }
     value.filter(|v| !v.trim().is_empty())

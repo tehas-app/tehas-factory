@@ -96,14 +96,21 @@ fn the_host_reads_the_upstream_settings_as_they_are() {
     }
 }
 
-/// Every other setting the host reads from its environment is unset where
-/// its value is spaces alone, as before.
+/// Every setting the host reads from its environment except the upstream,
+/// its pinned keys and the socket directory is unset where its value is
+/// spaces alone, as before. Those three are read as they are, so their own
+/// readers refuse such a value by name.
 #[test]
 fn the_other_settings_of_spaces_alone_read_as_unset() {
     let spaces = |_: &str| Some(" \t".to_string());
-    for name in [REPO, RUN, COMPONENT, SOCK_DIR, LOGIN_UID, CREDENTIALS] {
+    for name in [REPO, RUN, COMPONENT, LOGIN_UID, CREDENTIALS] {
         assert_eq!(setting(&spaces, name), None, "{name}");
     }
+    assert_eq!(
+        setting(&spaces, SOCK_DIR).as_deref(),
+        Some(" \t"),
+        "the socket directory reaches its reader as it is"
+    );
     let given = |_: &str| Some("x".to_string());
     assert_eq!(setting(&given, REPO).as_deref(), Some("x"));
 }
