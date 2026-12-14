@@ -20,6 +20,15 @@ path = "src/lib.rs"
 name = "tehas-operator"
 path = "src/main.rs"
 
+[features]
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It needs no dependency of its own: the
+# door's reader, the file opens and the run-directory cleaning are the
+# crate's own, and the scratch dirs come from `std::env::temp_dir`. A
+# production build gains no new surface.
+fuzzing = []
+
 [dependencies]
 # What a gate makes of a run that ended with no answer (part 1.2).
 tehas-core = { path = "../core", features = ["mask"] }
@@ -35,6 +44,13 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 # and name section before anything runs (part 3). The version the lock
 # already holds for wasmtime 51.
 wasmparser = "0.263"
+# The opens of the run's files and the walk of its directories (openat2
+# with the resolve flags, openat one part at a time where the kernel
+# lacks it, the fstat that judges every open handle), and the door's peer
+# check (`SO_PEERCRED`, the socket's own group, the socket systemd hands
+# on standard input, spec 10.5). The one version core, cycle and the
+# adapter already use.
+rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "std"] }
 
 [dev-dependencies]
 # The read pool makers of the budget laws (tests/budget_laws.rs): the same
@@ -48,3 +64,7 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 wasm-encoder = "0.263"
 # The run's directories in the file and log laws (tests/fs_laws.rs).
 tempfile = "3"
+# The bind mount a walk law stands on (tests/walk_laws.rs), where the
+# host may refuse it and the law says so, and the pipe a gift law gifts
+# to the door (src/service.rs).
+rustix = { version = "1", default-features = false, features = ["mount", "pipe"] }

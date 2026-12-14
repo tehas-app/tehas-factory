@@ -1,0 +1,1107 @@
+//! The door every ask of a run passes (spec 10.5 and 10.10, parts 1.2
+//! and 1.4): the peer check on the kernel's own credentials, the socket
+//! and its directory, the cap that reuses the operator's slots, the
+//! keyed ask that ties every answer to its ask, and the endings the
+//! door produces for a run that never answered. A law drives the door
+//! through a client of its own, on the door's socket or a pair of
+//! connected ones, and reads the endings the way `crate::ask` reads
+//! them: nothing that is no answer may read as one.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io::Write;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
+use tehas_core::plugin::gate::{Gated, NoAnswer};
+use tehas_operator::ask::{ask, connect, gate_of};
+use tehas_operator::service::{
+    self, accepts, Answer as DoorAnswer, Ask, Cred, Peer, Service, Stopped, DOOR_REFUSALS, REFUSALS,
+};
+use tehas_operator::{Ended, Operator, Roots};
+use tehas_plugin_api::grant::Grant;
+
+/// The probe: it imports every port the door links, exports each again,
+/// and its driver asks `git.head` before answering the gate allow, so a
+/// law can hold a run inside that one host call.
+const PROBE: &str = include_str!("service_laws/probe.wat");
+
+/// The gate's allow, as the probe's driver answers it.
+const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
+
+/// The sha the scripted core answers `git.head` with.
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The run's ctx, a gate's own.
+const CTX: &str = r#"{"trigger":"gate"}"#;
+
+// The peer, as the kernel of this process holds it.
+
+/// Our uid and gid, read as the door reads a peer's: the kernel's record
+/// of the live process.
+fn me() -> (u32, u32) {
+    let (_ours, theirs) = UnixStream::pair().expect("a connection");
+    let cred = service::cred_of(&theirs).expect("the kernel reads its peer");
+    (cred.uid, cred.gid)
+}
+
+/// The peer the door of a law admits: this process, with its own group.
+fn my_peer() -> Peer {
+    let (uid, gid) = me();
+    Peer::new(uid, "law".to_string(), "lawgrp".to_string(), gid)
+}
+
+/// A group id this process is not.
+fn foreign_gid() -> u32 {
+    let (_, gid) = me();
+    let mut at = 400_000u32;
+    while gid == at {
+        at += 1;
+    }
+    at
+}
+
+// The scripted core side of a run's channel.
+
+/// How one law's ask of the door came back.
+type Asked = Result<Vec<u8>, Stopped>;
+
+/// What the scripted core side of a run was sent.
+type Seen = Arc<Mutex<Vec<Frame>>>;
+
+/// What the scripted core does with the next call it is sent.
+#[derive(Clone, Copy)]
+enum Script {
+    /// Answers it at once.
+    Say,
+    /// Takes it, holds it until the law releases, then answers it.
+    Hold,
+}
+
+/// A door the law can release: every held call waits here.
+#[derive(Clone)]
+struct Release(Arc<(Mutex<bool>, Condvar)>);
+
+impl Release {
+    fn new() -> Release {
+        Release(Arc::new((Mutex::new(false), Condvar::new())))
+    }
+
+    fn hold(&self) {
+        let (lock, cv) = &*self.0;
+        let mut held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*held {
+            held = cv.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn go(&self) {
+        let (lock, cv) = &*self.0;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        cv.notify_all();
+    }
+}
+
+/// The core's end of a run's channel: it answers every call with the
+/// head sha, holds each scripted `Hold` until the release, and records
+/// every frame it was sent.
+fn core_side(
+    scripts: Vec<Script>,
+    release: Release,
+    mut theirs: UnixStream,
+    seen: Arc<Mutex<Vec<Frame>>>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut scripts: VecDeque<Script> = scripts.into();
+        while let Ok(frame) = read_frame(&mut theirs) {
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(frame.clone());
+            if matches!(scripts.pop_front(), Some(Script::Hold)) {
+                release.hold();
+            }
+            let body = Reply::Answer(Answer::Text(SHA.to_string()))
+                .encode(frame.call)
+                .expect("the script's reply");
+            let answer = Frame {
+                call: frame.call,
+                id: frame.id,
+                body,
+            };
+            let _ = theirs.write_all(&answer.encode().expect("a frame"));
+        }
+    })
+}
+
+// The door and its asks.
+
+/// A door serving its own socket in a thread of its own, with the
+/// operator's own directory ready under the keeper's place for it to
+/// build runs in; the keeper holds both.
+fn open_door(
+    operator: Operator,
+    peer: Peer,
+    group_text: String,
+) -> (Arc<Service>, PathBuf, tempfile::TempDir) {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("op.sock");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let service = Arc::new(Service::new(
+        operator,
+        peer,
+        group_text,
+        op_dir(keep.path()),
+    ));
+    let door = service.clone();
+    thread::spawn(move || {
+        let _ = door.serve(&listener);
+    });
+    (service, path, keep)
+}
+
+/// One ask of the door: the probe's bytes, this plugin, these grants.
+/// The asker's roots carry nothing the door does not overwrite: the run's
+/// `/out` and `/work` are the door's to build.
+fn law_ask(plugin: &str, key: u64) -> Ask {
+    let mut a = Ask::new(
+        plugin.to_string(),
+        vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
+        30_000,
+        CTX.to_string(),
+        Roots::new(""),
+        PROBE.as_bytes().to_vec(),
+    );
+    a.key = key;
+    a.id = 1;
+    a
+}
+
+/// The operator's own directory for a law's door, standing under `keep`
+/// at 0700 as the instance's bootstrap makes it.
+fn op_dir(keep: &Path) -> PathBuf {
+    let op = keep.join("var/op");
+    fs::create_dir_all(&op).expect("the operator's directory");
+    fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("the door's own 0700");
+    op
+}
+
+/// One full ask of the door, on a connection of its own: the asker's
+/// answer, and the frames its channel's core side was sent. The core
+/// side answers as `scripts` says; a `Hold` stays held until `go`.
+fn ask_the_door(
+    path: &Path,
+    a: &Ask,
+    scripts: Vec<Script>,
+    release: &Release,
+    limit: Duration,
+) -> (Asked, Seen) {
+    let mut stream = UnixStream::connect(path).expect("the door's socket");
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    // The core side ends on its own once the door end of the channel
+    // closes and its held calls are released; no law needs its joining.
+    drop(core_side(scripts, release.clone(), theirs, seen.clone()));
+    let answer = ask(&mut stream, a, &ours, limit);
+    drop(ours);
+    (answer, seen)
+}
+
+/// Wait until `test` holds, or fail: a law never spins forever.
+fn wait_until(label: &str, test: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !test() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{label} never held"
+        );
+        thread::yield_now();
+    }
+}
+
+// The peer: a wrong user and a peer without the group never start a run.
+
+#[test]
+fn a_wrong_user_is_refused_before_the_run() {
+    let (uid, gid) = me();
+    // The table of the check, on the kernel's numbers: any uid but the
+    // instance's login user is refused, whoever its group is.
+    for foreign in [0, uid.wrapping_add(1), uid.wrapping_add(100_000), u32::MAX] {
+        let cred = Cred {
+            uid: foreign,
+            gid,
+            pid: 4242,
+        };
+        assert_eq!(
+            accepts(&cred, &my_peer(), ""),
+            Err(REFUSALS[1]),
+            "uid {foreign} passed the check"
+        );
+    }
+    // The door itself: a peer of another uid gets the refusal, and no
+    // run starts, thread or slot. A refused door answers and closes its
+    // connection, and the close can beat the asker's own writes: the ask
+    // then reads as `Crashed` before the refusal does. The refusal the
+    // door sent stands on the connection all the same, so the law reads
+    // the wire itself when the ask ends crashed: only the door's own
+    // peer refusal, answered keyed at zero, is the refusal, and an
+    // ending that left no refusal on the wire is no refusal.
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let service = Arc::new(Service::new(
+        Operator::new(4).expect("an operator"),
+        Peer::new(
+            uid.wrapping_add(100_000),
+            "law".to_string(),
+            "lawgrp".to_string(),
+            gid,
+        ),
+        String::new(),
+        op_dir(keep.path()),
+    ));
+    let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+    let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+    let a = law_ask("law", 11);
+    let door = service.clone();
+    let handle = thread::spawn(move || door.handle(&mut door_end));
+    let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
+    handle.join().expect("the door answered");
+    let why = match answer {
+        Err(Stopped::Peer(why)) => why,
+        // The close won the race with the asker's writes. What the door
+        // left on the connection decides: its own peer refusal keyed at
+        // zero, or no law at all. A crash for another reason left no
+        // refusal there and still fails here.
+        Err(Stopped::Crashed) => {
+            let (key, id, answer) = service::read_answer(&mut asker)
+                .expect("the door ended crashed and left no refusal on the connection");
+            assert_eq!((key, id), (0, 0), "the refusal came with a key");
+            match answer {
+                DoorAnswer::Peer(why) => why,
+                other => panic!("the door left {other:?} on the connection, not a peer refusal"),
+            }
+        }
+        other => panic!("the wrong user got further: {other:?}"),
+    };
+    assert_eq!(why, REFUSALS[1], "{why}");
+    let stopped = Stopped::Peer(why);
+    assert_eq!(
+        gate_of(Err(&stopped)),
+        Gated::Unavailable(NoAnswer::Down),
+        "a refused peer must hold the gate"
+    );
+    assert_eq!(service.started(), 0, "a refused peer started a run");
+    assert_eq!(service.running(), 0, "the door holds a refused run");
+}
+
+#[test]
+fn a_peer_without_the_instance_group_is_refused() {
+    let (uid, gid) = me();
+    let foreign = foreign_gid();
+    let want = Peer::new(uid, "law".to_string(), "lawgrp".to_string(), foreign);
+    // The table of the check, over the group: the instance's group as
+    // the peer's own admits, the group file giving it to the login user
+    // admits, and without either, nothing does. A peer with no process
+    // behind it is refused first.
+    assert_eq!(
+        accepts(
+            &Cred {
+                uid,
+                gid: foreign,
+                pid: 7,
+            },
+            &want,
+            ""
+        ),
+        Ok(()),
+        "the group as the peer's own must admit"
+    );
+    assert_eq!(
+        accepts(
+            &Cred { uid, gid, pid: 7 },
+            &want,
+            &format!("lawgrp:x:{foreign}:law")
+        ),
+        Ok(()),
+        "the group file must admit the login user it lists"
+    );
+    assert_eq!(
+        accepts(&Cred { uid, gid, pid: 7 }, &want, ""),
+        Err(REFUSALS[2]),
+        "a peer without the group passed"
+    );
+    assert_eq!(
+        accepts(
+            &Cred {
+                uid,
+                gid: foreign,
+                pid: 0,
+            },
+            &want,
+            ""
+        ),
+        Err(REFUSALS[0]),
+        "a peer with no process behind it passed"
+    );
+    // The credentials the door reads are the live ones: our own socket,
+    // read back through the kernel, names this process.
+    let (asker, door_end) = UnixStream::pair().expect("a connection");
+    let cred = service::cred_of(&door_end).expect("the kernel reads its peer");
+    assert_eq!(cred.uid, uid, "the kernel named another uid");
+    assert_eq!(cred.gid, gid, "the kernel named another gid");
+    assert_eq!(
+        cred.pid,
+        std::process::id(),
+        "the kernel named another process"
+    );
+    drop(asker);
+    drop(door_end);
+    // The door itself. A refused door answers and closes its connection,
+    // and the close can beat the asker's own writes: the ask then reads
+    // as `Crashed` before the refusal does. The refusal the door sent
+    // stands on the connection all the same, so the law reads the wire
+    // itself when the ask ends crashed: only the door's own peer refusal,
+    // answered keyed at zero, is the refusal, and an ending that left no
+    // refusal on the wire is no refusal.
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let service = Arc::new(Service::new(
+        Operator::new(4).expect("an operator"),
+        Peer::new(uid, "law".to_string(), "lawgrp".to_string(), foreign),
+        String::new(),
+        op_dir(keep.path()),
+    ));
+    let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+    let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+    let a = law_ask("law", 12);
+    let door = service.clone();
+    let handle = thread::spawn(move || door.handle(&mut door_end));
+    let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
+    handle.join().expect("the door answered");
+    let why = match answer {
+        Err(Stopped::Peer(why)) => why,
+        // The close won the race with the asker's writes. What the door
+        // left on the connection decides: its own peer refusal keyed at
+        // zero, or no law at all. A crash for another reason left no
+        // refusal there and still fails here.
+        Err(Stopped::Crashed) => {
+            let (key, id, answer) = service::read_answer(&mut asker)
+                .expect("the door ended crashed and left no refusal on the connection");
+            assert_eq!((key, id), (0, 0), "the refusal came with a key");
+            match answer {
+                DoorAnswer::Peer(why) => why,
+                other => panic!("the door left {other:?} on the connection, not a peer refusal"),
+            }
+        }
+        other => panic!("a peer without the group got further: {other:?}"),
+    };
+    assert_eq!(why, REFUSALS[2], "{why}");
+    let stopped = Stopped::Peer(why);
+    assert_eq!(
+        gate_of(Err(&stopped)),
+        Gated::Unavailable(NoAnswer::Down),
+        "a peer without the group must hold the gate"
+    );
+    assert_eq!(service.started(), 0, "a refused peer started a run");
+    assert_eq!(service.running(), 0, "the door holds a refused run");
+}
+
+/// The `/etc/group` table of the check, the adapter host's rule: only
+/// the one row of the instance's group name, its id as given, and the
+/// login user among its members, admits a peer that is not of the group
+/// itself. A list that is missing, doubled, malformed or of another id,
+/// and a member that is no exact name of the user, hold nobody.
+#[test]
+fn the_group_file_admits_only_the_login_user_of_the_one_right_row() {
+    let (uid, gid) = me();
+    let foreign = foreign_gid();
+    let want = Peer::new(uid, "law".to_string(), "lawgrp".to_string(), foreign);
+    // The peer is the login user but of no group the file need name.
+    let cred = Cred { uid, gid, pid: 7 };
+    for admits in [
+        format!("lawgrp:x:{foreign}:law"),
+        format!("lawgrp:x:{foreign}:other,law,other2"),
+        format!("other:x:{}:nobody\nlawgrp:x:{foreign}:law", foreign + 1),
+    ] {
+        assert_eq!(
+            accepts(&cred, &want, &admits),
+            Ok(()),
+            "{admits} must admit"
+        );
+    }
+    for refuses in [
+        String::new(),
+        format!("lawgrp:x:{foreign}:other"),
+        format!("lawgrp:x:{foreign}:other\nlawgrp2:x:{foreign}:law"),
+        format!("lawgrp:x:{}:law", foreign + 1),
+        format!("lawgrp:x:{foreign}:law\nlawgrp:x:{foreign}:other"),
+        format!("lawgrp:x:{foreign}:"),
+        format!("lawgrp:x:{foreign}:la"),
+        format!("lawgrp:x:{foreign}:lawy"),
+        "lawgrp:x:numbers:law".to_string(),
+        format!("lawgrp:x:{foreign}: law"),
+    ] {
+        assert_eq!(
+            accepts(&cred, &want, &refuses),
+            Err(REFUSALS[2]),
+            "{refuses} must refuse"
+        );
+    }
+}
+
+// The door's listener arrives on its own standard input, the way a
+// systemd `StandardInput=socket` unit gives one: what is no listening
+// socket stops the door before it listens, with a named reason and the
+// exit no unit would restart on, and what is one serves.
+
+/// The door's own program, started the way its command is started: on
+/// the given standard input, with the login user named to it, its
+/// answer going to a pipe the law reads.
+fn door_on_stdin(stdin: Stdio) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_tehas-operator"))
+        .arg("service")
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .env("TEHAS_OPERATOR_LOGIN_UID", me().0.to_string())
+        .spawn()
+        .expect("the door's program starts")
+}
+
+/// The door's program on a regular file as its standard input: no
+/// socket at all, so the door stops before it listens, saying so.
+#[test]
+fn a_regular_file_on_standard_input_stops_the_door() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let file = keep.path().join("not-a-socket");
+    fs::write(&file, b"no socket here").expect("the file is there");
+    let out = door_on_stdin(Stdio::from(fs::File::open(&file).expect("the file opens")))
+        .wait_with_output()
+        .expect("the door ended");
+    assert_eq!(out.status.code(), Some(78), "the door started anyway");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("standard input"), "{why}");
+    assert!(why.contains("no socket"), "{why}");
+}
+
+/// The door's program on a connected stream: a socket, but no one
+/// listens on it, so the door stops as it does on no socket at all.
+#[test]
+fn a_connected_stream_on_standard_input_stops_the_door() {
+    let (ours, _theirs) = UnixStream::pair().expect("a connection");
+    let out = door_on_stdin(Stdio::from(OwnedFd::from(ours)))
+        .wait_with_output()
+        .expect("the door ended");
+    assert_eq!(out.status.code(), Some(78), "the door started anyway");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("standard input"), "{why}");
+    assert!(why.contains("listen"), "{why}");
+}
+
+/// The door's program on a listening socket handed on its standard
+/// input, the way its command is started: the door listens on it, checks
+/// the peer and answers what is no ask of its door, keyed at zero.
+#[test]
+fn a_listening_socket_on_standard_input_serves() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    // The socket stands where the door reads its instance from: the
+    // operator's var has a `sock` directory with the door's socket and
+    // an `op` directory beside it, the door's own at 0700.
+    let path = keep.path().join("var/sock/op.sock");
+    fs::create_dir_all(path.parent().expect("a sock directory")).expect("the sock directory");
+    fs::create_dir_all(keep.path().join("var/op")).expect("the operator's directory");
+    fs::set_permissions(
+        keep.path().join("var/op"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("the door's own 0700");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let mut door = door_on_stdin(Stdio::from(OwnedFd::from(
+        listener.try_clone().expect("the door keeps its own end"),
+    )));
+    let asked = (|| -> Option<(u64, u32, DoorAnswer)> {
+        let start = Instant::now();
+        loop {
+            match UnixStream::connect(&path) {
+                Ok(mut asker) => {
+                    let _ = asker.set_read_timeout(Some(Duration::from_secs(60)));
+                    let _ = asker.write_all(b"these are no door frame at all");
+                    return service::read_answer(&mut asker).ok();
+                }
+                Err(_) if start.elapsed() < Duration::from_secs(60) => {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => return None,
+            }
+        }
+    })();
+    let _ = door.kill();
+    let _ = door.wait();
+    let (key, id, answer) = asked.expect("the door answered on its own socket");
+    assert_eq!(key, 0, "the refusal carries a key");
+    assert_eq!(id, 0, "the refusal carries an id");
+    assert!(
+        matches!(answer, DoorAnswer::Peer(_) | DoorAnswer::Refused(_)),
+        "the door answered an ask it never got: {answer:?}"
+    );
+}
+
+// The instance's group is the group of the socket FILE: on a socket
+// descriptor `fstat` answers the creating process's group, and the door
+// must take the one the file was given. A socket with no path of its own
+// is no door's socket at all.
+
+/// The door's group read, on a listener whose file stands in a group the
+/// process itself does not answer with: the door takes the file's group,
+/// never the descriptor's.
+#[test]
+fn the_door_takes_the_group_of_the_socket_file_not_of_the_descriptor() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("op.sock");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    // A group this process holds other than its own primary one: the
+    // file can stand in it and the descriptor cannot follow.
+    let (_, own) = me();
+    let other = rustix::process::getgroups()
+        .expect("the live groups")
+        .into_iter()
+        .find(|g| g.as_raw() != own);
+    let Some(file_gid) = other.map(|g| g.as_raw()) else {
+        // With no second group held there is no group to stand the file
+        // in, and the two reads cannot be shown to differ: the law says
+        // so rather than pass without reading anything.
+        eprintln!(
+            "the law gives its reason: this process holds no group besides \
+             its own to stand the socket file in"
+        );
+        return;
+    };
+    rustix::fs::chown(&path, None, Some(rustix::process::Gid::from_raw(file_gid)))
+        .expect("the file takes the group");
+    let fd_gid = rustix::fs::fstat(&listener)
+        .expect("the socket reads")
+        .st_gid;
+    assert_ne!(
+        file_gid, fd_gid,
+        "the file and the descriptor answer the same group: the law shows nothing"
+    );
+    let taken = service::instance_group(&listener).expect("the door reads the socket file's group");
+    assert_eq!(
+        taken, file_gid,
+        "the door took {taken}, not the socket file's {file_gid} (the descriptor answers {fd_gid})"
+    );
+}
+
+/// A listener on an abstract address binds no file, so it is no door's
+/// socket: the door refuses it with a named reason.
+#[test]
+fn a_listener_on_an_abstract_address_is_refused() {
+    let name = format!("tehas-door-law-{}", std::process::id());
+    let addr =
+        rustix::net::SocketAddrUnix::new_abstract_name(name.as_bytes()).expect("an abstract name");
+    let sock = rustix::net::socket_with(
+        rustix::net::AddressFamily::UNIX,
+        rustix::net::SocketType::STREAM,
+        rustix::net::SocketFlags::CLOEXEC,
+        None,
+    )
+    .expect("a socket");
+    rustix::net::bind(&sock, &addr).expect("the abstract bind");
+    rustix::net::listen(&sock, 128).expect("the listener listens");
+    let listener = UnixListener::from(sock);
+    let why = service::instance_group(&listener).expect_err("an abstract address stands no file");
+    assert!(
+        why.contains("path") || why.contains("abstract"),
+        "the refusal names nothing: {why}"
+    );
+}
+
+// The door's own refusals, and the endings of a run, are no answer.
+
+/// One answer of the door written whole on a connection of its own and
+/// read back as the asker reads: its key, its call id and the answer.
+fn answer_of_the_wire(answer: DoorAnswer) -> (u64, u32, DoorAnswer) {
+    let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+    let frame = answer.encode(7, 3).expect("a frame of the answer");
+    door_end.write_all(&frame).expect("the answer went out");
+    drop(door_end);
+    service::read_answer(&mut asker).expect("the answer read")
+}
+
+#[test]
+fn door_refusals_read_as_no_answer() {
+    // Every reason the door answers, on the wire and back: the frame of
+    // each reads whole, keyed as it came, and the ending it stands for is
+    // no answer of the gate's, holding the act, never a refusal.
+    for why in REFUSALS {
+        let (key, id, read) = answer_of_the_wire(DoorAnswer::Peer(why));
+        assert_eq!((key, id), (7, 3), "the refusal lost its key");
+        let DoorAnswer::Peer(reason) = read else {
+            panic!("a peer refusal read otherwise: {read:?}");
+        };
+        assert_eq!(reason, why, "the refusal read another reason");
+        let stopped = Stopped::Peer(why);
+        assert_eq!(stopped.no_answer(), NoAnswer::Down, "{why}");
+        let gate = gate_of(Err(&stopped));
+        assert_eq!(gate, Gated::Unavailable(NoAnswer::Down), "{why}");
+        assert!(gate.holds() && !gate.refused(), "{why}");
+    }
+    for why in DOOR_REFUSALS {
+        let (key, id, read) = answer_of_the_wire(DoorAnswer::Refused(why));
+        assert_eq!((key, id), (7, 3), "the refusal lost its key");
+        let DoorAnswer::Refused(reason) = read else {
+            panic!("a door refusal read otherwise: {read:?}");
+        };
+        assert_eq!(reason, why, "the refusal read another reason");
+        let stopped = Stopped::Refused(why);
+        assert_eq!(stopped.no_answer(), NoAnswer::Down, "{why}");
+        let gate = gate_of(Err(&stopped));
+        assert_eq!(gate, Gated::Unavailable(NoAnswer::Down), "{why}");
+        assert!(gate.holds() && !gate.refused(), "{why}");
+    }
+    // And live: bytes that are no ask of the door get the shape refusal,
+    // keyed at zero so the asker can read it, and hold the gate.
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let service = Service::new(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+        op_dir(keep.path()),
+    );
+    let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+    asker
+        .write_all(b"these are no door frame at all")
+        .expect("the bytes went out");
+    let handle = thread::spawn(move || service.handle(&mut door_end));
+    let answer = service::read_answer(&mut asker).expect("the door answered");
+    handle.join().expect("the door finished");
+    assert_eq!(answer.0, 0, "the refusal carries a key");
+    assert_eq!(answer.1, 0, "the refusal carries an id");
+    let DoorAnswer::Refused(why) = answer.2 else {
+        panic!("the door answered otherwise: {:?}", answer.2);
+    };
+    assert_eq!(why, DOOR_REFUSALS[0]);
+}
+
+#[test]
+fn a_down_operator_is_down() {
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let missing = keep.path().join("no-op.sock");
+    let Err(stopped @ Stopped::Down) = connect(&missing) else {
+        panic!("a door that is not there read otherwise");
+    };
+    let gate = gate_of(Err(&stopped));
+    assert_eq!(gate, Gated::Unavailable(NoAnswer::Down));
+    assert!(gate.holds() && !gate.refused());
+}
+
+// The key: an answer is read only when it carries its ask's own key and
+// call id.
+
+#[test]
+fn a_reply_left_from_an_earlier_ask_never_reads_as_this_asks_answer() {
+    let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+    // What a door that restarted may leave on the connection: a whole
+    // answer of another ask, and one of this key with another call id,
+    // and a returned answer keyed at zero, which is no answer of this
+    // ask and must not read as one either.
+    for (key, id, bytes) in [
+        (99u64, 1u32, &b"stale key"[..]),
+        (42u64, 8u32, &b"stale id"[..]),
+        (0u64, 0u32, &b"zero trap"[..]),
+    ] {
+        let frame = DoorAnswer::Returned(bytes.to_vec())
+            .encode(key, id)
+            .expect("a frame");
+        door_end
+            .write_all(&frame)
+            .expect("the stale answer went out");
+    }
+    let fresh = DoorAnswer::Returned(b"fresh".to_vec())
+        .encode(42, 1)
+        .expect("a frame");
+    door_end.write_all(&fresh).expect("the answer went out");
+    let a = law_ask("law", 42);
+    let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+    let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
+    assert_eq!(answer.expect("the ask got its own answer"), b"fresh",);
+}
+
+#[test]
+fn a_dying_core_mid_answer_is_crashed() {
+    let a = law_ask("law", 7);
+    let whole = DoorAnswer::Returned(b"the answer never arrived".to_vec())
+        .encode(7, 1)
+        .expect("a frame");
+    // The connection ends: half a head, a head and half a body, or no
+    // answer at all. None of them is an answer; each is a crash, and
+    // each holds the gate.
+    let cuttings: [&[u8]; 3] = [&whole[..8], &whole[..21], &[]];
+    for cut in cuttings {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        door_end.write_all(cut).expect("the half answer went out");
+        drop(door_end);
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
+        let Err(stopped @ Stopped::Crashed) = answer else {
+            panic!("a cut answer read otherwise: {answer:?}");
+        };
+        let gate = gate_of(Err(&stopped));
+        assert_eq!(gate, Gated::Unavailable(NoAnswer::Crashed));
+        assert!(gate.holds() && !gate.refused());
+    }
+}
+
+// The endings of a run, as the asker reads them.
+
+#[test]
+fn the_right_peer_gets_the_drivers_answer() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let a = law_ask("law", 5);
+    let (answer, seen) = ask_the_door(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let bytes = answer.expect("the run answered");
+    assert_eq!(bytes, ALLOW, "the driver did not answer the gate");
+    assert_eq!(
+        gate_of(Ok(&bytes)),
+        Gated::Allow,
+        "the driver's allow did not read as one"
+    );
+    let frames = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(frames.len(), 1, "the driver asked its head once");
+    assert_eq!(frames[0].call, Call::Head);
+    assert_eq!(service.started(), 1, "the run did not start once");
+    wait_until("the door holds no finished run", || service.running() == 0);
+}
+
+#[test]
+fn a_run_past_its_deadline_is_late() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let a = law_ask("law", 6);
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let core = core_side(vec![Script::Hold], release.clone(), theirs, seen.clone());
+    let mut stream = UnixStream::connect(&path).expect("the door's socket");
+    // The asker's patience ends while the run is held inside its head
+    // call: no answer came in its time, and that is `Late`, never one.
+    let answer = ask(&mut stream, &a, &ours, Duration::from_millis(300));
+    let Err(stopped @ Stopped::Late) = answer else {
+        panic!("a held run read otherwise: {answer:?}");
+    };
+    let gate = gate_of(Err(&stopped));
+    assert_eq!(gate, Gated::Unavailable(NoAnswer::Late));
+    assert!(gate.holds() && !gate.refused());
+    assert!(
+        gate.text("guard")
+            .expect("the held text")
+            .contains(NoAnswer::Late.reason()),
+        "the held text does not say why"
+    );
+    release.go();
+    // The asker's end goes first: the core side reads on until every
+    // writer of the channel is gone, and the door's run closes its dup.
+    drop(ours);
+    core.join().expect("the core side ended");
+    wait_until("the held run ended", || service.running() == 0);
+    assert_eq!(service.running(), 0, "the door holds a finished run");
+}
+
+// The cap and the place: the door refuses at the operator's slots, and
+// never runs one plugin twice at once.
+
+#[test]
+fn the_cap_holds_under_a_storm() {
+    const CAP: usize = 3;
+    const STORM: usize = 64;
+    let (service, path, _keep) = open_door(
+        Operator::new(CAP).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    // The sampler watches the door while every ask is held inside its
+    // head call: the runs at once never pass the operator's cap, which
+    // the door shares and does not answer with a count of its own.
+    let seen_max = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sampler = {
+        let service = service.clone();
+        let seen_max = seen_max.clone();
+        let stop = stop.clone();
+        thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let at = service.running();
+                assert!(at <= CAP, "the cap held {at} of {CAP} at the door");
+                seen_max.fetch_max(at, Ordering::Relaxed);
+                thread::yield_now();
+            }
+        })
+    };
+    let answers: Arc<Mutex<Vec<Asked>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut askers = Vec::new();
+    for at in 0..STORM {
+        let service = service.clone();
+        let answers = answers.clone();
+        let path = path.clone();
+        let release = release.clone();
+        askers.push(thread::spawn(move || {
+            let a = law_ask(&format!("law-{at}"), at as u64 + 1);
+            let result = ask_the_door(
+                &path,
+                &a,
+                vec![Script::Hold],
+                &release,
+                Duration::from_secs(60),
+            )
+            .0;
+            drop(service);
+            answers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(result);
+        }));
+    }
+    // Every ask is in: the cap is full of held runs, and the door has
+    // refused the rest at the slot it did not take.
+    wait_until("the cap filled", || service.running() == CAP);
+    thread::sleep(Duration::from_millis(200));
+    release.go();
+    for asker in askers {
+        asker.join().expect("the asker ended");
+    }
+    stop.store(true, Ordering::Relaxed);
+    sampler.join().expect("the sampler ended");
+    let answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(answers.len(), STORM, "an ask went unanswered");
+    let mut returned = 0;
+    let mut full = 0;
+    for answer in answers.iter() {
+        match answer {
+            Ok(bytes) => {
+                assert_eq!(bytes, ALLOW, "a run answered something else");
+                returned += 1;
+            }
+            Err(Stopped::Ended(Ended::Full)) => full += 1,
+            Err(other) => panic!("the storm answered {other:?}, not a run or Full"),
+        }
+    }
+    assert!(returned >= CAP, "the cap starved the storm: {returned}");
+    assert!(full > 0, "64 asks all passed a cap of {CAP}");
+    assert_eq!(
+        seen_max.load(Ordering::Relaxed),
+        CAP,
+        "the door kept a cap of its own"
+    );
+    drop(answers);
+    wait_until("the storm ended", || service.running() == 0);
+}
+
+#[test]
+fn a_second_run_of_one_plugin_does_not_run_beside_the_first() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    // The first run, held inside its head call.
+    let first = {
+        let path = path.clone();
+        let release = release.clone();
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &law_ask("law", 1),
+                vec![Script::Hold],
+                &release,
+                Duration::from_secs(60),
+            )
+        })
+    };
+    wait_until("the first run runs", || service.running() == 1);
+    // The second ask of the same plugin, while the first holds its
+    // place: the door refuses it whole, and its core side was never
+    // written to at all.
+    let second = ask_the_door(
+        &path,
+        &law_ask("law", 2),
+        Vec::new(),
+        &release,
+        Duration::from_secs(30),
+    );
+    match &second.0 {
+        Err(stopped @ Stopped::Ended(Ended::Full)) => {
+            let gate = gate_of(Err(stopped));
+            assert_eq!(
+                gate,
+                Gated::Unavailable(NoAnswer::Busy),
+                "a refused place must read as Busy"
+            );
+        }
+        other => panic!("the second run ran beside the first: {other:?}"),
+    }
+    assert!(
+        second
+            .1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty(),
+        "the refused run reached its channel"
+    );
+    assert_eq!(service.running(), 1, "two runs of one plugin");
+    release.go();
+    let (answer, _) = first.join().expect("the first run ended");
+    assert_eq!(answer.expect("the first run answered"), ALLOW);
+    wait_until("the place went back", || service.running() == 0);
+    // The same plugin is asked once more: its place stood free, and it
+    // runs.
+    let third = ask_the_door(
+        &path,
+        &law_ask("law", 3),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(third.0.expect("the plugin ran again after its turn"), ALLOW);
+}
+
+// A send that cannot go out and a place that is full: the asker waits
+// for neither.
+
+/// An ask that cannot be put on the wire at all (its ctx is past what
+/// the door's frame carries) ends at once with the ending a stream that
+/// cannot be read answers: nothing went out, so nothing waits.
+#[test]
+fn an_ask_that_cannot_be_encoded_ends_at_once() {
+    let (mut asker, _door_end) = UnixStream::pair().expect("a connection");
+    let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+    let mut a = Ask::new(
+        "law".to_string(),
+        vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
+        30_000,
+        "c".repeat(1 << 20),
+        Roots::new(""),
+        PROBE.as_bytes().to_vec(),
+    );
+    a.key = 40;
+    a.id = 1;
+    let start = Instant::now();
+    let answer = ask(&mut asker, &a, &ours, Duration::from_secs(5));
+    let elapsed = start.elapsed();
+    let Err(stopped @ Stopped::Crashed) = answer else {
+        panic!("an ask no frame can carry read otherwise: {answer:?}");
+    };
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the ask waited {elapsed:?} to send nothing"
+    );
+    let gate = gate_of(Err(&stopped));
+    assert_eq!(gate, Gated::Unavailable(NoAnswer::Crashed));
+    assert!(gate.holds() && !gate.refused());
+}
+
+/// An ask whose write is refused by a door that closed without reading
+/// ends at once, not after the asker's patience: a send that fails is
+/// the ending of a door that answers no more, reached without a wait.
+#[test]
+fn an_ask_whose_write_is_refused_ends_at_once() {
+    let (mut asker, door_end) = UnixStream::pair().expect("a connection");
+    // The door side closes without reading anything: the bytes queued
+    // there are refused and the writer on them is turned away.
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        drop(door_end);
+    });
+    // An ask too big for the unread buffer: the write is still going
+    // when the door goes.
+    let mut a = Ask::new(
+        "law".to_string(),
+        vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
+        30_000,
+        CTX.to_string(),
+        Roots::new(""),
+        vec![0u8; 8 << 20],
+    );
+    a.key = 41;
+    a.id = 1;
+    let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+    let start = Instant::now();
+    let answer = ask(&mut asker, &a, &ours, Duration::from_secs(30));
+    let elapsed = start.elapsed();
+    let Err(stopped @ Stopped::Crashed) = answer else {
+        panic!("a refused write read otherwise: {answer:?}");
+    };
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the ask waited {elapsed:?} on a door that had closed"
+    );
+    let gate = gate_of(Err(&stopped));
+    assert_eq!(gate, Gated::Unavailable(NoAnswer::Crashed));
+    assert!(gate.holds() && !gate.refused());
+}
+
+/// An ask refused Full ends at once, not after the asker's wait: the
+/// refusal answers the busy place as soon as the ask is read.
+#[test]
+fn an_over_cap_ask_ends_at_once_not_after_its_wait() {
+    let (service, path, _keep) = open_door(
+        Operator::new(1).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let held = {
+        let path = path.clone();
+        let release = release.clone();
+        thread::spawn(move || {
+            ask_the_door(
+                &path,
+                &law_ask("law", 41),
+                vec![Script::Hold],
+                &release,
+                Duration::from_secs(30),
+            )
+        })
+    };
+    wait_until("the held run's place", || service.running() == 1);
+    let start = Instant::now();
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &law_ask("law", 42),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let waited = start.elapsed();
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Full))),
+        "the ask past the cap: {answer:?}"
+    );
+    assert!(
+        waited < Duration::from_secs(10),
+        "the ask past the cap waited {waited:?} for its refusal"
+    );
+    release.go();
+    let (first, _seen) = held.join().expect("the held ask ends");
+    assert!(first.is_ok(), "the held run ended {first:?}");
+}

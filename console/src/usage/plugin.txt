@@ -1,9 +1,10 @@
 tehas plugin: the plugins of this factory, as its settings set them.
 
-A release holds plugins: TEHAS_PLUGIN=on stops every command with 78. With
-the feature off the list, tehas plugin and its --json form, still answers:
-each plugin is off with the reason, and the adapter has its own row.
-review, skills and test exit 78, and check works.
+With the feature off the list, tehas plugin and its --json form, still
+answers: each plugin is off with the reason that the feature needs
+TEHAS_PLUGIN=on, and the adapter has its own row. The three verbs that
+need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
+verbs run their real work and the list shows what tehas update left.
 
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>] [--json]
@@ -41,8 +42,7 @@ does (api/plugin.schema.json).
 It reads the settings, what tehas update left in
 ~/tehas/plugins/<name>/state.json and the runs in the state store: no
 network, no git, no write. With the feature off it reads neither and runs
-no plugin: each plugin is off, and the line says the release does not turn
-plugins on.
+no plugin: each plugin is off, and the line says to set TEHAS_PLUGIN=on.
 
 After the plugins comes the adapter this release pins, in a row of the kind
 adapter: the tag and commit of the plugin release it comes from, and the
@@ -63,12 +63,14 @@ on this host, what changed since the pin, and the lines to write to grant
 it. It writes nothing else.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
-or of those for one chat with --chat. A chat is the wizard, the assistant,
-the plugin chat, or an annex by its name, on the annex name grammar of the
-plugin standard: 1 to 64 characters of lowercase letters, digits and single
+or of those for one chat with --chat. A chat is the assistant, the plugin
+chat, or an annex by its name, on the annex name grammar of the plugin
+standard: 1 to 64 characters of lowercase letters, digits and single
 hyphens, a letter first and no hyphen last; a name off it is a bad
 argument (64), and a name on it is accepted whether or not the host has
-that annex, which industry answers. Each entry gives the skill's plugin,
+that annex, which industry answers. 2.1 drops industry's ticket wizard:
+--chat wizard is a bad argument (64) that says the chat is gone, an answer
+deprecated for removal in v3.0. Each entry gives the skill's plugin,
 label, pin, id, what it is about, its chats, its text and the text's
 sha256 (api/plugin-skills.schema.json). It reads each text again from the
 plugin's repository at its pin, with git and nothing else. A plugin is left

@@ -23,7 +23,10 @@ use super::sent_tests::common::{component, full, shim, temp, Kind, C};
 use super::table_tests::{
     given, held, loaded, operations_file, persisted, sample, table_file, Op, ENDPOINT, REPO,
 };
-use super::{instance, limits, now_secs, Data, Runtime, Table};
+use super::{
+    instance, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table, COMPONENT_PIN,
+    DEFAULT_ENTRIES,
+};
 
 /// What the wire of a law was handed: each request's URL and body.
 #[derive(Clone, Default)]
@@ -343,4 +346,481 @@ fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
     assert_eq!(rt.held(), None);
     let table = rt.table.as_ref().expect("the table is loaded");
     assert_eq!(table.repository.as_deref(), Some(REPO));
+}
+
+/// The host holds the installed routes file to the routes hash of the
+/// vetted entry the release ships for the adapter's plugin: a
+/// `dist/routes.json` that is not that entry's sha256 holds the adapter
+/// with the reason, and no pass opens over it, so nothing is ever sent
+/// under another release's table. The component beside it is the one the
+/// pin names, so it is the file the hold catches.
+#[test]
+fn a_routes_file_of_another_sha256_holds_the_adapter_and_sends_nothing() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    let asked = component(Kind::Ask);
+    fs::write(&wasm, &asked).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let sha = tehas_core::sum::sha256_hex(&asked);
+    let (pin, defaults) = pinned_release(&sha, &"0".repeat(64));
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Pinned { pin, defaults },
+    )
+    .expect("the engine starts");
+    let why = rt.held().expect("the adapter is held").to_string();
+    assert!(
+        why.starts_with(
+            "the route table is refused: dist/routes.json: not the route table of the vetted entry's sha256"
+        ),
+        "{why}"
+    );
+    let Err(answered) = instance(&rt, &Desk::new(limits().renew), None) else {
+        panic!("a held adapter makes no pass, so no table of another release is ever served");
+    };
+    assert_eq!(answered, why);
+}
+
+/// A routes file whose sha256 is the vetted one loads: under the held
+/// table the host's passes run as they did.
+#[test]
+fn the_routes_file_of_the_vetted_hash_loads() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let sha = tehas_core::sum::sha256_hex(table.as_bytes());
+    let rt = Runtime::open_held(&wasm, "p", "i", &[], Some(REPO), Held::Hash(sha))
+        .expect("the engine starts");
+    assert_eq!(rt.held(), None);
+    assert!(rt.table.is_some(), "the table of the vetted hash is loaded");
+}
+
+/// The release's own pin and default entries as a law's own: the pin's
+/// component sha and the entry's routes hash are the ones the law
+/// installs beside its component, so the holds run on words the law
+/// chose and not on another release's.
+fn pinned_release(wasm_sha: &str, routes_sha: &str) -> (String, Vec<u8>) {
+    let real = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let pin = COMPONENT_PIN.replace(real.component.as_str(), wasm_sha);
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry["routes_sha256"] = serde_json::json!(routes_sha);
+    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(wasm_sha);
+    (pin, all.to_string().into_bytes())
+}
+
+/// Under the release's own holds, the component installed beside a
+/// routes file is held to the sha256 the pin names, with the words the
+/// operator's `plugin` command uses, and no pass opens over another
+/// component: the host never runs a wasm the release did not pin.
+#[test]
+fn another_component_beside_a_routes_file_holds_the_adapter() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    let asked = component(Kind::Ask);
+    fs::write(&wasm, &asked).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let sha = tehas_core::sum::sha256_hex(&asked);
+    let routes = tehas_core::sum::sha256_hex(table.as_bytes());
+    let (pin, defaults) = pinned_release(&sha, &routes);
+    let held = || {
+        Runtime::open_held(
+            &wasm,
+            "p",
+            "i",
+            &[],
+            Some(REPO),
+            Held::Pinned {
+                pin: pin.clone(),
+                defaults: defaults.clone(),
+            },
+        )
+        .expect("the engine starts")
+    };
+    let rt = held();
+    assert_eq!(rt.held(), None, "the pinned component loads");
+    assert!(rt.table.is_some(), "its table is loaded");
+    // Another component, valid in every other way, beside the same
+    // release words.
+    fs::write(&wasm, component(Kind::Grow)).expect("another component is written");
+    let rt = held();
+    let why = rt.held().expect("another component is held").to_string();
+    assert!(
+        why.starts_with(
+            "the route table is refused: the component's sha256 is not the one this release pins"
+        ),
+        "{why}"
+    );
+    let Err(answered) = instance(&rt, &Desk::new(limits().renew), None) else {
+        panic!("a held component makes no pass, so no table is ever served under it");
+    };
+    assert_eq!(answered, why);
+}
+
+/// The holds run in order: the component is held to the pin before the
+/// routes file is held to the entry, so a table that is wrong too is
+/// named by the component's cause first; and where pin and entry are
+/// apart on the commit, that is named before either installed byte is
+/// read against them.
+#[test]
+fn the_component_is_held_before_the_routes_file() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    let asked = component(Kind::Ask);
+    fs::write(&wasm, &asked).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    // A component of another sha, and a routes file of another hash:
+    // the component names the hold.
+    let (pin, defaults) = pinned_release(&"a".repeat(64), &"b".repeat(64));
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Pinned {
+            pin: pin.clone(),
+            defaults: defaults.clone(),
+        },
+    )
+    .expect("the engine starts");
+    let why = rt.held().expect("held").to_string();
+    assert!(
+        why.contains("the component's sha256 is not the one this release pins"),
+        "{why}"
+    );
+    // Pin and entry apart on the commit: that names the hold, though
+    // both installed bytes are wrong too.
+    let sha = tehas_core::sum::sha256_hex(&asked);
+    let (pin, defaults) = pinned_release(&sha, &"b".repeat(64));
+    let defaults = {
+        let mut all: serde_json::Value =
+            serde_json::from_slice(&defaults).expect("the defaults read");
+        all["entries"][0]["entry"]["commit"] = serde_json::json!("f".repeat(40));
+        all.to_string().into_bytes()
+    };
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Pinned { pin, defaults },
+    )
+    .expect("the engine starts");
+    let why = rt.held().expect("held").to_string();
+    assert!(
+        why.contains("name another commit"),
+        "{why}: the pin and entry are named before the installed bytes"
+    );
+}
+
+/// Where a routes file stands beside the component, the installed
+/// component is held to the pin before its bytes are ever given to the
+/// engine: bytes the engine would refuse to compile, of another sha256
+/// than the release pins, name the pin's cause and not the engine's.
+#[test]
+fn a_component_off_the_pin_is_held_before_the_engine_compiles_it() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    let asked = component(Kind::Ask);
+    let sha = tehas_core::sum::sha256_hex(&asked);
+    fs::write(&wasm, b"not a component of any release").expect("the bytes are written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let (table, ops) = sample();
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
+    let routes = tehas_core::sum::sha256_hex(table.as_bytes());
+    let (pin, defaults) = pinned_release(&sha, &routes);
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Pinned { pin, defaults },
+    )
+    .expect("the engine starts");
+    let why = rt
+        .held()
+        .expect("a component off the pin is held")
+        .to_string();
+    assert!(
+        why.starts_with(
+            "the route table is refused: the component's sha256 is not the one this release pins"
+        ),
+        "{why}: the pin names the hold, not the engine"
+    );
+}
+
+/// The scope of that hold, named plain: the release's holds run on the
+/// route table's path alone. A release host with no routes file
+/// installed loads a component of another sha256 than its pin names,
+/// with no table and no wire, and says no hold: with no table there is
+/// nothing to hold and no request to route.
+#[test]
+fn a_release_host_with_no_routes_file_loads_a_component_off_the_pin() {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    let (pin, defaults) = pinned_release(&"a".repeat(64), &"b".repeat(64));
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Pinned { pin, defaults },
+    )
+    .expect("the engine starts");
+    assert_eq!(rt.held(), None, "no table installed is no hold");
+    assert!(rt.table.is_none(), "no table installed is no wire");
+}
+
+/// The release's own entry is the host's source of the hash: the pin it
+/// ships and the default entries it ships stand together on commit,
+/// version and component, the entry names the very component the pin
+/// names, and the entry gives a routes hash.
+#[test]
+fn the_release_gives_the_host_a_routes_hash() {
+    let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let sha = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, &pinned.component)
+        .expect("the release's pin and entry stand together");
+    assert_eq!(sha.len(), 64, "{sha}");
+    assert!(
+        sha.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "{sha}"
+    );
+}
+
+/// The release's pin and its entry disagreeing on the component the
+/// installed adapter must be holds the host: the build that ships them
+/// apart is refused before any installed byte is read.
+#[test]
+fn an_entry_naming_another_component_than_the_pin_holds_the_host() {
+    let other = release_routes_sha256(
+        COMPONENT_PIN,
+        &entry_edited_wasm(&"e".repeat(64)),
+        &tehas_core::features::AdapterPin::parse(COMPONENT_PIN)
+            .expect("the pin reads")
+            .component,
+    )
+    .expect_err("another component in the entry");
+    assert!(
+        other.contains("names another component than its adapter pin"),
+        "{other}"
+    );
+}
+
+/// The installed component is held to the sha256 the release pins: bytes
+/// beside the table that are not the pinned component hold the adapter
+/// with the words the operator's `plugin` command uses.
+#[test]
+fn a_component_that_is_not_the_pinned_one_holds_the_host() {
+    let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let other = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, &"e".repeat(64))
+        .expect_err("another installed component");
+    assert!(
+        other.contains("the component's sha256 is not the one this release pins"),
+        "{other}"
+    );
+    // The very component the pin names answers the routes hash.
+    assert!(release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, &pinned.component).is_ok());
+}
+
+/// The default entries with the adapter's wasm module hashed to `sha`.
+fn entry_edited_wasm(sha: &str) -> Vec<u8> {
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    all["entries"][0]["entry"]["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(sha);
+    all.to_string().into_bytes()
+}
+
+/// The release's entry with the entry of the adapter's plugin edited:
+/// each `field` of `text` reads the given text, and each name of `nulls`
+/// reads null.
+fn entry_edited(text: &[(&str, &str)], nulls: &[&str]) -> Vec<u8> {
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entries = all["entries"].as_array_mut().expect("a list of entries");
+    assert_eq!(
+        entries.len(),
+        1,
+        "the release ships the adapter's entry alone"
+    );
+    let entry = entries[0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    for (field, value) in text {
+        entry[*field] = serde_json::json!(value);
+    }
+    for field in nulls {
+        entry[*field] = serde_json::Value::Null;
+    }
+    all.to_string().into_bytes()
+}
+
+/// A vetted entry of no routes hash holds the adapter with a named
+/// reason: with nothing to hold the file to, the table is never loaded.
+#[test]
+fn an_entry_of_no_routes_hash_holds_the_adapter() {
+    // An entry of the plugin world names no routes hash and no origins:
+    // what the reader of the defaults takes for a plugin that is no
+    // adapter. The policy word is written from concat as the vetting
+    // module writes its worlds, so the state words keep their one owner.
+    let defaults = entry_edited(
+        &[("policy", concat!("tehas", ":plugin@2.0.0"))],
+        &["routes_sha256", "origins"],
+    );
+    let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let why = release_routes_sha256(COMPONENT_PIN, &defaults, &pinned.component)
+        .expect_err("an entry of no hash");
+    assert!(why.contains("names no routes hash"), "{why}");
+}
+
+/// The release's adapter pin and its default entry naming another commit
+/// or version hold the adapter with a named reason: a release that ships
+/// them apart has no installed adapter to run, and none loads.
+#[test]
+fn a_plugin_of_another_commit_or_version_holds_the_adapter() {
+    let commit = "f".repeat(40);
+    let other = release_routes_sha256(
+        COMPONENT_PIN,
+        &entry_edited(&[("commit", commit.as_str())], &[]),
+        &tehas_core::features::AdapterPin::parse(COMPONENT_PIN)
+            .expect("the pin reads")
+            .component,
+    )
+    .expect_err("another commit");
+    assert!(other.contains("name another commit"), "{other}");
+    let other = release_routes_sha256(
+        COMPONENT_PIN,
+        &entry_edited(&[("version", "9.9.9")], &[]),
+        &tehas_core::features::AdapterPin::parse(COMPONENT_PIN)
+            .expect("the pin reads")
+            .component,
+    )
+    .expect_err("another version");
+    assert!(other.contains("name another version"), "{other}");
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    all["entries"].as_array_mut().expect("a list").clear();
+    let other = release_routes_sha256(
+        COMPONENT_PIN,
+        &all.to_string().into_bytes(),
+        &tehas_core::features::AdapterPin::parse(COMPONENT_PIN)
+            .expect("the pin reads")
+            .component,
+    )
+    .expect_err("no entry of the adapter's plugin");
+    assert!(
+        other.contains("no entry of the adapter's plugin"),
+        "{other}"
+    );
+}
+
+/// The four words a published release gives this release: its tag, the
+/// commit of its component, the sha256 of its package asset and the
+/// sha256 of the component inside it. One document stands for the one
+/// release the pin and the default entry must both name (the clause of
+/// tehas-app/tehas-factory#4441: the entry comes from a release alone).
+struct ReleaseDoc {
+    tag: String,
+    commit: String,
+    asset: String,
+    component: String,
+}
+
+/// The document of the release this checkout pins, read back from the
+/// pin it ships: the fixture names no digest of its own, so it stands
+/// when the real swap replaces the pin.
+fn release_doc() -> ReleaseDoc {
+    let pin = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    ReleaseDoc {
+        tag: pin.tag,
+        commit: pin.commit,
+        asset: pin.asset,
+        component: pin.component,
+    }
+}
+
+/// The pin text the release would ship for document `d`.
+fn pin_of(d: &ReleaseDoc) -> String {
+    format!(
+        "tag={}\ncommit={}\nasset-sha256={}\ncomponent-sha256={}\n",
+        d.tag, d.commit, d.asset, d.component
+    )
+}
+
+/// The default entry the release would ship for document `d`: the
+/// version, commit and component hash carry the document's words.
+fn entry_of(d: &ReleaseDoc) -> Vec<u8> {
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry["version"] = serde_json::json!(d.tag.strip_prefix('v').expect("a tag carries its v"));
+    entry["commit"] = serde_json::json!(d.commit);
+    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(d.component);
+    all.to_string().into_bytes()
+}
+
+/// One published release document makes both halves of the release: the
+/// pin and the default entry, and they stand together. Each arm of the
+/// hold then runs when the PIN is moved off the document while the entry
+/// keeps its words: another tag names the version's hold, another commit
+/// the commit's, another component the entry's hold against the pin, and
+/// an installed component that is not the document's its own. The
+/// entry's side of this pairing was proved first, editing the entry
+/// beside the release's pin; this is the pin's side, from one document.
+#[test]
+fn a_recorded_release_document_makes_pin_and_entry_one_release() {
+    let doc = release_doc();
+    assert!(
+        release_routes_sha256(&pin_of(&doc), &entry_of(&doc), &doc.component).is_ok(),
+        "one document makes a pin and an entry the host takes"
+    );
+    let mut moved = release_doc();
+    moved.tag = "v9.9.9".to_string();
+    let why = release_routes_sha256(&pin_of(&moved), &entry_of(&doc), &doc.component)
+        .expect_err("a pin of another tag than the entry's release");
+    assert!(why.contains("name another version"), "{why}");
+    let mut moved = release_doc();
+    moved.commit = "f".repeat(40);
+    let why = release_routes_sha256(&pin_of(&moved), &entry_of(&doc), &doc.component)
+        .expect_err("a pin of another commit than the entry's");
+    assert!(why.contains("name another commit"), "{why}");
+    let mut moved = release_doc();
+    moved.component = "e".repeat(64);
+    let why = release_routes_sha256(&pin_of(&moved), &entry_of(&doc), &doc.component)
+        .expect_err("a pin of another component than the entry names");
+    assert!(
+        why.contains("names another component than its adapter pin"),
+        "{why}"
+    );
+    let why = release_routes_sha256(&pin_of(&doc), &entry_of(&doc), &"a".repeat(64))
+        .expect_err("an installed component that is not the document's");
+    assert!(why.contains("not the one this release pins"), "{why}");
 }

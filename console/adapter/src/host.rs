@@ -78,6 +78,7 @@ use crate::egress::config::Upstream;
 use crate::peer;
 
 include!("host/table.rs");
+include!("host/answer.rs");
 
 /// The linear memory of one instance of the adapter, all of its memories
 /// together (10.9): a component growing past it is refused the growth,
@@ -290,6 +291,11 @@ pub struct Data {
     /// The port call an entry begins the gate with where the table routes
     /// nothing of its method.
     call: Call,
+    /// The factory's own account id the entry now entering brought, set
+    /// by the shim's `Given::owner` and taken by `enter` for the gate:
+    /// the comment-edit rule alone reads it, and no entry but the edit
+    /// brings one.
+    owner: Option<std::num::NonZeroU64>,
     /// The installed adapter's route table: each port method's call, the
     /// origins of the grant and the instance's repository. None where no
     /// table is installed.
@@ -381,6 +387,7 @@ impl Data {
             asked: false,
             hosts,
             call: no_routes(),
+            owner: None,
             table,
             late: false,
             told: None,
@@ -397,11 +404,21 @@ impl Data {
         self.until = Some(end);
         // What the last entry held, its token among it, goes.
         self.gate.end();
+        // The comment-edit rule rides the entry alone: the bot it brought
+        // and its named comment, taken here so no later call keeps them.
+        let owner = self.owner.take();
+        let named = method
+            .and_then(|(_, args)| args("id"))
+            .filter(|v| v.len() == 1)
+            .map(|mut v| v.remove(0));
         let call = method
             .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
             .unwrap_or_else(|| self.call.clone());
         let begun = self.gate.begin(call, instant_of(end), None);
         self.late = matches!(begun, Err(Begin::Late));
+        if method.is_some() {
+            self.gate.edits(named.as_deref(), owner);
+        }
         // The call entering now has made no request yet.
         self.asked = false;
         // A growth of an earlier call has happened by now.
@@ -434,7 +451,12 @@ impl wh::Host for Data {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
         let before = self.gate.records().len();
-        let out = wh::Host::request(&mut self.gate, req);
+        // A persisted read is known by the route it must take: a POST to
+        // the endpoint alone (`located` holds it so at load). Its answer
+        // is the one the host's answer check walks; a rest answer passes
+        // unwalked.
+        let persisted = req.method == "POST" && req.path == ENDPOINT;
+        let mut out = wh::Host::request(&mut self.gate, req);
         // The call in flight has sent something when the gate let a
         // request out: a late answer of the call says `sent maybe` then.
         if self.gate.records()[before..]
@@ -445,6 +467,51 @@ impl wh::Host for Data {
         }
         for line in self.told(before) {
             eprintln!("adapter[{}]: {line}", self.instance);
+        }
+        if persisted {
+            if let Ok(answer) = &mut out {
+                let repository = self.table.as_ref().and_then(|t| t.repository.clone());
+                match checked_persisted_answer(&answer.body, repository.as_deref()) {
+                    Checked::Pass => {}
+                    Checked::Cut { body, cut } => {
+                        // The cut body is the answer's own bytes with
+                        // the refused closers spliced down to their
+                        // coordinates: the line names the count of the
+                        // nodes cut and nothing else of the answer.
+                        eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        // A `content-length` on the answer names the
+                        // body the cut just replaced, and would tell
+                        // the size of the dropped content: the adapter
+                        // reads that header by the port's allow list.
+                        // Its value goes with the body it now rides.
+                        // It is set in place, in the case the origin
+                        // sent it, as the answer's headers are matched
+                        // apart from case where the gate lets them
+                        // through; one that came absent is left absent.
+                        let length = body.len().to_string();
+                        for (k, v) in answer.headers.iter_mut() {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                *v = length.clone();
+                            }
+                        }
+                        answer.body = body;
+                    }
+                    Checked::Refused { why } => {
+                        // The whole answer goes: the adapter gets the refusal
+                        // and never the answer, and the line names the count
+                        // alone, no id and no name of another repository. The
+                        // refusal takes `secret`, the port's one rule for an
+                        // answer the host holds back, though the port's own
+                        // words for it are a secret the host keeps: the host
+                        // keeps a held answer back whatever its content was,
+                        // and the gate's record says refused as the adapter
+                        // was told.
+                        eprintln!("adapter[{}]: {why}", self.instance);
+                        self.gate.hold_answer(wh::Rule::Secret);
+                        out = Err(wh::Error::RefusedAfterSend(wh::Rule::Secret));
+                    }
+                }
+            }
         }
         out
     }
@@ -494,6 +561,13 @@ impl Given for Data {
     /// table, to end by the same bound (`Data::enter`).
     fn bounded(&mut self, end: At, call: Option<(&str, Values<'_>)>) {
         self.enter(call, end);
+    }
+
+    /// The comment-edit entry alone brings the factory's own account id:
+    /// the gate takes it as the call begins, for the rule that holds a
+    /// comment write to the author GitHub's answer named.
+    fn owner(&mut self, bot: Option<std::num::NonZeroU64>) {
+        self.owner = bot;
     }
 
     fn made_request(&self) -> bool {
@@ -612,17 +686,34 @@ pub struct Runtime {
     /// The installed adapter's route table, loaded: None where none is
     /// installed beside the component.
     table: Option<Arc<Table>>,
+    /// The repository the instance's setting gives, where it gives one:
+    /// the words the host names each instance of its component with,
+    /// once, before the instance's first call (`instance`).
+    repository: Option<String>,
 }
 
 /// The route table beside `component`, at the path of its release's
 /// `dist/` there, and the operations beside it: None where no table is
 /// installed, or why the adapter is held: the instance's repository is
 /// not told (`repository_of`), a file is a link or past the cap vetting
-/// reads it to, or the table does not read or is refused (`Table::load`).
-/// The host has no signed vetted entry, so no routes hash to hold the file
-/// to: the entry is in the instance's state, which the unit hides
-/// (tehas-app/tehas-factory#4610).
-fn table_beside(component: &Path, repository: Option<&str>) -> Result<Option<Table>, String> {
+/// reads it to, the file is not of the routes hash it is held to
+/// (`Held`, `Table::load`), or the table does not read or is refused
+/// (`Table::load`). `component_sha` is the sha256 of the installed
+/// component's own bytes. The host holds an installed routes file to the
+/// routes hash of the default entry the release ships for the adapter's
+/// plugin, built in beside the corpus, and, beside an installed routes
+/// file, the installed component to the sha256 the release's pin names:
+/// the instance's own vetted entry sits in the state store the unit
+/// hides from this process (10.5), so the release's entry and pin are
+/// the host's source, and where a routes file stands beside the
+/// component, a component or an installed plugin that is not theirs
+/// holds the adapter with a named reason.
+fn table_beside(
+    component: &Path,
+    repository: Option<&str>,
+    held: &Held,
+    component_sha: &str,
+) -> Result<Option<Table>, String> {
     use tehas_core::file::{read_regular, ReadError};
     let dir = component.parent().unwrap_or(Path::new("/"));
     let refused = |why: String| format!("the route table is refused: {why}");
@@ -643,10 +734,35 @@ fn table_beside(component: &Path, repository: Option<&str>) -> Result<Option<Tab
         return Ok(None);
     };
     let repository = repository_of(repository)?;
+    // The routes file is read first, and its absence is the common
+    // case: no file is no table and no wire, the host serves as it did
+    // before tables, and nothing is held. A file that is present is
+    // held to the release's hash, read from the entry after it: a
+    // release that gives the host nothing to hold the file to holds the
+    // adapter itself.
+    let vetted = match held {
+        Held::Release => Some(
+            release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, component_sha)
+                .map_err(refused)?,
+        ),
+        #[cfg(test)]
+        Held::Hash(sha) => Some(sha.clone()),
+        #[cfg(test)]
+        Held::Pinned { pin, defaults } => {
+            Some(release_routes_sha256(pin, defaults, component_sha).map_err(refused)?)
+        }
+        #[cfg(test)]
+        Held::None => None,
+    };
     let operations = read(operations::OPERATIONS)?;
-    Table::load(&routes, operations.as_deref(), None, Some(repository))
-        .map(Some)
-        .map_err(refused)
+    Table::load(
+        &routes,
+        operations.as_deref(),
+        vetted.as_deref(),
+        Some(repository),
+    )
+    .map(Some)
+    .map_err(refused)
 }
 
 /// The instance's repository a route table is loaded for: the existing
@@ -673,7 +789,12 @@ impl Runtime {
     /// instance `instance` for the gate's records, whose site serves the
     /// hosts `site_hosts`, for the instance whose repository, `owner/name`,
     /// is `repository`: `TEHAS_REPO`, as the host's config reads it
-    /// (`Config::repo`).
+    /// (`Config::repo`). An installed route table is held to the routes
+    /// hash of the release's own vetted entry for the adapter's plugin
+    /// ([`Held::Release`]), and the component beside an installed
+    /// routes file to the sha256 the release's pin names, before its
+    /// bytes are compiled. Where no routes file is installed there is
+    /// no table, no wire and no hold.
     pub fn open(
         component: &Path,
         plugin: &str,
@@ -681,20 +802,45 @@ impl Runtime {
         site_hosts: &[String],
         repository: Option<&str>,
     ) -> Result<Runtime, String> {
-        Runtime::open_for(component, plugin, instance, site_hosts, repository)
+        Runtime::open_held(
+            component,
+            plugin,
+            instance,
+            site_hosts,
+            repository,
+            Held::Release,
+        )
     }
 
-    /// [`Runtime::open`]. A route table installed beside the component is
-    /// loaded for `repository` before anything is served, and a table that
-    /// is refused, or one installed where the host is told no repository,
-    /// holds the adapter with its reason, as a component that does not
-    /// compile does: it is never served with no routes.
+    /// [`Runtime::open`], with the installed table held to no routes hash:
+    /// a law's table stands for a file of another release, and the hold is
+    /// not its subject. Reachable from a law alone.
+    #[cfg(test)]
     fn open_for(
         component: &Path,
         plugin: &str,
         instance: &str,
         site_hosts: &[String],
         repository: Option<&str>,
+    ) -> Result<Runtime, String> {
+        Runtime::open_held(
+            component,
+            plugin,
+            instance,
+            site_hosts,
+            repository,
+            Held::None,
+        )
+    }
+
+    /// [`Runtime::open`], with the installed table held as `held` says.
+    fn open_held(
+        component: &Path,
+        plugin: &str,
+        instance: &str,
+        site_hosts: &[String],
+        repository: Option<&str>,
+        held: Held,
     ) -> Result<Runtime, String> {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
@@ -714,21 +860,32 @@ impl Runtime {
             tick.increment_epoch();
             std::thread::sleep(shim::TICK);
         });
-        let (made, why) = match std::fs::read(component)
+        // The bytes are hashed as they are read, and the route table's
+        // checks run before any of them is given to the engine: where a
+        // routes file is installed, the release holds the installed
+        // component to the sha256 the release pins, and a component
+        // that is not the pinned one is held before its bytes are ever
+        // compiled. Where no routes file is installed there is no table
+        // and no wire, the host serves as it did before tables, and the
+        // component is not compared.
+        let (made, why, table) = match std::fs::read(component)
             .map_err(|why| format!("the component {} does not read: {why}", component.display()))
-            .and_then(|bytes| {
-                Component::new(&engine, bytes)
-                    .map_err(|why| format!("the component does not compile: {why}"))
-            }) {
-            Ok(component) => (Some(Arc::new(component)), None),
-            Err(why) => (None, Some(why)),
-        };
-        let (made, why, table) = match why {
-            Some(why) => (made, Some(why), None),
-            None => match table_beside(component, repository) {
-                Ok(table) => (made, None, table.map(Arc::new)),
-                Err(held) => (None, Some(held), None),
-            },
+        {
+            Err(why) => (None, Some(why), None),
+            Ok(bytes) => {
+                let sha = tehas_core::sum::sha256_hex(&bytes);
+                match table_beside(component, repository, &held, &sha) {
+                    Err(held) => (None, Some(held), None),
+                    Ok(table) => match Component::new(&engine, bytes) {
+                        Ok(compiled) => (Some(Arc::new(compiled)), None, table.map(Arc::new)),
+                        Err(why) => (
+                            None,
+                            Some(format!("the component does not compile: {why}")),
+                            None,
+                        ),
+                    },
+                }
+            }
         };
         Ok(Runtime {
             engine,
@@ -738,6 +895,7 @@ impl Runtime {
             instance: instance.to_string(),
             site_hosts: site_hosts.to_vec(),
             table,
+            repository: repository.map(str::to_string),
         })
     }
 
@@ -784,8 +942,31 @@ pub fn instance(
     // The adapter host reads no state store: the links and the bot id are
     // the caller's, carried with its calls and read through the desk, and
     // the caller holds the pin over the socket.
-    Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
-        .map_err(|why| format!("the adapter does not answer: {why}"))
+    let adapter = Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
+        .map_err(|why| format!("the adapter does not answer: {why}"))?;
+    // The naming of the instance: the host says the one repository this
+    // component serves to the site once, with the words the instance's
+    // setting gives, before the instance's first call. A copy built
+    // before the naming hears nothing and serves as it did; a setting
+    // that gives no repository, or none the release's rules would have,
+    // names none. The words are split only here, where the setting's
+    // one word becomes the two the world asks for.
+    if let Some(repo) = rt
+        .repository
+        .as_deref()
+        .filter(|repo| tehas_core::release::repo_ok(repo))
+    {
+        if let Some((owner, name)) = repo.split_once('/') {
+            p::Site::configure_instance(
+                &adapter,
+                &p::InstanceWords {
+                    owner: owner.to_string(),
+                    name: name.to_string(),
+                },
+            );
+        }
+    }
+    Ok(adapter)
 }
 
 /// One of the [`MAX_LIVE`] places, freed when the connection's thread
@@ -911,7 +1092,22 @@ mod table_tests;
 mod loaded_tests;
 
 #[cfg(test)]
+mod naming_tests;
+
+#[cfg(test)]
+mod author_tests;
+
+#[cfg(test)]
 mod replay_tests;
+
+#[cfg(test)]
+mod answer_tests;
+
+/// Laws over the factory's corpus as the answer check reads it: every
+/// operation classified, and every operation replayed own through the
+/// host's request path.
+#[cfg(test)]
+mod corpus_laws_tests;
 
 #[cfg(test)]
 mod plugin_laws_tests;

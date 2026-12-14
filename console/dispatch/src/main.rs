@@ -1,9 +1,14 @@
 //! tehas-dispatch: the dispatcher in Rust.
 //!
 //! Usage:
-//!   tehas-dispatch poll [--dry-run]     one poll, as tehasbot dispatch runs it:
+//!   tehas-dispatch poll [--dry-run|--once]
+//!                                       one poll, as tehasbot dispatch runs it:
 //!                                       it acts. 78 before it when models.json
-//!                                       names a bad or unset key
+//!                                       names a bad or unset key. --once is
+//!                                       that same single pass under the name
+//!                                       a release's control run asks it by:
+//!                                       the pass runs once and the command
+//!                                       exits on its answer
 //!   tehas-dispatch refresh              one run of tehas refresh: it
 //!                                       writes the refresh requests
 //!   tehas-dispatch -h|--help            print this text
@@ -27,7 +32,9 @@
 //! host side on both paths: the host builds it at the site open and the
 //! poll's answers flow over the seam unchanged (#3325).
 //!
-//! Exit: poll ends as tehasbot dispatch does; 64 an argument it does not know;
+//! Exit: poll ends as tehasbot dispatch does, and so does poll --once: the
+//! named pass shares the plain pass's statuses and its stop words, one for
+//! one; 64 an argument it does not know, a second word with --once included;
 //! 78 a setting tehas_load always leaves set is not set, state/account-ids
 //! keeps a bot only under its bare name (run console ids record), or the
 //! adapter host is installed, its socket directory is given, and it is
@@ -54,18 +61,41 @@ fn set_in(env: &Value, k: &str) -> bool {
         .is_some_and(|v| !v.is_empty())
 }
 
+/// What an invocation asks for: a form the command knows, or the misuse it
+/// exits on. A pure function of the arguments, so the laws below hold the
+/// table without a poll ever running. Every poll form runs the pass once and
+/// exits on its answer: the command holds no loop, and `--once` is that one
+/// pass under the name a release's control run asks it by.
+#[derive(Debug, PartialEq)]
+enum Ask {
+    Help,
+    Poll { dry: bool },
+    Refresh,
+    Misuse,
+}
+
+fn ask(a: &[&str]) -> Ask {
+    match a {
+        ["-h" | "--help"] => Ask::Help,
+        ["poll"] => Ask::Poll { dry: false },
+        ["poll", "--dry-run"] => Ask::Poll { dry: true },
+        ["poll", "--once"] => Ask::Poll { dry: false },
+        ["refresh", ..] => Ask::Refresh,
+        _ => Ask::Misuse,
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let dry = match a.as_slice() {
-        ["-h" | "--help"] => {
+    let dry = match ask(&a) {
+        Ask::Help => {
             tehas_core::outln!("{}", usage());
             return;
         }
-        ["poll"] => false,
-        ["poll", "--dry-run"] => true,
-        ["refresh", rest @ ..] => std::process::exit(tehas_dispatch::refresh::main(rest)),
-        _ => {
+        Ask::Poll { dry } => dry,
+        Ask::Refresh => std::process::exit(tehas_dispatch::refresh::main(&a[1..])),
+        Ask::Misuse => {
             eprintln!(
                 "tehas-dispatch: unknown invocation: {}\n\n{}",
                 args.join(" "),
@@ -426,8 +456,8 @@ fn handles_of(
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_on, assignee_of, board_of, dispatch_lender, handles_of, marks_of, poll_site,
-        preflight, site, OPERATOR,
+        adapter_on, ask, assignee_of, board_of, dispatch_lender, handles_of, marks_of, poll_site,
+        preflight, site, usage, Ask, OPERATOR,
     };
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -461,6 +491,87 @@ mod tests {
                 .iter()
                 .any(|(name, level)| name == "issues" && level == "write"),
             "the writer's bound, not the reader's: {bound:?}"
+        );
+    }
+
+    /// The argv table of the command: `poll --once` is the one pass, the
+    /// plain poll's own form under its name. A pass runs once: the form
+    /// never combines with `--dry-run`, and no other word asks for
+    /// anything, which the person's command and the program hold alike.
+    #[test]
+    fn the_named_one_pass_is_the_poll_pass_and_a_second_word_is_misuse() {
+        for (argv, want) in [
+            (&["poll"][..], Ask::Poll { dry: false }),
+            (&["poll", "--dry-run"], Ask::Poll { dry: true }),
+            (&["poll", "--once"], Ask::Poll { dry: false }),
+            (&["-h"], Ask::Help),
+            (&["--help"], Ask::Help),
+            (&["refresh"], Ask::Refresh),
+            (&["refresh", "--pr", "12"], Ask::Refresh),
+            // Misuse: the one pass is never combined with the dry run, and
+            // a word outside the table asks for nothing. The misuse exit is
+            // the program's own 64, held by its rows in the poll's start
+            // tests beside this file.
+            (&[], Ask::Misuse),
+            (&["poll", "--once", "--dry-run"], Ask::Misuse),
+            (&["poll", "--dry-run", "--once"], Ask::Misuse),
+            (&["poll", "--once", "poll"], Ask::Misuse),
+            (&["--once"], Ask::Misuse),
+            (&["once"], Ask::Misuse),
+            (&["poll", "--nope"], Ask::Misuse),
+        ] {
+            assert_eq!(ask(argv), want, "{argv:?}");
+        }
+    }
+
+    /// The usage text names the one pass and its exits: the help the
+    /// person and the control run read says the pass runs once, ends as
+    /// the plain poll does, and stops with the same statuses.
+    #[test]
+    fn the_usage_text_names_the_one_pass() {
+        let text = usage();
+        assert!(
+            text.contains("tehas-dispatch poll [--dry-run|--once]"),
+            "the usage names the one pass:\n{text}"
+        );
+        assert!(
+            text.contains("the pass runs once and the command"),
+            "the usage says the pass runs once:\n{text}"
+        );
+        assert!(
+            text.contains("and so does poll --once"),
+            "the usage pins the one pass to the plain poll's exits:\n{text}"
+        );
+    }
+
+    /// One pass only: the poll branch runs the pass once and exits on its
+    /// answer, with no loop around it and no second call of it. The stop is
+    /// the one preflight of the plain pass, its words appearing once: the
+    /// named pass shares it and answers it with 78, before the lock, a
+    /// write or any call.
+    #[test]
+    fn the_poll_runs_one_pass_behind_the_one_stop() {
+        let program = include_str!("main.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("the program part, before the laws");
+        let body = program
+            .split("fn main(")
+            .nth(1)
+            .expect("the command's main")
+            .split("/// The site the operator's adapter gave")
+            .next()
+            .expect("its body");
+        assert_eq!(body.matches("run_poll").count(), 1, "the poll runs once");
+        for word in ["loop", "while", "for "] {
+            assert!(!body.contains(word), "the poll branch holds a {word}");
+        }
+        assert_eq!(
+            program
+                .matches("tehas-dispatch: the adapter is not reachable")
+                .count(),
+            1,
+            "one stop, its words shared by every poll form"
         );
     }
 
@@ -898,6 +1009,147 @@ mod tests {
         let _ = std::fs::remove_dir_all(&broken);
         let _ = std::fs::remove_dir_all(&home);
         drop(served);
+    }
+
+    /// The upstream rows of the preflight's stop (#4441): with the
+    /// upstream named, the poll is on the upstream path (the stamping
+    /// lender, not the direct one), and every form of a host that does
+    /// not answer stops it there: a directory set but empty, one of
+    /// unreadable bytes, one the poll may not enter, one with no socket
+    /// bound, and one bound but silent. Each stop names its reason, the
+    /// preflight asks the realm question alone, and the live host in
+    /// another directory is never reached and writes nothing.
+    #[test]
+    fn the_upstream_path_stops_before_any_write_when_the_host_does_not_answer() {
+        // A live host sits in another directory: none of the rows below
+        // reaches it, so nothing is sent to it and nothing is written.
+        let world = Arc::new(world());
+        let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+        let named = (tehas_core::features::TEST_VAR, "adapter");
+        let up = ("TEHAS_ADAPTER_UPSTREAM", "https://127.0.0.1");
+        let home = installed();
+        let Err(why) = preflight(&lookup(&[named, up, (SOCK_DIR, "")]), &home) else {
+            panic!("a poll ran with an empty socket directory to ask");
+        };
+        assert!(why.contains(SOCK_DIR), "{why}");
+        assert!(
+            why.contains("is set but empty"),
+            "{why} names the empty setting"
+        );
+
+        // Set to bytes that are no text: the named reason, never direct.
+        use std::os::unix::ffi::OsStrExt as _;
+        let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
+            .to_string_lossy()
+            .into_owned();
+        let Err(why) = preflight(&lookup(&[named, up, (SOCK_DIR, odd.as_str())]), &home) else {
+            panic!("a poll ran on a socket directory of unreadable bytes");
+        };
+        assert!(
+            why.contains("is not readable as text"),
+            "{why} names the unreadable bytes"
+        );
+
+        // A directory the poll may not enter, and one with nothing bound:
+        // both are a host that does not answer, and the words name the
+        // socket it could not reach. Root enters any directory: there the
+        // stop is the same, for no socket is bound.
+        use std::os::unix::fs::PermissionsExt as _;
+        let denied = temp("denied");
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000))
+            .expect("the mode is set");
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, denied.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a poll ran where its bytes may not enter");
+        };
+        assert!(
+            why.contains(Socket::Dispatch.name()),
+            "{why} names the socket"
+        );
+        let _ = std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::remove_dir_all(&denied);
+
+        let empty = temp("empty");
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, empty.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a poll ran where nothing listens");
+        };
+        assert!(
+            why.contains(Socket::Dispatch.name()),
+            "{why} names the socket"
+        );
+
+        // Bound but silent: the realm question goes out and nothing comes
+        // back. The stop names it, and the bytes the host took show the
+        // preflight asked the realm question alone: no handle of the
+        // poll's own was named, no read and no write port asked at all.
+        let (broken, got) = broken_host();
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, broken.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a silent host answered as an operator on the upstream path");
+        };
+        assert!(why.contains("realm"), "{why} names the refused question");
+        let asked = String::from_utf8_lossy(&got.lock().unwrap()).to_string();
+        assert!(asked.contains("realms"), "the preflight asked it: {asked}");
+        for word in [
+            "ticket-writes",
+            "blueprint-writes",
+            "code-host-writes",
+            "tickets",
+            "blueprints",
+            "code-host",
+            "identity",
+            "board",
+        ] {
+            assert!(!asked.contains(word), "the stop asked {word}: {asked}");
+        }
+
+        // Nothing reached the live host and nothing was written anywhere.
+        assert_eq!(world.sent(), 0, "no byte of the poll reached the host");
+        assert!(world.wrote().is_empty());
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&broken);
+        let _ = std::fs::remove_dir_all(&home);
+        drop(served);
+    }
+
+    /// The stamp and the stop answer for one another (#4441): with the
+    /// upstream named the lender is the stamping one, its stamp Some; and
+    /// with a stamp to keep, a host that does not answer is a stop, never
+    /// the direct path. `Ok` from the preflight below would be the poll
+    /// reading GitHub directly, which the upstream path forbids.
+    #[test]
+    fn a_named_upstream_that_does_not_answer_is_a_stop_never_the_direct_path() {
+        let up = ("TEHAS_ADAPTER_UPSTREAM", "https://127.0.0.1");
+        assert!(
+            dispatch_lender(&lookup(&[up])).is_some(),
+            "an upstream named makes the stamping lender"
+        );
+        assert!(
+            dispatch_lender(&lookup(&[("TEHAS_ADAPTER_UPSTREAM", "")])).is_none(),
+            "no upstream named lends no stamp: that path is the direct one"
+        );
+        let named = (tehas_core::features::TEST_VAR, "adapter");
+        let home = installed();
+        let empty = temp("empty");
+        let Err(why) = preflight(
+            &lookup(&[named, up, (SOCK_DIR, empty.to_str().unwrap())]),
+            &home,
+        ) else {
+            panic!("a stamp with a host that does not answer ran direct");
+        };
+        assert!(
+            why.contains(Socket::Dispatch.name()),
+            "{why} names the host it could not reach"
+        );
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The built-in maker stays the built-in maker: it counts every call of

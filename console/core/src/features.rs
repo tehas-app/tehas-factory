@@ -9,7 +9,9 @@
 //! A shipped feature may be held: its word is in `features` and its settings
 //! are public, but a release refuses its switch set to on, with 78 and a
 //! reason that says the release does not turn it on, and holds it off. Its
-//! own settings are checked by their rules and do nothing. Plugins is held.
+//! own settings are checked by their rules and do nothing. No feature is
+//! held: the release that shipped plugins held them off, and the release
+//! now lifting that hold turns them on with their switch.
 //!
 //! A test turns a building feature on by naming it in [`TEST_VAR`], in the
 //! environment it starts a program with. A build with debug assertions, the
@@ -20,6 +22,7 @@
 
 use std::path::Path;
 
+use crate::settings::load::Vars;
 use crate::settings::rules::switch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,8 +140,9 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
-    // docs/specs/2026-11-21-plugins.md: the gate's program and unit. Held
-    // off on a release (HELD).
+    // docs/specs/2026-11-21-plugins.md: the gate's program and unit. A
+    // release held it off; the release that lifted it turns it on with
+    // TEHAS_PLUGIN.
     Feature {
         name: "plugins",
         stage: Stage::Shipped,
@@ -291,10 +295,18 @@ pub fn env_lookup(name: &str) -> Option<String> {
 /// with 78.
 pub fn adapter_host_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     let get = |name: &str| lookup(name).unwrap_or_default();
-    !gh_stub_in(&get)
-        && installs_in(&get).0.contains(&"tehas-adapter")
+    !gh_stub_in(&get) && adapter_installed_in(lookup, home) && lookup(ADAPTER_SOCK_VAR).is_some()
+}
+
+/// Whether an adapter host exists for this home at all: the feature set
+/// installs `tehas-adapter` and the program stands in the home's libexec.
+/// This is the installed-and-on half of [`adapter_host_in`], for a caller
+/// that settles the socket directory its own way: a caller takes the
+/// adapter host only where this holds and it has a directory to ask there.
+pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
+    let get = |name: &str| lookup(name).unwrap_or_default();
+    installs_in(&get).0.contains(&"tehas-adapter")
         && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
-        && lookup(ADAPTER_SOCK_VAR).is_some()
 }
 
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
@@ -324,8 +336,9 @@ fn reads(debug: bool, marker: Option<&str>) -> bool {
 }
 
 /// The shipped features a release holds off: only a test that names one
-/// in [`TEST_VAR`] turns it on.
-const HELD: &[&str] = &["plugins"];
+/// in [`TEST_VAR`] turns it on. The release that lifted plugins emptied
+/// this; a later release may hold another feature by naming it here.
+const HELD: &[&str] = &[];
 
 fn find(name: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.name == name)
@@ -379,14 +392,19 @@ fn asks(feature: &Feature, value: &str) -> bool {
     }
 }
 
-/// Whether a selector's `value` names nothing: unset, empty, or the word
-/// its setting's rule holds for none, as `direct` of the upstream.
+/// Whether a selector's `value` names nothing: the feature's setting
+/// holds the rule that names a word for none, and the load's one
+/// decision on the value, [`crate::settings::load::names_upstream`],
+/// says the value is empty or that word. The check of the row and the
+/// decision on the value together are the registry's half of the one
+/// decision: the load, the setup run and the update's list answer the
+/// same question at the same function, so no reader can part from
+/// another on what an upstream is.
 fn names_nothing(feature: &Feature, value: &str) -> bool {
     value.is_empty()
-        || crate::settings::rules::TABLE.iter().any(|s| {
-            s.name == feature.setting
-                && matches!(s.rule, crate::settings::rules::Rule::Upstream(none) if none == value)
-        })
+        || (crate::settings::rules::TABLE.iter().any(|s| {
+            s.name == feature.setting && matches!(s.rule, crate::settings::rules::Rule::Upstream(_))
+        }) && !crate::settings::load::names_upstream(value))
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -542,6 +560,31 @@ fn found_in_with(text: &[u8], file: &str, get: &dyn Fn(&str) -> String) -> Vec<S
     found_in_of(FEATURES, text, file, get, reads_test_var())
 }
 
+/// [`found_in`] over the values a load left after it sourced the file,
+/// rather than the file's text: instance.env is shell, and a list that
+/// reads its lines by trimming text is a second reader the load can part
+/// from on a comment, a quote or a repeated line. `values` is what that
+/// source left; `file` is the name the lines say.
+pub fn found_in_vars(values: &Vars, file: &str) -> Vec<String> {
+    let value = |name: &str| values.is_set(name).then(|| values.text(name));
+    // A family's row stands for each name of it the sourced values set.
+    let names = |row: &str| -> Vec<String> {
+        let Some(front) = row.strip_suffix(crate::settings::rules::FAMILY) else {
+            return vec![row.to_string()];
+        };
+        let front = front.as_bytes();
+        let mut names: Vec<String> = values
+            .iter()
+            .filter(|(k, _)| k.len() > front.len() && k.starts_with(front))
+            .map(|(k, _)| String::from_utf8_lossy(k).into_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    found_decided(FEATURES, file, &env, reads_test_var(), &value, &names)
+}
+
 /// [`found_in`] over `features`; `tested` is whether this build reads
 /// [`TEST_VAR`].
 fn found_in_of(
@@ -551,7 +594,7 @@ fn found_in_of(
     get: &dyn Fn(&str) -> String,
     tested: bool,
 ) -> Vec<String> {
-    let value = |name: &str| crate::settings::renamed::value_in(text, name).unwrap_or_default();
+    let value = |name: &str| crate::settings::renamed::value_in(text, name);
     // A family's row stands for each name of it the file sets.
     let names = |row: &str| -> Vec<String> {
         let Some(front) = row.strip_suffix(crate::settings::rules::FAMILY) else {
@@ -570,16 +613,30 @@ fn found_in_of(
         names.dedup();
         names
     };
+    found_decided(features, file, get, tested, &value, &names)
+}
+
+/// The lines of one reading of the values: `value` answers the value a name
+/// holds, None when the reading leaves the name out, and `names` answers the
+/// real names a family row stands for. `file` is the name said in the lines.
+fn found_decided(
+    features: &[Feature],
+    file: &str,
+    get: &dyn Fn(&str) -> String,
+    tested: bool,
+    value: &dyn Fn(&str) -> Option<String>,
+    names: &dyn Fn(&str) -> Vec<String>,
+) -> Vec<String> {
     let mut found = Vec::new();
     for f in features.iter().filter(|f| !usable_in(f, get, tested)) {
-        if asks(f, &value(f.setting)) {
+        if asks(f, &value(f.setting).unwrap_or_default()) {
             found.push(format!("{} (see {file})", asked(f)));
         }
         if f.stage == Stage::Shipped {
             continue;
         }
         let set = f.settings.iter().flat_map(|row| names(row));
-        for name in set.filter(|n| !value(n).is_empty()) {
+        for name in set.filter(|n| value(n).is_some_and(|v| !v.is_empty())) {
             found.push(format!(
                 "{name} is set and {} is still being built in this release: take the line out (see {file})",
                 f.name
@@ -695,9 +752,11 @@ mod tests {
             test_features_in(&vars(&[(TEST_VAR, " ")]), true, false),
             None
         );
+        // Plugins has lifted: naming it names no feature a release holds
+        // off, so only the building feature is listed.
         assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "plugins nothing lean")]), true, false),
-            tested(true, false, true, &["lean", "plugins"])
+            tested(true, false, true, &["lean"])
         );
         // A release does not read it, and says what it names all the same.
         assert_eq!(
@@ -717,8 +776,13 @@ mod tests {
             tested(true, true, false, &[])
         );
         assert_eq!(
+            test_features_in(&vars(&[(TEST_VAR, "work-orders")]), true, true),
+            tested(true, true, true, &["work-orders"])
+        );
+        // Naming lifted plugins alone asks for nothing a release holds off.
+        assert_eq!(
             test_features_in(&vars(&[(TEST_VAR, "plugins")]), true, true),
-            tested(true, true, true, &["plugins"])
+            tested(true, true, true, &[])
         );
     }
 
@@ -751,12 +815,15 @@ mod tests {
 
     #[test]
     fn a_lab_build_reads_the_test_variable_and_a_release_does_not() {
-        let get = vars(&[(TEST_VAR, "plugins")]);
+        let get = vars(&[(TEST_VAR, "lean")]);
+        let lean = find("lean").unwrap();
+        assert!(usable_in(lean, &get, reads(false, Some("on"))));
+        assert!(usable_in(lean, &get, reads(true, None)));
+        assert!(!usable_in(lean, &get, reads(false, Some("off"))));
+        assert!(!usable_in(lean, &get, reads(false, None)));
+        // Plugins has lifted: a release turns it on without the variable.
         let plugins = find("plugins").unwrap();
-        assert!(usable_in(plugins, &get, reads(false, Some("on"))));
-        assert!(usable_in(plugins, &get, reads(true, None)));
-        assert!(!usable_in(plugins, &get, reads(false, Some("off"))));
-        assert!(!usable_in(plugins, &get, reads(false, None)));
+        assert!(usable_in(plugins, &vars(&[]), false));
     }
 
     #[test]
@@ -830,7 +897,10 @@ mod tests {
         );
     }
 
-    /// The held reason of TEHAS_PLUGIN on a release, without the file.
+    /// The reason a held shipped feature's switch is refused, without the
+    /// file: what [`asked`] says of a shipped switch, which is what a
+    /// release gives a feature it names in HELD. Plugins lifted in this
+    /// release, so the words wait for the next held feature.
     const HELD: &str = "TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out";
 
     /// The plugins row as it was while plugins was building, so the rules
@@ -859,43 +929,55 @@ mod tests {
     }
 
     #[test]
-    fn a_release_holds_plugins_off_and_refuses_its_switch_on_by_name() {
+    fn the_held_words_wait_for_the_next_shipped_feature_a_release_holds() {
+        // HELD is empty: no feature is held in this release. The held
+        // words are what asked says of a shipped switch, so the next
+        // feature named in HELD is refused with them.
+        assert!(super::HELD.is_empty());
+        assert_eq!(asked(find("plugins").unwrap()), HELD.to_string());
+        let reason = asked(find("plugins").unwrap());
+        assert!(reason.contains("TEHAS_PLUGIN") && reason.contains("plugins"));
+        assert!(!reason.contains("still being built"));
+    }
+
+    #[test]
+    fn a_release_turns_plugins_on_with_its_switch() {
         let plugins = find("plugins").unwrap();
         for value in ["on", "1"] {
             let get = vars(&[("TEHAS_PLUGIN", value)]);
-            assert_eq!(refuse_building(&get), Err(HELD.to_string()), "{value}");
-            assert!(!on_with("plugins", &get, false), "{value}");
-            assert!(!usable_in(plugins, &get, false));
-            // A release reads no test variable, whatever it names.
+            // The hold is lifted: the load refuses nothing and the switch
+            // rules in a release as it does in a test.
+            assert_eq!(refuse_building(&get), Ok(()), "{value}");
+            assert!(on_with("plugins", &get, false), "{value}");
+            assert!(usable_in(plugins, &get, false));
+            assert_eq!(needs("plugins", "tehas plugin", &get), Ok(()));
+            // Naming the lifted feature in the test variable changes nothing.
             let named = vars(&[("TEHAS_PLUGIN", value), (TEST_VAR, "plugins")]);
-            assert!(!on_with("plugins", &named, false), "{value}");
             assert!(on_with("plugins", &named, true), "{value}");
             assert_eq!(refuse_building(&named), Ok(()));
         }
-        assert!(HELD.contains("TEHAS_PLUGIN") && HELD.contains("plugins"));
-        assert!(!HELD.contains("still being built"));
         for value in ["off", "0", ""] {
             let get = vars(&[("TEHAS_PLUGIN", value)]);
             assert_eq!(refuse_building(&get), Ok(()), "{value}");
             assert!(!on_with("plugins", &get, false), "{value}");
+            assert!(!on_with("plugins", &get, true), "{value}");
+            assert_eq!(
+                needs("plugins", "tehas plugin", &get),
+                Err("tehas plugin needs the feature plugins: set TEHAS_PLUGIN=on".to_string())
+            );
         }
         assert_eq!(refuse_building(&vars(&[])), Ok(()));
         assert!(flags().contains(&("plugins", false)));
-        assert_eq!(
-            needs("plugins", "tehas plugin", &vars(&[("TEHAS_PLUGIN", "on")])),
-            Err(
-                "tehas plugin needs the feature plugins, and this release does not turn plugins on"
-                    .to_string()
-            )
-        );
-        // Nothing of it is installed while a release holds it.
-        assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).1.len(), 0);
-        let tested = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
-        assert_eq!(installs_in(&tested).1, ["tehas-plugin-gate.service"]);
+        // The gate is a program and a unit of the feature: the switch alone
+        // installs both, and off installs neither.
+        let on = installs_in(&vars(&[("TEHAS_PLUGIN", "on")]));
+        assert_eq!(on.0, ["tehas-plugin-gate", "tehas-adapter"]);
+        assert_eq!(on.1, ["tehas-plugin-gate.service"]);
+        assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "off")])).1.len(), 0);
     }
 
     #[test]
-    fn the_own_settings_of_plugins_are_not_refused_while_a_release_holds_it() {
+    fn the_own_settings_of_plugins_are_checked_by_their_rules_not_the_registry() {
         for setting in find("plugins").unwrap().settings {
             let real = if setting.ends_with(crate::settings::rules::FAMILY) {
                 "TEHAS_PLUGIN_GRANTS_FLOORPLAN"
@@ -909,12 +991,10 @@ mod tests {
                 "{setting}"
             );
         }
-        // The update names the held switch and none of its settings.
+        // The update names nothing of plugins, the switch lifted and the
+        // settings checked by their own rules.
         let text = b"TEHAS_REPO=acme/widget\nexport TEHAS_PLUGIN=on\nTEHAS_PLUGINS='floorplan'\nTEHAS_PLUGIN_GRANTS_FLOORPLAN='0123 view'\n";
-        assert_eq!(
-            found_in_with(text, "/i/instance.env", &vars(&[])),
-            [format!("{HELD} (see /i/instance.env)")]
-        );
+        assert!(found_in_with(text, "/i/instance.env", &vars(&[])).is_empty());
         assert!(found_in_with(text, "f", &vars(&[(TEST_VAR, "plugins")])).is_empty());
     }
 
@@ -1058,6 +1138,47 @@ mod tests {
         }
         // Set, not UTF-8: taken. The row sets variables, so it stands
         // alone in its own binary, tests/adapter_env_lookup.rs.
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The installed-and-on half of [`adapter_host_in`] on its own: the
+    /// feature set installs `tehas-adapter` and the program is the home's,
+    /// with the socket directory nowhere in the question.
+    #[test]
+    fn the_adapter_host_is_installed_when_the_feature_and_the_program_are_there() {
+        let home = std::env::temp_dir().join(format!("fe-{}-inhalf", std::process::id()));
+        std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
+        std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
+        let bare = std::env::temp_dir().join(format!("fe-{}-inhalf-bare", std::process::id()));
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        // (variables, home, installed). A selector given a value turns the
+        // adapter off, and then its program is no adapter host.
+        type Row<'a> = (
+            &'static [(&'static str, &'static str)],
+            Option<&'a Path>,
+            bool,
+        );
+        let cases: &[Row] = &[
+            (&[], Some(&home), true),
+            (&[], Some(&bare), false),
+            (&[], None, false),
+            (&[("TEHAS_ADAPTER", "on")], Some(&home), false),
+            (&[(ADAPTER_SOCK_VAR, "/run/x")], Some(&home), true),
+        ];
+        for (pairs, at, want) in cases {
+            assert_eq!(
+                adapter_installed_in(&lookup(pairs), *at),
+                *want,
+                "{pairs:?} {at:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1217,6 +1338,81 @@ mod tests {
             );
         }
         assert!(on_with("adapter", &vars(&[]), false));
+    }
+
+    /// The one reading of the upstream feature, for every reader the
+    /// table can hand: at each value the rule table hands the registry,
+    /// what `flags` reports, what the feature adds to the install list,
+    /// what `needs` says and whether the feature reads as on all agree
+    /// with each other and with the contract's flag sentence: the
+    /// release has the feature with every value its rule takes, named
+    /// or not. A malformed value is the load's to stop on before any
+    /// reader sees it, so the registry never reads the feature as asked
+    /// for: the needs wording a building selector would get, the line
+    /// taken out, is pinned all the same.
+    #[test]
+    fn the_upstream_reads_on_in_every_reader_at_every_value_the_table_hands_it() {
+        let name = "adapter-upstream";
+        let contract = include_str!("../../../host/docs/contract.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            contract.contains("`flags.adapter-upstream` reports that this release has the feature, and `TEHAS_ADAPTER_UPSTREAM` says which upstream the adapter host speaks to."),
+            "contract.md does not say what the flag reports"
+        );
+        let base = installs_in(&vars(&[]));
+        // The release's own reading, with no line: flags and on agree.
+        assert!(flags().contains(&(name, true)));
+        assert!(on_in(name, &vars(&[])));
+        for value in ["", "direct", "https://a.example"] {
+            let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", value)]);
+            assert!(on_in(name, &get), "{value:?}");
+            assert_eq!(
+                needs(name, "the upstream", &get),
+                Ok(()),
+                "{value:?} reads on, so it needs nothing"
+            );
+            assert_eq!(installs_in(&get), base, "{value:?}");
+        }
+        // The rule refuses a malformed value, so the load stops before
+        // any reader of the registry sees it. The registry's own answer
+        // on such a value is the building wording, the line out.
+        let malformed = "https://192.0.2.4";
+        assert!(crate::settings::rules::check("TEHAS_ADAPTER_UPSTREAM", malformed).is_err());
+        let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", malformed)]);
+        assert!(!on_in(name, &get), "{malformed:?}");
+        assert_eq!(
+            needs(name, "the upstream", &get),
+            Err(format!(
+                "the upstream needs the feature {name}: take the TEHAS_ADAPTER_UPSTREAM line out"
+            ))
+        );
+        assert_eq!(installs_in(&get), base);
+    }
+
+    /// The registry's names-none reading and the load's `names_upstream`
+    /// answer alike on every kind of value: one decision, asked in two
+    /// places, can never part.
+    #[test]
+    fn the_registry_and_the_load_answer_the_upstream_naming_none_alike() {
+        let feature = find("adapter-upstream").unwrap();
+        for value in [
+            "",
+            "direct",
+            "https://a.example",
+            "https://localhost",
+            "https://gw.localhost",
+            "DIRECT",
+            " https://a.example",
+            "https://192.0.2.4",
+        ] {
+            assert_eq!(
+                names_nothing(feature, value),
+                !crate::settings::load::names_upstream(value),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
@@ -1411,6 +1607,49 @@ mod tests {
         assert!(found_in_with(b"TEHAS_REMOTE_RUNNER=0\n", "f", &vars(&[])).is_empty());
     }
 
+    /// What the shell leaves is what the list finds: a switch its source
+    /// set to on is found, a value the source left empty is no line, a
+    /// quoted value is found with the quotes the shell took off, and a
+    /// family's row stands for each sourced name of it that holds a value.
+    #[test]
+    fn the_sourced_values_found_in_vars_read_as_the_shell_left_them() {
+        let why = |name: &str| {
+            format!("{name} is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)")
+        };
+        let mut on = Vars::new([]);
+        on.set("TEHAS_ADAPTER_EGRESS", "on");
+        assert_eq!(
+            found_in_vars(&on, "/i/instance.env"),
+            ["TEHAS_ADAPTER_EGRESS is on and adapter-egress is still being built in this release: set it to off or take the line out (see /i/instance.env)"]
+        );
+        let mut none = Vars::new([]);
+        none.set("TEHAS_ADAPTER_EGRESS", "off");
+        none.set("TEHAS_ADAPTER_EGRESS_DENY", "");
+        none.set("TEHAS_PLUGIN_ORIGINS_FLOORPLAN", "");
+        assert!(found_in_vars(&none, "/i/instance.env").is_empty());
+        let mut set = Vars::new([]);
+        set.set("TEHAS_ADAPTER_EGRESS_DENY", "pypi.org");
+        set.set(
+            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN",
+            "https://github.com/acme/floorplan@0123abcd",
+        );
+        assert_eq!(
+            found_in_vars(&set, "/i/instance.env"),
+            [
+                why("TEHAS_ADAPTER_EGRESS_DENY"),
+                why("TEHAS_PLUGIN_ORIGINS_FLOORPLAN")
+            ]
+        );
+        // A value the source set to spaces is a value: the load refuses
+        // it too, so the list names it.
+        let mut empty_file = Vars::new([]);
+        empty_file.set("TEHAS_ADAPTER_EGRESS_DENY", " ");
+        assert_eq!(
+            found_in_vars(&empty_file, "/i/instance.env"),
+            [why("TEHAS_ADAPTER_EGRESS_DENY")]
+        );
+    }
+
     #[test]
     fn a_part_that_needs_a_feature_names_it_and_its_switch() {
         let what = "TEHAS_DRIVER=lean";
@@ -1445,19 +1684,23 @@ mod tests {
     #[test]
     fn the_test_variable_lets_a_building_feature_follow_its_switch() {
         for (value, want) in [("on", true), ("1", true), ("off", false), ("0", false)] {
-            let get = vars(&[("TEHAS_PLUGIN", value), (TEST_VAR, "other plugins")]);
-            assert_eq!(on_in("plugins", &get), want, "{value}");
+            let get = vars(&[("TEHAS_LEAN", value), (TEST_VAR, "other lean")]);
+            assert_eq!(on_in("lean", &get), want, "{value}");
         }
-        let get = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "pluginsx")]);
-        assert!(!on_in("plugins", &get));
+        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "leanx")]);
+        assert!(!on_in("lean", &get));
     }
 
     #[test]
     fn a_release_build_ignores_the_test_variable() {
+        let lean = find("lean").unwrap();
+        let get = vars(&[("TEHAS_LEAN", "on"), (TEST_VAR, "lean")]);
+        assert!(!usable_in(lean, &get, false));
+        assert!(usable_in(lean, &get, true));
+        // Plugins has lifted: it follows its switch in a release whatever
+        // the variable names.
         let plugins = find("plugins").unwrap();
-        let get = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
-        assert!(!usable_in(plugins, &get, false));
-        assert!(usable_in(plugins, &get, true));
+        assert!(usable_in(plugins, &vars(&[(TEST_VAR, "nothing")]), false));
     }
 
     #[test]
@@ -1538,8 +1781,8 @@ mod tests {
         // The adapter is on wherever its selector is unset.
         let adapter: (Vec<&str>, Vec<&str>) = (vec!["tehas-adapter"], vec![]);
         assert_eq!(installs_in(&vars(&[])), adapter);
-        // Plugins set on without the test variable is off.
-        assert_eq!(installs_in(&vars(&[("TEHAS_PLUGIN", "on")])), adapter);
+        // Plugins off is off in a test build too: naming it in the variable
+        // turns nothing on while its switch is off.
         let off = vars(&[("TEHAS_PLUGIN", "off"), (TEST_VAR, "plugins")]);
         assert_eq!(installs_in(&off), adapter);
         let other = vars(&[("TEHAS_ADAPTER", "builtin")]);
@@ -1549,15 +1792,16 @@ mod tests {
 
     #[test]
     fn plugins_install_their_gate_only_while_on() {
-        let on = vars(&[("TEHAS_PLUGIN", "on"), (TEST_VAR, "plugins")]);
-        let (programs, units) = installs_in(&on);
+        // The switch alone turns the feature on in a release: no test
+        // variable is read for it.
+        let (programs, units) = installs_in(&vars(&[("TEHAS_PLUGIN", "on")]));
         assert_eq!(programs, ["tehas-plugin-gate", "tehas-adapter"]);
         assert_eq!(units, ["tehas-plugin-gate.service"]);
         // The gate is a service of its own: neither a timer's nor a template.
         assert!(!timed("tehas-plugin-gate.service", &units));
         assert!(!template("tehas-plugin-gate.service"));
         assert_eq!(
-            installs_in(&vars(&[("TEHAS_PLUGIN", "on")])).0,
+            installs_in(&vars(&[("TEHAS_PLUGIN", "off")])).0,
             ["tehas-adapter"]
         );
     }

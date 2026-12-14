@@ -1,0 +1,1206 @@
+//! Every node of a persisted read's answer is proved by the request, or
+//! the answer is refused whole before the adapter sees it.
+//! Each answer the host gets from
+//! upstream for a persisted read passes the check on the host's answer
+//! path, after the gate let the request out: the root of the answer is
+//! the instance's repository because the request names it, and nothing
+//! the answer carries beyond that anchor is believed by name alone.
+//! References to other repositories pass as identity stubs; the viewer
+//! passes as the credential's own account; an item of `nodes(ids:)` is
+//! refused whoever it is. An object carrying a `repository`, a
+//! `baseRepository` or a `nameWithOwner` under an anchored node must
+//! name the instance's repository, and an account carries its typename,
+//! login, number and date alone, each of them a scalar. Anything the
+//! check cannot prove refuses the whole
+//! answer with a named reason, from which no id, no name of another
+//! repository and nothing else of the answer can reach the adapter or a
+//! line. A fully own answer passes byte equal. A foreign closing pull
+//! request of an instance issue that arrives with content is cut to its
+//! coordinates: its stub keys of scalars and its identity of a number
+//! and a name, or a null, and no byte of its content; the rest of the
+//! answer is the bytes the origin answered. Anything the cut cannot
+//! prove, at the closer or anywhere else, still refuses the whole
+//! answer. A rest answer is no persisted read: it passes unwalked, as
+//! it did before the check existed.
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+use tehas_adapter_api::blobs::Given;
+use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
+use tehas_adapter_api::lend::Desk;
+use tehas_ports::At;
+
+use super::table_tests::{given, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO};
+use super::{
+    checked_persisted_answer, cut_line, limits, now_secs, read_spans, refused_persisted_answer,
+    Checked, Data, Spanned, Table,
+};
+use crate::egress::config::mint::{read, Word};
+
+/// A request's URL and body, as the wire was handed them.
+type Handed = (String, Vec<u8>);
+
+/// What the laws' wire was handed: each request's URL and body.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<Handed>>>);
+
+impl Seen {
+    fn all(&self) -> Vec<Handed> {
+        self.0.lock().expect("one lock").clone()
+    }
+}
+
+/// A wire that answers every request 200 with one fixed body and these
+/// headers, and keeps what it was handed.
+struct Fixed(Seen, Vec<u8>, Vec<(String, String)>);
+
+impl Wire for Fixed {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let body = out.body.map(<[u8]>::to_vec).unwrap_or_default();
+        self.0
+             .0
+            .lock()
+            .expect("one lock")
+            .push((out.url.to_string(), body));
+        Ok(Incoming {
+            status: 200,
+            headers: self.2.clone(),
+            body: self.1.clone(),
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The host's data of a pass over the laws' table, its wire answering
+/// every request with `body` and no headers.
+fn answered(body: &[u8]) -> (Seen, Data) {
+    answered_with(Vec::new(), body)
+}
+
+/// The host's data of a pass over the laws' table, its wire answering
+/// every request with `body` and these headers.
+fn answered_with(headers: Vec<(String, String)>, body: &[u8]) -> (Seen, Data) {
+    let seen = Seen::default();
+    let d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(loaded())),
+        Box::new(Fixed(seen.clone(), body.to_vec(), headers)),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    (seen, d)
+}
+
+/// Thirty seconds from now: a call's bound with time to spare.
+fn soon() -> At {
+    At::new(now_secs() + 30)
+}
+
+/// The adapter's persisted read of `BoardOnePull` on the table's route.
+fn ask_graphql() -> wh::Outbound {
+    wh::Outbound {
+        origin: "api".to_string(),
+        method: "POST".to_string(),
+        path: ENDPOINT.to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: Some(b"{\"operation\":\"BoardOnePull\",\"variables\":{}}".to_vec()),
+    }
+}
+
+/// The call the laws enter before their persisted read.
+fn enter(d: &mut Data) {
+    let args = given(&[("number", &["7"])]);
+    d.enter(Some(("board.open_change", &args)), soon());
+}
+
+/// The root of the answer the request anchors: the instance's
+/// repository by its number, as every rooted operation of the corpus
+/// selects it.
+const ROOT: &str = r#""repository":{"databaseId":7001}"#;
+
+/// An answer of the shape `BoardOnePull` asks, the instance's own
+/// throughout: one pull request of its author, its labels of their own
+/// ids, and its closers of the same repository by their number.
+fn own_answer() -> String {
+    r#"{"data":{"repository":{"databaseId":7001,"pullRequest":{"number":7,"title":"a","url":"https://github.com/acme/widgets/pull/7","state":"OPEN","author":{"__typename":"User","login":"someone","databaseId":901},"labels":{"totalCount":1,"nodes":[{"id":"L_1","name":"bug"}]},"closingIssuesReferences":{"totalCount":1,"nodes":[{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}]}}}}}"#.to_string()
+}
+
+/// A fully own answer passes the check byte equal: the host hands the
+/// adapter the very bytes the origin answered.
+#[test]
+fn a_fully_own_answer_passes_byte_equal() {
+    let body = own_answer().into_bytes();
+    let (_seen, mut d) = answered(&body);
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    match answer {
+        Ok(a) => assert_eq!(a.body, body),
+        Err(why) => panic!("the own answer was refused: {why:?}"),
+    }
+}
+
+/// A `nameWithOwner` that differs only in case from the instance's
+/// repository is its own: GitHub names compare apart from case.
+#[test]
+fn a_name_with_owner_of_another_case_passes() {
+    let body =
+        r#"{"data":{"repository":{"id":"R_1","nameWithOwner":"Acme/Widgets","name":"Widgets"}}}"#;
+    let (_seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    match answer {
+        Ok(a) => assert_eq!(a.body, body.as_bytes()),
+        Err(why) => panic!("the own answer was refused: {why:?}"),
+    }
+}
+
+/// An answer with one node of another repository is refused whole: the
+/// adapter gets the refusal and no data, and the request is one that left
+/// the host.
+#[test]
+fn an_answer_with_one_foreign_node_is_refused_whole() {
+    let body = r#"{"data":{"repository":{"id":"R_1","nameWithOwner":"acme/widgets"},"other":{"id":"R_2","nameWithOwner":"other/things"}}}"#;
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the foreign answer must be refused after it was sent"
+    );
+    assert_eq!(seen.all().len(), 1, "the request left the host once");
+    assert!(d.made_request(), "a refused answer still left the host");
+}
+
+/// A `nodes(ids:)` answer of one id of another repository is refused
+/// whole: an id alone that sits under nothing proven is no node of the
+/// instance, wherever it came from.
+#[test]
+fn a_nodes_answer_with_an_id_of_another_repository_is_refused() {
+    let body = r#"{"data":{"nodes":[{"id":"I_1","nameWithOwner":"acme/widgets","title":"own"},{"id":"I_foreign"}]}}"#;
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the foreign id must refuse the whole answer"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// An account at the root of an answer is no node the request anchored:
+/// a `user` root is refused whole, whoever its login is. A login
+/// argument can reach any account, which is why none proves anything.
+#[test]
+fn a_user_root_is_refused_whatever_its_login() {
+    let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the foreign account must be refused"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// The instance's owner's account at the root is no node the request
+/// anchored: no login proves anything, and a root of `owner` is refused
+/// whole, whoever its login is.
+#[test]
+fn the_owners_account_node_is_refused() {
+    let body = r#"{"data":{"owner":{"id":"U_1","login":"acme"}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("held"), "{why}");
+    let (seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: the root of no anchor must be refused"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// An answer that is no JSON is no answer to a persisted read: it is
+/// refused, and its bytes reach no adapter.
+#[test]
+fn an_answer_that_is_no_json_is_refused() {
+    let body = b"an upstream's error page, not JSON";
+    let (seen, mut d) = answered(body);
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}: bytes that are no JSON are no persisted answer"
+    );
+    assert_eq!(seen.all().len(), 1);
+}
+
+/// The refusal is a named reason of the host's own: it names the count
+/// of the nodes it could not prove, and holds nothing of the answer, no
+/// id value and no name of another repository.
+#[test]
+fn the_refusal_names_the_count_and_nothing_of_the_answer() {
+    let body = r#"{"data":{"repository":{"id":"R_1","nameWithOwner":"acme/widgets"},"other":{"id":"R_foreign_9","nameWithOwner":"other/things"}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("held"), "{why}");
+    assert!(why.contains("node"), "{why}");
+    for word in ["other/things", "R_foreign_9", "R_1", "acme", "widgets"] {
+        assert!(!why.contains(word), "the reason names {word}: {why}");
+    }
+}
+
+/// An answer the check proves whole gives no reason.
+#[test]
+fn an_own_answer_gives_no_reason() {
+    assert_eq!(
+        refused_persisted_answer(own_answer().as_bytes(), Some(REPO)),
+        None
+    );
+}
+
+/// With no repository of the instance to prove against, a persisted
+/// answer is held: the check fails closed.
+#[test]
+fn an_answer_with_no_instance_repository_is_held() {
+    let why = refused_persisted_answer(own_answer().as_bytes(), None).expect("held");
+    assert!(why.contains("no repository"), "{why}");
+}
+
+/// A rest answer is no persisted read: the same foreign node under a
+/// rest route answers as it did before the check, untouched.
+#[test]
+fn a_rest_answer_is_not_walked() {
+    let route = rest("comments.list", "GET", COMMENTS, &[]);
+    let table = rest_table(&[route]);
+    let t = Table::load(table.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    let foreign = br#"{"user":{"login":"mallory"},"repository":{"nameWithOwner":"other/things"}}"#;
+    let seen = Seen::default();
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(t)),
+        Box::new(Fixed(seen.clone(), foreign.to_vec(), Vec::new())),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    let method = port("comments.list");
+    let none = |_: &str| None;
+    d.enter(Some((&method, &none)), soon());
+    let answer = wh::Host::request(
+        &mut d,
+        wh::Outbound {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: COMMENTS.to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        },
+    );
+    match answer {
+        Ok(a) => assert_eq!(a.body, foreign.to_vec(), "the rest bytes pass untouched"),
+        Err(why) => panic!("a rest answer was walked: {why:?}"),
+    }
+    assert_eq!(seen.all().len(), 1);
+}
+
+// ---------------------------------------------------- the foreign
+// variants: each shape of another repository, refused whole with the
+// count reason, or admitted as the class the request proves it by.
+
+/// The repository a foreign identity names, by number and by name alike.
+const FOREIGN_ID: &str = r#""repository":{"databaseId":999,"nameWithOwner":"other/things"}"#;
+
+/// The answer of an anchored read: the instance's repository by its
+/// number, and one issue of it carrying `under` at the position `key`.
+fn anchored(key: &str, under: &str) -> String {
+    format!(
+        r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{{"number":7,"{key}":{under}}}}}}}}}"#
+    )
+}
+
+/// Every reference position of the corpus, each with whether it answers
+/// as a connection of nodes.
+const REFERENCE_POSITIONS: [(&str, bool); 9] = [
+    ("closingIssuesReferences", true),
+    ("closers", true),
+    ("closedByPullRequestsReferences", true),
+    ("blockedBy", true),
+    ("subIssues", true),
+    ("parent", false),
+    ("source", false),
+    ("closer", false),
+    ("blockingIssue", false),
+];
+
+/// The positions whose answer carries the content of another
+/// repository's pull request: a foreign node there refuses the whole
+/// answer.
+const CONTENT_POSITIONS: [&str; 2] = ["closedByPullRequestsReferences", "closers"];
+
+/// The identity of another repository, the coordinates alone.
+fn foreign_identity() -> String {
+    FOREIGN_ID.to_string()
+}
+
+/// The node of another repository as a stub alone: coordinates of the
+/// reference keys' stub shape.
+fn foreign_stub() -> String {
+    format!(
+        r#"{{"__typename":"Issue","number":5,"state":"OPEN","url":"https://github.com/other/things/issues/5",{}}}"#,
+        foreign_identity()
+    )
+}
+
+/// The node of another repository with content beside its coordinates:
+/// a title of its own, and an author.
+fn foreign_content() -> String {
+    format!(
+        r#"{{"__typename":"PullRequest","number":5,"title":"a foreign one","state":"OPEN","author":{{"__typename":"User","login":"mallory","databaseId":12}},"merged":true,"url":"https://github.com/other/things/pull/5",{}}}"#,
+        foreign_identity()
+    )
+}
+
+/// The value a reference position answers: a connection of one node
+/// `node`, or the node itself where the position is no connection.
+fn reference_value(node: &str, connection: bool) -> String {
+    if connection {
+        format!(r#"{{"totalCount":1,"nodes":[{node}]}}"#)
+    } else {
+        node.to_string()
+    }
+}
+
+/// A foreign stub passes at every reference position: the frozen port
+/// carries the coordinates of a reference another repository made, and
+/// the adapter cannot choose them.
+#[test]
+fn a_foreign_stub_passes_at_every_reference_position() {
+    for (key, connection) in REFERENCE_POSITIONS {
+        let body = anchored(key, &reference_value(&foreign_stub(), connection));
+        assert_eq!(
+            refused_persisted_answer(body.as_bytes(), Some(REPO)),
+            None,
+            "{key}: the foreign stub was held"
+        );
+    }
+}
+
+/// A foreign node with content is refused by the check at every
+/// content position: a node of another repository that arrives with
+/// content counts as unproven wherever the request reaches it. At the
+/// closers position the host then cuts what it can, which the laws
+/// below pin; at every other position the whole answer still goes.
+#[test]
+fn a_foreign_node_at_a_content_position_is_refused() {
+    for key in CONTENT_POSITIONS {
+        let body = anchored(key, &reference_value(&foreign_content(), true));
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+            .unwrap_or_else(|| panic!("{key}: the foreign content passed"));
+        assert!(why.contains("1 node"), "{why}");
+    }
+    let body = anchored("closers", &reference_value(&foreign_content(), true));
+    assert!(
+        matches!(
+            checked_persisted_answer(body.as_bytes(), Some(REPO)),
+            Checked::Refused { .. }
+        ),
+        "content under a position the host does not cut was passed"
+    );
+}
+
+/// A foreign stub carrying a title is no stub: content under the stub
+/// keys is unproven, wherever the reference sits. A coordinate carries
+/// a scalar alone, so a stub key of an object or an array of its own is
+/// content too, under its own name or under a second identity key.
+#[test]
+fn a_foreign_stub_carrying_a_title_is_refused() {
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node = format!(
+            r#"{{"number":5,"title":"not a stub",{}}}"#,
+            foreign_identity()
+        );
+        let body = anchored(key, &reference_value(&node, connection));
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+            .unwrap_or_else(|| panic!("{key}: the titled stub passed"));
+        assert!(why.contains("cannot be proved"), "{key}: {why}");
+    }
+    let node = format!(
+        r#"{{"number":{{"title":"SECRET"}},{}}}"#,
+        foreign_identity()
+    );
+    let body = anchored("parent", &node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a coordinate of an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let node = format!(
+        r#"{{"number":3,{},"baseRepository":{{"databaseId":999,"description":"SECRET"}}}}"#,
+        foreign_identity()
+    );
+    let body = anchored("parent", &node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("content under a second identity key passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let node = format!(r#"{{"number":5,"url":["x"],{}}}"#, foreign_identity());
+    let body = anchored("parent", &node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a coordinate of an array passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let node = r#"{"__typename":"Issue","number":5,"state":{"nameWithOwner":"other/things"}}"#;
+    let body = anchored("parent", node);
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("a stub coordinate of no identity carrying an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+}
+
+/// An identity of the instance's own number with another name is still
+/// the instance's: the number of this answer's root proves it, and the
+/// content of its own node passes with it.
+#[test]
+fn an_own_database_id_with_another_name_passes() {
+    let identity = r#""repository":{"databaseId":7001,"nameWithOwner":"old-name/things"}"#;
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node = format!(r#"{{"number":5,"title":"a title",{identity}}}"#);
+        let body = anchored(key, &reference_value(&node, connection));
+        assert_eq!(
+            refused_persisted_answer(body.as_bytes(), Some(REPO)),
+            None,
+            "{key}: the own number was held: {body}"
+        );
+    }
+}
+
+/// An identity of another number with the instance's own name is not
+/// the instance's: the root's number decides, and content under another
+/// repository's number is refused whole.
+#[test]
+fn a_foreign_database_id_with_the_own_name_is_refused() {
+    let identity = r#""repository":{"databaseId":999,"nameWithOwner":"acme/widgets"}"#;
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node = format!(r#"{{"number":5,"title":"a title",{identity}}}"#);
+        let body = anchored(key, &reference_value(&node, connection));
+        assert!(
+            refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+            "{key}: the other number passed"
+        );
+    }
+}
+
+/// A `repository` of another repository, or a `nameWithOwner` of
+/// another repository, met under an anchored node, is refused: it is a
+/// node no edge of the instance reaches.
+#[test]
+fn a_foreign_identity_injected_at_an_own_position_is_refused() {
+    let body = format!(
+        r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{{"number":7,{FOREIGN_ID}}}}}}}}}"#
+    );
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "repository"
+    );
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"nameWithOwner":"other/things"}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "nameWithOwner"
+    );
+}
+
+/// A root the corpus has no operation of is refused whole, whoever the
+/// node under it is: only the request's anchors prove a root, and a
+/// `user`, an `organization`, an `owner`, a `node` or a
+/// `repositoryOwner` is none of them, even of the instance's own owner.
+#[test]
+fn a_root_of_no_anchor_is_refused() {
+    for key in ["user", "organization", "owner", "node", "repositoryOwner"] {
+        let body = format!(r#"{{"data":{{{ROOT},"{key}":{{"id":"U_1","login":"acme"}}}}}}"#);
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+            .unwrap_or_else(|| panic!("root {key} passed"));
+        assert!(why.contains("1 node"), "{key}: {why}");
+    }
+}
+
+/// An item of `nodes(ids:)` is refused whoever it is: the ids come from
+/// the adapter, and no request anchored them. An issue comment of the
+/// instance's own making, a node of nothing but its typename that leaks
+/// an id's existence, and an item of its own account alike are held, and
+/// a list of none resolved passes.
+#[test]
+fn an_item_of_nodes_is_refused_and_null_passes() {
+    let body = r#"{"data":{"repository":{"databaseId":7001},"nodes":[{"__typename":"IssueComment","id":"IC_1","body":"mine"}]}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("1 node"), "{why}");
+    let body = r#"{"data":{"nodes":[{"__typename":"Repository"}]}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "a typename of nothing else passes"
+    );
+    let body =
+        r#"{"data":{"nodes":[null,null]},"errors":[{"message":"Could not resolve to a node"}]}"#;
+    assert_eq!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        None,
+        "none resolved passes"
+    );
+}
+
+/// The viewer passes as the credential's own account, which no argument
+/// reaches: its login and number alone. Anything it carries beyond
+/// them, a list of its repositories or an id of its own, is refused.
+#[test]
+fn the_viewer_passes_alone_and_is_refused_with_more() {
+    let body = r#"{"data":{"repository":{"databaseId":7001},"viewer":{"__typename":"Bot","login":"tehas-bot[bot]","databaseId":900}}}"#;
+    assert_eq!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        None,
+        "the viewer was held"
+    );
+    let body = r#"{"data":{"viewer":{"login":"tehas-bot","repositories":{"nodes":[{"nameWithOwner":"other/things"}]}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the viewer of repositories passed"
+    );
+    let body = r#"{"data":{"viewer":{"id":"U_1","login":"tehas-bot","databaseId":900}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the viewer of an id passed"
+    );
+}
+
+/// An account of the instance's own content carries its typename,
+/// login, number and date alone, each of them a scalar: an id of its
+/// own, an object beside it, or an object or an array in the place of
+/// one of those keys, is refused.
+#[test]
+fn an_account_of_more_than_its_login_is_refused() {
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"author":{"__typename":"User","login":"someone","databaseId":901,"id":"U_9"}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account of an id passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"editor":{"login":"someone","editors":{"nodes":[{"login":"other"}]}}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account of a nested object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let body = r#"{"data":{"repository":{"databaseId":7001,"pullRequest":{"author":{"login":{"nameWithOwner":"other/private","body":"x"}}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account whose login is an object passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+    let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"mergedBy":{"login":"someone","date":[{"id":"R_9","nameWithOwner":"other/secret"}]}}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        .unwrap_or_else(|| panic!("an account whose date is an array passed"));
+    assert!(why.contains("cannot be proved"), "{why}");
+}
+
+/// Two shapes an earlier proof let through, refused whole: a `user`
+/// root of the owner's own login reaching a list of repositories by
+/// id, and a `node` root named for the instance with the owner's login
+/// beside it. The instance's own words prove no root the request did
+/// not anchor: neither name proves anything.
+#[test]
+fn the_owners_own_names_prove_no_root() {
+    let body = r#"{"data":{"user":{"login":"acme","repositories":{"nodes":[{"id":"R_9","nameWithOwner":"other/things"}]}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the owner's login proved a root it cannot reach"
+    );
+    let body = r#"{"data":{"node":{"id":"R_9","name":"widgets","owner":{"login":"acme"}}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "a login beside a name proved a root it cannot reach"
+    );
+}
+
+/// A mutation shape is no read's answer: the payload of no anchor is
+/// refused whole, however own its nodes read.
+#[test]
+fn a_mutation_shape_is_refused() {
+    let body = r#"{"data":{"addComment":{"clientMutationId":"1","issue":{"number":7}}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("1 node"), "{why}");
+}
+
+/// The reason names the count alone: an answer of two nodes the check
+/// cannot prove names two, and no id value and no name of another
+/// repository appears in it.
+#[test]
+fn the_reason_names_the_count_only() {
+    let body = r#"{"data":{"user":{"id":"U_secretive","login":"mallory"},"organization":{"databaseId":42,"nameWithOwner":"other/things"}}}"#;
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    assert!(why.contains("2 nodes"), "{why}");
+    for word in ["U_secretive", "mallory", "other/things", "42"] {
+        assert!(!why.contains(word), "the reason names {word}: {why}");
+    }
+}
+
+/// A search answer's references compare by name, apart from ASCII case:
+/// a parent of the instance's repository in another case is its own,
+/// and one of another repository is refused.
+#[test]
+fn search_references_compare_by_name_apart_from_case() {
+    let body = r#"{"data":{"search":{"nodes":[{"number":7,"parent":{"number":3,"repository":{"nameWithOwner":"ACME/WIDGETS"}}}]}}}"#;
+    assert_eq!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        None,
+        "the own name in another case was held"
+    );
+    let body = r#"{"data":{"search":{"nodes":[{"number":7,"parent":{"number":3,"title":"a foreign one","repository":{"nameWithOwner":"other/things"}}}]}}}"#;
+    assert!(
+        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        "the foreign search reference passed"
+    );
+}
+
+/// After the host refuses an answer, the gate's record of the request
+/// says refused after it was sent: the adapter was given the refusal,
+/// and the record tells the operator so. The refusal reuses `secret`,
+/// which the port words as an answer that holds a secret the host
+/// keeps; the host reuses it for any answer it holds back.
+#[test]
+fn after_a_refusal_the_gate_record_says_refused() {
+    let body = r#"{"data":{"user":{"login":"mallory"}}}"#;
+    let (_seen, mut d) = answered(body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql());
+    assert!(
+        matches!(answer, Err(wh::Error::RefusedAfterSend(_))),
+        "{answer:?}"
+    );
+    let records = d.gate.records();
+    let last = records.last().expect("the request is recorded");
+    assert_eq!(
+        last.decision,
+        Decision::RefusedAfterSend(wh::Rule::Secret),
+        "the record still says the answer came"
+    );
+}
+
+// ------------------------------------------------------------ the cut
+//
+// The closer laws: what the host cuts, what it keeps, and what it
+// refuses whole when the cut cannot prove the answer.
+
+/// The node of another repository as a closing pull request of an
+/// instance issue arrives: its coordinates beside its content, a
+/// title, a body, an author and a label, none of which passes the cut.
+fn foreign_closer() -> String {
+    r#"{"__typename":"PullRequest","number":5,"state":"OPEN","merged":false,"url":"https://github.com/other/things/pull/5","repository":{"databaseId":999,"nameWithOwner":"other/things"},"title":"a foreign title","bodyText":"the body of a foreign one","author":{"__typename":"User","login":"mallory","databaseId":12},"labels":{"totalCount":1,"nodes":[{"name":"secret-label"}]},"additions":3}"#.to_string()
+}
+
+/// The answer of an anchored read whose issue is closed by the nodes
+/// `node` under `closedByPullRequestsReferences`.
+fn closer_body(node: &str) -> String {
+    anchored(
+        "closedByPullRequestsReferences",
+        &reference_value(node, true),
+    )
+}
+
+/// Whether `hay` holds `needle` anywhere.
+fn holds(hay: &[u8], needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// What a check returned, in words and without its bytes: the shape
+/// carries an answer's body, and no failure text may print it.
+fn checked_kind(checked: &Checked) -> &'static str {
+    match checked {
+        Checked::Pass => "a pass",
+        Checked::Cut { .. } => "a cut",
+        Checked::Refused { .. } => "a refusal",
+    }
+}
+
+/// The count a held reason names, where it names one.
+fn held_count(why: &str) -> Option<usize> {
+    why.strip_prefix("the answer of a persisted read is held: ")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The content a closer arrives with and the cut must leave none of.
+const CLOSER_CONTENT: [&str; 9] = [
+    "\"title\"",
+    "a foreign title",
+    "\"bodyText\"",
+    "the body of a foreign one",
+    "\"author\"",
+    "mallory",
+    "\"labels\"",
+    "secret-label",
+    "\"additions\"",
+];
+
+/// An own closer passes the whole read unchanged: the request proved
+/// the instance's, and its content is the answer's own.
+#[test]
+fn an_own_closer_with_content_passes_whole() {
+    let node = r#"{"__typename":"PullRequest","number":5,"state":"OPEN","title":"an own title","author":{"__typename":"User","login":"someone","databaseId":901},"labels":{"totalCount":1,"nodes":[{"name":"bug"}]},"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
+    let body = closer_body(node).into_bytes();
+    assert_eq!(
+        refused_persisted_answer(&body, Some(REPO)),
+        None,
+        "the own closer was held"
+    );
+    let (_seen, mut d) = answered(&body);
+    enter(&mut d);
+    match wh::Host::request(&mut d, ask_graphql()) {
+        Ok(a) => assert_eq!(a.body, body, "the own closer was cut"),
+        Err(why) => panic!("the own closer was refused: {why:?}"),
+    }
+}
+
+/// A foreign closer with content is cut to its coordinates: the answer
+/// passes with the kept entries as they lay in the answer, and no byte
+/// of a dropped key or of a dropped value is in it.
+#[test]
+fn a_foreign_closer_with_content_is_cut_to_its_coordinates() {
+    let original = closer_body(&foreign_closer()).into_bytes();
+    assert!(
+        refused_persisted_answer(&original, Some(REPO)).is_some(),
+        "the closer no longer refuses the check"
+    );
+    match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, cut } => {
+            assert_eq!(cut, 1, "one closer was looked for");
+            assert_ne!(body, original, "the answer passed uncut");
+            for dropped in CLOSER_CONTENT {
+                assert!(!holds(&body, dropped), "the cut body holds {dropped}");
+            }
+            assert!(
+                holds(
+                    &body,
+                    r#"{"__typename":"PullRequest","number":5,"state":"OPEN","merged":false,"url":"https://github.com/other/things/pull/5","repository":{"databaseId":999,"nameWithOwner":"other/things"}}"#
+                ),
+                "the kept coordinates are not the input's: {}",
+                String::from_utf8_lossy(&body)
+            );
+            serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
+            let (_seen, mut d) = answered(&original);
+            enter(&mut d);
+            match wh::Host::request(&mut d, ask_graphql()) {
+                Ok(a) => assert_eq!(a.body, body, "the host cut another way than the check"),
+                Err(why) => panic!("the cut answer was refused: {why:?}"),
+            }
+        }
+        other => panic!("the foreign closer was not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// A closer whose repository is not known arrives with its identity
+/// null: it is foreign for the cut, it is cut like one, and its null
+/// stands where its coordinates give the repository.
+#[test]
+fn a_closer_of_no_known_repository_is_cut_and_keeps_its_null() {
+    let node = r#"{"__typename":"PullRequest","number":6,"state":"MERGED","merged":true,"url":"https://github.com/gone/things/pull/6","baseRepository":null,"title":"a foreign title","author":{"__typename":"User","login":"mallory","databaseId":12},"labels":{"totalCount":1,"nodes":[{"name":"secret-label"}]}}"#;
+    let original = closer_body(node).into_bytes();
+    assert!(
+        refused_persisted_answer(&original, Some(REPO)).is_some(),
+        "the null-base closer no longer refuses the check"
+    );
+    match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, cut } => {
+            assert_eq!(cut, 1);
+            for dropped in CLOSER_CONTENT {
+                assert!(!holds(&body, dropped), "the cut body holds {dropped}");
+            }
+            assert!(
+                holds(
+                    &body,
+                    r#"{"__typename":"PullRequest","number":6,"state":"MERGED","merged":true,"url":"https://github.com/gone/things/pull/6","baseRepository":null}"#
+                ),
+                "the cut lost the null identity: {}",
+                String::from_utf8_lossy(&body)
+            );
+            assert_eq!(refused_persisted_answer(&body, Some(REPO)), None);
+            serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
+        }
+        other => panic!("the null-base closer was not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// The identity of a cut closer keeps its number and name, each a
+/// scalar, and nothing else of the object it arrived in.
+#[test]
+fn a_cut_closer_identity_keeps_only_its_number_and_name() {
+    let node = r#"{"number":5,"state":"OPEN","url":"https://github.com/other/things/pull/5","repository":{"databaseId":999,"nameWithOwner":"other/things","description":"a foreign description","watchers":{"totalCount":2}},"title":"a foreign title"}"#;
+    let original = closer_body(node).into_bytes();
+    match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, cut } => {
+            assert_eq!(cut, 1);
+            assert!(
+                holds(
+                    &body,
+                    r#"{"number":5,"state":"OPEN","url":"https://github.com/other/things/pull/5","repository":{"databaseId":999,"nameWithOwner":"other/things"}}"#
+                ),
+                "the identity was not reduced to its scalars: {}",
+                String::from_utf8_lossy(&body)
+            );
+            for dropped in ["description", "watchers", "a foreign description"] {
+                assert!(!holds(&body, dropped), "the cut body holds {dropped}");
+            }
+            serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
+        }
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// A stub key carrying an object or an array is no closer's
+/// coordinate: the node is refused whole, as it was before the cut.
+#[test]
+fn a_closer_stub_key_carrying_an_object_is_refused_whole() {
+    for value in [r#"{"x":1}"#, r#"["OPEN"]"#] {
+        let node = format!(
+            r#"{{"number":5,"state":"OPEN","url":{value},"title":"a foreign title",{FOREIGN_ID}}}"#
+        );
+        let body = closer_body(&node).into_bytes();
+        assert!(
+            refused_persisted_answer(&body, Some(REPO)).is_some(),
+            "a stub key of no scalar no longer refuses the check"
+        );
+        assert!(
+            matches!(
+                checked_persisted_answer(&body, Some(REPO)),
+                Checked::Refused { .. }
+            ),
+            "the cut passed a closer of a stub key carrying {value}"
+        );
+    }
+}
+
+/// A node with two identities is refused whole: the cut of one closer
+/// keeps one identity, and a node that names two is no closer cut.
+#[test]
+fn a_closer_with_two_identities_is_refused_whole() {
+    let node = r#"{"number":5,"state":"OPEN","title":"a foreign title","repository":{"databaseId":999,"nameWithOwner":"other/things"},"baseRepository":{"databaseId":998,"nameWithOwner":"other/thing"}}"#;
+    let body = closer_body(node).into_bytes();
+    assert!(refused_persisted_answer(&body, Some(REPO)).is_some());
+    assert!(
+        matches!(
+            checked_persisted_answer(&body, Some(REPO)),
+            Checked::Refused { .. }
+        ),
+        "the cut passed a closer of two identities"
+    );
+}
+
+/// The board's pull closers case stays held: an own pull request's
+/// `closers` that lists another repository's issue carrying
+/// `closedByPullRequestsReferences` is refused whole. Only the closer
+/// nodes of the closers position are cut, and an issue of another
+/// repository is none of them.
+#[test]
+fn an_issue_of_another_repository_under_closers_still_holds_the_page() {
+    let issue = r#"{"number":3,"repository":{"databaseId":999,"nameWithOwner":"other/things"},"closedByPullRequestsReferences":{"totalCount":1,"nodes":[{"number":9,"title":"a foreign title","baseRepository":{"databaseId":999,"nameWithOwner":"other/things"}}]}}"#;
+    let body = anchored("closers", &reference_value(issue, true)).into_bytes();
+    assert!(
+        refused_persisted_answer(&body, Some(REPO)).is_some(),
+        "the foreign issue under closers no longer refuses the check"
+    );
+    assert!(
+        matches!(
+            checked_persisted_answer(&body, Some(REPO)),
+            Checked::Refused { .. }
+        ),
+        "the cut widened to an issue of another repository under closers"
+    );
+}
+
+/// The self check: where the cut leaves a node the check cannot prove,
+/// the whole answer is refused as today. Here the cuttable closer is
+/// one node and a foreign identity the request anchored nowhere is the
+/// other: cutting the closer cannot prove the other, and the page
+/// goes, with the count the check named on its own.
+#[test]
+fn a_cut_answer_that_still_holds_an_unproven_node_is_refused() {
+    let under = format!(
+        r#"{{"number":7,"closedByPullRequestsReferences":{},"repository":{{"databaseId":999,"nameWithOwner":"other/things"}}}}"#,
+        reference_value(&foreign_closer(), true)
+    );
+    let body = format!(r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{under}}}}}}}"#)
+        .into_bytes();
+    let why = refused_persisted_answer(&body, Some(REPO)).expect("refused");
+    assert!(why.contains("2 nodes"), "{why}");
+    match checked_persisted_answer(&body, Some(REPO)) {
+        Checked::Refused { why } => assert!(why.contains("2 nodes"), "{why}"),
+        other => panic!(
+            "an answer that still held an unproven node was passed: {}",
+            checked_kind(&other)
+        ),
+    }
+}
+
+/// The cut takes only the closers the check refuses: a clean foreign
+/// stub beside a closer with content is no node the check holds, keeps
+/// every byte it came with, and the count the cut reports is the count
+/// the check named on its own.
+#[test]
+fn a_clean_foreign_stub_beside_a_cut_closer_passes_byte_equal() {
+    let stub = r#"{"__typename":"PullRequest","number":8,"state":"CLOSED","merged":true,"url":"https://github.com/other/things/pull/8","repository":{"databaseId":998,"nameWithOwner":"other/things"}}"#;
+    let under = format!(
+        r#"{{"totalCount":2,"nodes":[{},{}]}}"#,
+        foreign_closer(),
+        stub
+    );
+    let original = anchored("closedByPullRequestsReferences", &under).into_bytes();
+    let why = refused_persisted_answer(&original, Some(REPO))
+        .expect("the closer with content refuses the check");
+    match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, cut } => {
+            assert_eq!(cut, 1, "only the closer with content was cut");
+            assert_eq!(
+                held_count(&why),
+                Some(cut),
+                "the cut count is not the check's: {why}"
+            );
+            assert!(
+                holds(&body, stub),
+                "the clean stub did not keep its bytes: {}",
+                String::from_utf8_lossy(&body)
+            );
+            for dropped in CLOSER_CONTENT {
+                assert!(!holds(&body, dropped), "the cut body holds {dropped}");
+            }
+            serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
+        }
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// A clean stub of a repository that is not known is no node the check
+/// holds either: pretty printed, its whitespace stands as it came, and
+/// only the closer with content is cut.
+#[test]
+fn a_pretty_printed_clean_stub_of_a_null_repository_keeps_its_bytes() {
+    let stub = "{\n    \"__typename\" : \"PullRequest\",\n    \"number\" : 9,\n    \"state\" : \"OPEN\",\n    \"url\" : \"https://github.com/other/things/pull/9\",\n    \"baseRepository\" : null\n}";
+    let under = format!(
+        r#"{{"totalCount":2,"nodes":[{},{}]}}"#,
+        foreign_closer(),
+        stub
+    );
+    let original = anchored("closedByPullRequestsReferences", &under).into_bytes();
+    let why = refused_persisted_answer(&original, Some(REPO))
+        .expect("the closer with content refuses the check");
+    match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, cut } => {
+            assert_eq!(cut, 1, "only the closer with content was cut");
+            assert_eq!(
+                held_count(&why),
+                Some(cut),
+                "the cut count is not the check's: {why}"
+            );
+            assert!(
+                holds(&body, stub),
+                "the pretty printed stub did not keep its bytes: {}",
+                String::from_utf8_lossy(&body)
+            );
+            serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
+        }
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// The search for a key that came twice runs once over the node's
+/// keys: a foreign closer with fifty thousand distinct keys is
+/// settled, cut or refused, well inside two seconds even of a debug
+/// build on a busy host.
+#[test]
+fn a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds() {
+    let mut keys = String::new();
+    for i in 0..50_000 {
+        keys.push_str(&format!("\"k{i}\":{i},"));
+    }
+    let node = format!(r#"{{"number":5,{keys}"title":"a foreign title",{FOREIGN_ID}}}"#);
+    let body = closer_body(&node).into_bytes();
+    let at = std::time::Instant::now();
+    let checked = checked_persisted_answer(&body, Some(REPO));
+    let took = at.elapsed();
+    assert!(
+        matches!(checked, Checked::Cut { .. } | Checked::Refused { .. }),
+        "the foreign closer passed: {}",
+        checked_kind(&checked)
+    );
+    assert!(
+        took.as_secs() < 2,
+        "the cut took {} ms over fifty thousand keys",
+        took.as_millis()
+    );
+}
+
+/// A cut answer rides the headers the origin sent: a `content-length`
+/// names the body the cut hands on, kept in the case the origin sent
+/// it, and the other headers stand. Where none came, none is added.
+#[test]
+fn the_cut_answer_names_the_length_of_the_body_it_hands_on() {
+    let original = closer_body(&foreign_closer()).into_bytes();
+    let cut_body = match checked_persisted_answer(&original, Some(REPO)) {
+        Checked::Cut { body, .. } => body,
+        other => panic!("the closer was not cut: {}", checked_kind(&other)),
+    };
+    let (_seen, mut d) = answered_with(
+        vec![
+            ("Content-Length".to_string(), original.len().to_string()),
+            ("ETag".to_string(), "W/\"x\"".to_string()),
+        ],
+        &original,
+    );
+    enter(&mut d);
+    match wh::Host::request(&mut d, ask_graphql()) {
+        Ok(a) => {
+            assert_eq!(a.body, cut_body, "the host cut another way");
+            assert_ne!(a.body, original, "the answer passed uncut");
+            let length = a
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .map(|(k, v)| (k.as_str(), v.as_str()));
+            assert_eq!(
+                length,
+                Some(("Content-Length", a.body.len().to_string().as_str())),
+                "the length header does not name the body it rides: {:?}",
+                a.headers
+            );
+            assert!(
+                a.headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("etag")),
+                "another header was lost: {:?}",
+                a.headers
+            );
+        }
+        Err(why) => panic!("the cut answer was refused: {why:?}"),
+    }
+    let (_seen, mut d) = answered_with(Vec::new(), &original);
+    enter(&mut d);
+    match wh::Host::request(&mut d, ask_graphql()) {
+        Ok(a) => assert!(
+            !a.headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length")),
+            "a length was added to an answer that came without one: {:?}",
+            a.headers
+        ),
+        Err(why) => panic!("the cut answer was refused: {why:?}"),
+    }
+}
+
+/// The host's line for a cut names the count and nothing else: the
+/// noun and the pronoun both agree with the count, and no other
+/// figure, no name and no content of the answer stands in it.
+#[test]
+fn the_cut_line_names_only_the_count() {
+    assert_eq!(
+        cut_line(1),
+        "1 closing pull request of another repository cut to its coordinates"
+    );
+    assert_eq!(
+        cut_line(2),
+        "2 closing pull requests of another repository cut to their coordinates"
+    );
+    for count in [1usize, 2, 12] {
+        let digits: String = cut_line(count)
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        assert_eq!(
+            digits,
+            count.to_string(),
+            "the line names more than its count"
+        );
+    }
+}
+
+/// The span reading the cut walks is the mint reader's mirror: on every
+/// body the two can be asked for they take or refuse together, and what
+/// one reads as an entry the other reads as the same entry. The mint's
+/// reader is the check's one accepted reader and the cut changed none
+/// of it.
+#[test]
+fn the_span_reader_agrees_with_the_mint_reader() {
+    let deep = format!("{}1{}", "[".repeat(40), "]".repeat(40));
+    let control = format!("{{\"a\":\"a{}b\"}}", char::from(1u8));
+    let smiley = r#"{"a":"😀"}"#.to_string();
+    let bodies: Vec<String> = vec![
+        own_answer(),
+        closer_body(&foreign_closer()),
+        r#"{"a":[1,2,3],"b":{"c":null},"d":true,"e":false}"#.to_string(),
+        r#"{"a":-0.5e10}"#.to_string(),
+        r#"{"a":0}"#.to_string(),
+        r#"{"a":01}"#.to_string(),
+        r#"{"a":}"#.to_string(),
+        r#"{"a":1,}"#.to_string(),
+        r#"{"a":1}x"#.to_string(),
+        r#" {"a":1} "#.to_string(),
+        r#"{"a":"esc\n\taped A"}"#.to_string(),
+        smiley,
+        r#"{"a":"ሴ"}"#.to_string(),
+        r#"{"a":"\udc00"}"#.to_string(),
+        control,
+        r#"{"a":tru}"#.to_string(),
+        r#"{"a":nulll}"#.to_string(),
+        r#"{"a":1e}"#.to_string(),
+        r#"{"a":1.}"#.to_string(),
+        r#"{"a":+1}"#.to_string(),
+        "{}".to_string(),
+        "[]".to_string(),
+        "null".to_string(),
+        "1".to_string(),
+        "\"text\"".to_string(),
+        deep,
+    ];
+    for text in &bodies {
+        let words = read(text.as_bytes());
+        let spans = read_spans(text.as_bytes());
+        assert_eq!(words.is_some(), spans.is_some(), "{text}");
+        if let (Some(w), Some(s)) = (words, spans) {
+            same_shape(&w, &s, text);
+        }
+    }
+}
+
+/// Whether the span tree reads the same answer as the word tree, entry
+/// by entry, with every span lying inside the span of its own object.
+pub(super) fn same_shape(w: &Word, s: &Spanned, text: &str) {
+    assert!(s.from < s.to && s.to <= s.body.len(), "{text}: no span");
+    match w {
+        Word::Object(pairs) => {
+            assert_eq!(pairs.len(), s.entries.len(), "{text}: an object differs");
+            for ((k, w), e) in pairs.iter().zip(&s.entries) {
+                assert_eq!(k, &e.key, "{text}: a key differs");
+                assert!(
+                    e.from >= s.from && e.value.to <= s.to,
+                    "{text}: an entry lies outside its object"
+                );
+                same_shape(w, &e.value, text);
+            }
+        }
+        Word::Array(items) => {
+            assert_eq!(items.len(), s.items.len(), "{text}: an array differs");
+            for (w, i) in items.iter().zip(&s.items) {
+                same_shape(w, i, text);
+            }
+        }
+        _ => {
+            assert!(
+                s.entries.is_empty() && s.items.is_empty(),
+                "{text}: a scalar carries items"
+            );
+        }
+    }
+}

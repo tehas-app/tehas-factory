@@ -72,7 +72,21 @@ case "${1:-}" in
 esac
 
 tmp=$(mktemp -d) || exit 1
-trap 'rm -rf "$tmp"' EXIT
+# The tests' scratch: on the file system of the cargo build when /tmp is
+# another (a tmpfs runner), so the tests link the built programs and never
+# copy them: under $HOME, or beside the build, whichever is on its file
+# system with a path short enough for the 108 bytes of a socket's path.
+work=$tmp
+built=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/console/target}
+if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
+  for base in "${HOME:-}" "$(dirname "$built")"; do
+    [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] &&
+      [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
+    work=$(mktemp -d "$base/.tv.XXXXXX") || work=$tmp
+    break
+  done
+fi
+trap 'rm -rf "$tmp"; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
 mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
@@ -259,7 +273,7 @@ if [ "${#crates[@]}" -gt 0 ]; then
   cargo_step="the tests of ${crates[*]}"
 fi
 # The tests run with a TMPDIR of their own, which must be empty after them.
-cargo_pid="" cargo_tmp=$tmp/cargo-tmp
+cargo_pid="" cargo_tmp=$work/cargo-tmp
 if has cargo && [ "$cargo_wanted" = 1 ]; then
   mkdir -p "$cargo_tmp"
   TMPDIR=$cargo_tmp cargo test --locked --quiet --no-fail-fast "${tested[@]}" >"$tmp/cargo" 2>&1 &
@@ -270,14 +284,14 @@ step "the names in platform files" scripts/check-generic.sh
 step "the bash under its ceiling (scripts/bash-lines.max)" scripts/check-bash-lines.sh
 step "the shell of test/ under its ceiling (scripts/test-lines.max)" scripts/check-test-lines.sh
 if [ "$changed" = 0 ]; then
-  step "shellcheck and the shell tests" scripts/test.sh
+  step "shellcheck and the shell tests" env TMPDIR="$work" scripts/test.sh
 else
   # test.sh exits 3 when the paths hold no test file and nothing to lint:
   # nothing ran, which is a skip and not an "ok".
   rc=3
   if [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
     rc=0
-    scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/out" 2>&1 || rc=$?
+    TMPDIR=$work scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/out" 2>&1 || rc=$?
   fi
   if [ "$rc" = 3 ]; then
     echo "skip  shellcheck and the shell tests (no test file or shell script among the change)"
@@ -302,18 +316,28 @@ elif [ -n "$cargo_pid" ]; then
   [ "$rc" = 0 ] || sed -n '/^---- /,/^test result:/p' "$tmp/cargo" |
     head -n 200 | sed 's/^/      /'
   report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
+  tests_rc=$rc
   find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left.top" 2>&1
   cp "$tmp/left.top" "$tmp/left"
-  rc=0
+  rc=0 why=
   if [ -s "$tmp/left.top" ]; then
-    rc=1
     # The TestDir names under a leftover root name the test that left it
     # (issue 3682). Dump the tree so the log says who made the root.
     while IFS= read -r dir; do
       find "$dir" -maxdepth 3 >>"$tmp/left" 2>&1
     done <"$tmp/left.top"
+    # After a passing run a leftover is a leak. After a failing one a test
+    # that panicked or was killed left it, and the failure is already named.
+    if [ "$tests_rc" = 0 ]; then
+      rc=1
+    else
+      why="the tests failed, so a test that died may have left it; the log names it"
+    fi
   fi
-  report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left"
+  report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left" "$why"
+  # Its space back now, not at the exit: on a runner whose /tmp is memory the
+  # steps after this one build in what the leftovers held.
+  rm -rf "$cargo_tmp"
 else
   echo "FAIL  $cargo_step (cargo is not installed)"
   failed=1

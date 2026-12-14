@@ -419,6 +419,13 @@ world's driver, jco's script-loader and one parse of the shape
 that changes what the engine is built from builds it, checks it, and
 publishes nothing.
 
+The provenance that exists today is only what the former tag run of
+`.github/workflows/engine.yml` made, for the tag `engine-componentize-js-0.23.0`.
+The workflow now builds and checks pull requests and publishes nothing, and no
+workflow can make new attested bytes until tehas-app/tehas-factory#4734 lands a
+publish path: moving the pin today can only name an engine release that is
+already published, and the command below verifies the bytes that run made.
+
 Whoever moves the pin checks the engine's provenance first, with the whole
 command and the build tag and commit its provenance names:
 
@@ -459,6 +466,26 @@ that stage is left as it is. The next version is still counted from the newest
 release, never from a prerelease, and the rest of the run (the changelog
 checks, the fragments, the polyfills, the pins and the release gate) is the
 same as for a release.
+
+A release candidate and a final take one more step before the tag, checked
+by hand: a green run of the whole chain in tehas-app/tehas-e2e, a private
+repository of the maintainers. That run installs signed releases only, so
+for a candidate the run that counts is on the last signed prerelease before
+it, whose tree differs from the candidate's only by the version words,
+`CHANGELOG.md` and the pinned tools that move with the release; before a
+final, the run is repeated on the signed candidate. On the main of
+tehas-app/tehas-e2e, `manifest.toml` names that release as `tag` under
+`[tehas]` and as `factory` under `[set]`, and has a `[[plugin]]` row for
+each entry of the release's `api/plugins-default`, under the same name: the
+row's `commit` is the entry's commit, and its `sha256` is the `asset-sha256`
+of the release's `api/adapter/component.pin`. The run of that set is green
+when it ends with one evidence line for each plugin,
+`evidence: chain step 13: factory <tag> industry <tag> obeya <tag> plugin <name> <tag> <sha256>`,
+naming that set, and skips no other step: the only steps it may skip, each
+on a line `evidence: chain step <n>: skipped: <reason>`, are 0, 4, 5 and 12.
+The chain runs by hand on a host today, so its evidence lines are in the
+tehas-e2e pull request that moved the manifest to that set, and a releaser
+reads them there. A candidate or a final without those lines is not tagged.
 
 `tehas update` passes over prereleases: a host installs one only when it is
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it

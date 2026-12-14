@@ -1,13 +1,15 @@
-//! Plugins, shipped and held off on a release (docs/specs/2026-11-21-plugins.md):
+//! Plugins, shipped and lifted (docs/specs/2026-11-21-plugins.md):
 //! programs from pinned git repositories. Here are the grammar of their
 //! settings and the capabilities, which the settings' rules, the manifest's
 //! reader and `tehas plugin` share, and the parts that are rules: what a
 //! gate makes of a view, the words of a run, the fetch's commands, the state
-//! it leaves and the words of a review. Nothing here reaches the network:
-//! the core's answers to a run's channel (`channel`, `gitcall`) read the
-//! clone with fixed git commands, through `exec`.
+//! it leaves and the words of a review. Nothing here reaches the network
+//! on its own: the core's answers to a run's channel (`channel`,
+//! `gitcall`, `modelcall`) read the clone with fixed git commands, through
+//! `exec`, and ask the model only through the curl their caller hands in.
 
 pub mod channel;
+pub mod day;
 #[cfg(feature = "mask")]
 pub mod dist;
 pub mod draft;
@@ -20,6 +22,7 @@ pub mod gate;
 pub mod gitcall;
 pub mod grant;
 pub mod manifest;
+pub mod modelcall;
 pub mod narrow;
 pub mod needs;
 #[cfg(feature = "mask")]
@@ -32,6 +35,7 @@ pub mod run;
 mod schema;
 pub mod skill;
 pub mod state;
+pub mod supervise;
 pub mod verdict;
 pub mod vetted;
 

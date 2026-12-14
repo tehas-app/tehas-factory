@@ -86,7 +86,14 @@ pub const VERSION_MAX: usize = 32;
 pub const ABOUT_MAX: usize = 120;
 /// The chat hosts of the host's own parts a skill may go to. An annex's
 /// chat is named by the annex's name, by [`is_chat`] (#4479).
-pub const CHATS: [&str; 3] = ["wizard", "assistant", "plugin"];
+pub const CHATS: [&str; 2] = ["assistant", "plugin"];
+/// The chat of industry's ticket wizard, which 2.1 drops
+/// (tehas-app/tehas-factory#4886). It names no chat and no annex: a skill
+/// that still lists it is read with the name left out and a note that it
+/// is ignored, and `tehas plugin skills --chat wizard` answers that the
+/// chat is gone. Deprecated for removal in v3.0: from then the name is
+/// refused as any word off the grammar is.
+pub const GONE_CHAT: &str = "wizard";
 /// A call's seconds, of a 1.x tool.
 pub const TOOL_TIMEOUT: (u64, u64) = (1, 10);
 
@@ -167,7 +174,10 @@ impl Area {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub id: String,
-    /// The view's entry in `dist/view/`.
+    /// The view's entry: an HTML page in `dist/view/`, which the host
+    /// frames as it is. A script entry is refused: a browser shows a
+    /// script framed this way as source text, so the page loads the
+    /// view's scripts (spec 2.2 table, revision 15).
     pub entry: String,
     pub open: Open,
     /// As written: a view in a group is in the group's area.
@@ -516,6 +526,25 @@ fn folder_path(v: &Value, field: &str, prefix: &str, out: &mut Refusals) -> Opti
     None
 }
 
+/// The page end of a view's entry: the last name ends `.html` with
+/// something beyond the extension. It runs only after [`file_path`], so
+/// an entry that is not a file under the prefix is refused once, and a
+/// script entry once more by this rule alone.
+fn view_page(s: String, field: &str, out: &mut Refusals) -> Option<String> {
+    let page = s.rsplit('/').next().is_some_and(|f| {
+        f.strip_suffix(".html")
+            .is_some_and(|stem| stem.chars().any(|c| c != '.'))
+    });
+    if page {
+        return Some(s);
+    }
+    out.say(format!(
+        "{field} {}: expected an HTML page under dist/view/, a .html file the host frames",
+        shown(&s, false)
+    ));
+    None
+}
+
 /// A skill's file: a `.md` under `skills/`. Its id is the folder it is in.
 fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     let s = file_path(v, field, "skills/", out)?;
@@ -593,10 +622,11 @@ pub(crate) fn is_annex_name(word: &str) -> bool {
 }
 
 /// Whether `word` names a chat host a skill may go to: one of [`CHATS`]
-/// or the name of an annex, by [`is_annex_name`] (#4479). Whether an annex
-/// of that name is on the host is what the chat host asks, not this.
+/// or the name of an annex, by [`is_annex_name`] (#4479), never
+/// [`GONE_CHAT`]. Whether an annex of that name is on the host is what the
+/// chat host asks, not this.
 pub fn is_chat(word: &str) -> bool {
-    CHATS.contains(&word) || is_annex_name(word)
+    word != GONE_CHAT && (CHATS.contains(&word) || is_annex_name(word))
 }
 
 /// `top` or `bottom`, an area of industry's shell (tehas-industry#2227).
@@ -1550,7 +1580,8 @@ fn views(v: &Value, groups: &[Group], asks: &[String], out: &mut Refusals) -> Ve
             Some(g.id.clone())
         });
         let entry = need(o, "entry", &at, out)
-            .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/view/", out));
+            .and_then(|v| file_path(v, &format!("{at}.entry"), "dist/view/", out))
+            .and_then(|s| view_page(s, &format!("{at}.entry"), out));
         let open = need(o, "open", &at, out).and_then(|v| match v.as_str() {
             Some("dock") => Some(Open::Dock),
             Some("page") => Some(Open::Page),
@@ -2414,6 +2445,23 @@ mod tests {
             s["properties"]["views"]["maxItems"],
             json!(super::VIEWS_MAX)
         );
+        // A view's entry is an HTML page: the schema says `.html` with a
+        // name beyond the extension, and its description says it plain.
+        let entry = &s["properties"]["views"]["items"]["properties"]["entry"];
+        assert!(
+            entry["allOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["pattern"] == json!(r"[^/.][^/]*\.html$")),
+            "no pattern of the entry's allOf ends the name at .html: {}",
+            entry["allOf"]
+        );
+        assert!(
+            entry["description"].as_str().unwrap().contains("HTML page"),
+            "the entry's description does not say an HTML page: {}",
+            entry["description"]
+        );
         assert_eq!(
             s["properties"]["skills"]["maxItems"],
             json!(super::SKILLS_MAX)
@@ -2816,6 +2864,46 @@ mod tests {
                 {"id": "map", "entry": "dist/other/index.html", "open": "dock"}]),
                 ),
                 false,
+            ),
+            (
+                "a view whose entry is a script",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/map.js", "open": "dock"}]),
+                ),
+                false,
+            ),
+            (
+                "a view entry that is only the extension",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/.html", "open": "dock"}]),
+                ),
+                false,
+            ),
+            (
+                "a view entry in a folder, named only the extension",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/a/.html", "open": "dock"}]),
+                ),
+                false,
+            ),
+            (
+                "a view entry that is a page in a folder",
+                set(
+                    &full(),
+                    "views",
+                    json!([
+                {"id": "map", "entry": "dist/view/map/index.html", "open": "dock"}]),
+                ),
+                true,
             ),
             (
                 "a view id with a capital",
@@ -3556,6 +3644,58 @@ mod tests {
             "no trailing /",
         );
         let _ = one;
+    }
+
+    /// A view's entry is an HTML page the host frames: a `.html` file
+    /// under `dist/view/` whose name is more than the extension. The page
+    /// check runs only after the path check, so each refusal is one line.
+    #[test]
+    fn a_view_entry_is_an_html_page_the_host_frames() {
+        // solid left out: with no view read it would say its own line.
+        let refused = |entry: &str| {
+            refuses(
+                &set(
+                    &without(&full(), "solid"),
+                    "views",
+                    json!([{"id": "map", "entry": entry, "open": "dock"}]),
+                ),
+                "expected an HTML page under dist/view/",
+            )
+        };
+        for entry in [
+            "dist/view/map.js",
+            "dist/view/.html",
+            "dist/view/a/.html",
+            "dist/view/map.htm",
+            "dist/view/map.xhtml",
+        ] {
+            let errs = refused(entry);
+            assert_eq!(errs.len(), 1, "{entry}: {errs:?}");
+        }
+        reads(&set(
+            &full(),
+            "views",
+            json!([
+                {"id": "map", "entry": "dist/view/map/index.html", "open": "dock"}]),
+        ));
+        reads(&set(
+            &full(),
+            "views",
+            json!([
+                {"id": "map", "entry": "dist/view/.map.html", "open": "dock"}]),
+        ));
+        // An entry outside dist/view/ stays the path check's: one line,
+        // not the page check's too.
+        let errs = refuses(
+            &set(
+                &without(&full(), "solid"),
+                "views",
+                json!([
+                    {"id": "map", "entry": "dist/other/map.js", "open": "dock"}]),
+            ),
+            "expected a file under dist/view/",
+        );
+        assert_eq!(errs.len(), 1, "{errs:?}");
     }
 
     /// A skill is a `.md` under `skills/`, in a folder of its own, asked as
@@ -4871,7 +5011,10 @@ mod tests {
             assert!(!super::is_annex_name(not), "{not:?}");
             assert!(!super::is_chat(not), "{not:?} is no chat");
         }
-        assert_eq!(super::CHATS, ["wizard", "assistant", "plugin"]);
+        assert_eq!(super::CHATS, ["assistant", "plugin"]);
+        // 2.1 drops industry's ticket wizard (tehas-app/tehas-factory#4886):
+        // its name is no chat.
+        assert!(!super::is_chat(super::GONE_CHAT));
     }
 
     /// #4145 and industry's view list (tehas-industry#2227): a view takes

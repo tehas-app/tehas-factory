@@ -34,7 +34,10 @@ planner has questions (11), has drafted a plan to confirm (12), or thinks the
 plan duplicates open work (10). After a drafted plan in a refine session, an
 answer that chose **File as a new issue** runs no container: the host files
 the plan exactly as the question showed it, title and text byte for byte,
-mentions disarmed as there, as the factory's account. A plan the comment cut
+mentions disarmed as there, as the factory's account, through the adapter
+host's operator where that host is installed and on, and where its socket
+directory cannot be settled the plan refuses as `tehas start` does and runs
+no gh. A plan the comment cut
 is not filed. The
 planner's container holds a token that reads issues alone, so it files
 nothing itself. A try that may have filed it leaves `filing` in the `--keep`
@@ -118,7 +121,10 @@ Each turn's container gets a copy of them, read-only, at the path a cycle has
 them, with `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` and `PI_ENSEMBLE_PLAN_ISSUE`, the
 issue's number. The copy is
 `~/tehas/work/<name>-plan-<issue>.images`, removed after the turn. An image
-that cannot be fetched starts no session: exit 4, said on the issue.
+that cannot be fetched starts no session: exit 4, said on the issue. Where
+the adapter host is installed and on, these notices of a first and a later
+turn go through its operator, and where its socket directory cannot be
+settled a notice says its line on standard error and the turn goes on.
 
 With `TEHAS_WORK_IMAGES=off` a turn is given no
 attachments, and an instance line for `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` is dropped

@@ -29,7 +29,7 @@ use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::shim::BotId;
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
+    AccountId, Actor, At, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
     SameItem, SignInState, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
@@ -345,6 +345,29 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         let import = resolve.wasm_signature(AbiVariant::GuestImport, f);
         let export = resolve.wasm_signature(AbiVariant::GuestExport, f);
         let params: Vec<&str> = export.params.iter().map(|t| wasm(*t)).collect();
+        if f.name == "configure-instance" {
+            // The naming of the instance: the site is told the served
+            // repository once, and answers nothing. The probe receives
+            // it and holds nothing: the laws of this crate name no
+            // repository (the host that names is the adapter host, and
+            // its naming laws sit there); the export stands so that the
+            // world of the full contract resolves and the encoder has
+            // the export to lift. The four numbers are the two strings
+            // of the instance's words, as the canonical ABI lays them.
+            assert!(f.result.is_none(), "the naming answers nothing");
+            assert_eq!(
+                params.as_slice(),
+                &["i32"; 4],
+                "the naming takes the two strings of the words by numbers"
+            );
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#configure-instance\") (param {}))",
+                params.join(" ")
+            )
+            .unwrap();
+            continue;
+        }
         let import_params: Vec<&str> = import.params.iter().map(|t| wasm(*t)).collect();
         writeln!(
             imports,
@@ -606,6 +629,14 @@ pub enum Lie {
     /// The served board answers this item, a ticket of a per item read or
     /// a change of `open-changes`, past what was asked (`board::Over`).
     Item(tehas_ports::Item, board::Over),
+    /// The served board answers this item with a digest link that breaks
+    /// its rule: the item does not read, and answers `unread` of
+    /// `malformed` where no window cuts it first. `Some` answers the same
+    /// item past what was asked, as `Item` does; `None` leaves its lists.
+    Broken(tehas_ports::Item, Option<board::Over>),
+    /// Two board lies at once: a list broken on one item and past the ask
+    /// on another.
+    Two(Box<Lie>, Box<Lie>),
     /// `propose` and `upload` count each call here as soon as they are
     /// asked, before they read a file: an adapter that sends its request
     /// before it reads every file it was given (one that posts each file
@@ -646,12 +677,39 @@ pub struct Host {
     /// The files of the write call in flight, which the shim gives and
     /// the host's `blobs` reads.
     files: Files,
+    /// Each entry the shim entered, with the bot id it brought beside it,
+    /// oldest first: the laws read back which entry named the factory's
+    /// own account.
+    entered: Entered,
+    /// The bot of the entry now entering, set by `owner` just before the
+    /// same entry's `bounded`.
+    pending_bot: Option<Option<std::num::NonZeroU64>>,
 }
+
+/// What the shim entered, in order: each entry's port method (None for
+/// one that calls none) beside the factory's own account id it brought.
+pub type Entered = Arc<Mutex<Vec<(Option<String>, Option<std::num::NonZeroU64>)>>>;
 
 /// The store's data holds the files the shim gives a write call.
 impl Given for Host {
     fn files(&mut self) -> &mut Files {
         &mut self.files
+    }
+
+    /// The entry now entering brings the factory's own account id for the
+    /// comment edit alone; the laws read it back through `bounded`.
+    fn owner(&mut self, bot: Option<std::num::NonZeroU64>) {
+        self.pending_bot = Some(bot);
+    }
+
+    /// The entry entering the adapter now: kept beside the bot just
+    /// given, so a law can say which entry named the factory's id.
+    fn bounded(&mut self, _end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+        let bot = self.pending_bot.take().unwrap_or_default();
+        self.entered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((call.map(|(m, _)| m.to_string()), bot));
     }
 
     /// The host the ports' fake answers its remotes of: the one host the
@@ -1126,6 +1184,9 @@ pub struct HostGives {
     pub links: Arc<dyn Links>,
     pub pin: Option<ProjectId>,
     pub bot: Arc<dyn BotId>,
+    /// Where the host keeps the entries the shim entered, for the laws
+    /// that read them back.
+    pub entered: Entered,
 }
 
 impl HostGives {
@@ -1137,6 +1198,7 @@ impl HostGives {
             links,
             pin: None,
             bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
+            entered: Arc::default(),
         }
     }
 }
@@ -1163,6 +1225,8 @@ pub fn made_linked(
             limits: StoreLimitsBuilder::new().memory_size(memory).build(),
             sunk: Vec::new(),
             files: Files::default(),
+            entered: gives.entered.clone(),
+            pending_bot: None,
         },
     );
     Adapter::new(store, component, &linker, gives.links, gives.pin, gives.bot)

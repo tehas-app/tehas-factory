@@ -1123,7 +1123,7 @@ t_contains "$t_out" "c_test.sh xtask=bin/xtask holds=xtask"$'\n'
 # The line of the environment is the last of the call, so the arguments still
 # read as one line. CARGO_TARGET_DIR is the one t_run gives, as CI gives one:
 # the gate's cargo test builds there too, with the same profile (#1360).
-t_eq "$(t_calls cargo)" "build --locked --offline --quiet --manifest-path $repo/console/Cargo.toml --target-dir $T/target -p store -p attach -p tehas-dispatch -p tehas-cycle -p console -p tehas-xtask
+t_eq "$(t_calls cargo)" "build --locked --offline --quiet --manifest-path $repo/console/Cargo.toml --target-dir $T/target --workspace --bins --tests
 debug=absent"
 t_contains "$t_out" "a_test.sh bin=bin/store holds=store why="$'\n'
 t_contains "$t_out" "b_test.sh bin=bin/store holds=store why="$'\n'
@@ -1140,7 +1140,7 @@ T_ENV=(TEHAS_TEST_JOBS=1 TMPDIR="$recs" CARGO_TARGET_DIR=)
 run
 T_ENV=(TEHAS_TEST_JOBS=1 TMPDIR="$recs")
 t_eq "$t_rc" 0
-t_contains "$(t_calls cargo)" "--target-dir $repo/console/target -p store"
+t_contains "$(t_calls cargo)" "--target-dir $repo/console/target --workspace --bins --tests"
 t_contains "$t_out" "a_test.sh bin=bin/store holds=store why="$'\n'
 t_eq "$(ls "$repo/console/target")" "debug"
 
@@ -1176,7 +1176,7 @@ mkdir -p "$td/debug" && printf "#!/usr/bin/env bash\necho \"runner=\$0\"\n" >"$t
 t_run "cd '$repo' && TEHAS_XTASK= bash runner/runner.sh"
 t_eq "$t_rc" 0
 t_eq "$t_out" "runner=$T/target/runner/xtask"
-t_eq "$(t_calls cargo)" "build --locked --offline --quiet --manifest-path $repo/console/Cargo.toml --target-dir $T/target -p tehas-xtask"
+t_eq "$(t_calls cargo)" "build --locked --offline --quiet --manifest-path $repo/console/Cargo.toml --target-dir $T/target --workspace --bins --tests"
 t_eq "$(ls "$T/target/runner")" "xtask"
 rm -rf "$T/target/runner" "$T/target/debug/xtask"
 

@@ -20,21 +20,21 @@
 //! does not read refuses the call, and a write level on a socket that
 //! serves no writes is `Forbidden`, before anything runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, ErrorKind, Read};
 use std::net::IpAddr;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::{end_of, CALL_WAIT};
-use crate::frame::{Body, Frame, Item, Kind};
+use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
+use crate::frame::{self, Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
 use crate::http::wire::{self, Cause, Keys, Stamp};
 use crate::lend::{handle_of, links_of, Desk};
@@ -56,9 +56,13 @@ fn now_secs() -> i64 {
 /// make threads on the host without end (10.5).
 const MAX_CONNECTIONS: usize = 16;
 
-/// The handles one connection may open: past it `open` is refused, so
-/// one caller cannot hold handles on the host without end (10.5).
+/// The handles one connection may hold at once: past it `open` is
+/// refused, so one caller cannot hold handles on the host without end
+/// (10.5). A handle the caller drops frees its place (#4447).
 const MAX_HANDLES: usize = 32;
+
+/// The method word of a `call` that lets a handle go (#4447).
+const DROP: &str = "drop";
 
 /// The most permissions a call's bound names.
 const BOUND_ENTRIES: usize = 16;
@@ -836,6 +840,10 @@ struct Peer<'a> {
     stamp: Option<Stamp>,
     open: HashMap<u64, Open>,
     next: u64,
+    /// The handles dropped while a stream waited for its credit, each
+    /// held on this connection and named once: they are freed once that
+    /// call has ended, never before, and they are never more than `open`.
+    later: BTreeSet<u64>,
 }
 
 impl Peer<'_> {
@@ -851,7 +859,35 @@ impl Peer<'_> {
     }
 
     fn stream(&mut self, call: u64, bytes: &[u8]) -> Option<()> {
-        self.desk.stream(call, bytes)
+        if bytes.is_empty() {
+            // No chunk goes out and no credit is owed: the line streams.
+            return self.desk.stream(call, bytes);
+        }
+        // The chunks go out under the profile's credit, a wait at a
+        // time: `credit` waits for the acks and lets drops through while
+        // it does (#4447). The count is held here, as the wait reads the
+        // acks here; the line's own credit sees only what goes out.
+        let mut unacked = 0usize;
+        for chunk in bytes.chunks(frame::MAX_CHUNK) {
+            while unacked >= frame::MAX_UNACKED {
+                let ack = self.credit(call)?;
+                if ack.kind != Kind::Ack || ack.call != call {
+                    return None;
+                }
+                unacked -= 1;
+            }
+            self.send(Kind::Chunk, call, Body::bytes(chunk.to_vec()))?;
+            unacked += 1;
+        }
+        // The last credit is owed before the end: every chunk is acked.
+        while unacked > 0 {
+            let ack = self.credit(call)?;
+            if ack.kind != Kind::Ack || ack.call != call {
+                return None;
+            }
+            unacked -= 1;
+        }
+        Some(())
     }
 
     /// One call with the token it lent and the links it carried, if any,
@@ -880,6 +916,61 @@ impl Peer<'_> {
         let answer = self.answer(body);
         let cause = self.desk.close();
         (answer, cause)
+    }
+
+    /// The next frame a stream waits on for its credit, within one
+    /// `ANSWER_WAIT` of the wait's start however many drops come in it
+    /// (10.5). A drop that comes first keeps only the number it names,
+    /// and only if this connection holds it, until the call has ended, so
+    /// it cancels nothing the call holds.
+    fn credit(&mut self, call: u64) -> Option<Frame> {
+        let deadline = Instant::now() + ANSWER_WAIT;
+        loop {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            if left.is_zero() {
+                return None;
+            }
+            let frame = self.recv(left)?;
+            if frame.call != call && is_drop(&frame) {
+                // The drop's call closed on the line with its frame:
+                // it is answered by nothing.
+                if let Some(handle) = self.held(&frame.body) {
+                    self.later.insert(handle);
+                }
+                continue;
+            }
+            return Some(frame);
+        }
+    }
+
+    /// The handle a drop names (#4447), if this connection holds it on
+    /// the port the drop names: any other number, or one held on another
+    /// port, is nothing.
+    fn held(&self, body: &Body) -> Option<u64> {
+        let port = body.text("port").and_then(Port::parse)?;
+        let handle = body.int("handle").and_then(|n| u64::try_from(n).ok())?;
+        self.open
+            .get(&handle)
+            .is_some_and(|o| o.port() == port)
+            .then_some(handle)
+    }
+
+    /// A drop (#4447): the handle it names, if held, is removed, which
+    /// frees its place and releases what stands behind it (the shim's
+    /// resource in the adapter host). It answers nothing either way,
+    /// needs no pin and spends nothing, and `next` moves on as ever, so
+    /// no number is given twice.
+    fn let_go(&mut self, body: &Body) {
+        if let Some(handle) = self.held(body) {
+            self.open.remove(&handle);
+        }
+    }
+
+    /// The drops held through a call's stream, applied once it has ended.
+    fn settle(&mut self) {
+        for handle in std::mem::take(&mut self.later) {
+            self.open.remove(&handle);
+        }
     }
 
     /// One call: its answer, from the site or the handle it names.
@@ -1078,6 +1169,7 @@ pub fn answer_with(
         stamp: None,
         open: HashMap::new(),
         next: 0,
+        later: BTreeSet::new(),
     };
     peer.serve();
     // The handles go first, then the connection, whoever else holds the
@@ -1096,6 +1188,12 @@ impl Peer<'_> {
                 return;
             }
             let call = frame.call;
+            if is_drop(&frame) {
+                // The one call with no `end`: it is answered by nothing,
+                // and its call closed on the line with the frame.
+                self.let_go(&frame.body);
+                continue;
+            }
             let (answer, cause) = self.lent(call, &frame.body);
             if self.desk.broken() {
                 // A renewal left the connection out of step: closed,
@@ -1121,8 +1219,14 @@ impl Peer<'_> {
             if sent.is_none() {
                 return;
             }
+            self.settle();
         }
     }
+}
+
+/// Whether `frame` is a call that lets a handle go.
+fn is_drop(frame: &Frame) -> bool {
+    frame.kind == Kind::Call && frame.body.text("method") == Some(DROP)
 }
 
 /// The five caller sockets of one directory, each answered from one site:
@@ -1301,5 +1405,153 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{Calls, Connection as Direction, MAX_UNACKED};
+    use std::io::Write as _;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::Site as _;
+
+    /// The caller's end of a pair, writing frames by hand.
+    struct Caller {
+        stream: UnixStream,
+        out: Direction,
+        in_bound: Direction,
+        calls: Calls,
+        next: u64,
+    }
+
+    impl Caller {
+        fn put(&mut self, kind: Kind, call: u64, body: Body) {
+            let frame = Frame {
+                v: frame::PROTOCOL_V,
+                seq: self.out.next_seq(),
+                call,
+                kind,
+                body,
+            };
+            self.out.take(&frame, &mut self.calls).expect("in profile");
+            self.stream
+                .write_all(&frame::encode(&frame))
+                .expect("the frame goes out");
+        }
+
+        /// A drop of `handle` on `port`, its body padded by `pad` bytes.
+        fn drop_of(&mut self, port: &str, handle: i64, pad: usize) {
+            self.next += 1;
+            let call = self.next;
+            let body = Body::map(vec![
+                ("port".to_string(), Item::Text(port.to_string())),
+                ("method".to_string(), Item::Text(DROP.to_string())),
+                ("handle".to_string(), Item::Int(handle)),
+                ("pad".to_string(), Item::Text("x".repeat(pad))),
+            ]);
+            self.put(Kind::Call, call, body);
+            self.calls.close(call);
+        }
+
+        fn chunk(&mut self) {
+            let mut head = [0u8; 4];
+            self.stream.read_exact(&mut head).expect("a frame");
+            let mut buffer = vec![0u8; 4 + u32::from_be_bytes(head) as usize];
+            buffer[..4].copy_from_slice(&head);
+            self.stream.read_exact(&mut buffer[4..]).expect("whole");
+            let frame = frame::decode(&buffer).expect("one frame");
+            self.in_bound
+                .take(&frame, &mut self.calls)
+                .expect("in profile");
+            assert_eq!(frame.kind, Kind::Chunk);
+        }
+    }
+
+    const CHUNKS: usize = 7;
+
+    /// A stream of call 0 on a connection that holds one code host handle,
+    /// number 0: `during` runs while the stream waits for its credit, then
+    /// every chunk is acked. What the stream ended with comes back with
+    /// the drops the call's end left held, and whether the handle is
+    /// still open.
+    fn through_credit(
+        site: &FakeSite,
+        during: impl FnOnce(&mut Caller),
+    ) -> (Option<()>, BTreeSet<u64>, bool) {
+        let (host, theirs) = UnixStream::pair().expect("a pair");
+        let desk = Desk::new(Limits::default().renew);
+        desk.attach(host);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: Socket::Dispatch,
+            site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            next: 1,
+            later: Default::default(),
+        };
+        let by = p::Actor::Ours(p::Scope::Full);
+        let handle = site
+            .code_host(&by, p::Caller::new("test.serve"))
+            .expect("a handle");
+        peer.open.insert(0, Open::CodeHost(handle));
+        let mut caller = Caller {
+            stream: theirs,
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            calls: Calls::new(),
+            next: 0,
+        };
+        let bytes = vec![7u8; CHUNKS * frame::MAX_CHUNK];
+        let ended = std::thread::scope(|s| {
+            let server = s.spawn(|| peer.stream(0, &bytes));
+            for _ in 0..MAX_UNACKED {
+                caller.chunk();
+            }
+            during(&mut caller);
+            for _ in 0..CHUNKS {
+                caller.put(Kind::Ack, 0, Body::empty());
+            }
+            for _ in MAX_UNACKED..CHUNKS {
+                caller.chunk();
+            }
+            server.join().expect("the host's side ends")
+        });
+        let later = std::mem::take(&mut peer.later);
+        (ended, later, peer.open.contains_key(&0))
+    }
+
+    #[test]
+    fn drops_of_numbers_not_held_during_credit_store_nothing() {
+        // More drops than the bound of handles, each padded, none of a
+        // number this connection holds on the port named: the host keeps
+        // none of them while the stream waits, and the stream ends whole.
+        let site = FakeSite::new(&World::same_item());
+        let (ended, later, held) = through_credit(&site, |c| {
+            for n in 0..(MAX_HANDLES as i64 * 4) {
+                c.drop_of("code-host", 1000 + n, 64 << 10);
+            }
+            c.drop_of("tickets", 0, 64 << 10);
+        });
+        assert_eq!(ended, Some(()), "the stream ends whole");
+        assert_eq!(later.len(), 0, "nothing is stored");
+        assert!(held, "the held handle stays");
+    }
+
+    #[test]
+    fn a_number_dropped_twice_during_credit_is_stored_once_and_held_until_the_call_ends() {
+        let site = FakeSite::new(&World::same_item());
+        let (ended, later, held) = through_credit(&site, |c| {
+            c.drop_of("code-host", 0, 0);
+            c.drop_of("code-host", 0, 0);
+        });
+        assert_eq!(ended, Some(()), "the stream ends whole");
+        assert_eq!(later.len(), 1, "the number is stored once");
+        assert!(
+            held,
+            "the handle is held through its call, not freed at once"
+        );
     }
 }
