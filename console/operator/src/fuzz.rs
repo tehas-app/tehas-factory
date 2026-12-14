@@ -1,8 +1,9 @@
 //! The fuzz surface (#3352): the bodies the cargo-fuzz targets of the
 //! workspace in ../../fuzz drive and the fixed-corpus tests at the foot of
 //! this module run, one per reader of the operator this build reaches: the
-//! door's ask reader, the no-follow opens of the run's files, and the
-//! cleaning of a run's directories. Each body holds the property of its
+//! door's ask reader, the no-follow opens of the run's files, the
+//! cleaning of a run's directories, and the log lines of the run. Each
+//! body holds the property of its
 //! reader, so the target, the corpus and the law have one owner. The
 //! default-off `fuzzing` feature names this module for the fuzz workspace,
 //! and `test` for the corpora: a build for shipping leaves it out.
@@ -24,9 +25,10 @@ use rustix::fs::{self as rfs, AtFlags, Mode, OFlags};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Grants, RunPath};
-use tehas_plugin_api::port::Fs;
+use tehas_plugin_api::port::{Fs, Log};
 
 use crate::files::{Files, Roots};
+use crate::lines::{Lines, LINE_MAX, TOTAL_MAX};
 use crate::rundirs;
 use crate::service;
 use crate::service::{COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX};
@@ -415,6 +417,93 @@ pub fn run_clean(data: &[u8]) {
     build_run_tree(&run, &outside, data);
     clean_the_run(&run, &sentinel);
     sweep(&keep);
+}
+
+/// How the `log_lines` body splits its bytes into the lines one run logs:
+/// the first byte chooses the mode, an even byte feeding the rest as one
+/// line and an odd byte feeding the pieces between newlines, so one
+/// corpus reaches the port both as a single huge line and as a flood.
+/// Bytes no UTF-8 decoder accepts ride in as their lossy reading, which
+/// is as good a hostile string as any.
+fn fed_lines(data: &[u8]) -> Vec<String> {
+    let Some((mode, rest)) = data.split_first() else {
+        return Vec::new();
+    };
+    if mode % 2 == 0 {
+        vec![String::from_utf8_lossy(rest).into_owned()]
+    } else {
+        rest.split(|byte| *byte == b'\n')
+            .map(|piece| String::from_utf8_lossy(piece).into_owned())
+            .collect()
+    }
+}
+
+/// The bytes of one fed line the port owes when there was `left` of the
+/// total left to fill: at most the cap of one field, at most what is left
+/// of the total minus its separator, and never inside a character.
+fn owed_len(line: &str, left: usize) -> usize {
+    let mut at = line.len().min(LINE_MAX).min(left - 1);
+    while !line.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The body of the `log_lines` target: the run's log port, driven as its
+/// own tests drive it, over arbitrary bytes read as the lines a run
+/// logs. No bytes make it panic, and what it keeps is what its docs owe:
+/// every kept line within the cap of one field, the kept lines and their
+/// separators within the total of a run's output, the line that would
+/// cross the total cut to what is left and never inside a character, and
+/// nothing kept once the total is reached.
+pub fn log_lines(data: &[u8]) {
+    let fed = fed_lines(data);
+    let mut port = Lines::new();
+    for line in &fed {
+        port.log(line.clone());
+    }
+    let kept = port.taken();
+    // What the port owed, line by line, from its docs: each line whole
+    // to the field cap, the line that crosses the total cut to the
+    // remainder, and every later line dropped.
+    let mut owed: Vec<&str> = Vec::new();
+    let mut bytes = 0usize;
+    for line in &fed {
+        if bytes == TOTAL_MAX {
+            break;
+        }
+        let left = TOTAL_MAX - bytes;
+        owed.push(&line[..owed_len(line, left)]);
+        bytes = if line.len().min(LINE_MAX) >= left {
+            TOTAL_MAX
+        } else {
+            bytes + owed[owed.len() - 1].len() + 1
+        };
+    }
+    assert_eq!(
+        kept.len(),
+        owed.len(),
+        "the port kept {} lines where its docs owe {}",
+        kept.len(),
+        owed.len()
+    );
+    for (n, (got, want)) in kept.iter().zip(owed.iter()).enumerate() {
+        assert_eq!(got, want, "line {n} is not what the log port owes");
+    }
+    // The caps read straight off the kept lines, not only off the model:
+    // no field past its cap, and no total past the whole of them.
+    for line in &kept {
+        assert!(
+            line.len() <= LINE_MAX,
+            "a kept line of {} bytes passes the cap of one field",
+            line.len()
+        );
+    }
+    let cost: usize = kept.iter().map(|line| line.len() + 1).sum();
+    assert!(
+        cost <= TOTAL_MAX,
+        "the kept lines and their separators cost {cost}, past the total"
+    );
 }
 
 #[cfg(test)]
