@@ -596,10 +596,8 @@ fn filled(list: &Whole<(TicketKey, Got<WorkItem>)>, what: &str) {
 
 /// Each per item read of the world answers with every standing filled.
 fn filled_per(want: &PerItem, what: &str) {
-    for l in want {
-        if let Ok(l) = l {
-            filled(l, what);
-        }
+    for l in want.iter().flatten() {
+        filled(l, what);
     }
 }
 
