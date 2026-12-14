@@ -622,15 +622,15 @@ mod tests {
 
     /// The release repoints the adapter's default entry and its pin to
     /// the one published candidate: the pin names the plugin release
-    /// v1.0.0-rc.7 at its commit, the pin's asset hash is that release's
+    /// v1.0.0-rc.9 at its commit, the pin's asset hash is that release's
     /// published asset digest, and the default entry names the same
     /// release, by the tag without its v and by that commit. The two
     /// files name one release or the release does not ship (tehas-app/tehas-factory#4792).
     #[test]
     fn the_release_repoints_the_default_adapter_to_the_published_candidate() {
-        const TAG: &str = "v1.0.0-rc.7";
-        const COMMIT: &str = "2f8e013d026f3e7061a1d10146748365dff96ee4";
-        const ASSET: &str = "927d08359564fc2026cdb442e11234d6b38b65d9e9d956c0f2ad83439bcdc7ac";
+        const TAG: &str = "v1.0.0-rc.9";
+        const COMMIT: &str = "6fe635b0f4b7f83efd4f919b8eb40f97f1517d5f";
+        const ASSET: &str = "f5c597d86ce44331ff7cf90b0a367b8c52c80db66960ea7c7d66c085b0e7b8f4";
         let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
             .expect("the release carries api/adapter/component.pin");
         let pin =
