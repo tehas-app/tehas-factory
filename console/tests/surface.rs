@@ -1,5 +1,5 @@
 //! The public surface of 2.x, held to api/surface-2.0.txt, closed, then
-//! api/surface-2.1.txt.
+//! api/surface-2.1.txt, closed, then api/surface-2.2.txt.
 //!
 //! The surface is read from the files that already pin each part:
 //! api/commands.txt for commands and flags, api/settings-rules.json for
@@ -15,7 +15,7 @@
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
-//! not fails until it is appended to api/surface-2.1.txt. A second test holds
+//! not fails until it is appended to api/surface-2.2.txt. A second test holds
 //! every public command to an exit table in host/docs/contract.md.
 
 use std::collections::BTreeSet;
@@ -25,9 +25,13 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
-/// The baselines of 2.x in order: surface-2.0.txt is closed, and a name 2.1
-/// adds goes at the end of surface-2.1.txt.
-const BASELINES: [&str; 2] = ["api/surface-2.0.txt", "api/surface-2.1.txt"];
+/// The baselines of 2.x in order: surface-2.0.txt and surface-2.1.txt are
+/// closed, and a name 2.2 adds goes at the end of surface-2.2.txt.
+const BASELINES: [&str; 3] = [
+    "api/surface-2.0.txt",
+    "api/surface-2.1.txt",
+    "api/surface-2.2.txt",
+];
 
 /// The lines of the closed api/surface-2.0.txt, its comments included.
 const CLOSED_LINES: usize = 1331;
@@ -519,7 +523,7 @@ fn surface_2_1_holds_nothing_of_the_plugin_context_or_verdict() {
 fn append_message(new: &[String]) -> String {
     format!(
         "{}: append these lines at its end:\n{}",
-        BASELINES[1],
+        BASELINES[2],
         new.join("\n")
     )
 }
@@ -529,12 +533,12 @@ fn the_append_message_names_the_open_baseline() {
     let got = append_message(&["setting TEHAS_X".to_string()]);
     assert_eq!(
         got,
-        "api/surface-2.1.txt: append these lines at its end:\nsetting TEHAS_X"
+        "api/surface-2.2.txt: append these lines at its end:\nsetting TEHAS_X"
     );
 }
 
 #[test]
-fn the_baseline_is_surface_2_0_then_surface_2_1() {
+fn the_baseline_is_surface_2_0_then_2_1_then_2_2() {
     let want: Vec<String> = BASELINES
         .iter()
         .flat_map(|file| rows(&read(file)).map(str::to_string).collect::<Vec<_>>())
@@ -549,21 +553,26 @@ fn surface_2_0_is_closed_at_its_line_count() {
         CLOSED_LINES,
         "{} is closed: a new name goes at the end of {}",
         BASELINES[0],
-        BASELINES[1]
+        BASELINES[2]
     );
 }
 
 #[test]
-fn no_name_is_in_both_baselines() {
-    let text = read(BASELINES[0]);
-    let closed: BTreeSet<&str> = rows(&text).collect();
-    for name in rows(&read(BASELINES[1])) {
-        assert!(
-            !closed.contains(name),
-            "{name} is in {} and in {}",
-            BASELINES[0],
-            BASELINES[1]
-        );
+fn no_name_is_in_two_baselines() {
+    let texts: Vec<String> = BASELINES.iter().map(|file| read(file)).collect();
+    for (later, text) in texts.iter().enumerate().skip(1) {
+        let earlier: BTreeSet<&str> = texts[..later]
+            .iter()
+            .flat_map(|t| rows(t.as_str()))
+            .collect();
+        for name in rows(text) {
+            assert!(
+                !earlier.contains(name),
+                "{name} is in {} and in {}",
+                BASELINES[..later].join(" and "),
+                BASELINES[later]
+            );
+        }
     }
 }
 
