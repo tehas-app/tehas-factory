@@ -151,6 +151,11 @@ jobs:
           cargo --version
           rustc --version
       - name: scripts/verify.sh
+        env:
+          # The whole log of every task, which the script copies into this
+          # directory and names on its last line, lives where the artifact
+          # step at the job's end can reach it after a red.
+          TEHAS_VERIFY_LOGS: ${{ runner.temp }}/verify-logs
         run: scripts/verify.sh
       - name: the sandbox base and image, built by host/sandbox/build.sh
         run: |
@@ -181,6 +186,22 @@ jobs:
             jq --version
             codebase-memory-mcp --version
           '
+      - name: the full log of a red gate, kept as an artifact
+        # A gated cut that fails must carry its own full log. The console
+        # prints only the tail of each task; the script keeps the whole lines
+        # of every task in one log and names its file on its last line, and
+        # that file dies with the runner when the job ends. On a failed run
+        # only, the log comes with the run, so a cut the gate refuses is
+        # refused with the file that names the cause. A run that passes
+        # uploads nothing, and a failure before the gate wrote any log
+        # uploads nothing either.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-log
+          path: ${{ runner.temp }}/verify-logs
+          retention-days: 7
+          if-no-files-found: ignore
   build:
     # The build release.yml makes, on a runner like its own: the gate job
     # above never builds the musl target, and a tree it passed once could
