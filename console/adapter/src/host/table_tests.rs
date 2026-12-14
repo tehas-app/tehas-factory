@@ -1527,14 +1527,12 @@ fn the_located_rule_admits_the_read_of_the_account_of_an_id_only_as_a_number_or_
 fn the_located_rule_refuses_an_undeclared_variable_on_the_account_read_by_id() {
     let all = super::replay_tests::json(ACCOUNT_READS, tehas_core::call::store_failed);
     let message = all["message"].as_str().expect("a refusal");
-    let cases = all["refused_undeclared"].as_array().expect("a list of cases");
+    let cases = all["refused_undeclared"]
+        .as_array()
+        .expect("a list of cases");
     assert_eq!(cases.len(), 1, "the law names one undeclared case");
     for c in cases {
-        assert_eq!(
-            c["group"].as_str(),
-            Some("id"),
-            "a case of the id group"
-        );
+        assert_eq!(c["group"].as_str(), Some("id"), "a case of the id group");
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
         match Table::load(table.as_bytes(), None, None, Some(REPO)) {
