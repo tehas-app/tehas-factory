@@ -1916,6 +1916,7 @@ name = "tehas-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-operator",
  "tehas-plugin",
