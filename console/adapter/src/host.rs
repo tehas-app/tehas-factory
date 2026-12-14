@@ -31,8 +31,10 @@
 //! The `http` import answers from a gate granted the origins of the route
 //! table installed beside the component, `dist/routes.json` and
 //! `dist/operations.json` as the adapter's release carries them, loaded
-//! when the host starts (`Table`, tehas-app/tehas-factory#4569); a table
-//! the host refuses holds the adapter with its reason. An entry of a port
+//! when the host starts (`Table`, tehas-app/tehas-factory#4569); the body
+//! the component's manifest asks for each origin bounds the body that
+//! origin is granted (#4679). A table the host refuses holds the adapter
+//! with its reason. An entry of a port
 //! method begins the gate with that method's call from the table, the
 //! instance's repository filling its owner and name and the call's typed
 //! arguments the rest:
@@ -717,20 +719,15 @@ fn table_beside(
     use tehas_core::file::{read_regular, ReadError};
     let dir = component.parent().unwrap_or(Path::new("/"));
     let refused = |why: String| format!("the route table is refused: {why}");
-    let read = |name: &str| {
-        let cap = dist::read_max(name);
-        match read_regular(&dir.join(name), cap) {
-            Ok((bytes, _)) => Ok(Some(bytes)),
-            Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(ReadError::Io(e)) => Err(refused(format!("{name} does not read: {e}"))),
-            Err(ReadError::NotRegular) => Err(refused(format!("{name} is not a regular file"))),
-            Err(ReadError::Replaced) => Err(refused(format!("{name} was replaced as it was read"))),
-            Err(ReadError::TooLarge) => {
-                Err(refused(format!("{name} is past its cap of {cap} bytes")))
-            }
-        }
+    let read = |name: &str, cap: u64| match read_regular(&dir.join(name), cap) {
+        Ok((bytes, _)) => Ok(Some(bytes)),
+        Err(ReadError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(ReadError::Io(e)) => Err(refused(format!("{name} does not read: {e}"))),
+        Err(ReadError::NotRegular) => Err(refused(format!("{name} is not a regular file"))),
+        Err(ReadError::Replaced) => Err(refused(format!("{name} was replaced as it was read"))),
+        Err(ReadError::TooLarge) => Err(refused(format!("{name} is past its cap of {cap} bytes"))),
     };
-    let Some(routes) = read(routes::ROUTES)? else {
+    let Some(routes) = read(routes::ROUTES, dist::read_max(routes::ROUTES))? else {
         return Ok(None);
     };
     let repository = repository_of(repository)?;
@@ -754,10 +751,22 @@ fn table_beside(
         #[cfg(test)]
         Held::None => None,
     };
-    let operations = read(operations::OPERATIONS)?;
+    let operations = read(
+        operations::OPERATIONS,
+        dist::read_max(operations::OPERATIONS),
+    )?;
+    // The component's manifest, beside the files as the release carries
+    // it: the body it asks for each origin bounds what the table grants
+    // that origin (tehas-app/tehas-factory#4679). None where none is
+    // installed, which leaves the routes' own caps to bound the grants.
+    let manifest = read(
+        tehas_core::plugin::fetch::MANIFEST,
+        tehas_core::plugin::manifest::BYTES_MAX as u64,
+    )?;
     Table::load(
         &routes,
         operations.as_deref(),
+        manifest.as_deref(),
         vetted.as_deref(),
         Some(repository),
     )

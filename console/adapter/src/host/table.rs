@@ -5,7 +5,9 @@
 //
 // The host parses neither file itself: core's `read_adapter` runs
 // vetting's checks on `dist/routes.json` and `dist/operations.json` and
-// gives them back as data. Each persisted operation is made with the
+// gives them back as data, and core's manifest reader gives back the
+// component manifest's asks, which bound each origin's granted body
+// (tehas-app/tehas-factory#4679). Each persisted operation is made with the
 // sha256 the factory's own corpus gives its name, never the plugin's: an
 // operation the corpus does not name, or a text that is not of the
 // corpus's sha256, refuses the table. So does a route of any kind that
@@ -19,6 +21,7 @@ use std::collections::BTreeMap;
 
 use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
 use tehas_core::plugin::dist::{self, operations, routes};
+use tehas_core::plugin::{fetch, manifest};
 
 /// The factory's corpus of the GitHub adapter's documents, compiled in:
 /// the sha256 of each persisted operation, by its name.
@@ -180,11 +183,18 @@ struct Table {
 impl Table {
     /// The table of `routes` and `operations`, the files of the installed
     /// adapter, for the instance whose repository, `owner/name`, is
-    /// `repository`, or why it is refused. `routes_sha256` is the routes
-    /// hash of the signed vetted entry, where the host has the entry.
+    /// `repository`, or why it is refused. `manifest` is the bytes of the
+    /// component's manifest where one is installed beside the component:
+    /// each origin's grant is bounded at the body its manifest asks, and
+    /// an origin it asks no body for, or asks `none`, takes none; a
+    /// manifest that does not read refuses the table. None where no
+    /// manifest is installed: the routes' own caps bound the grants
+    /// alone, as before the ask. `routes_sha256` is the routes hash of
+    /// the signed vetted entry, where the host has the entry.
     fn load(
         routes: &[u8],
         operations: Option<&[u8]>,
+        manifest: Option<&[u8]>,
         routes_sha256: Option<&str>,
         repository: Option<&str>,
     ) -> Result<Table, String> {
@@ -218,6 +228,19 @@ impl Table {
                 .map_err(|why| format!("{}: {}: {why}", routes::ROUTES, r.operation))?;
             planned.extend(p);
         }
+        // The manifest's asks per origin, by id, where one is installed
+        // beside the component: the host reads it through core's reader,
+        // the one owner of its shape, and bounds each grant at the ask
+        // (tehas-app/tehas-factory#4679). A manifest that does not read
+        // refuses the table, as a table that does not.
+        let asks: Option<BTreeMap<String, manifest::Body>> = match manifest {
+            None => None,
+            Some(bytes) => {
+                let m = manifest::read(bytes, ADAPTER_PLUGIN)
+                    .map_err(|why| format!("{}: {}", fetch::MANIFEST, why.join("; ")))?;
+                Some(m.origins.into_iter().map(|o| (o.id, o.body)).collect())
+            }
+        };
         let mut origins = Vec::new();
         for o in &read.routes().origins {
             let on: Vec<&Planned> = planned.iter().filter(|p| p.route.origin == o.id).collect();
@@ -230,7 +253,12 @@ impl Table {
             if methods.is_empty() {
                 continue;
             }
-            let body = origin_body(on.iter().map(|p| p.route.body));
+            // An origin the manifest names no body for is one it asks no
+            // body for.
+            let ask = asks
+                .as_ref()
+                .map(|a| a.get(&o.id).copied().unwrap_or(manifest::Body::None));
+            let body = origin_body(on.iter().map(|p| p.route.body), ask);
             let url = format!("https://{}", o.host);
             let credential = o.credential != routes::Credential::None;
             origins.push(
@@ -298,13 +326,22 @@ impl Table {
 }
 
 /// The body an origin is granted, of the caps of its loaded routes,
-/// `caps`: bounded at the largest, which the host's body limit holds
-/// under. No body where no route takes one.
-fn origin_body(caps: impl IntoIterator<Item = Option<u32>>) -> Body {
-    caps.into_iter()
-        .flatten()
-        .max()
-        .map_or(Body::None, Body::Bounded)
+/// `caps`, and the manifest's ask for it, `ask`: bounded at the largest
+/// cap, which the host's body limit holds under, and at the ask where
+/// the manifest is read, so the grant is the smaller of the two. No body
+/// where no route takes one, where the manifest asks the origin no body,
+/// or where it asks it `none`. `ask` is None where no manifest is
+/// installed beside the component: the grant is the routes' own.
+fn origin_body(caps: impl IntoIterator<Item = Option<u32>>, ask: Option<manifest::Body>) -> Body {
+    let need = caps.into_iter().flatten().max();
+    match (need, ask) {
+        (None, _) => Body::None,
+        (Some(cap), None) => Body::Bounded(cap),
+        (Some(_), Some(manifest::Body::None)) => Body::None,
+        (Some(cap), Some(manifest::Body::Bounded(n))) => {
+            Body::Bounded(cap.min(u32::try_from(n).unwrap_or(u32::MAX)))
+        }
+    }
 }
 
 /// The call of every route of `m`, as loaded, the gate's rules to check.

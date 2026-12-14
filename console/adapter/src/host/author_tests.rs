@@ -51,7 +51,7 @@ fn edit_table() -> Table {
         "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"factory\"}}], \"routes\": [{}], \"methods\": {{\"blueprint-writes.edit_comment\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"comments.get\", \"comments.update\"]}}}}}}",
         routes.join(", ")
     );
-    Table::load(json.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+    Table::load(json.as_bytes(), None, None, None, Some(REPO)).expect("the table loads")
 }
 
 /// A wire that keeps the method of what left, and answers the comment
