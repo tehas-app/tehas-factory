@@ -400,6 +400,7 @@ fi
 # The fuzz workspace is its own workspace and nothing else builds it: its
 # lock is checked against its manifests here, metadata only and no build,
 # so a lock left stale by a merge fails the gate instead of a campaign.
+# shellcheck disable=SC2329  # step below runs the name it is handed: that call is the use
 fuzz_lock() {
   cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
 }
