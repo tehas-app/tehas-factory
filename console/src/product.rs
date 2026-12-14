@@ -992,8 +992,8 @@ fn open_proposal(name: &str, branch: &str, body: &str, ask: &Ask<'_>) -> Opened 
 /// line carries today. It says the gh branch's words and takes its exits:
 /// the outcome's line through `not_opened` on a refusal, where a person opens
 /// the change on an open.
-fn open_on_site(mut site: Box<dyn tehas_ports::Site>, branch: &str, body: &str) -> Opened {
-    use tehas_ports::{Actor, Branch, Caller, Scope, Site};
+fn open_on_site(site: Box<dyn tehas_ports::Site>, branch: &str, body: &str) -> Opened {
+    use tehas_ports::{Actor, Branch, Caller, Scope};
     let (Ok(head), Ok(base)) = (Branch::new(HEAD), Branch::new(branch)) else {
         return Opened {
             out: None,
