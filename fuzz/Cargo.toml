@@ -110,3 +110,9 @@ name = "adapter_origin"
 path = "fuzz_targets/adapter_origin.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "adapter_frame"
+path = "fuzz_targets/adapter_frame.rs"
+test = false
+doc = false
