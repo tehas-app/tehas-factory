@@ -313,6 +313,170 @@ pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Optio
         && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
 }
 
+/// The adapter plugin a `TEHAS_ADAPTER` value names, a value of the planned
+/// pin form `plugin:<name>@<commit>`: the plugin's name and its whole
+/// commit, `None` for any other value. The name follows the plugins'
+/// grammar ([`crate::plugin::is_name`]) and the commit is 40 lower-case hex
+/// digits ([`crate::grammar::commit_id`]). The selector's rule is the owner
+/// of what the load takes, and today it takes no value: this parse is the
+/// expand step's half, read by the wiring beside the rule, never by the
+/// load.
+pub fn adapter_named(value: &str) -> Option<(String, String)> {
+    let body = value.strip_prefix("plugin:")?;
+    let (name, commit) = body.split_once('@')?;
+    if !crate::plugin::is_name(name) || !crate::grammar::commit_id(commit) {
+        return None;
+    }
+    Some((name.to_string(), commit.to_string()))
+}
+
+/// The adapter plugin a host holds installed, as the row of the installed
+/// plugin answers it: the plugin's name and the whole commit of the release
+/// its component is pinned to.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InstalledAdapter<'a> {
+    pub name: &'a str,
+    pub commit: &'a str,
+}
+
+/// Where a run's ports come from, as the selector and the installed adapter
+/// plugin answer together.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdapterRun {
+    /// Nothing names an adapter: the line is unset or empty, and the run
+    /// takes the branch it takes today, exactly as [`adapter_host_in`]
+    /// gives it.
+    BuiltIn,
+    /// The line names the installed adapter plugin, name and commit: the
+    /// run's ports come from the plugin the adapter host runs.
+    Plugin,
+    /// The line names an adapter the host does not hold installed. The
+    /// words name the setting and what it accepts.
+    Refused(String),
+}
+
+/// Which adapter answers a run's ports: `lookup` gives the process's
+/// variables the way the callers read them ([`env_lookup`]), and `installed`
+/// is the row of the host's installed adapter plugin, `None` where the host
+/// holds none. Unset or empty leaves the run on today's branch byte for
+/// byte; a value naming the installed plugin sends it to the plugin
+/// adapter; any other value refuses the run with words naming the setting
+/// and what it accepts. This is the choice the expand wiring makes beside
+/// the selector's rule: the load still refuses every value at the rule, so
+/// a run reaches this only through a caller that reads the line as the
+/// environment holds it, which is the shape of the expand step until the
+/// contract step opens the rule.
+pub fn adapter_run_in(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    installed: Option<&InstalledAdapter>,
+) -> AdapterRun {
+    let value = lookup("TEHAS_ADAPTER").unwrap_or_default();
+    if value.is_empty() {
+        return AdapterRun::BuiltIn;
+    }
+    match (adapter_named(&value), installed) {
+        (Some((name, commit)), Some(host)) if name == host.name && commit == host.commit => {
+            AdapterRun::Plugin
+        }
+        (Some(_), Some(host)) => AdapterRun::Refused(format!(
+            "TEHAS_ADAPTER names an adapter that is not installed: expected plugin:{}@{}",
+            host.name, host.commit
+        )),
+        (Some(_), None) => AdapterRun::Refused(
+            "TEHAS_ADAPTER names an adapter that is not installed: this host runs no adapter plugin to name; take the line out to run the default this release names".to_string(),
+        ),
+        (None, _) => AdapterRun::Refused(
+            "TEHAS_ADAPTER names no adapter: expected plugin:<name>@<40 lower-case hex digits>, or the line taken out to run the default this release names".to_string(),
+        ),
+    }
+}
+/// Where the adapter host's socket directory for this instance is, the
+/// three answers a caller of the adapter host acts on: `Ok(Some(dir))`
+/// names the directory its operator is asked at, `Ok(None)` means this
+/// instance has no adapter host and the caller reads GitHub directly, as
+/// the poll's callers do, and `Err` is the line naming what stands in the
+/// way, so a person can act on it.
+///
+/// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and naming a directory in `lookup`:
+///     that directory, any spaces about the value trimmed away. A value
+///     that is empty or only spaces counts as unset for the environment;
+///     a blank value in the drop in is refused by name under (b). (b)
+///     Else the drop in that
+///     `bootstrap.sh plugins` leaves for the dispatcher's unit,
+///     `HOME`/.config/systemd/user/tehas-dispatch.service.d/
+///     tehas-adapter.conf, read from the person's home as `lookup` gives
+///     it: the directory its `Environment` line names, spaces about it
+///     trimmed; a drop in that
+///     cannot be read, that names no `TEHAS_ADAPTER_SOCK_DIR`, or that
+///     names a blank one, is refused by name. Only the one form that
+///     `bootstrap.sh` writes is read, `Environment=TEHAS_ADAPTER_SOCK_DIR=
+///     <dir>`: any other form of the line is refused by name. (c) Else,
+///     with no drop in: no adapter host for this instance. The plugin
+///     part is what serves an instance with an adapter host: every
+///     release install carries the adapter's program in libexec, so
+///     that program alone is no evidence and the drop in is the one left.
+pub fn adapter_sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, String> {
+    if let Some(dir) = lookup(ADAPTER_SOCK_VAR)
+        .map(|dir| dir.trim().to_string())
+        .filter(|dir| !dir.is_empty())
+    {
+        return Ok(Some(dir));
+    }
+    // (b) The drop in of the dispatcher's unit, under the person's home:
+    // the units take the directory from that file, and a run from a login
+    // shell asks the same file when the environment names nothing.
+    let Some(home) = lookup("HOME").filter(|home| !home.is_empty()) else {
+        return Ok(None);
+    };
+    let drop_in = std::path::Path::new(&home)
+        .join(".config/systemd/user/tehas-dispatch.service.d")
+        .join("tehas-adapter.conf");
+    // What stands where the drop in should be is itself the answer only
+    // when it says it is gone: a directory on the path that gives no
+    // search, and a link whose target is gone, are not an absent drop in.
+    // Only the plain NotFound is the absence; every other failed sight,
+    // and every failed read of an entry that was sighted, is the refusal
+    // by name, so no half-seen drop in sends the caller to gh.
+    match std::fs::symlink_metadata(&drop_in) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(refuse_the_drop_in(&drop_in, "cannot be read")),
+        Ok(_) => {}
+    }
+    let text = std::fs::read_to_string(&drop_in)
+        .map_err(|_| refuse_the_drop_in(&drop_in, "cannot be read"))?;
+    // The line the units take the directory from, last one wins as the
+    // unit manager reads the file; one pair of surrounding double quotes
+    // comes off the value, the only wrapping such a line can carry.
+    let named = text.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix("Environment=TEHAS_ADAPTER_SOCK_DIR=")
+            .map(|value| value.trim().trim_matches('"').trim().to_string())
+    });
+    match named {
+        None => Err(refuse_the_drop_in(
+            &drop_in,
+            "names no TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) if dir.trim().is_empty() => Err(refuse_the_drop_in(
+            &drop_in,
+            "names a blank TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) => Ok(Some(dir)),
+    }
+}
+
+/// The reason a drop in that stands where the units' directory should be
+/// named gives none: the line names the file itself, the setting it should
+/// hold, and the directory the units take there. It never sends the person
+/// to unset the environment: on this branch that is no way to read GitHub.
+pub fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
+    format!(
+        "{}: the drop in of the tehas dispatcher unit at {} {said}; the tehas units take the adapter host's socket directory in that file, under /var/lib/tehas/<id>/sock; fix it and run again",
+        ADAPTER_SOCK_VAR,
+        path.display(),
+    )
+}
+
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
 /// every other run of it to `off`. Read when this crate is compiled, never
 /// while a program runs; rustc names it in the build's dependencies, so cargo
@@ -1194,6 +1358,45 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The expand wiring leaves an unset or empty selector on the built-in
+    /// adapter: whatever the host holds installed and whatever else the
+    /// environment names, a line that names nothing keeps the run's answer
+    /// the built-in one (tehas-app/tehas-factory#3327).
+    #[test]
+    fn an_unset_or_empty_selector_still_reaches_the_builtin_adapter() {
+        let host = InstalledAdapter {
+            name: "github",
+            commit: "0123456789abcdef0123456789abcdef01234567",
+        };
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        // Unset, empty, and empty with the adapter host's surroundings in
+        // the environment: none of them names anything.
+        let cases: &[&[(&str, &str)]] = &[
+            &[],
+            &[("TEHAS_ADAPTER", "")],
+            &[("TEHAS_ADAPTER", ""), (ADAPTER_SOCK_VAR, "/run/x")],
+        ];
+        for pairs in cases {
+            assert_eq!(
+                adapter_run_in(&lookup(pairs), None),
+                AdapterRun::BuiltIn,
+                "{pairs:?} with no adapter plugin installed"
+            );
+            assert_eq!(
+                adapter_run_in(&lookup(pairs), Some(&host)),
+                AdapterRun::BuiltIn,
+                "{pairs:?} with the adapter plugin installed"
+            );
+        }
     }
 
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.

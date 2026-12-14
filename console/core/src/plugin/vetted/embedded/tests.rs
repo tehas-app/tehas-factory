@@ -676,6 +676,7 @@ fn a_digest_collision_outside_the_package_path_gets_nothing() {
         entries: vec![super::super::DefaultEntry {
             plugin: "panel".into(),
             list_serial: 1,
+            expires: None,
             entry,
         }],
     };

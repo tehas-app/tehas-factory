@@ -1344,6 +1344,7 @@ mod tests {
 
     #[test]
     fn a_fetcher_that_never_answers_is_refused_with_the_bound_named() {
+        let _held = crate::testenv::hold();
         let d = with_program("fetch-hang", "sleep 30");
         std::env::set_var("TEHAS_REPO", "acme/widget");
         let got = take_within(
