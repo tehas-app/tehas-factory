@@ -139,7 +139,25 @@ if ! command -v minisign >/dev/null 2>&1; then
   apt-get install -y minisign >/dev/null || die "apt-get could not install minisign"
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/tehas-install.XXXXXX")
+# The tree is staged where the root checks pass and the login user still
+# reaches it. bootstrap.sh reads its own directory as its root, and once
+# an instance is recorded its checks demand that the unit templates and
+# every directory above them belong to root and are written by no one
+# else; an account's TMPDIR often is written by every account, which
+# stops that check with nothing installed. So the base is root's alone to
+# write, and there is no fallback to TMPDIR. The base and the staged tree
+# stand mode 755, not 700: the root part of bootstrap.sh runs the user
+# part as the login user from the staged tree (runuser -l), and a user
+# needs its way through every directory above the script. The check of
+# the unit text's copy demands only that no one but root writes them, so
+# 755 passes it too. TEHAS_INSTALL_STAGE moves the base for the test of
+# this law, the way BOOTSTRAP_ETC and BOOTSTRAP_VAR move the bootstrap's
+# own places.
+stage=${TEHAS_INSTALL_STAGE:-/run/tehas-install}
+mkdir -p "$stage" || die "could not make the staging base $stage"
+chmod 755 "$stage" || die "could not set the staging base $stage root's alone to write"
+work=$(mktemp -d "$stage/tehas-install.XXXXXX") || die "could not stage under $stage"
+chmod 755 "$work" || die "could not open the staged tree to the login user"
 trap 'rm -rf "$work"' EXIT
 
 if [ -z "$version" ]; then
