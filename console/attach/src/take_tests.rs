@@ -1455,3 +1455,148 @@ fn an_answer_reads_each_field_as_the_shell_did() {
     }
     assert_eq!(unpacked(r#"{"entries":[]}"#).unwrap(), []);
 }
+
+// --- The served issue read: the tickets port answers, the tool starts no process ---
+
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::{Actor, Caller, Relation, Scope, Site};
+
+/// The served site of a case: #7 on the ports' fake, `body` its text as the
+/// site holds it, filed by `login`, which stands to the project as
+/// `standing`.
+fn served_site(body: &str, login: &str, standing: Relation) -> World {
+    World::new().relation(login, standing).ticket(7, |t| {
+        t.title("The issue").text(body).raw(body).author(login)
+    })
+}
+
+/// The read handle `site` gives a checker run.
+fn served_handle(site: &dyn Site) -> Box<dyn tehas_ports::Tickets + Send> {
+    site.tickets(&Actor::Ours(Scope::Full), Caller::new("attach"))
+        .unwrap()
+}
+
+#[test]
+fn a_served_checker_answers_through_the_port_and_starts_no_process() {
+    let (d, base) = scratch();
+    let _ = d;
+    let dir = format!("{base}/images");
+    let link = file(1, "a.png");
+    let w = served_site(&format!("See {link}"), "alice", Relation::Member);
+    let faulty = Faulty::new(FakeSite::new(&w));
+    let mut tickets = served_handle(&faulty);
+    let net = Fake::default();
+    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut()).unwrap();
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        m["images"][0]["link"], link,
+        "the file came from the body the port answered"
+    );
+    assert_eq!(
+        faulty.calls(Op::Tickets(TicketsOp::Ticket)),
+        1,
+        "the read was one ask of the tickets port"
+    );
+    assert_eq!(
+        net.fetched.borrow().len(),
+        1,
+        "the link of the answered body was fetched"
+    );
+}
+
+#[test]
+fn a_served_read_of_a_missing_issue_refuses_as_the_direct_read_does() {
+    let (d, base) = scratch();
+    let _ = d;
+    let dir = format!("{base}/images");
+    let w = World::new();
+    let faulty = Faulty::new(FakeSite::new(&w));
+    let mut tickets = served_handle(&faulty);
+    assert_eq!(
+        issue_served(&run_of(&dir, "", ""), &Fake::default(), tickets.as_mut()),
+        Err("the issue could not be read for its images".to_string()),
+        "an issue the site says is not there is refused with the words the failed read always gave"
+    );
+    assert_eq!(
+        faulty.calls(Op::Tickets(TicketsOp::Ticket)),
+        1,
+        "the site's word that the issue is not there is final: asking again answers the same"
+    );
+}
+
+#[test]
+fn a_served_site_fault_reads_as_a_fault_and_is_tried_three_times() {
+    let (d, base) = scratch();
+    let _ = d;
+    let dir = format!("{base}/images");
+    let w = served_site("Words only.", "alice", Relation::Member);
+    let faulty = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Ticket), Fault::Timeout);
+    let mut tickets = served_handle(&faulty);
+    assert_eq!(
+        issue_served(&run_of(&dir, "", ""), &Fake::default(), tickets.as_mut()),
+        Err("the issue could not be read for its images".to_string()),
+        "a site that never answers leaves the empty directory, as a failed read always did"
+    );
+    assert_eq!(
+        faulty.calls(Op::Tickets(TicketsOp::Ticket)),
+        3,
+        "a passing fault is a fault, not a missing issue: it is tried three times, a refusal once"
+    );
+}
+
+#[test]
+fn unserved_the_issue_read_still_runs_the_tool_and_its_answer_is_unchanged() {
+    let (d, base) = scratch();
+    let gh = gh_stub(
+        &d,
+        "printf '%s' '{\"body\":\"See https://github.com/user-attachments/files/1/a.png\",\"author_association\":\"MEMBER\"}'",
+    );
+    let dir = format!("{base}/images");
+    let net = Fake::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    issue_read(&run, &net, None, Some(&gh.to_string_lossy())).unwrap();
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        m["images"][0]["link"],
+        "https://github.com/user-attachments/files/1/a.png",
+        "the tool's answer still names the file: the member word of the answer took the links without the approval word"
+    );
+    assert_eq!(net.fetched.borrow().len(), 1);
+}
+
+#[test]
+fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
+    let link = file(1, "a.png");
+    let body = format!("See {link}");
+    for (standing, left) in [(Relation::Member, false), (Relation::Outside, true)] {
+        let (d, base) = scratch();
+        let _ = d;
+        let dir = format!("{base}/images");
+        let w = served_site(&body, "alice", standing);
+        let faulty = Faulty::new(FakeSite::new(&w));
+        let mut tickets = served_handle(&faulty);
+        let net = Fake::default();
+        let mut run = run_of(&dir, "", "");
+        run.approved = "host";
+        issue_served(&run, &net, tickets.as_mut()).unwrap();
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap())
+                .unwrap();
+        if left {
+            assert_eq!(
+                m["leftOut"][0]["reason"],
+                "The issue was not opened by an owner, member or collaborator, and its label was not applied by an allowed account.",
+                "{standing:?}"
+            );
+            assert_eq!(m["images"], json!([]), "{standing:?}");
+            assert!(net.fetched.borrow().is_empty(), "{standing:?}");
+        } else {
+            assert_eq!(m["images"][0]["link"], link, "{standing:?}");
+            assert_eq!(m["leftOut"], json!([]), "{standing:?}");
+        }
+        assert_eq!(faulty.calls(Op::Tickets(TicketsOp::Ticket)), 1);
+    }
+}

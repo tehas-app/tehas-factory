@@ -1895,9 +1895,10 @@ flags of `tehas setup` below are frozen in `api/surface-2.1.txt` too: names
 only, and a later release adds to them and renames none.
 `api/plugin-check.schema.json` ships in 2.1: the shape is frozen at 2.1.0
 and is only added to after it, and its 8 fields are on the surface list now.
-The other plugin schemas stay open: the open list of
-`console/tests/surface.rs` keeps them off the surface, and they are not
-contract until they leave it. Off by default; `TEHAS_PLUGIN=on` or `1`
+The other plugin schemas are
+frozen in `api/surface-2.1.txt` too, names and fields as the release ships
+them, and a later release adds to them and renames none. Off by default;
+`TEHAS_PLUGIN=on` or `1`
 turns the feature on: the three verbs that need the feature run,
 `tehas update` fetches and prepares each pinned plugin and restarts the
 gate, and install.sh installs the gate and its unit. A person's access to
@@ -2115,7 +2116,9 @@ names none.
 
 `flags.adapter-upstream` is `true` while `TEHAS_ADAPTER_UPSTREAM` is unset,
 empty, `direct` or a well formed upstream: naming an upstream never turns
-the feature off.
+the feature off. `flags.adapter-upstream` reports that this release has the
+feature, and `TEHAS_ADAPTER_UPSTREAM` says which upstream the adapter host
+speaks to.
 
 The mint port exists and the factory's own calls use it: with an
 upstream named, the token of a cycle, a planning turn or a session, the
@@ -2137,8 +2140,10 @@ setting does, naming the name: the setting is wrong, and no host is
 missing. The adapter host's unit carries the four when `bootstrap.sh`
 writes them on it; the host then loads them when it starts, the
 certificate and its key as systemd credentials, stops with exit 78 when
-one is missing or malformed, and sends nothing to an upstream until the
-factory asks.
+one is missing or malformed. With an upstream named the host sends
+through it, over the pinned mutual TLS those files hold, the requests
+its adapters make and the token mint the factory asks for; with
+`direct` it sends nothing to an upstream.
 
 - `tehas api --json` has the words `adapter-upstream` and
   `adapter-upstream-login` in `features`.
@@ -2147,8 +2152,11 @@ factory asks.
 - `TEHAS_ADAPTER_UPSTREAM` is `https://<host>` or `https://<host>:<port>`:
   a host name in lower case of 1 to 253 bytes, labels of 1 to 63, its last
   label neither all digits nor `0x` with only hex digits after it, so no IP
-  address in any spelling; a port from 1 to 65535 with no leading zero; and
-  nothing after it.
+  address in any spelling (the rule holds the shape, not the route:
+  `https://localhost` and `https://gw.localhost` are names it takes, and
+  many resolvers send them to the loopback address without a lookup; the
+  pins still bind the target); a port from 1 to 65535 with no leading
+  zero; and nothing after it.
 - `TEHAS_ADAPTER_UPSTREAM_SPKI` is one or two sha256 pins of the
   upstream's server key, 64 lower case hex characters each, one space
   apart and never the same twice.

@@ -35,30 +35,11 @@ const CLOSED_LINES: usize = 1331;
 /// The names of a shipped feature that are not frozen yet, with the feature.
 /// A command or a flag named here keeps its `building=` mark in
 /// api/commands.txt, and a schema named here stays off the surface as a
-/// building feature's does. The list holds the plugin schemas alone now: 2.1
-/// froze the word, the flag, the settings, the five commands and the two
-/// setup flags of plugins, and froze `api/plugin-check.schema.json` beside
-/// them, its line out of here. A later change freezes the rest, a name at a
-/// time, by taking its line out.
-const OPEN: &[(&str, &str)] = &[
-    ("plugins", "schema plugin"),
-    ("plugins", "schema plugin-ctx"),
-    ("plugins", "schema plugin-manifest"),
-    ("plugins", "schema plugin-review"),
-    ("plugins", "schema plugin-skills"),
-    ("plugins", "schema plugin-test"),
-    ("plugins", "schema plugin-view-answer"),
-    ("plugins", "schema plugin-view-context"),
-    ("plugins", "schema plugin-view-end"),
-    ("plugins", "schema plugin-view-error"),
-    ("plugins", "schema plugin-view-event"),
-    ("plugins", "schema plugin-view-output"),
-    ("plugins", "schema plugin-view-press"),
-    ("plugins", "schema plugin-view-ready"),
-    ("plugins", "schema plugin-view-request"),
-    ("plugins", "schema plugin-view-response"),
-    ("plugins", "schema plugin-view-subscribe"),
-];
+/// building feature's does. The list holds nothing now: 2.1 froze every
+/// plugin name with the release, the seventeen plugin schemas among them.
+/// The law `surface_2_1_holds_the_frozen_plugin_schemas` refuses a plugin
+/// name back onto it.
+const OPEN: &[(&str, &str)] = &[];
 
 /// Fields of a building feature's `--json` output, with the feature. When the
 /// feature ships its row goes and the field joins the surface.
@@ -470,6 +451,43 @@ fn surface_2_1_lists_the_plugin_commands_and_setup_flags() {
         "flag setup --app-secret-file",
     ] {
         assert!(lines.contains(&want), "api/surface-2.1.txt has no {want:?}");
+    }
+}
+
+/// 2.1 froze the seventeen plugin schemas as they stand on main, names and
+/// fields as the release ships them: one characteristic line of each is on
+/// the surface list, and a later release adds to them and renames none.
+/// The open list holds no plugin name: the freeze is whole.
+#[test]
+fn surface_2_1_holds_the_frozen_plugin_schemas() {
+    let text = read("api/surface-2.1.txt");
+    let lines: Vec<&str> = rows(&text).collect();
+    for want in [
+        "field plugin.plugins[].name",
+        "field plugin-ctx.trigger",
+        "field plugin-manifest.name",
+        "field plugin-review.name",
+        "field plugin-skills.skills[].id",
+        "field plugin-test.passed",
+        "field plugin-view-answer.nonce",
+        "field plugin-view-context.protocol",
+        "field plugin-view-end.why",
+        "field plugin-view-error.code",
+        "field plugin-view-event.name",
+        "field plugin-view-output.run.id",
+        "field plugin-view-press.action",
+        "field plugin-view-ready.v",
+        "field plugin-view-request.method",
+        "field plugin-view-response.status",
+        "field plugin-view-subscribe.path",
+    ] {
+        assert!(lines.contains(&want), "api/surface-2.1.txt has no {want:?}");
+    }
+    for (_, name) in OPEN {
+        assert!(
+            !name.split(' ').skip(1).any(|w| w.starts_with("plugin")),
+            "OPEN holds {name:?}: 2.1 froze every plugin name with the release"
+        );
     }
 }
 

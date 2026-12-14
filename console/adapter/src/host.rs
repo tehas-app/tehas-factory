@@ -686,6 +686,10 @@ pub struct Runtime {
     /// The installed adapter's route table, loaded: None where none is
     /// installed beside the component.
     table: Option<Arc<Table>>,
+    /// The repository the instance's setting gives, where it gives one:
+    /// the words the host names each instance of its component with,
+    /// once, before the instance's first call (`instance`).
+    repository: Option<String>,
 }
 
 /// The route table beside `component`, at the path of its release's
@@ -891,6 +895,7 @@ impl Runtime {
             instance: instance.to_string(),
             site_hosts: site_hosts.to_vec(),
             table,
+            repository: repository.map(str::to_string),
         })
     }
 
@@ -937,8 +942,31 @@ pub fn instance(
     // The adapter host reads no state store: the links and the bot id are
     // the caller's, carried with its calls and read through the desk, and
     // the caller holds the pin over the socket.
-    Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
-        .map_err(|why| format!("the adapter does not answer: {why}"))
+    let adapter = Adapter::new(store, component, &linker, desk.links(), None, desk.bot())
+        .map_err(|why| format!("the adapter does not answer: {why}"))?;
+    // The naming of the instance: the host says the one repository this
+    // component serves to the site once, with the words the instance's
+    // setting gives, before the instance's first call. A copy built
+    // before the naming hears nothing and serves as it did; a setting
+    // that gives no repository, or none the release's rules would have,
+    // names none. The words are split only here, where the setting's
+    // one word becomes the two the world asks for.
+    if let Some(repo) = rt
+        .repository
+        .as_deref()
+        .filter(|repo| tehas_core::release::repo_ok(repo))
+    {
+        if let Some((owner, name)) = repo.split_once('/') {
+            p::Site::configure_instance(
+                &adapter,
+                &p::InstanceWords {
+                    owner: owner.to_string(),
+                    name: name.to_string(),
+                },
+            );
+        }
+    }
+    Ok(adapter)
 }
 
 /// One of the [`MAX_LIVE`] places, freed when the connection's thread
@@ -1062,6 +1090,9 @@ mod table_tests;
 
 #[cfg(test)]
 mod loaded_tests;
+
+#[cfg(test)]
+mod naming_tests;
 
 #[cfg(test)]
 mod author_tests;

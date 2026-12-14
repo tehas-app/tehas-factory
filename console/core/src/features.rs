@@ -22,6 +22,7 @@
 
 use std::path::Path;
 
+use crate::settings::load::Vars;
 use crate::settings::rules::switch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,14 +396,19 @@ fn asks(feature: &Feature, value: &str) -> bool {
     }
 }
 
-/// Whether a selector's `value` names nothing: unset, empty, or the word
-/// its setting's rule holds for none, as `direct` of the upstream.
+/// Whether a selector's `value` names nothing: the feature's setting
+/// holds the rule that names a word for none, and the load's one
+/// decision on the value, [`crate::settings::load::names_upstream`],
+/// says the value is empty or that word. The check of the row and the
+/// decision on the value together are the registry's half of the one
+/// decision: the load, the setup run and the update's list answer the
+/// same question at the same function, so no reader can part from
+/// another on what an upstream is.
 fn names_nothing(feature: &Feature, value: &str) -> bool {
     value.is_empty()
-        || crate::settings::rules::TABLE.iter().any(|s| {
-            s.name == feature.setting
-                && matches!(s.rule, crate::settings::rules::Rule::Upstream(none) if none == value)
-        })
+        || (crate::settings::rules::TABLE.iter().any(|s| {
+            s.name == feature.setting && matches!(s.rule, crate::settings::rules::Rule::Upstream(_))
+        }) && !crate::settings::load::names_upstream(value))
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -558,6 +564,31 @@ fn found_in_with(text: &[u8], file: &str, get: &dyn Fn(&str) -> String) -> Vec<S
     found_in_of(FEATURES, text, file, get, reads_test_var())
 }
 
+/// [`found_in`] over the values a load left after it sourced the file,
+/// rather than the file's text: instance.env is shell, and a list that
+/// reads its lines by trimming text is a second reader the load can part
+/// from on a comment, a quote or a repeated line. `values` is what that
+/// source left; `file` is the name the lines say.
+pub fn found_in_vars(values: &Vars, file: &str) -> Vec<String> {
+    let value = |name: &str| values.is_set(name).then(|| values.text(name));
+    // A family's row stands for each name of it the sourced values set.
+    let names = |row: &str| -> Vec<String> {
+        let Some(front) = row.strip_suffix(crate::settings::rules::FAMILY) else {
+            return vec![row.to_string()];
+        };
+        let front = front.as_bytes();
+        let mut names: Vec<String> = values
+            .iter()
+            .filter(|(k, _)| k.len() > front.len() && k.starts_with(front))
+            .map(|(k, _)| String::from_utf8_lossy(k).into_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    found_decided(FEATURES, file, &env, reads_test_var(), &value, &names)
+}
+
 /// [`found_in`] over `features`; `tested` is whether this build reads
 /// [`TEST_VAR`].
 fn found_in_of(
@@ -567,7 +598,7 @@ fn found_in_of(
     get: &dyn Fn(&str) -> String,
     tested: bool,
 ) -> Vec<String> {
-    let value = |name: &str| crate::settings::renamed::value_in(text, name).unwrap_or_default();
+    let value = |name: &str| crate::settings::renamed::value_in(text, name);
     // A family's row stands for each name of it the file sets.
     let names = |row: &str| -> Vec<String> {
         let Some(front) = row.strip_suffix(crate::settings::rules::FAMILY) else {
@@ -586,16 +617,30 @@ fn found_in_of(
         names.dedup();
         names
     };
+    found_decided(features, file, get, tested, &value, &names)
+}
+
+/// The lines of one reading of the values: `value` answers the value a name
+/// holds, None when the reading leaves the name out, and `names` answers the
+/// real names a family row stands for. `file` is the name said in the lines.
+fn found_decided(
+    features: &[Feature],
+    file: &str,
+    get: &dyn Fn(&str) -> String,
+    tested: bool,
+    value: &dyn Fn(&str) -> Option<String>,
+    names: &dyn Fn(&str) -> Vec<String>,
+) -> Vec<String> {
     let mut found = Vec::new();
     for f in features.iter().filter(|f| !usable_in(f, get, tested)) {
-        if asks(f, &value(f.setting)) {
+        if asks(f, &value(f.setting).unwrap_or_default()) {
             found.push(format!("{} (see {file})", asked(f)));
         }
         if f.stage == Stage::Shipped {
             continue;
         }
         let set = f.settings.iter().flat_map(|row| names(row));
-        for name in set.filter(|n| !value(n).is_empty()) {
+        for name in set.filter(|n| value(n).is_some_and(|v| !v.is_empty())) {
             found.push(format!(
                 "{name} is set and {} is still being built in this release: take the line out (see {file})",
                 f.name
@@ -1309,6 +1354,81 @@ mod tests {
         assert!(on_with("adapter", &vars(&[]), false));
     }
 
+    /// The one reading of the upstream feature, for every reader the
+    /// table can hand: at each value the rule table hands the registry,
+    /// what `flags` reports, what the feature adds to the install list,
+    /// what `needs` says and whether the feature reads as on all agree
+    /// with each other and with the contract's flag sentence: the
+    /// release has the feature with every value its rule takes, named
+    /// or not. A malformed value is the load's to stop on before any
+    /// reader sees it, so the registry never reads the feature as asked
+    /// for: the needs wording a building selector would get, the line
+    /// taken out, is pinned all the same.
+    #[test]
+    fn the_upstream_reads_on_in_every_reader_at_every_value_the_table_hands_it() {
+        let name = "adapter-upstream";
+        let contract = include_str!("../../../host/docs/contract.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            contract.contains("`flags.adapter-upstream` reports that this release has the feature, and `TEHAS_ADAPTER_UPSTREAM` says which upstream the adapter host speaks to."),
+            "contract.md does not say what the flag reports"
+        );
+        let base = installs_in(&vars(&[]));
+        // The release's own reading, with no line: flags and on agree.
+        assert!(flags().contains(&(name, true)));
+        assert!(on_in(name, &vars(&[])));
+        for value in ["", "direct", "https://a.example"] {
+            let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", value)]);
+            assert!(on_in(name, &get), "{value:?}");
+            assert_eq!(
+                needs(name, "the upstream", &get),
+                Ok(()),
+                "{value:?} reads on, so it needs nothing"
+            );
+            assert_eq!(installs_in(&get), base, "{value:?}");
+        }
+        // The rule refuses a malformed value, so the load stops before
+        // any reader of the registry sees it. The registry's own answer
+        // on such a value is the building wording, the line out.
+        let malformed = "https://192.0.2.4";
+        assert!(crate::settings::rules::check("TEHAS_ADAPTER_UPSTREAM", malformed).is_err());
+        let get = vars(&[("TEHAS_ADAPTER_UPSTREAM", malformed)]);
+        assert!(!on_in(name, &get), "{malformed:?}");
+        assert_eq!(
+            needs(name, "the upstream", &get),
+            Err(format!(
+                "the upstream needs the feature {name}: take the TEHAS_ADAPTER_UPSTREAM line out"
+            ))
+        );
+        assert_eq!(installs_in(&get), base);
+    }
+
+    /// The registry's names-none reading and the load's `names_upstream`
+    /// answer alike on every kind of value: one decision, asked in two
+    /// places, can never part.
+    #[test]
+    fn the_registry_and_the_load_answer_the_upstream_naming_none_alike() {
+        let feature = find("adapter-upstream").unwrap();
+        for value in [
+            "",
+            "direct",
+            "https://a.example",
+            "https://localhost",
+            "https://gw.localhost",
+            "DIRECT",
+            " https://a.example",
+            "https://192.0.2.4",
+        ] {
+            assert_eq!(
+                names_nothing(feature, value),
+                !crate::settings::load::names_upstream(value),
+                "{value:?}"
+            );
+        }
+    }
+
     #[test]
     fn adapter_egress_is_building_and_refuses_its_switch_the_deny_and_the_origins() {
         let name = "adapter-egress";
@@ -1499,6 +1619,49 @@ mod tests {
         let tested = vars(&[(TEST_VAR, "remote-runner")]);
         assert!(found_in_with(text, "/i/instance.env", &tested).is_empty());
         assert!(found_in_with(b"TEHAS_REMOTE_RUNNER=0\n", "f", &vars(&[])).is_empty());
+    }
+
+    /// What the shell leaves is what the list finds: a switch its source
+    /// set to on is found, a value the source left empty is no line, a
+    /// quoted value is found with the quotes the shell took off, and a
+    /// family's row stands for each sourced name of it that holds a value.
+    #[test]
+    fn the_sourced_values_found_in_vars_read_as_the_shell_left_them() {
+        let why = |name: &str| {
+            format!("{name} is set and adapter-egress is still being built in this release: take the line out (see /i/instance.env)")
+        };
+        let mut on = Vars::new([]);
+        on.set("TEHAS_ADAPTER_EGRESS", "on");
+        assert_eq!(
+            found_in_vars(&on, "/i/instance.env"),
+            ["TEHAS_ADAPTER_EGRESS is on and adapter-egress is still being built in this release: set it to off or take the line out (see /i/instance.env)"]
+        );
+        let mut none = Vars::new([]);
+        none.set("TEHAS_ADAPTER_EGRESS", "off");
+        none.set("TEHAS_ADAPTER_EGRESS_DENY", "");
+        none.set("TEHAS_PLUGIN_ORIGINS_FLOORPLAN", "");
+        assert!(found_in_vars(&none, "/i/instance.env").is_empty());
+        let mut set = Vars::new([]);
+        set.set("TEHAS_ADAPTER_EGRESS_DENY", "pypi.org");
+        set.set(
+            "TEHAS_PLUGIN_ORIGINS_FLOORPLAN",
+            "https://github.com/acme/floorplan@0123abcd",
+        );
+        assert_eq!(
+            found_in_vars(&set, "/i/instance.env"),
+            [
+                why("TEHAS_ADAPTER_EGRESS_DENY"),
+                why("TEHAS_PLUGIN_ORIGINS_FLOORPLAN")
+            ]
+        );
+        // A value the source set to spaces is a value: the load refuses
+        // it too, so the list names it.
+        let mut empty_file = Vars::new([]);
+        empty_file.set("TEHAS_ADAPTER_EGRESS_DENY", " ");
+        assert_eq!(
+            found_in_vars(&empty_file, "/i/instance.env"),
+            [why("TEHAS_ADAPTER_EGRESS_DENY")]
+        );
     }
 
     #[test]

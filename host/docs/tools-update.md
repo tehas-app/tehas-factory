@@ -706,7 +706,7 @@ production host.
 
    ```
    cd ~/tehas/platform
-   TEHAS_TEST_FEATURES=plugins ./install.sh --lab-build
+   TEHAS_TEST_FEATURES=work-orders ./install.sh --lab-build
    ```
 
    Every program is built with `TEHAS_LAB_BUILD=on`, a marker the programs
@@ -725,7 +725,7 @@ production host.
 
    ```
    mkdir -p ~/.config/environment.d
-   echo 'TEHAS_TEST_FEATURES=plugins' > ~/.config/environment.d/tehas-lab.conf
+   echo 'TEHAS_TEST_FEATURES=work-orders' > ~/.config/environment.d/tehas-lab.conf
    systemctl --user daemon-reload
    systemctl --user restart tehas-mcp.service   # the long-running units that are active
    ```
@@ -733,11 +733,11 @@ production host.
    Names are separated by spaces. A word that is no building feature is
    ignored.
 
-3. Switch the feature on in `instance.env` (`TEHAS_PLUGIN=on`) and prove
+3. Switch the feature on in `instance.env` (`TEHAS_WORK_ORDERS=on`) and prove
    it. A shell of the tehas user does not read `environment.d`, so a command
-   typed there, such as `tehas api --json`, needs
-   `TEHAS_PLUGIN=on` in front of it. Plugins has lifted, so the test
-   variable names nothing of it.
+   typed there, such as `tehas api --json`, needs the switch in front of it.
+   Plugins needs none of this: it has lifted, and `TEHAS_PLUGIN=on` is a
+   setting of any host.
 
 Health warns on a lab build whether the variable is set or not. Set, it
 names the building features it holds: `A lab build: TEHAS_TEST_FEATURES

@@ -23,6 +23,9 @@ sha2 = "0.11"
 # attach always needs the feature and is not one of the crates that build
 # without mask.
 tehas-core = { path = "../core", features = ["mask"] }
+# The tickets port: the served issue read asks it. Its fake answers the
+# served cases of this crate (#4880).
+tehas-ports = { path = "../ports" }
 
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.

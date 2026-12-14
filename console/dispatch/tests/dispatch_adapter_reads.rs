@@ -13,7 +13,7 @@ use tehas_core::home::{Home, State};
 use tehas_ports::fake::{BoardOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{
     Act, Actor, Caller, ChangeHappened, ChangeNo, Choice, Mark, MarkName, Mergeable, NotMergeable,
-    Scope, Site, State as PState, Write,
+    Refusal, Scope, Site, State as PState, Write,
 };
 
 /// The name the fake's project has, which no case can change.
@@ -773,4 +773,89 @@ fn the_record_counts_the_refresh_reads_among_the_port_calls() {
     let n = polled(&made).iter().sum::<u64>();
     assert!(n > 0);
     assert_eq!(recorded(&w), Some(n), "{:?}", polled(&made));
+}
+
+/// The world of the writer laws: issue 7 carries the ready mark with an
+/// application by an account whose recorded id the site does not answer,
+/// so the clear of the mark owes the writer two writes: the mark off and
+/// the say's note.
+fn stranger_world() -> tehas_ports::fake::World {
+    tehas_ports::fake::World::new().ticket(7, |t| {
+        t.title("Go")
+            .text("Body.")
+            .marked(Mark::Act(Act::Approve), "alice")
+    })
+}
+
+/// The seed of the writer laws: the pins spell the ready mark as the
+/// approval's, so the board's answer reads issue 7 as ready.
+fn seed_stranger(w: &World) {
+    let pins = [(READY_MARK.to_string(), "LA_act:approve".to_string())];
+    tehas_core::label_pins::save(&w.home, &pins.into()).unwrap();
+}
+
+/// The served poll asks its writer through the ports: the two writes the
+/// clear of a stranger's mark owes answer from the fake, no process named
+/// gh runs, and no App token is asked.
+#[test]
+fn the_writes_of_a_served_clear_answer_from_the_fake() {
+    let (w, r) = poll_after(
+        Arc::new(FakeSite::new(&stranger_world())),
+        PROJECT,
+        seed_stranger,
+    );
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, &format!("clear #7: {READY_MARK} off"));
+    lacks(&r.out, "failed");
+    no_gh_ran(&w);
+    lacks(&w.calls("tehasbot"), "github-token");
+    assert_eq!(
+        w.notes(7),
+        1,
+        "the clear's say posted its note through the ports"
+    );
+}
+
+/// The record of a served poll counts the writer's calls among its gh:
+/// what the fake answered, the clear's mark read and the two writes of
+/// the clear among them, and not the processes started.
+#[test]
+fn the_record_counts_the_writers_calls_among_the_port_calls() {
+    let (served, made) = served(stranger_world(), "writer-count");
+    let (w, r) = poll_on(&served, PROJECT, seed_stranger);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, &format!("clear #7: {READY_MARK} off"));
+    no_gh_ran(&w);
+    let n = polled(&made).iter().sum::<u64>();
+    assert!(n > 0);
+    assert_eq!(recorded(&w), Some(n), "{:?}", polled(&made));
+    // The writer's two writes reached the fake as its own answered calls.
+    let sites = made.lock().unwrap();
+    let notes: u32 = sites
+        .iter()
+        .map(|s| s.calls(Op::Tickets(TicketsOp::Note)))
+        .sum();
+    let unmarks: u32 = sites
+        .iter()
+        .map(|s| s.calls(Op::Tickets(TicketsOp::Unmark)))
+        .sum();
+    assert_eq!(notes, 1);
+    assert_eq!(unmarks, 1);
+}
+
+/// A write the operator's site refuses reads as the refusal it is today:
+/// the poll says the comment failed and goes on, and nothing runs gh and
+/// asks a token for the write.
+#[test]
+fn a_write_the_site_refuses_is_said_as_the_refusal_it_is_today() {
+    let site = Faulty::new(FakeSite::new(&stranger_world())).on(
+        Op::Tickets(TicketsOp::Note),
+        Fault::Refused(Refusal::Unsupported),
+    );
+    let (w, r) = poll_after(Arc::new(site), PROJECT, seed_stranger);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, &format!("clear #7: {READY_MARK} off"));
+    has(&r.out, "WARN: comment on #7 failed");
+    no_gh_ran(&w);
+    lacks(&w.calls("tehasbot"), "github-token");
 }

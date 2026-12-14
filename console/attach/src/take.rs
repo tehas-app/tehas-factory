@@ -21,11 +21,13 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::fs;
 use std::io;
+use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tehas_ports::{Depth, Outcome, Relation, TicketKey, Tickets};
 
 const LIMIT: i64 = 10 * 1024 * 1024;
 const MOST_IMAGES: i64 = 8;
@@ -953,9 +955,84 @@ pub(crate) fn run_issue_read(program: &str, repo: &str, issue: &str, secs: u64) 
     ran.ok().then_some(ran.out)
 }
 
+/// The tries a site fault is given before the read says it had no answer,
+/// as the reads beside it are. A read is safe to make again, and a start
+/// whose files were approved is not refused on one passing fault. No wait
+/// between: the ask goes to the operator's host, which holds its own limit
+/// and budget for one request.
+const SITE_TRIES: u32 = 3;
+
+/// The words the checker reads for how an author stands to the project, in
+/// the one answer shape `issue_input` gives. An author the site says
+/// nothing about, or stands outside, is no member.
+fn relation_word(relation: Option<Relation>) -> &'static str {
+    match relation {
+        Some(Relation::Owner) => "OWNER",
+        Some(Relation::Member) => "MEMBER",
+        Some(Relation::Collaborator) => "COLLABORATOR",
+        _ => "",
+    }
+}
+
+/// The issue read of the operator's site kept: the tickets port's `ticket`
+/// of the number, answered in `issue_input`'s shape. None when the site
+/// names no such issue, which is a refusal and final at one ask; when the
+/// answer carries no text the site holds; or when every one of
+/// `SITE_TRIES` tries ended in a site fault.
+fn read_issue_from_site(tickets: &mut dyn Tickets, issue: &str) -> Option<String> {
+    let number = issue.parse::<u64>().ok()?;
+    let key = TicketKey::Number(NonZeroU64::new(number)?);
+    let mut tries = 0;
+    while tries < SITE_TRIES {
+        tries += 1;
+        match tickets.ticket(&key, Depth::Cut { notes: 0 }, None) {
+            Ok(found) => {
+                // The text as the site holds it, our markers in it: the same
+                // body the approval's record of links was made of.
+                let body = found.raw?;
+                let who = relation_word(found.digest.author_relation);
+                return Some(issue_input(Some(&body), who));
+            }
+            // The site's word that the issue is not there: asking again
+            // answers the same, so this is the read's end at once.
+            Err(Outcome::NotFound) => return None,
+            // Any other stopped read is the site's fault, worth another try
+            // until the bound of `SITE_TRIES`.
+            Err(why) if why.sites_fault() => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// Remake the directory from the issue's text, with a manifest.json. Err, with
 /// the reason, when the issue's images cannot be given and nothing may start.
 pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
+    issue_read(run, net, None, None)
+}
+
+/// `issue` with the operator's site kept: where the caller read no answer
+/// for the issue, the read is the tickets port's `ticket` of `tickets`, not
+/// a run of the command line tool. A refusal of the site and its word that
+/// the issue is not there answer the read as nothing at once; a site fault
+/// is tried `SITE_TRIES` times. Each leaves the empty directory and the
+/// same reason the failed read always gave.
+pub fn issue_served(
+    run: &IssueRun,
+    net: &dyn Net,
+    tickets: &mut dyn Tickets,
+) -> Result<(), String> {
+    issue_read(run, net, Some(tickets), None)
+}
+
+/// The read of the unserved path names the tool once; `program` replaces
+/// its name only for a case of this crate, which runs a stub in its place.
+pub(crate) fn issue_read(
+    run: &IssueRun,
+    net: &dyn Net,
+    site: Option<&mut dyn Tickets>,
+    program: Option<&str>,
+) -> Result<(), String> {
     // The reason of a read that gave no answer: the same words as ever.
     let not_read = || NOT_READ.to_string();
     let dir = run.dir;
@@ -963,11 +1040,17 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
         .and_then(|()| fs::create_dir_all(dir))
         .map_err(|_| "the directory for the issue's images could not be made".to_string())?;
 
-    // One start asks GitHub for the issue once, whatever it is asked for. When
+    // One start asks for the issue once, whatever it is asked for. When
     // the read gives nothing the directory is left as the empty one made above.
     let read;
     let data = if run.data.trim_end_matches('\n').is_empty() {
-        read = run_issue_read("gh", run.repo, run.issue, READ_SECS).ok_or_else(not_read)?;
+        read = match site {
+            Some(tickets) => read_issue_from_site(tickets, run.issue).ok_or_else(not_read)?,
+            None => {
+                let program = program.unwrap_or("gh");
+                run_issue_read(program, run.repo, run.issue, READ_SECS).ok_or_else(not_read)?
+            }
+        };
         read.as_str()
     } else {
         run.data

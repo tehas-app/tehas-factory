@@ -21,8 +21,8 @@ use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
     Act, Actor, Bound, ChangeNo, Closer, CommitId, Depth, Filter, Got, HappenedKind, Mark,
-    MarkName, Outcome, Part, Passing, Pool, Refusal, Sent, State, TargetId, Ticket, TicketDigest,
-    TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
+    MarkName, Outcome, Part, Passing, Pool, Refusal, Relation, Sent, State, TargetId, Ticket,
+    TicketDigest, TicketEvent, TicketKey, Tickets, Took, Unread, Whole, Window, ALL_MAX,
 };
 
 /// A project of 102 open tickets, for a list of more than a page.
@@ -832,6 +832,43 @@ const REST: &str = r#"{"number":7,"title":"T","state":"closed","state_reason":"c
 "created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-03T00:00:00Z","closed_at":"2026-01-03T00:00:00Z",
 "html_url":"https://github.com/acme/widget/issues/7"}"#;
 
+/// The built-in site answers the standing on its own read: the digest fill
+/// takes the word the REST answer brings beside its author, the same words
+/// the change digest road reads, and an answer that brings no word leaves
+/// the standing absent.
+#[test]
+fn the_rest_read_answers_the_standing_beside_its_author() {
+    for (word, want) in [
+        (Some("OWNER"), Some(Relation::Owner)),
+        (Some("MEMBER"), Some(Relation::Member)),
+        (Some("COLLABORATOR"), Some(Relation::Collaborator)),
+        (Some("CONTRIBUTOR"), Some(Relation::Outside)),
+        (Some("FIRST_TIME_CONTRIBUTOR"), Some(Relation::Outside)),
+        (Some("NONE"), Some(Relation::Outside)),
+        (Some("SOMETHING_NEW"), Some(Relation::Unknown)),
+        (None, None),
+    ] {
+        let answer = match word {
+            Some(w) => REST.replacen(
+                "\"user\"",
+                &format!("\"author_association\":\"{w}\",\"user\""),
+                1,
+            ),
+            None => REST.to_string(),
+        };
+        let (mut gh, _) = stub(vec![
+            Ok(answer),
+            Ok(
+                r#"{"data":{"repository":{"databaseId":7001,"s0":{"number":7,"parent":null}}}}"#
+                    .to_string(),
+            ),
+        ]);
+        let (_, got) = gh.several(&[key(7)]).remove(0);
+        let d = got.unwrap_or_else(|e| panic!("{word:?}: {e:?}"));
+        assert_eq!(d.author_relation, want, "{word:?}");
+    }
+}
+
 fn beside(closes: &str, blocked: &str, mentions: &str) -> Result<String, &'static str> {
     issue(&format!(
         r#""closes":{{"nodes":[{closes}]}},"blockedBy":{blocked},"subIssues":{{"totalCount":0,"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[]}},"mentions":{mentions},"parent":null"#
@@ -993,6 +1030,9 @@ fn a_list_asks_githubs_filter_and_holds_every_ticket_to_the_callers() {
         carrying_any: vec![],
         kind: None,
         target: Some(TargetId::new("3")),
+        blocker: None,
+        part: None,
+        mention: None,
     };
     // GitHub's filter narrows; a ticket it hands back that the caller's
     // filter does not take is left out.
@@ -1345,6 +1385,42 @@ fn the_count_is_the_searchs_own_figure() {
             "{filter:?}"
         );
         assert!(asked.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_filter_that_names_a_shape_is_refused() {
+    // The three shapes of the list: a blocker, a part and a mention name
+    // no site word this port can ask, so a filter that names one is
+    // refused before any request, never answered by tickets the filter
+    // does not narrow. The words are the stored form of the filter, so
+    // the refusal holds for a copy that spells the selector the same way.
+    let hold = r#""open":null,"carrying":[],"carrying_any":[],"kind":null,"target":null"#;
+    for selector in ["blocker", "part", "mention"] {
+        let words = format!(r#"{{{hold},"{selector}":{{"Number":7}}}}"#);
+        let filter: Filter = serde_json::from_str(&words).unwrap();
+        let (mut gh, asked) = stub(vec![]);
+        assert_eq!(
+            gh.list(&filter, bound(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.recent(&filter, first(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.count(&filter),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert_eq!(
+            gh.closed_since(&filter, tehas_ports::At::new(0), bound(5)),
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{filter:?}"
+        );
+        assert!(asked.lock().unwrap().is_empty(), "{filter:?}");
     }
 }
 

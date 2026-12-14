@@ -214,9 +214,12 @@ sudo ./bootstrap.sh plugins boss --upstream direct   # no upstream
 ```
 
 `--upstream` takes `direct` or an https address of a lower case host name
-and an optional port, with nothing after them and no IP address; an address
-needs the other three in the same run, and none of the three goes without
-it. `--upstream-spki` is one argument: one or two different sha256 pins of
+and an optional port, with nothing after them and no IP address (the rule
+holds the shape, not the route: `https://localhost` and
+`https://gw.localhost` are names it takes, and many resolvers send them to
+the loopback address without a lookup; the pins still bind the target); an
+address needs the other three in the same run, and none of the three goes
+without it. `--upstream-spki` is one argument: one or two different sha256 pins of
 the upstream's server key, 64 lower case hex characters each, one space
 apart. `--upstream-cert` and `--upstream-cert-key` are absolute paths whose
 parts are ASCII letters, digits, dots, dashes and underscores, with no `..`

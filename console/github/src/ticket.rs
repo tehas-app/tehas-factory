@@ -309,7 +309,7 @@ fn listed() -> String {
 /// What an issue's digest is read from, as [`GitHub::digest_from`] reads
 /// a [`Node`].
 pub(crate) fn digest_fields() -> String {
-    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
+    format!("number title body state stateReason url createdAt updatedAt author {{ {ACTOR} }} authorAssociation issueType {{ name }} milestone {{ number title }} labels(first: 100) {{ totalCount nodes {{ id name }} }} {PARENT}")
 }
 
 /// The ticket an issue is a part of, if any.
@@ -477,6 +477,11 @@ pub(crate) struct Node {
     created_at: String,
     updated_at: String,
     pub(crate) author: Option<Who>,
+    /// How its author stands to the project, as the site records it with
+    /// the item: the answer of the standing asked beside the author node.
+    /// An answer that carries no word is the site not saying.
+    #[serde(default)]
+    author_association: Option<String>,
     issue_type: Option<Name>,
     pub(crate) milestone: Option<Milestone>,
     pub(crate) labels: Page<Name>,
@@ -765,6 +770,7 @@ impl GitHub {
     /// read is then bounded by the tickets the marks name, not by every
     /// ticket of the project.
     pub(crate) fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        no_shapes(filter)?;
         if !filter.carrying_any.is_empty() {
             return self.list_marked(filter, bound);
         }
@@ -957,6 +963,18 @@ fn paged_search_question() -> String {
     )
 }
 
+/// The three shapes of the list, the ask of tehas-app/tehas-factory#4898:
+/// a blocker, a part and a mention name no word this port can ask of the
+/// site, of the search or of the list question, so a filter naming one is
+/// `Refused(Unsupported)` before any request. The plugin that reads the
+/// shapes answers them itself, on the routes its own table names.
+pub(crate) fn no_shapes(filter: &Filter) -> Got<()> {
+    if filter.blocker.is_some() || filter.part.is_some() || filter.mention.is_some() {
+        return Err(Outcome::Refused(Refusal::Unsupported));
+    }
+    Ok(())
+}
+
 /// Does the filter take this digest? The page is the site's, so every
 /// item of it is held to the caller's filter again.
 pub(crate) fn filter_takes(filter: &Filter, digest: &TicketDigest) -> bool {
@@ -985,6 +1003,7 @@ pub(crate) fn search_words(gh: &GitHub, filter: &Filter) -> Got<String> {
     if filter.kind.is_some() || filter.target.is_some() {
         return Err(Outcome::Refused(Refusal::Unsupported));
     }
+    no_shapes(filter)?;
     let invalid = Outcome::Refused(Refusal::Invalid);
     let named = |m: &Mark| -> Got<String> {
         let word = table::label(m).ok_or_else(|| invalid.clone())?;
@@ -1520,6 +1539,7 @@ impl GitHub {
             .milestone
             .map(|m| TargetName::new(TargetId::new(m.number.to_string()), m.title));
         digest.author = author;
+        digest.author_relation = n.author_association.as_deref().map(crate::port::relation);
         digest.parent = n.parent.as_ref().map(|p| self.named(p)).transpose()?;
         Ok(digest)
     }
@@ -1680,6 +1700,67 @@ mod tests {
             digest_fields().contains("labels(first: 100) { totalCount nodes { id name } }"),
             "{}",
             digest_fields()
+        );
+    }
+
+    /// The standing is asked beside the author node, exactly where and
+    /// how the pull documents of the corpus ask it: every document of
+    /// these fields answers its digest's standing (#4911).
+    #[test]
+    fn the_digest_fields_ask_the_standing_beside_the_author() {
+        assert!(
+            digest_fields().contains(&format!("author {{ {ACTOR} }} authorAssociation")),
+            "{}",
+            digest_fields()
+        );
+    }
+
+    /// The word beside the author fills the digest's standing through the
+    /// table the change digest road uses; an answer without the word
+    /// answers the standing absent, the site not saying (#4911).
+    #[test]
+    fn the_standing_word_fills_the_digest_and_its_absence_leaves_it() {
+        let read = |word: Option<&str>| {
+            let mut answer = serde_json::json!({
+                "number": 7,
+                "title": "t",
+                "body": "b",
+                "state": "OPEN",
+                "stateReason": null,
+                "url": "https://github.test/acme/widget/issues/7",
+                "createdAt": "2026-12-01T00:00:00Z",
+                "updatedAt": "2026-12-01T00:00:00Z",
+                "author": { "__typename": "User", "login": "alice", "databaseId": 9 },
+                "issueType": null,
+                "milestone": null,
+                "labels": { "totalCount": 0, "nodes": [] },
+                "parent": null,
+            });
+            if let Some(w) = word {
+                answer["authorAssociation"] = serde_json::json!(w);
+            }
+            let n: Node = serde_json::from_value(answer).expect("a node");
+            GitHub::new("acme/widget", Box::new(NoAsk))
+                .digest_from(n)
+                .expect("the answer parses")
+        };
+        assert_eq!(
+            read(Some("MEMBER")).author_relation,
+            Some(tehas_ports::Relation::Member)
+        );
+        assert_eq!(
+            read(Some("NONE")).author_relation,
+            Some(tehas_ports::Relation::Outside)
+        );
+        assert_eq!(
+            read(Some("STRANGE")).author_relation,
+            Some(tehas_ports::Relation::Unknown),
+            "a word the adapter does not know counts as none of these"
+        );
+        assert_eq!(
+            read(None).author_relation,
+            None,
+            "no word is the site not saying"
         );
     }
 

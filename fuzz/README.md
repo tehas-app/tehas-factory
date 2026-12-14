@@ -16,6 +16,12 @@ parser (behind its default-off `fuzzing` feature):
 | `run_clean` | the cleaning of a run's directories: a decoded tree, links out, shut and closed directories, and the walk's bounds | `tehas_operator::fuzz::run_clean` |
 | `door_serve` | the core's served end of a run's socket: the first byte choosing the run's grants, the rest the frame stream | `tehas_core::fuzz::door_serve` |
 | `day_book` | the core's day of model tokens: reserve, settle, clock step and reopen, two bytes per operation | `tehas_core::fuzz::day_book` |
+| `adapter_url` | the request gate's URL and path builder: `path_ok`, `segment_of`, the fill of a template and the rebuild of one through the gate, the first byte choosing the mode | `tehas_adapter_api::fuzz::adapter_url` |
+| `adapter_headers` | the request and answer header filters: name, value and grant extras through `sent` and `read` | `tehas_adapter_api::fuzz::adapter_headers` |
+| `adapter_origin` | the grants' origin reader `Origin::new` and the host name check `dns_name` | `tehas_adapter_api::fuzz::adapter_origin` |
+| `graphql_operation` | the persisted operation reader `Operation::new` with a text and a kind bit, and the adapter's own body bytes through `operation_body`, the first byte choosing the reader | `tehas_adapter_api::fuzz::graphql_operation` |
+| `adapter_search` | the search rule `one_repository`: a fuzzed search string and a repository's name, split at NUL | `tehas_adapter_api::fuzz::adapter_search` |
+| `adapter_frame` | the wire profile: `frame::decode`, a stream of frames through `Connection::take` and `Calls`, and a frame's body through `typed::decode`, the first byte choosing the mode | `tehas_adapter_api::fuzz::adapter_frame` |
 
 This workspace is separate from the console workspace on purpose: the
 console build, the release binaries and the gate never compile it.
@@ -58,8 +64,6 @@ into `corpora/<target>/` so CI keeps running it forever.
 
 ## The waiting targets
 
-The parsers of the adapter path (URL and path builder, header filter, the
-frame codec, the egress answer readers) have no target yet: two gates
-compete for the request path, and the targets wait for that path to have
-one owner. When it lands, the targets are built the same way, in the
-file that holds each parser, so a target never forks the parser.
+The egress answer readers of the adapter path have no target yet.
+When it lands, the targets are built the same way, in the file that
+holds each parser, so a target never forks the parser.

@@ -1135,11 +1135,11 @@ mod tests {
         let got = with(
             base.clone(),
             "dist/operations.json",
-            list.replace("\"corpus\": 1", "\"corpus\": 2").into(),
+            list.replace("\"corpus\": 2", "\"corpus\": 1").into(),
         );
         assert_eq!(
             refused(&m, &got),
-            ["dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it"]
+            ["dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it"]
         );
         let got = with(base, "dist/view/operations.json", list.into());
         assert_eq!(
@@ -1254,7 +1254,7 @@ mod tests {
             "routes": [{"operation": "issues.get", "kind": "rest", "origin": "api",
                 "pools": ["calls"], "credential": "factory"}]}"#;
         let bad_routes = SAMPLE_ROUTES.replace("\"mapping\": 1", "\"mapping\": 2");
-        let bad_ops = SAMPLE_OPS.replace("\"corpus\": 1", "\"corpus\": 2");
+        let bad_ops = SAMPLE_OPS.replace("\"corpus\": 2", "\"corpus\": 1");
         let missing = graphql_route("operation", "TicketNotes");
         let mutation = graphql_route("type", "mutation");
         let cases: [(&str, Option<&str>, Option<&str>); 10] = [
@@ -1265,9 +1265,9 @@ mod tests {
             (&missing, Some(SAMPLE_OPS), Some(UNNAMED)),
             (&mutation, Some(SAMPLE_OPS), Some(RETYPED)),
             (&bad_routes, Some(SAMPLE_OPS), Some("dist/routes.json: mapping is 1, as api/adapter-routes.schema.json has it")),
-            (SAMPLE_ROUTES, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
-            (&missing, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
-            (&bad_routes, Some(&bad_ops), Some("dist/operations.json: corpus is 1, as api/adapter-operations.schema.json has it")),
+            (SAMPLE_ROUTES, Some(&bad_ops), Some("dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it")),
+            (&missing, Some(&bad_ops), Some("dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it")),
+            (&bad_routes, Some(&bad_ops), Some("dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it")),
         ];
         for (n, (r, o, want)) in cases.into_iter().enumerate() {
             let read = read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
@@ -1897,6 +1897,25 @@ mod tests {
                 "dist/vendor/lib/x.js: line 1: imports nope from \"solid-js\", which the kit's Solid does not export",
             ]
         );
+    }
+
+    /// What Solid 2's JSX compiler writes for a handler given as a value and
+    /// for a link or a form: `addEvent` for `onClick={props.press}` and
+    /// `claimElement` for every `<a href>` and `<form action>`. A view that
+    /// imports both in the shape the compiler writes takes them, as it does
+    /// every other name the kit's Solid exports.
+    #[test]
+    fn a_view_takes_the_helpers_the_compiler_writes_for_handlers_and_links() {
+        let m = manifest(json!({}));
+        let kept = files(&[
+            ("dist/driver/main.js", MAIN),
+            (
+                "dist/view/a.js",
+                "import { addEvent as _$addEvent, claimElement as _$claimElement, template as _$template } from \"@solidjs/web\";\n\
+                 export const view = _$template(\"<a href=\\\"#top\\\">top</a>\");\n",
+            ),
+        ]);
+        assert!(refused(&m, &kept).is_empty(), "{:?}", refused(&m, &kept));
     }
 
     /// A git upstream stands on a host the release names, github.com
