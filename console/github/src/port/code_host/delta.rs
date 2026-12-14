@@ -2,24 +2,41 @@
 //! and the comments on changes written or edited since it, each list
 //! oldest first, with bodies.
 //!
-//! Two reads, each answered whole and cut here, so `bound` can count the
-//! two lists together and a page past it holds the first of them with
+//! Two reads, each cut at its cap of pages here, so `bound` can count
+//! the two lists together and a page past it holds the first of them with
 //! `more` and a `next` that resumes after the last item of either list:
-//! never `Unread(Cut)`.
+//! never `Unread(Cut)`. A list that reaches its cap of pages stops there
+//! and the page holds only items older than every item it did not read,
+//! so `more` waits and the next read resumes where it stopped: no list
+//! size answers `Unread(TooLarge)`.
 //!
 //! The changes: one GraphQL question a page of the repository's pull
 //! requests, newest updated first, read to the first pull request older
 //! than the cursor. GitHub moves a pull request to the front of that
 //! order when it touches it, so every change that changed since the
-//! cursor stands before every one it has not touched. Each pull request
+//! cursor stands before every one it has not touched. A newest-first
+//! read that reaches its cap before the cursor asks the same question
+//! oldest updated first, so a reader far behind is read from its oldest
+//! side and moves. (A reader more than the cap's worth of pages behind
+//! on both sides of one of these lists waits for the site's order to
+//! move: the page holds nothing and `more` says so.) Each pull request
 //! is read whole, its body as `change` reads a body.
 //!
 //! The comments: REST's list of the repository's issue comments since the
-//! cursor's time, pages read to the first one short of a full page. Only
-//! a comment whose link names a pull request of this project stands here:
-//! a comment of a ticket or a blueprint is never in a change's delta. A
-//! comment whose `updated_at` moved asks its last edit and its editor as
-//! `change` asks them, in one question of the page's moved comments.
+//! cursor's time, pages read to the first one short of a full page. A
+//! comment stands on a change when its own `html_url` ends
+//! `/pull/N#issuecomment-<id>` with N taken from its `issue_url`
+//! (`.../repos/{owner}/{repo}/issues/N`), the shape the host answers
+//! issue comments in: a comment of a ticket or a blueprint is never in a
+//! change's delta. A comment whose `updated_at` moved asks its last edit
+//! and its editor as `change` asks them, in one question of the page's
+//! moved comments.
+//!
+//! One instant is taken before the first read: the page holds no item
+//! newer than it and no `next` names a time after it, so a change
+//! written between the two reads is never passed over by the other
+//! list's cursor: it stays for the next delta, as do the items a list's
+//! cap holds back.
 //!
 //! The cursor is the site's own: the time, the list and the id of the
 //! last item the page holds, `<secs>-c<no>` of a change and
@@ -33,7 +50,8 @@ use serde_json::Value;
 
 use super::super::blueprint_writes::comment_revision;
 use super::super::board::{pull_fields_of, Pull, PullAsk};
-use super::change::{author, is_node_id, on_pull, parse, says_closes, time, User};
+use super::super::named::Named;
+use super::change::{author, is_node_id, parse, says_closes, time, User};
 use crate::markers;
 use crate::GitHub;
 use tehas_ports::{
@@ -44,13 +62,16 @@ use tehas_ports::{
 /// What one page of a REST list asks for, the most GitHub gives.
 use super::change::PER_PAGE;
 
-/// The most pages of pull requests one delta read of the changes takes.
-/// A longer list is `Unread(TooLarge)`: a delta never answers `Cut`.
+/// The most pages of pull requests one delta read of the changes takes
+/// on each side of the order it reads. A read that reaches it hands back
+/// what it read with a `next` that resumes: a delta never answers
+/// `Unread(TooLarge)` for the size of a list.
 const PULL_PAGES_MAX: usize = 50;
 
 /// The most pages of the repository's comments one delta read takes, the
 /// count the change read holds its review notes to. A read that reaches
-/// it on a full page is `Unread(TooLarge)`: a delta never answers `Cut`.
+/// it on a full page hands back what it read with a `next` that resumes:
+/// a delta never answers `Unread(TooLarge)` for the size of a list.
 const COMMENT_PAGES_MAX: usize = 30;
 
 /// Which list a delta item stands in: its place after its time.
@@ -105,6 +126,14 @@ fn digits(w: &str) -> Option<u64> {
     plain.then(|| w.parse().ok()).flatten()
 }
 
+/// One list of changes read by the delta: the items it took and the
+/// ceiling its reading stopped under, None when it read the list to its
+/// end.
+type ChangeRead = (Vec<(Key, ChangeDigest)>, Option<At>);
+
+/// One list of comments read by the delta, as `ChangeRead`.
+type NoteRead = (Vec<(Key, ChangeNo, Comment)>, Option<At>);
+
 /// One item of the merged page: which list it answers in.
 enum Item {
     Change(Box<ChangeDigest>),
@@ -121,9 +150,10 @@ struct Page {
     nodes: Vec<Value>,
 }
 
-/// What one repository comment reads: its id and link, its times, the
-/// pull request it stands on, its node id when its `updated_at` moved,
-/// and its author.
+/// What one repository comment reads: its id and links, its times, the
+/// issue it stands under, its node id when its `updated_at` moved, and
+/// its author. The host gives issue comments an `issue_url`, never a
+/// `pull_request_url`: that key belongs to review comments.
 #[derive(Deserialize)]
 struct NoteFields {
     id: Option<u64>,
@@ -133,7 +163,7 @@ struct NoteFields {
     updated_at: Option<String>,
     node_id: Option<String>,
     user: Option<User>,
-    pull_request_url: Option<String>,
+    issue_url: Option<String>,
 }
 
 /// What the delta question asks of each pull request: the fields of the
@@ -153,28 +183,42 @@ fn delta_ask() -> PullAsk {
 /// The question of one page of the repository's pull requests, newest
 /// updated first, every state, each with what the code host's list asks.
 fn delta_question() -> String {
+    delta_question_at("DESC")
+}
+
+/// The same question oldest updated first: what a reader far behind is
+/// read from when the newest-first read reaches its cap before the
+/// cursor.
+fn delta_question_oldest() -> String {
+    delta_question_at("ASC")
+}
+
+/// The question of one page of the repository's pull requests, every
+/// state, in the given updated order.
+fn delta_question_at(direction: &str) -> String {
     let fields = pull_fields_of(delta_ask());
     format!(
-        "query DeltaPulls($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $cursor, states: [OPEN, MERGED, CLOSED], orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}"
+        "query DeltaPulls{tag}($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $cursor, states: [OPEN, MERGED, CLOSED], orderBy: {{field: UPDATED_AT, direction: {direction}}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}",
+        tag = if direction == "DESC" { "" } else { "Oldest" }
     )
 }
 
 /// The documents this module sends.
 pub(super) fn corpus() -> Vec<String> {
-    vec![delta_question()]
+    vec![delta_question(), delta_question_oldest()]
 }
 
-/// The number a comment's pull request link names: None for a last
-/// segment that is no plain number. [`on_pull`] holds the rest of the
-/// link to this project's pull request of that number.
-fn pull_no(url: &str) -> Option<u64> {
+/// The number the last segment of a link names: None for one that is no
+/// plain number. A comment's `issue_url` names the issue or the pull
+/// request it stands under.
+fn issue_no(url: &str) -> Option<u64> {
     digits(url.rsplit_once('/')?.1)
 }
 
 impl GitHub {
-    /// The delta from `from` to `bound`: the two lists read whole from
-    /// the cursor, merged oldest first, the first `bound` of them
-    /// answered with `more` when more wait. See the module.
+    /// The delta from `from` to `bound`: the two lists read from the
+    /// cursor to their caps, merged oldest first, the first `bound` of
+    /// them answered with `more` when more wait. See the module.
     pub(super) fn changes_delta(
         &mut self,
         from: Option<&Cursor>,
@@ -183,24 +227,68 @@ impl GitHub {
         let after = from
             .map(|c| key_of(c).ok_or(Outcome::Refused(Refusal::Invalid)))
             .transpose()?;
-        let mut merged: Vec<(Key, Item)> = self
-            .delta_changes(after)?
-            .into_iter()
-            .map(|(k, d)| (k, Item::Change(Box::new(d))))
-            .collect();
-        merged.extend(
-            self.delta_comments(after)?
-                .into_iter()
-                .map(|(k, no, c)| (k, Item::Comment(Box::new((no, c))))),
-        );
+        // One instant before the first read: no item newer than it
+        // stands in this page, so no `next` can name a time after it and
+        // pass over a change the other read never saw.
+        let started = At::new((self.now)());
+        let (changes, pull_ceil) = self.delta_changes(after)?;
+        let (notes, note_ceil) = self.delta_comments(after)?;
+        // An item stands in the page only when nothing unread can be
+        // older than it. The newest-first side read down to its ceiling
+        // and may have left a pull request unread at or newer than it,
+        // so only items strictly under the ceiling stand. The notes list
+        // stopped at its ceiling of `created_at`: an unread note is
+        // newer than it, or shares its second under a higher id, which
+        // the cursor's key keeps above any key it hands back.
+        let stands = |k: Key| {
+            started > k.at
+                && pull_ceil.is_none_or(|c| k.at < c)
+                && note_ceil.is_none_or(|c| k.at <= c)
+        };
+        let mut merged: Vec<(Key, Item)> = Vec::new();
+        let mut held = false;
+        for (k, d) in changes {
+            if stands(k) {
+                merged.push((k, Item::Change(Box::new(d))));
+            } else {
+                held = true;
+            }
+        }
+        for (k, no, c) in notes {
+            if stands(k) {
+                merged.push((k, Item::Comment(Box::new((no, c)))));
+            } else {
+                held = true;
+            }
+        }
         merged.sort_by_key(|(k, _)| *k);
-        let more = merged.len() > bound.get() as usize;
+        let more = held || pull_ceil.is_some() || note_ceil.is_some();
+        let more = more || merged.len() > bound.get() as usize;
         if more {
             merged.truncate(bound.get() as usize);
         }
         let next = merged
             .last()
             .map(|(k, _)| cursor_of(*k))
+            .or_else(|| {
+                // An empty page under a notes ceiling must not hold the
+                // cursor where it is: the pages would be read again
+                // forever and the unread tail would never be reached.
+                // Every unread note is newer than the ceiling, or
+                // shares its second under a higher id than any key the
+                // ceiling can name, and nothing was delivered, so the
+                // cursor may stand at the ceiling itself: the next
+                // read's since filter returns it and the tail moves.
+                note_ceil
+                    .filter(|c| after.is_none_or(|a| *c > a.at))
+                    .map(|c| {
+                        cursor_of(Key {
+                            at: c,
+                            list: List::Comment,
+                            id: u64::MAX,
+                        })
+                    })
+            })
             .or(after.map(cursor_of))
             .unwrap_or_else(|| {
                 cursor_of(Key {
@@ -220,46 +308,92 @@ impl GitHub {
         Ok(delta)
     }
 
-    /// The changes that changed since `after`, oldest first: the pull
-    /// requests newest updated first, to the first one older than the
-    /// cursor. Its times must not rise down the pages, its count must
-    /// hold on every page, each number must stand once, and a page that
-    /// says more holds none never reads as done.
-    fn delta_changes(&mut self, after: Option<Key>) -> Got<Vec<(Key, ChangeDigest)>> {
-        let question = delta_question();
-        let mut taken = Vec::new();
+    /// The changes that changed since `after`, with the ceiling the
+    /// reading stopped under: the pull requests newest updated first, to
+    /// the first one older than the cursor; when that read reaches its
+    /// cap of pages short of the cursor, the same question oldest
+    /// updated first. The ceiling is None when every pull request of the
+    /// repository has been read, else the newest time the oldest-first
+    /// side read: an item at or newer than it may wait unread.
+    fn delta_changes(&mut self, after: Option<Key>) -> Got<ChangeRead> {
         let mut numbers = BTreeSet::new();
-        let mut cursors = BTreeSet::new();
-        let mut cursor: Option<String> = None;
         let mut total: Option<u64> = None;
+        let (mut taken, capped) =
+            self.pull_pages(after, &delta_question(), false, &mut numbers, &mut total)?;
+        if capped.is_none() {
+            return Ok((taken, None));
+        }
+        // Far behind: the newest side read its cap without reaching the
+        // cursor, so the oldest side is read too and the reader moves up
+        // from its oldest changes.
+        let (older_side, ceil) = self.pull_pages(
+            after,
+            &delta_question_oldest(),
+            true,
+            &mut numbers,
+            &mut total,
+        )?;
+        taken.extend(older_side);
+        Ok((taken, ceil))
+    }
+
+    /// One side of the pull requests reading: the pages of `question`,
+    /// newest updated first (`oldest_first` false) or oldest first, with
+    /// their numbers held in `numbers` so a pull request read on one
+    /// side and met again on the other is taken once. Its times must not
+    /// rise down a newest-first page nor fall down an oldest-first one,
+    /// its count must hold on every page of both sides, each number must
+    /// stand once on one side, and a page that says more holds none
+    /// never reads as done. The newest-first side stops at the first
+    /// pull request older than the cursor. Answers the items taken and
+    /// the time of the last one read when the cap of pages stopped it
+    /// short, None when it read to the end or to the cursor.
+    fn pull_pages(
+        &mut self,
+        after: Option<Key>,
+        question: &str,
+        oldest_first: bool,
+        numbers: &mut BTreeSet<u64>,
+        total: &mut Option<u64>,
+    ) -> Got<ChangeRead> {
+        let mut taken = Vec::new();
+        let mut cursors = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut cursor: Option<String> = None;
         let mut last: Option<At> = None;
         for _ in 0..PULL_PAGES_MAX {
             let out = self
                 .ask(
                     "the changes since the cursor",
-                    &question,
+                    question,
                     &Default::default(),
                     None,
                     cursor.as_deref(),
                 )
                 .map_err(|e| self.query_outcome(&e, false))?;
             let page = self.read_delta_page(&out)?;
-            if *total.get_or_insert(page.total) != page.total {
+            if total.get_or_insert(page.total) != &page.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
             let mut older = false;
             for node in &page.nodes {
                 let (key, digest) = self.delta_digest(node)?;
-                if last.is_some_and(|l| key.at > l) {
+                if last.is_some_and(|l| if oldest_first { key.at < l } else { key.at > l }) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
                 last = Some(key.at);
-                if !numbers.insert(key.id) {
+                if !seen.insert(key.id) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
+                }
+                if !numbers.insert(key.id) {
+                    if !oldest_first {
+                        return Err(Outcome::Unread(Unread::Inconsistent));
+                    }
+                    continue;
                 }
                 if let Some(a) = after {
                     if key <= a {
-                        if key.at < a.at {
+                        if !oldest_first && key.at < a.at {
                             older = true;
                             break;
                         }
@@ -269,15 +403,15 @@ impl GitHub {
                 taken.push((key, digest));
             }
             if older {
-                return Ok(taken);
+                return Ok((taken, None));
             }
             match page.next {
-                None => return Ok(taken),
+                None => return Ok((taken, None)),
                 Some(c) if cursors.insert(c.clone()) => cursor = Some(c),
                 Some(_) => return Err(Outcome::Unread(Unread::Inconsistent)),
             }
         }
-        Err(Outcome::Unread(Unread::TooLarge))
+        Ok((taken, last))
     }
 
     /// One page of the pull requests question: its count, its next
@@ -363,18 +497,24 @@ impl GitHub {
         ))
     }
 
-    /// The comments on changes written or edited since `after`, oldest
-    /// first: REST's list of the repository's issue comments, pages read
-    /// to the first one short of a full page. Each comment once, its id
-    /// rising, its times in order; else `Unread(Inconsistent)`. A comment
-    /// with no pull request link is a ticket's or a blueprint's note:
-    /// never here.
-    fn delta_comments(&mut self, after: Option<Key>) -> Got<Vec<(Key, ChangeNo, Comment)>> {
+    /// The comments on changes written or edited since `after`, with the
+    /// ceiling the reading stopped under: REST's list of the
+    /// repository's issue comments, pages read to the first one short of
+    /// a full page. Each comment once, its id rising, its times in
+    /// order; else `Unread(Inconsistent)`. A comment stands on a change
+    /// when its own `html_url` ends the issue-comment tail of the pull
+    /// request its `issue_url` names: a comment of a ticket or a
+    /// blueprint is never here. The ceiling is None when the list ended,
+    /// else the `created_at` of the last note read: its list is ordered
+    /// by that time and its ids rise, so every unread note is newer than
+    /// it or shares its second under a higher id.
+    fn delta_comments(&mut self, after: Option<Key>) -> Got<NoteRead> {
         let since = after
             .map(|k| format!("&since={}", tehas_core::time::iso(k.at.secs())))
             .unwrap_or_default();
         let mut all: Vec<(Key, ChangeNo, Comment)> = Vec::new();
         let mut last: Option<u64> = None;
+        let mut last_created: Option<At> = None;
         let mut full = false;
         for page in 1..=COMMENT_PAGES_MAX {
             let path = format!(
@@ -396,13 +536,44 @@ impl GitHub {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
                 last = Some(id);
-                let Some(url) = f.pull_request_url.as_deref() else {
+                // The ceiling of the read comes from EVERY note it
+                // read, standing or not: the list is ordered by this
+                // time, so it bounds the unread tail whether or not
+                // this note stands on a change. A note of no issue at
+                // all is read too, and its time counts; one without a
+                // created_at is malformed, as the order says nothing
+                // without it.
+                let created = time(f.created_at.as_deref())?;
+                last_created = Some(created);
+                let (Some(issue), Some(link)) = (f.issue_url.as_deref(), f.html_url.as_deref())
+                else {
                     continue;
                 };
-                let no = ChangeNo::new(pull_no(url).ok_or(Outcome::Unread(Unread::Inconsistent))?)
-                    .ok_or(Outcome::Unread(Unread::Inconsistent))?;
-                self.as_here(|repo| on_pull(Some(url), repo, no))?;
-                let created = time(f.created_at.as_deref())?;
+                let Some(no) = issue_no(issue).and_then(ChangeNo::new) else {
+                    continue;
+                };
+                let tail = format!("/pull/{}#issuecomment-{id}", no.get());
+                let issue_tail = format!("/issues/{}", no.get());
+                let shape = |repo: Named| {
+                    repo.ends(link, "", &tail) && repo.ends(issue, "/repos", &issue_tail)
+                };
+                let stands = self.as_here(|repo| {
+                    if shape(repo) {
+                        return Ok(true);
+                    }
+                    // A note of another repository is dropped, as any
+                    // name would drop it; one whose name alone fails is
+                    // refused, so `as_here` may learn this project's
+                    // name from its id.
+                    if shape(Named::Any) {
+                        Err(Outcome::Unread(Unread::Inconsistent))
+                    } else {
+                        Ok(false)
+                    }
+                })?;
+                if !stands {
+                    continue;
+                }
                 let updated = time(f.updated_at.as_deref())?;
                 if updated < created {
                     return Err(Outcome::Unread(Unread::Inconsistent));
@@ -415,18 +586,6 @@ impl GitHub {
                 if after.is_some_and(|a| key <= a) {
                     continue;
                 }
-                let link_url = f.html_url.ok_or(malformed())?;
-                self.as_here(|repo| {
-                    if repo.ends(
-                        &link_url,
-                        "",
-                        &format!("/pull/{}#issuecomment-{id}", no.get()),
-                    ) {
-                        Ok(())
-                    } else {
-                        Err(Outcome::Unread(Unread::Inconsistent))
-                    }
-                })?;
                 let raw = f.body.as_deref().unwrap_or_default();
                 let item = BlueprintNo::new(no.get()).ok_or(malformed())?;
                 let read = markers::read(raw, Some(item));
@@ -434,7 +593,7 @@ impl GitHub {
                     CommentId::new(id.to_string()),
                     created,
                     comment_revision(raw),
-                    WebLink::new(link_url).map_err(|_| malformed())?,
+                    WebLink::new(link).map_err(|_| malformed())?,
                 );
                 comment.author = author(f.user.as_ref(), self.bot.as_ref());
                 comment.raw = Some(raw.to_string());
@@ -462,10 +621,8 @@ impl GitHub {
                 break;
             }
         }
-        if full {
-            return Err(Outcome::Unread(Unread::TooLarge));
-        }
-        Ok(all)
+        let ceil = if full { last_created } else { None };
+        Ok((all, ceil))
     }
 }
 
