@@ -1006,13 +1006,8 @@ fn read_issue_from_site(tickets: &mut dyn Tickets, issue: &str) -> Option<String
     None
 }
 
-/// Remake the directory from the issue's text, with a manifest.json. Err, with
-/// the reason, when the issue's images cannot be given and nothing may start.
-pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
-    issue_read(run, net, None, None)
-}
-
-/// `issue` with the operator's site kept: where the caller read no answer
+/// The unserved read with the operator's site kept: where the caller read
+/// no answer
 /// for the issue, the read is the tickets port's `ticket` of `tickets`, not
 /// a run of the command line tool. A refusal of the site and its word that
 /// the issue is not there answer the read as nothing at once; a site fault

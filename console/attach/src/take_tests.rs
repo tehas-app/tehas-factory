@@ -259,13 +259,13 @@ fn a_link_out_of_an_attachment_folder_is_never_fetched() {
     let body = format!("{} {}", OUTSIDE_FOLDER.join(" "), file(5, "ok.png"));
     let data = json!({"author_association": "OWNER", "body": body}).to_string();
     let net = Fake::default();
-    let _ = issue(&run_of(&dir, &data, ""), &net);
+    let _ = issue_read(&run_of(&dir, &data, ""), &net, None, None);
     assert!(net
         .fetched
         .borrow()
         .iter()
         .any(|(l, _)| *l == file(5, "ok.png")));
-    let _ = issue(&run_of(&dir, &data, &record), &net);
+    let _ = issue_read(&run_of(&dir, &data, &record), &net, None, None);
     for (link, _) in net.fetched.borrow().iter() {
         let lower = link.to_ascii_lowercase();
         assert!(!lower.contains("/.") && !lower.contains("%2"), "{link}");
@@ -915,7 +915,7 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     let net = Fake::default();
     for bad in ["[]", "{", r#"{"body":7}"#, "{}{}"] {
         assert_eq!(
-            issue(&run_of(&dir, bad, ""), &net),
+            issue_read(&run_of(&dir, bad, ""), &net, None, None),
             Err("the issue could not be read for its images".to_string())
         );
     }
@@ -923,7 +923,7 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     let data = json!({"author_association": "NONE", "body": file(1, "a.md")}).to_string();
     let mut run = run_of(&dir, &data, "");
     run.approved = "yes";
-    issue(&run, &net).unwrap();
+    issue_read(&run, &net, None, None).unwrap();
     assert_eq!(listing(&dir), ["manifest.json"]);
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
@@ -957,7 +957,7 @@ fn the_hosts_two_field_input_gives_the_same_manifest_as_githubs_answer() {
                 let dir = format!("{base}/images-{n}");
                 let mut run = run_of(&dir, data, "");
                 run.approved = "";
-                let got = issue(&run, &net);
+                let got = issue_read(&run, &net, None, None);
                 let manifest = fs::read(format!("{dir}/manifest.json")).ok();
                 seen.push((got, manifest));
             }
@@ -990,7 +990,7 @@ fn the_answers_of_sniff_and_unpack_give_this_manifest_byte_for_byte() {
     net.bytes.insert(file(3, "d.png"), [PNG, b"d"].concat());
     let body = format!("{zip} {} {}", file(2, "c.txt"), file(3, "d.png"));
     let data = json!({"author_association": "OWNER", "body": body}).to_string();
-    issue(&run_of(&dir, &data, ""), &net).unwrap();
+    issue_read(&run_of(&dir, &data, ""), &net, None, None).unwrap();
     let text = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
     assert_eq!(text, "{\n  \"version\": 1,\n  \"images\": [\n    {\n      \"file\": \"image-1.png\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"type\": \"image/png\",\n      \"bytes\": 15,\n      \"sha256\": \"b47b2ab453968cbd0c5244b3ac63140adc8c2019c5e4a1bfffe401e46835469f\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"a.png\"\n    },\n    {\n      \"file\": \"image-2.png\",\n      \"link\": \"https://github.com/user-attachments/files/3/d.png\",\n      \"type\": \"image/png\",\n      \"bytes\": 16,\n      \"sha256\": \"1cd5a4d41baa4d463dcc3ea8934362f0630d1a5d47c9c7129b582f2524e665d9\",\n      \"source\": \"body\"\n    }\n  ],\n  \"files\": [\n    {\n      \"file\": \"file-1.md\",\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"name\": \"notes.md\",\n      \"type\": \"text/markdown\",\n      \"bytes\": 5,\n      \"sha256\": \"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\",\n      \"source\": \"body\",\n      \"zip\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"path\": \"notes.md\"\n    },\n    {\n      \"file\": \"file-2.txt\",\n      \"link\": \"https://github.com/user-attachments/files/2/c.txt\",\n      \"name\": \"c.txt\",\n      \"type\": \"text/plain\",\n      \"bytes\": 4,\n      \"sha256\": \"982d9e3eb996f559e633f4d194def3761d909f5a3b647d1a851fead67c32c9d1\",\n      \"source\": \"body\"\n    }\n  ],\n  \"leftOut\": [\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"run.exe\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a png, jpg, webp or gif image, nor a md, txt, csv, json, yaml, log, html, css or js file.\",\n      \"source\": \"body\",\n      \"path\": \"x.svg\"\n    },\n    {\n      \"link\": \"https://github.com/user-attachments/files/1/a.zip\",\n      \"reason\": \"Not a type the host serves.\",\n      \"source\": \"body\",\n      \"path\": \"inner.zip\"\n    }\n  ],\n  \"linksUnavailable\": null,\n  \"issue\": 7,\n  \"approval\": null,\n  \"leftOutMore\": 0\n}\n");
 }
@@ -1004,12 +1004,12 @@ fn a_text_with_no_link_says_so_and_one_with_links_lists_each() {
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap()
     };
     let words = json!({"author_association": "OWNER", "body": "Words only."}).to_string();
-    issue(&run_of(&dir, &words, ""), &net).unwrap();
+    issue_read(&run_of(&dir, &words, ""), &net, None, None).unwrap();
     let m = read(&dir);
     assert_eq!((&m["images"], &m["leftOut"]), (&json!([]), &json!([])));
     assert_eq!(m["linksUnavailable"], crate::manifest::NO_LINKS);
     let linked = json!({"author_association": "OWNER", "body": file(1, "a.exe")}).to_string();
-    issue(&run_of(&dir, &linked, ""), &net).unwrap();
+    issue_read(&run_of(&dir, &linked, ""), &net, None, None).unwrap();
     let m = read(&dir);
     assert_eq!(m["leftOut"].as_array().unwrap().len(), 1);
     assert_eq!(m["linksUnavailable"], Value::Null);
@@ -1037,7 +1037,7 @@ fn with_a_record_only_its_links_are_taken_and_it_is_named() {
     .unwrap();
     let data = json!({"author_association": "OWNER", "body": file(9, "body.png")}).to_string();
     let net = Fake::default();
-    issue(&run_of(&dir, &data, &record), &net).unwrap();
+    issue_read(&run_of(&dir, &data, &record), &net, None, None).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(
@@ -1068,7 +1068,7 @@ fn a_comments_retry_gets_its_blob_beside_the_images_and_in_the_manifest() {
     )
     .unwrap();
     let data = json!({"author_association": "OWNER", "body": "no links"}).to_string();
-    issue(&run_of(&dir, &data, &record), &Fake::default()).unwrap();
+    issue_read(&run_of(&dir, &data, &record), &Fake::default(), None, None).unwrap();
     assert_eq!(listing(&dir), ["comments.json", "manifest.json"]);
     let text = fs::read_to_string(format!("{dir}/comments.json")).unwrap();
     let m: Value =
@@ -1095,7 +1095,7 @@ fn a_comments_retry_gets_its_blob_beside_the_images_and_in_the_manifest() {
             .to_string(),
     )
     .unwrap();
-    issue(&run_of(&dir, &data, &record), &Fake::default()).unwrap();
+    issue_read(&run_of(&dir, &data, &record), &Fake::default(), None, None).unwrap();
     assert_eq!(listing(&dir), ["manifest.json"]);
 }
 
@@ -1180,7 +1180,7 @@ fn an_approval_value_that_is_no_scalar_prints_as_one_leaf_in_the_issue_manifest(
     )
     .unwrap();
     let data = json!({"author_association": "OWNER", "body": "no links"}).to_string();
-    issue(&run_of(&dir, &data, &record), &Fake::default()).unwrap();
+    issue_read(&run_of(&dir, &data, &record), &Fake::default(), None, None).unwrap();
     let text = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
     assert!(
         text.contains("\"at\": {\"a\":1,\"b\":[2,true]}")
