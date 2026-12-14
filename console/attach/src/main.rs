@@ -308,7 +308,7 @@ fn operator_site(
         &ask,
         tehas_adapter_api::sockets::Socket::Console,
         Ok(None),
-        home.map(|home| tehas_core::accounts::bot(home).1).flatten(),
+        home.and_then(|home| tehas_core::accounts::bot(home).1),
         tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
     )
     .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)

@@ -1038,17 +1038,21 @@ pub fn issue_served(
 /// it: the refusal names it and the command answers nothing fetched.
 /// `connect` is the opening of the site and `program` the read's program,
 /// which the command itself never names: only a case gives one.
+/// The opening of the operator's site at the settled socket directory,
+/// given to the entry so a law drives the answers a host would give.
+type SiteOpener<'a> = dyn Fn(
+    &dyn Fn(&str) -> Option<String>,
+    Option<&std::path::Path>,
+    &str,
+) -> Result<Box<dyn Site>, String>;
+
 pub fn issue_entry(
     run: &IssueRun,
     net: &dyn Net,
     program: Option<&str>,
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
-    connect: &dyn Fn(
-        &dyn Fn(&str) -> Option<String>,
-        Option<&std::path::Path>,
-        &str,
-    ) -> Result<Box<dyn Site>, String>,
+    connect: &SiteOpener,
 ) -> Result<(), String> {
     let get = |name: &str| lookup(name).unwrap_or_default();
     if tehas_core::features::gh_stub_in(&get) {
@@ -1064,7 +1068,7 @@ pub fn issue_entry(
         // The instance has an operator: its site answers, or its refusal
         // does. No reader of ours stands behind either answer.
         Some(dir) => {
-            let mut site = connect(lookup, home, &dir)?;
+            let site = connect(lookup, home, &dir)?;
             match site.tickets(&Actor::Ours(Scope::Full), Caller::new("attach")) {
                 Ok(mut tickets) => issue_served(run, net, tickets.as_mut()),
                 Err(_) => Err("no site serves the tickets port".to_string()),
