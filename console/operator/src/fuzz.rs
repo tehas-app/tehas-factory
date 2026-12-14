@@ -43,8 +43,8 @@ use tehas_plugin_api::port::Fs;
 use crate::files::{Files, Roots};
 use crate::hostfns::{add_git, add_model};
 use crate::imports::Imports;
-use crate::rundirs;
 use crate::run::Operator;
+use crate::rundirs;
 use crate::service;
 use crate::service::{
     add_run_standin, add_wasm_standin, COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX,
@@ -476,7 +476,11 @@ fn scripted(reply: Reply) -> (CoreChannel, Seen) {
     let record = seen.clone();
     thread::spawn(move || {
         while let Ok(frame) = read_frame(&mut theirs) {
-            record.0.lock().unwrap_or_else(PoisonError::into_inner).push(frame.clone());
+            record
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(frame.clone());
             let body = reply
                 .encode(frame.call)
                 .expect("the script's reply encodes for its call");
@@ -520,8 +524,11 @@ pub fn git_show(data: &[u8]) {
         "the script stands in for the core".to_string(),
     ));
     let operator = Operator::new(1).expect("an operator");
-    let component = Component::new(operator.engine(), include_str!("../tests/git_laws/probe.wat"))
-        .expect("the git probe compiles");
+    let component = Component::new(
+        operator.engine(),
+        include_str!("../tests/git_laws/probe.wat"),
+    )
+    .expect("the git probe compiles");
     let mut imports = Imports::new(&operator);
     add_git(&mut imports).expect("the git functions link");
     let grants = Grants::new(vec![Grant::History]);
@@ -533,10 +540,8 @@ pub fn git_show(data: &[u8]) {
             Limits::for_timeout(Duration::from_secs(30)),
             Host::with_budget(grants, channel, budget),
             |exports| {
-                exports.call::<_, (Result<Vec<u8>, Error>,)>(
-                    "git-show",
-                    (rev.clone(), path.clone()),
-                )
+                exports
+                    .call::<_, (Result<Vec<u8>, Error>,)>("git-show", (rev.clone(), path.clone()))
             },
         )
         .expect("the run ends well: no revision or path ends a run")
@@ -552,9 +557,7 @@ pub fn git_show(data: &[u8]) {
         Err(Error::Unavailable(_)) => {
             let frame = seen.only();
             assert_eq!(frame.call, Call::Show, "the frame is no show call");
-            match Request::decode(frame.call, &frame.body)
-                .expect("the frame carries its request")
-            {
+            match Request::decode(frame.call, &frame.body).expect("the frame carries its request") {
                 Request::Show {
                     rev: sent_rev,
                     path: sent_path,
@@ -633,9 +636,11 @@ pub fn model_chat(data: &[u8]) {
         .collect();
     let want_tokens = request.max_tokens;
     let operator = Operator::new(1).expect("an operator");
-    let component =
-        Component::new(operator.engine(), include_str!("../tests/model_laws/probe.wat"))
-            .expect("the model probe compiles");
+    let component = Component::new(
+        operator.engine(),
+        include_str!("../tests/model_laws/probe.wat"),
+    )
+    .expect("the model probe compiles");
     let mut imports = Imports::new(&operator);
     add_model(&mut imports).expect("the model function links");
     let answer = operator
@@ -657,9 +662,7 @@ pub fn model_chat(data: &[u8]) {
             );
             let frame = seen.only();
             assert_eq!(frame.call, Call::Chat, "the frame is no chat call");
-            match Request::decode(frame.call, &frame.body)
-                .expect("the frame carries its request")
-            {
+            match Request::decode(frame.call, &frame.body).expect("the frame carries its request") {
                 Request::Chat(sent) => {
                     assert_eq!(sent.max_tokens, want_tokens, "another ask rode");
                     assert_eq!(sent.messages.len(), want.len(), "another count rode");
@@ -671,7 +674,9 @@ pub fn model_chat(data: &[u8]) {
                 other => panic!("a chat frame carried {other:?}"),
             }
         }
-        Err(Error::NotGranted(_)) | Err(Error::Refused(_)) | Err(Error::TooLarge(_))
+        Err(Error::NotGranted(_))
+        | Err(Error::Refused(_))
+        | Err(Error::TooLarge(_))
         | Err(Error::Budget(_)) => {
             assert_eq!(
                 seen.count(),
@@ -708,7 +713,10 @@ fn bindgen_role(role: &Role) -> &'static str {
 /// are the entry's own bytes; the rest of the bytes are the entry.
 fn run_program(data: &[u8]) -> (String, Vec<String>, Vec<(String, String)>) {
     let (flags, entry) = match data.split_first() {
-        Some((head, rest)) => (*head & 3, std::string::String::from_utf8_lossy(rest).into_owned()),
+        Some((head, rest)) => (
+            *head & 3,
+            std::string::String::from_utf8_lossy(rest).into_owned(),
+        ),
         None => (0, String::new()),
     };
     let argv: Vec<String> = if flags & 1 != 0 {
@@ -745,7 +753,9 @@ pub fn wasm_load(data: &[u8]) {
             Limits::for_timeout(Duration::from_secs(30)),
             (),
             |exports| {
-                let answer = exports.call::<_, (Result<u32, Error>,)>("wasm-load", (name,))?.0;
+                let answer = exports
+                    .call::<_, (Result<u32, Error>,)>("wasm-load", (name,))?
+                    .0;
                 let after = exports.call::<(), (i32,)>("after", ())?.0;
                 Ok((answer, after))
             },
@@ -753,8 +763,14 @@ pub fn wasm_load(data: &[u8]) {
         .expect("the run ends well: no name ends a run");
     match answer {
         Err(Error::Unavailable(_)) => {}
-        Err(other) => panic!("wasm.load answered {other:?} for a name of {} bytes", data.len()),
-        Ok(handle) => panic!("wasm.load handed out handle {handle} for a name of {} bytes", data.len()),
+        Err(other) => panic!(
+            "wasm.load answered {other:?} for a name of {} bytes",
+            data.len()
+        ),
+        Ok(handle) => panic!(
+            "wasm.load handed out handle {handle} for a name of {} bytes",
+            data.len()
+        ),
     }
     assert_eq!(went_on, 7, "the run did not go on after its load");
 }
@@ -791,7 +807,10 @@ pub fn run_module(data: &[u8]) {
         .expect("the run ends well: no program ends a run");
     match answer {
         Err(Error::Unavailable(_)) => {}
-        Err(other) => panic!("run.module answered {other:?} for {} bytes of program", data.len()),
+        Err(other) => panic!(
+            "run.module answered {other:?} for {} bytes of program",
+            data.len()
+        ),
         Ok(exit) => panic!(
             "run.module answered an exit, code {}, for {} bytes of program",
             exit.code,
