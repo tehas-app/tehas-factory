@@ -799,9 +799,7 @@ impl GhRunner for PlainFlood {
         }
         let from = match since.is_empty() {
             true => 1,
-            false => (1..=3001)
-                .find(|id| plain_at(*id) >= since)
-                .unwrap_or(3002),
+            false => (1..=3001).find(|id| plain_at(*id) >= since).unwrap_or(3002),
         };
         let first = (page - 1) * 100 + 1;
         let notes: Vec<String> = (from + first - 1..=(from + page * 100 - 1).min(3001))
