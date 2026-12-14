@@ -294,6 +294,30 @@ fn a_filter_stored_without_carrying_any_reads_as_narrowing_nothing() {
 }
 
 #[test]
+fn a_filter_stored_without_the_shapes_reads_as_narrowing_nothing() {
+    let filter = read!(
+        Filter,
+        r#"{"open":true,"carrying":[],"carrying_any":[],"kind":null,"target":null}"#
+    );
+    assert_eq!(
+        [
+            filter.blocker.as_ref(),
+            filter.part.as_ref(),
+            filter.mention.as_ref()
+        ],
+        [None, None, None],
+        "a filter stored before the shapes existed names none of them"
+    );
+    let shaped = Filter {
+        blocker: Some(TicketKey::Number(nz(7))),
+        part: Some(TicketKey::Number(nz(3))),
+        mention: Some(TicketKey::Number(nz(11))),
+        ..Filter::default()
+    };
+    round!(shaped);
+}
+
+#[test]
 fn a_change_digest_carries_its_base_commit_update_and_what_its_text_closes() {
     let commit = |c: char| CommitId::new(c.to_string().repeat(40)).unwrap();
     let mut d = ChangeDigest::new(
