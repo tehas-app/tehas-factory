@@ -12,16 +12,19 @@
 
 use std::fs;
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+use tehas_adapter_api::http::grant::Body;
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_ports::{At, Filter, Site};
 
-use super::sent_tests::common::{component, full, shim, temp, Kind, C};
+use super::sent_tests::common::{component, full, shim, temp, Kind, Temp, C};
 use super::table_tests::{
-    given, held, loaded, operations_file, persisted, sample, table_file, Op, ENDPOINT, REPO,
+    given, held, loaded, operations_file, persisted, rest, rest_table, sample, table_file, Op,
+    COMMENTS, ENDPOINT, REPO,
 };
 use super::{
     instance, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table, COMPONENT_PIN,
@@ -145,7 +148,14 @@ fn the_gates_repository_is_the_instances() {
     let route = persisted("SearchCount", &[("q", "text(255)", "argument")]);
     let table = table_file(&[route], &[("tickets.count", &["SearchCount"])]);
     let ops = operations_file(&[Op::of("SearchCount")]);
-    let t = Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("loads");
+    let t = Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        None,
+        Some(REPO),
+    )
+    .expect("loads");
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);
     for (q, sends) in [
@@ -261,7 +271,14 @@ fn what_is_table() -> Table {
     );
     let table = table_file(&[route], &[("tickets.what_is", &["BoardOnePull"])]);
     let ops = operations_file(&[Op::of("BoardOnePull")]);
-    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+    Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        None,
+        Some(REPO),
+    )
+    .expect("the table loads")
 }
 
 /// A call through the real shim begins the gate with its port method's
@@ -823,4 +840,69 @@ fn a_recorded_release_document_makes_pin_and_entry_one_release() {
     let why = release_routes_sha256(&pin_of(&doc), &entry_of(&doc), &"a".repeat(64))
         .expect_err("an installed component that is not the document's");
     assert!(why.contains("not the one this release pins"), "{why}");
+}
+
+/// The manifest of the laws' component, asking origin `api` the body
+/// `ask` (tehas-app/tehas-factory#4679). The release carries it beside
+/// `dist/`, of the adapter's plugin, as `tehas plugin` reads it. The
+/// world comes from core, the one owner of its name.
+fn component_manifest(ask: &str) -> String {
+    format!(
+        r#"{{"plugin": 2, "spec": "2.0.0-r8", "name": "github", "label": "GitHub",
+"kind": "adapter", "runtime": "component", "asks": ["http"],
+"origins": {{"api": {{"url": "https://api.example.com", "credential": false,
+"methods": ["POST"], "body": "{ask}"}}}},
+"adapter": {{"world": "{}", "component": "dist/wasm/adapter.wasm",
+"realms": ["tickets"], "ports": ["status"], "credential": "github"}}}}"#,
+        tehas_core::plugin::manifest::adapter_world("2.0.0")
+    )
+}
+
+/// The installed adapter of the manifest laws: the asking component
+/// beside a table of one rest write, whose origin needs the 512 KiB
+/// write cap, and the component manifest asking origin `api` the body
+/// `ask`. Returns the directory and the component's path.
+fn installed(ask: &str) -> (Temp, PathBuf) {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
+    let table = rest_table(&[rest("comments.create", "POST", COMMENTS, &[])]);
+    fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
+    fs::write(dir.0.join("tehas-plugin.json"), component_manifest(ask)).expect("written");
+    (dir, wasm)
+}
+
+/// A manifest asking less bounds the grant on the production load path:
+/// an origin whose routes need the 512 KiB write cap but whose manifest
+/// asks a smaller body is granted the smaller of the two.
+#[test]
+fn a_manifest_asking_less_bounds_the_granted_body() {
+    let (_dir, wasm) = installed("bounded(65536)");
+    let rt = Runtime::open_for(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    assert_eq!(rt.held(), None);
+    let table = rt.table.expect("the table is loaded");
+    let api = table
+        .origins
+        .iter()
+        .find(|o| o.id == "api")
+        .expect("the origin is granted");
+    assert_eq!(api.body, Body::Bounded(65536), "the ask bounds the grant");
+}
+
+/// A manifest asking no body for an origin refuses every body on it: the
+/// write routes of origin `api` under a manifest asking it no body
+/// refuse the table at load, hold the adapter with the reason, and every
+/// pass answers as a held adapter's.
+#[test]
+fn a_manifest_asking_no_body_refuses_every_body_on_it() {
+    let (_dir, wasm) = installed("none");
+    let rt = Runtime::open_for(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    let why = rt.held().expect("the adapter is held").to_string();
+    assert!(why.contains("the origin takes no body"), "{why}");
+    assert!(rt.table.is_none(), "no table is served");
+    let Err(answered) = instance(&rt, &Desk::new(limits().renew), None) else {
+        panic!("a held adapter makes no pass");
+    };
+    assert_eq!(answered, why);
 }

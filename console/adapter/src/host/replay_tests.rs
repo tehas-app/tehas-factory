@@ -115,6 +115,7 @@ fn table(repository: &str) -> Table {
         routes.to_string().as_bytes(),
         Some(OPERATIONS.as_bytes()),
         None,
+        None,
         Some(repository),
     )
     .expect("the plugin's table loads")
@@ -699,6 +700,7 @@ fn the_plugins_own_table_loads_as_it_is_and_routes_nothing() {
     let t = Table::load(
         ROUTES.as_bytes(),
         Some(OPERATIONS.as_bytes()),
+        None,
         None,
         Some("acme/widget"),
     )

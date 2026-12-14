@@ -173,7 +173,14 @@ pub(super) fn sample() -> (String, String) {
 /// The laws' table, loaded for the laws' repository.
 pub(super) fn loaded() -> Table {
     let (table, ops) = sample();
-    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+    Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        None,
+        Some(REPO),
+    )
+    .expect("the table loads")
 }
 
 /// The typed values of a call: each name with its values.
@@ -201,7 +208,13 @@ fn every_value() -> impl Fn(&str) -> Option<Vec<String>> {
 
 /// Why the table of `table` and `ops` is refused, for the laws' repository.
 fn refused(table: &str, ops: &str) -> String {
-    match Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)) {
+    match Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        None,
+        Some(REPO),
+    ) {
         Ok(_) => panic!("the table loads:\n{table}\n{ops}"),
         Err(why) => why,
     }
@@ -304,6 +317,7 @@ fn the_plugins_own_sha256_is_never_taken() {
     let t = Table::load(
         table.as_bytes(),
         Some(operations_file(&ops).as_bytes()),
+        None,
         None,
         Some(REPO),
     );
@@ -420,7 +434,7 @@ fn a_variable_of_no_source_or_a_source_of_no_variable_is_refused_at_load() {
     let repo = "{\"name\": \"repo\", \"ty\": \"label\", \"source\": \"instance\"}";
     let item = "{\"name\": \"item\", \"ty\": \"number\", \"source\": \"argument\"}";
     let other = "{\"name\": \"other\", \"ty\": \"number\", \"source\": \"argument\"}";
-    let no_ops = |t: &str| Table::load(t.as_bytes(), None, None, Some(REPO));
+    let no_ops = |t: &str| Table::load(t.as_bytes(), None, None, None, Some(REPO));
     assert!(no_ops(&rest(&format!("{repo}, {item}"))).is_ok());
     let why = no_ops(&rest(repo)).expect_err("the path's item has no source");
     assert!(why.contains("item has no source"), "{why}");
@@ -537,6 +551,7 @@ fn locators(law: Option<&str>) -> usize {
             table.as_bytes(),
             ops.as_deref().map(str::as_bytes),
             None,
+            None,
             Some(REPO),
         );
         match (c["loads"].as_bool().expect("loads or not"), got) {
@@ -596,8 +611,8 @@ fn a_repository_named_past_the_first_segment_is_refused() {
 #[test]
 fn an_instance_word_with_no_repository_is_refused_at_load() {
     let (table, ops) = sample();
-    let why =
-        Table::load(table.as_bytes(), Some(ops.as_bytes()), None, None).expect_err("no repository");
+    let why = Table::load(table.as_bytes(), Some(ops.as_bytes()), None, None, None)
+        .expect_err("no repository");
     assert!(why.contains("the host knows no repository"), "{why}");
 }
 
@@ -607,7 +622,15 @@ fn an_instance_word_with_no_repository_is_refused_at_load() {
 fn a_table_not_of_the_vetted_routes_hash_is_refused_at_load() {
     let (table, ops) = sample();
     let own = tehas_core::sum::sha256_hex(table.as_bytes());
-    let load = |h: &str| Table::load(table.as_bytes(), Some(ops.as_bytes()), Some(h), Some(REPO));
+    let load = |h: &str| {
+        Table::load(
+            table.as_bytes(),
+            Some(ops.as_bytes()),
+            None,
+            Some(h),
+            Some(REPO),
+        )
+    };
     assert!(load(&own).is_ok());
     let why = load(&"0".repeat(64)).expect_err("another hash");
     assert!(
@@ -634,7 +657,7 @@ const SHARED: &str = include_str!("../../tests/fixtures/shared-write-routes.json
 
 /// The shared table, loaded for the laws' repository.
 fn bound_table() -> Table {
-    Table::load(SHARED.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+    Table::load(SHARED.as_bytes(), None, None, None, Some(REPO)).expect("the table loads")
 }
 
 /// The method and path template of the shared table's route `op`.
@@ -930,7 +953,14 @@ pub(super) fn writes_table() -> Table {
     ];
     let table = rest_table(&routes);
     let ops = operations_file(&[Op::of("BoardOnePull")]);
-    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+    Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        None,
+        Some(REPO),
+    )
+    .expect("the table loads")
 }
 
 /// The loaded route of operation `op` of table `t`.
@@ -970,7 +1000,7 @@ fn an_origin_is_granted_the_largest_cap_of_its_routes() {
     assert_eq!(body(&writes_table()), Some(Body::Bounded(REST_WRITE_BODY)));
     assert_eq!(body(&loaded()), Some(Body::Bounded(PERSISTED_BODY)));
     let reads = rest_table(&[rest("comments.list", "GET", COMMENTS, &[])]);
-    let t = Table::load(reads.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    let t = Table::load(reads.as_bytes(), None, None, None, Some(REPO)).expect("the table loads");
     assert_eq!(body(&t), Some(Body::None));
 }
 
@@ -1418,7 +1448,7 @@ fn admitted_reads(group: &str) {
         let port = c["port"].as_str().expect("a port");
         let op = route["operation"].as_str().expect("an operation");
         let table = table_file(&[route.to_string()], &[(port, &[op])]);
-        let t = Table::load(table.as_bytes(), None, None, Some(REPO))
+        let t = Table::load(table.as_bytes(), None, None, None, Some(REPO))
             .unwrap_or_else(|why| panic!("{what}: refused: {why}"));
         let call = t.call(port, &given(&[])).expect("the method is routed");
         assert_eq!(call.routes.len(), 1, "{what}");
@@ -1487,7 +1517,7 @@ fn the_located_rule_still_refuses_writes_and_depths() {
     for c in cases {
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
-        match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+        match Table::load(table.as_bytes(), None, None, None, Some(REPO)) {
             Ok(_) => panic!("{what}: loads"),
             Err(why) => assert!(why.contains(message), "{what}: {why}"),
         }
@@ -1526,7 +1556,7 @@ fn credentialed_reads(credential: &str) -> Table {
         routes.join(", "),
         methods.join(", ")
     );
-    Table::load(table.as_bytes(), None, None, Some(REPO))
+    Table::load(table.as_bytes(), None, None, None, Some(REPO))
         .unwrap_or_else(|why| panic!("the table loads: {why}"))
 }
 
