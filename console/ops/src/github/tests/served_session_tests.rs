@@ -1,39 +1,43 @@
-//! The laws of the session's token on the branch that keeps the operator's
-//! site (tehas-factory #4884): the development start and the plan start ask
-//! the GitHub adapter, the container's name holds the answer unchanged, a
-//! refused grant, an answer that holds no token and an answer whose expiry
-//! is not ahead each stop the session with named words and put nothing in
-//! the environment, a host that cannot be reached stops it too, and where
-//! no adapter host stands the direct helper pair runs and the environment
-//! reads the same. The served path answers on the ports' fake; the fake
-//! GitHub beside every law counts what the App path would have asked: on
-//! the served branch it is nothing, on the direct branch it is the pair.
+//! The laws of the session's token on the branch that keeps the adapter
+//! host (tehas-factory #4986): the development start and the plan start
+//! mint it themselves, in the starting process, as the site's design says
+//! (plugin spec 10.2: no secret crosses the socket, core mints the
+//! tokens). The container's name holds the minted token, the token stands
+//! kept beside the mount the container reads, and the App's own token
+//! never stands in `GH_TOKEN`. A mint that answers with no token, an
+//! answer past its expiry and a directory that cannot be kept in each stop
+//! the start with a named line and hold nothing in the environment or
+//! beside the mount. Where no adapter host stands the direct helper pair
+//! runs as today. The fake GitHub beside every law answers the App's mint
+//! and counts what was asked.
 
-use super::super::{
-    clear_law_now, clear_the_session_site, give_session_tokens, hold_the_session_site, set_law_now,
-};
+use super::super::{give_session_tokens, time};
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
 use std::fs;
-use std::sync::Arc;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, MemoryTokens, Op, World};
-use tehas_ports::Refusal;
 
-/// The secret the direct path's fake mints, and the word the ports' fake
-/// names its first mint: the served laws hold the container's name to the
-/// latter and the direct half of the first law to the former.
-const MINTED_ONCE: &str = "minted-1";
-const APP_MINT: &str = "ghs_new";
+/// The token the fake GitHub mints on the App path's ask.
+const MINTED_TOKEN: &str = "ghs_new";
+
+/// The mint route and its two refusals: the answer that holds no token,
+/// and the answer whose expiry the clock has passed.
+const NO_TOKEN: (&str, u16, &str) = (
+    "POST /app/installations/77/access_tokens",
+    201,
+    r#"{"expires_at":"2099-01-01T00:00:00Z"}"#,
+);
+const PAST_EXPIRY: (&str, u16, &str) = (
+    "POST /app/installations/77/access_tokens",
+    201,
+    r#"{"token":"ghs_new","expires_at":"2020-01-01T00:00:00Z"}"#,
+);
 
 /// The stale values the laws plant in the environment before the command
-/// runs: a refusal must leave both standing, and neither may reach a line.
+/// runs: a refusal must leave nothing of a token standing, and neither
+/// value may reach a line.
 const STALE_APP: &str = "ghs_law_stale_app";
 const STALE_CYCLE: &str = "ghs_law_stale_cycle";
-
-/// The time the ports' fake opens its world at: the laws' fixed clock rides
-/// beside it, so an expiry is ahead or past by the law's choice alone.
-const WORLD_NOW: i64 = 1_000_000;
 
 /// The names one law holds in the environment, cleared when it ends.
 fn env_names() -> [&'static str; 13] {
@@ -61,13 +65,14 @@ struct Env;
 impl Env {
     /// An instance with the adapter host installed and on for its home and
     /// the host's socket directory in the environment: the branch that
-    /// keeps the operator's site. The App's settings stand beside it and
-    /// its key is readable: only the code can keep the App from being
-    /// asked, so the App must be able to answer.
+    /// keeps the adapter host. The App's settings stand beside it and its
+    /// key is readable: core mints through the App path here, so the App
+    /// must be able to answer. The renewer keeps still for the law's life.
     fn served(home: &TestDir, key: &std::path::Path) -> Env {
         Env::base(home);
         std::env::set_var("TEHAS_GITHUB_APP_KEY", key);
         std::env::set_var(tehas_core::features::TEST_VAR, "adapter");
+        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
         fs::create_dir_all(home.join("libexec")).expect("the libexec directory is made");
         fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
         fs::create_dir_all(home.join("sock")).expect("the socket directory is made");
@@ -97,11 +102,6 @@ impl Env {
 impl Drop for Env {
     fn drop(&mut self) {
         clear_env();
-        // A held site and a law's clock belong to the child process, but
-        // the parent's own run of the crate test harness must never leak
-        // one into the next law either.
-        clear_the_session_site();
-        clear_law_now();
     }
 }
 
@@ -114,9 +114,9 @@ fn clear_env() {
 /// One `give_session_tokens` in a child of this test binary, so its
 /// standard error and standard output are the law's to read whole and the
 /// environment the command sees is the law's to plant. The parent's
-/// environment rides; the marker names the site the child holds and the
-/// fixed clock it reads, if any.
-fn give_in_child(site: &str, now: Option<i64>) -> (i32, Vec<u8>, Vec<u8>) {
+/// environment rides; `who` names the start the child runs, and the stale
+/// tokens ride in the environment a refusal must leave nothing of.
+fn give_in_child(who: &str) -> (i32, Vec<u8>, Vec<u8>) {
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",
@@ -124,13 +124,10 @@ fn give_in_child(site: &str, now: Option<i64>) -> (i32, Vec<u8>, Vec<u8>) {
         "--nocapture",
     ])
     .env("TEHAS_SERVED_CHILD", "1")
-    .env("TEHAS_LAW_SITE", site)
+    .env("TEHAS_LAW_WHO", who)
     .env("GH_TOKEN", STALE_APP)
     .env(tehas_core::sandbox::CYCLE_TOKEN, STALE_CYCLE)
     .stdin(std::process::Stdio::null());
-    if let Some(at) = now {
-        cmd.env("TEHAS_LAW_NOW", at.to_string());
-    }
     let out = cmd.output().expect("the child runs");
     (out.status.code().unwrap_or(-1), out.stdout, out.stderr)
 }
@@ -141,33 +138,11 @@ fn the_child_gives_a_served_session() {
     if std::env::var("TEHAS_SERVED_CHILD").is_err() {
         return;
     }
-    let world = World::new();
-    match std::env::var("TEHAS_LAW_SITE").as_deref() {
-        Ok("grant") => hold_the_session_site(Arc::new(FakeSite::new(&world))),
-        Ok("refused") => hold_the_session_site(Arc::new(Faulty::new(FakeSite::new(&world)).on(
-            Op::Identity(IdentityOp::Token),
-            Fault::Refused(Refusal::Unsupported),
-        ))),
-        Ok("empty") => {
-            // The store answers before any mint, so the site hands out the
-            // credential it was seeded with: the empty text, ahead of time.
-            let store = Arc::new(MemoryTokens::new(world.clock()));
-            store.seed(
-                tehas_ports::Covers::Site(tehas_ports::SiteId::new(world.project().as_str())),
-                tehas_ports::Scope::Session,
-                tehas_ports::Token::new(
-                    tehas_ports::Secret::new(""),
-                    tehas_ports::At::new(WORLD_NOW + 3600),
-                ),
-            );
-            hold_the_session_site(Arc::new(FakeSite::new(&world).with_tokens(store)));
-        }
-        _ => {}
-    }
-    if let Ok(now) = std::env::var("TEHAS_LAW_NOW") {
-        set_law_now(now.parse().expect("a law's clock is a number"));
-    }
-    let rc = match give_session_tokens("tehas dev") {
+    let who: &'static str = match std::env::var("TEHAS_LAW_WHO").as_deref() {
+        Ok("plan") => "tehas plan",
+        _ => "tehas dev",
+    };
+    let rc = match give_session_tokens(who) {
         Ok(()) => 0u8,
         Err(rc) => rc,
     };
@@ -205,218 +180,214 @@ fn session_dir(home: &TestDir) -> std::path::PathBuf {
     Home::new(home.path().to_path_buf()).token_dir(TokenDir::Session)
 }
 
-/// A served start gets the token from the adapter's answer: the container's
-/// name holds it unchanged, the host's own name holds none, the answered
-/// token stands kept beside the mount, and the App is asked nothing. The
-/// same law then turns the adapter host off: the direct helper pair runs
-/// and the environment reads the same as the direct laws pin it, so the
-/// kept site is what the direct run never asks.
+/// No line the command says carries a token.
+fn no_secret_in(err: &str) {
+    for secret in [MINTED_TOKEN, STALE_APP, STALE_CYCLE] {
+        assert!(!err.contains(secret), "a line carries a token: {err}");
+    }
+}
+
+/// The development start on a host that keeps the adapter host mints the
+/// session's token in its own process: the container's name holds it, the
+/// host's own name holds none, the minted token stands kept beside the
+/// mount with its expiry ahead, and the App mint was asked for it.
 #[test]
-fn a_served_start_takes_the_session_token_from_the_adapter_answer() {
-    let d = TestDir::new("gh-served-give");
+fn a_served_development_start_holds_the_session_token_core_minted() {
+    let d = TestDir::new("gh-served-give-dev");
     let app = app_of(&d);
     law(&[SLUG, INSTALLED, MINTED], |f| {
-        let served = Env::served(&d, &app.key);
-        // The law's clock rides with the world's: the answer is ahead alone.
-        let (rc, out, err) = give_in_child("grant", Some(WORLD_NOW));
+        let _env = Env::served(&d, &app.key);
+        let (rc, out, err) = give_in_child("dev");
         let err = String::from_utf8_lossy(&err).to_string();
         assert_eq!(rc, 0, "{err}");
         assert_eq!(
             child_out(&out),
-            vec![format!("rc=0 gh=(none) cycle={MINTED_ONCE}")],
-            "the adapter's answer did not reach the container's name unchanged: {err}"
+            vec![format!("rc=0 gh=(none) cycle={MINTED_TOKEN}")],
+            "the minted token did not reach the container's name, or the App's own stood in GH_TOKEN: {err}"
         );
         let kept = session_dir(&d);
         assert_eq!(
             fs::read_to_string(kept.join("token")).unwrap_or_default(),
-            format!("{MINTED_ONCE}\n"),
-            "the answered token is not kept beside the mount the container reads"
+            format!("{MINTED_TOKEN}\n"),
+            "the minted token is not kept beside the mount the container reads"
         );
         let expires = fs::read_to_string(kept.join("token.expires")).unwrap_or_default();
         assert!(
             expires
                 .trim()
                 .parse::<i64>()
-                .is_ok_and(|until| until > WORLD_NOW),
-            "the kept expiry does not stand ahead of the answer: {expires:?}"
+                .is_ok_and(|until| until > time::now()),
+            "the kept expiry does not stand ahead: {expires:?}"
         );
-        for secret in [APP_MINT, STALE_APP, STALE_CYCLE] {
-            assert!(!err.contains(secret), "a line carries a token: {err}");
-        }
-        assert!(
-            f.hits.lock().unwrap().is_empty(),
-            "the App was asked on the served branch: {:?}",
-            f.hits.lock().unwrap()
+        assert_eq!(
+            f.count("POST /app/installations/77/access_tokens"),
+            1,
+            "the session's token was not minted by core: {err}"
         );
-        drop(served);
+        no_secret_in(&err);
+    });
+}
 
-        // Unserved, in a home with no adapter host standing: the direct
-        // helper pair runs and the environment reads the same as it did.
-        let plain_home = TestDir::new("gh-served-direct");
-        let _plain = Env::plain(&plain_home, &app.key);
-        f.hits.lock().unwrap().clear();
-        let (rc, out, err) = give_in_child("grant", None);
+/// The plan start on a host that keeps the adapter host mints the same
+/// pair the same way: the container's name holds the minted token, no
+/// name of the App's own stands in the environment, and the token is kept
+/// beside the mount.
+#[test]
+fn a_served_plan_start_holds_the_session_token_core_minted() {
+    let d = TestDir::new("gh-served-give-plan");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::served(&d, &app.key);
+        let (rc, out, err) = give_in_child("plan");
         let err = String::from_utf8_lossy(&err).to_string();
         assert_eq!(rc, 0, "{err}");
         assert_eq!(
             child_out(&out),
-            vec![format!("rc=0 gh={APP_MINT} cycle={APP_MINT}")],
+            vec![format!("rc=0 gh=(none) cycle={MINTED_TOKEN}")],
+            "the plan start lost the minted token or took the App's own: {err}"
+        );
+        let kept = session_dir(&d);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap_or_default(),
+            format!("{MINTED_TOKEN}\n"),
+            "the minted token is not kept beside the mount the container reads"
+        );
+        assert_eq!(
+            f.count("POST /app/installations/77/access_tokens"),
+            1,
+            "the plan's session token was not minted by core: {err}"
+        );
+        no_secret_in(&err);
+    });
+}
+
+/// A mint that answers with no token is the stop it must be: the start
+/// exits non-zero with one named line, neither environment name holds a
+/// token, and nothing stands kept beside the mount.
+#[test]
+fn a_served_mint_that_answers_with_no_token_stops_the_start_and_holds_nothing() {
+    let d = TestDir::new("gh-served-no-token");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, NO_TOKEN], |_f| {
+        let _env = Env::served(&d, &app.key);
+        let (rc, out, err) = give_in_child("dev");
+        assert_ne!(rc, 0, "an answer with no token let the session through");
+        assert_eq!(
+            child_out(&out),
+            vec![format!("rc={rc} gh=(none) cycle=(none)")],
+            "the refused mint left a token in the environment"
+        );
+        let err = String::from_utf8_lossy(&err).to_string();
+        assert!(
+            err.contains("tehas dev: the session's token was not minted"),
+            "{err}"
+        );
+        assert!(
+            err.contains("GitHub's answer for the app's token held no token and expiry"),
+            "the answer with no token is not named by the mint: {err}"
+        );
+        assert!(
+            !session_dir(&d).join("token").exists(),
+            "the answer with no token was kept beside the mount"
+        );
+        no_secret_in(&err);
+    });
+}
+
+/// An answer past its expiry is the refusal it is: no expired token is
+/// handed to a container or kept beside its mount, and neither
+/// environment name holds one.
+#[test]
+fn a_served_mint_whose_answer_is_past_its_expiry_stops_the_start_and_holds_nothing() {
+    let d = TestDir::new("gh-served-past-expiry");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, PAST_EXPIRY], |_f| {
+        let _env = Env::served(&d, &app.key);
+        let (rc, out, err) = give_in_child("plan");
+        assert_ne!(rc, 0, "an answer past its expiry let the session through");
+        assert_eq!(
+            child_out(&out),
+            vec![format!("rc={rc} gh=(none) cycle=(none)")],
+            "the expired mint left a token in the environment"
+        );
+        let err = String::from_utf8_lossy(&err).to_string();
+        assert!(
+            err.contains("tehas plan: the session's token was not minted"),
+            "{err}"
+        );
+        assert!(
+            err.contains("GitHub's answer for the app's token held no token and expiry"),
+            "the expired answer is not named by the mint: {err}"
+        );
+        assert!(
+            !session_dir(&d).join("token").exists(),
+            "the expired answer was kept beside the mount"
+        );
+        no_secret_in(&err);
+    });
+}
+
+/// A directory that cannot be kept in stops the start too: the mint
+/// answers with a token and expiry, the kept pair cannot be moved into
+/// place, and the session starts with nothing in the environment and
+/// nothing beside the mount.
+#[test]
+fn a_served_start_stops_when_the_directory_cannot_be_kept_and_holds_nothing() {
+    let d = TestDir::new("gh-served-keep-fails");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |_f| {
+        let _env = Env::served(&d, &app.key);
+        // A plain file stands where the kept pair goes: the directory
+        // cannot be made, and no token is kept or handed out.
+        let kept = session_dir(&d);
+        fs::create_dir_all(kept.parent().expect("the state directory has a home")).unwrap();
+        fs::write(&kept, "law").expect("the file stands at the name");
+        let (rc, out, err) = give_in_child("dev");
+        assert_ne!(rc, 0, "a directory that cannot be kept in let the session through");
+        assert_eq!(
+            child_out(&out),
+            vec![format!("rc={rc} gh=(none) cycle=(none)")],
+            "the failed keep left a token in the environment"
+        );
+        let err = String::from_utf8_lossy(&err).to_string();
+        assert!(
+            err.contains("tehas dev: the session's token was not minted"),
+            "{err}"
+        );
+        assert!(
+            err.contains("cannot be kept in"),
+            "the failed keep is not named: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(session_dir(&d)).unwrap_or_default(),
+            "law",
+            "a token or its expiry was written at the name that cannot be a directory"
+        );
+        no_secret_in(&err);
+    });
+}
+
+/// Where no adapter host stands, the direct helper pair runs as it did:
+/// the App's own token stands in `GH_TOKEN`, the narrowed one in the
+/// container's name, and the App is asked for both.
+#[test]
+fn a_start_with_no_adapter_host_running_asks_the_app_as_before() {
+    let d = TestDir::new("gh-served-direct");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::plain(&d, &app.key);
+        let (rc, out, err) = give_in_child("dev");
+        let err = String::from_utf8_lossy(&err).to_string();
+        assert_eq!(rc, 0, "{err}");
+        assert_eq!(
+            child_out(&out),
+            vec![format!("rc=0 gh={MINTED_TOKEN} cycle={MINTED_TOKEN}")],
             "the direct helpers did not run as they did: {err}"
         );
         assert!(
             !f.hits.lock().unwrap().is_empty(),
             "the direct path asked no token of the App"
         );
-    });
-}
-
-/// A refused grant stops the session with named words: the command exits
-/// non-zero, one line names the session's token and the site's reason and
-/// no token, and neither environment name is touched, so nothing of the
-/// container's environment comes from the refused ask.
-#[test]
-fn a_served_refused_grant_stops_the_session_with_named_words_and_puts_nothing_in_the_environment() {
-    let d = TestDir::new("gh-served-refused");
-    let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::served(&d, &app.key);
-        let (rc, out, err) = give_in_child("refused", None);
-        assert_ne!(rc, 0, "a refused grant let the session through");
-        assert_eq!(
-            child_out(&out),
-            vec![format!("rc={rc} gh={STALE_APP} cycle={STALE_CYCLE}")],
-            "the refused ask put something in the environment"
-        );
-        let err = String::from_utf8_lossy(&err).to_string();
-        assert!(
-            err.contains("the session's token was not granted by the adapter"),
-            "{err}"
-        );
-        assert!(
-            err.contains("not supported here"),
-            "the site's reason is not named: {err}"
-        );
-        for secret in [MINTED_ONCE, APP_MINT, STALE_APP, STALE_CYCLE] {
-            assert!(!err.contains(secret), "a line carries a token: {err}");
-        }
-        assert!(
-            f.hits.lock().unwrap().is_empty(),
-            "the App was asked after a refusal: {:?}",
-            f.hits.lock().unwrap()
-        );
-    });
-}
-
-/// An expired answer is the refusal it is: an answer whose expiry the
-/// command's clock has passed stops the session with the same named words
-/// and puts nothing in the environment or beside the mount.
-#[test]
-fn a_served_expired_answer_is_the_refusal_it_is() {
-    let d = TestDir::new("gh-served-expired");
-    let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::served(&d, &app.key);
-        // The world's first mint lives one hour past the world's clock; the
-        // law's clock stands past that, so the answer is expired alone.
-        let (rc, out, err) = give_in_child("grant", Some(WORLD_NOW + 3600 + 60));
-        assert_ne!(rc, 0, "an expired answer let the session through");
-        assert_eq!(
-            child_out(&out),
-            vec![format!("rc={rc} gh={STALE_APP} cycle={STALE_CYCLE}")],
-            "the expired answer put something in the environment"
-        );
-        let err = String::from_utf8_lossy(&err).to_string();
-        assert!(
-            err.contains("the session's token was not granted by the adapter"),
-            "{err}"
-        );
-        assert!(
-            err.contains("its answer held no expiry ahead"),
-            "the expired answer is not refused for its expiry: {err}"
-        );
-        assert!(
-            !session_dir(&d).join("token").exists(),
-            "an expired answer was kept beside the mount"
-        );
-        for secret in [MINTED_ONCE, APP_MINT, STALE_APP, STALE_CYCLE] {
-            assert!(!err.contains(secret), "a line carries a token: {err}");
-        }
-        assert!(
-            f.hits.lock().unwrap().is_empty(),
-            "the App was asked after an expired answer"
-        );
-    });
-}
-
-/// An answer that holds no token is the stop it must be, not a token of
-/// the empty text: the command exits non-zero, one line names the session's
-/// token and the answer's lack, nothing stands kept beside the mount, and
-/// neither environment name is touched.
-#[test]
-fn a_served_answer_that_holds_no_token_stops_the_session_and_keeps_nothing() {
-    let d = TestDir::new("gh-served-no-token");
-    let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::served(&d, &app.key);
-        // The seeded answer's expiry rides ahead of the law's clock: what
-        // the answer lacks is the token itself, not its time.
-        let (rc, out, err) = give_in_child("empty", Some(WORLD_NOW));
-        assert_ne!(rc, 0, "an answer holding no token let the session through");
-        assert_eq!(
-            child_out(&out),
-            vec![format!("rc={rc} gh={STALE_APP} cycle={STALE_CYCLE}")],
-            "the answer with no token put something in the environment"
-        );
-        let err = String::from_utf8_lossy(&err).to_string();
-        assert!(
-            err.contains("the session's token was not granted by the adapter"),
-            "{err}"
-        );
-        assert!(
-            err.contains("its answer held no token"),
-            "the empty answer is not refused for holding no token: {err}"
-        );
-        assert!(
-            !session_dir(&d).join("token").exists(),
-            "the answer with no token was kept beside the mount"
-        );
-        for secret in [MINTED_ONCE, APP_MINT, STALE_APP, STALE_CYCLE] {
-            assert!(!err.contains(secret), "a line carries a token: {err}");
-        }
-        assert!(
-            f.hits.lock().unwrap().is_empty(),
-            "the App was asked after an answer that held no token"
-        );
-    });
-}
-
-/// The branch stops fail closed where the site cannot be reached: with the
-/// adapter host installed and its directory named but no host answering,
-/// the session stops with a named line and 78, nothing is put in the
-/// environment, and the App is asked nothing: the served run never falls
-/// back to minting by hand.
-#[test]
-fn a_served_session_without_a_reachable_host_stops_named_and_asks_no_app() {
-    let d = TestDir::new("gh-served-down");
-    let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::served(&d, &app.key);
-        let (rc, out, err) = give_in_child("none", None);
-        assert_eq!(rc, 78, "the unreachable host did not stop the session");
-        assert_eq!(
-            child_out(&out),
-            vec![format!("rc=78 gh={STALE_APP} cycle={STALE_CYCLE}")],
-            "the unreachable host put something in the environment"
-        );
-        let err = String::from_utf8_lossy(&err).to_string();
-        assert!(err.contains("the adapter is not reachable"), "{err}");
-        for secret in [APP_MINT, STALE_APP, STALE_CYCLE] {
-            assert!(!err.contains(secret), "a line carries a token: {err}");
-        }
-        assert!(
-            f.hits.lock().unwrap().is_empty(),
-            "the App answered for a host that never answered: {:?}",
-            f.hits.lock().unwrap()
-        );
+        no_secret_in(&err);
     });
 }
