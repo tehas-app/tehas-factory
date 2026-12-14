@@ -96,7 +96,7 @@ const RELEASES: &str = "tehas-app/tehas-rec-releases";
 /// the operations of its routes. Each asks no credential and makes no
 /// write: the harness lends no token, and a read writes nothing. The
 /// plugin's own map is a later release.
-const METHODS: [(&str, &[&str]); 29] = [
+const METHODS: [(&str, &[&str]); 30] = [
     ("identity.me", &["Viewer"]),
     ("tickets.notes", &["tickets.notes"]),
     ("tickets.history", &["IssueEvents"]),
@@ -134,6 +134,9 @@ const METHODS: [(&str, &[&str]); 29] = [
         ],
     ),
     ("code-host.activity", &["PullEvents"]),
+    // The delta's REST comment list carries no operation: the change
+    // read's REST pages are not listed for its methods either.
+    ("code-host.delta", &["DeltaPulls", "ChangeComments"]),
 ];
 
 /// The line each set of scores begins with: the map is the harness's own.
@@ -737,8 +740,6 @@ enum Probe {
     TicketsDelta,
     /// The blueprints' delta from the start.
     BlueprintsDelta,
-    /// The changes' delta from the start.
-    ChangesDelta,
     /// Ticket 7.
     Ticket,
     /// The attachments of blueprint 7.
@@ -897,10 +898,6 @@ impl Probe {
                 .map(drop),
             Probe::BlueprintsDelta => s
                 .blueprints(&full(), C)
-                .and_then(|mut h| h.delta(None, b(1)))
-                .map(drop),
-            Probe::ChangesDelta => s
-                .code_host(&full(), C)
                 .and_then(|mut h| h.delta(None, b(1)))
                 .map(drop),
             Probe::Ticket => s
@@ -1077,7 +1074,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("identity", L("standings_are_ranked"), Why::NotServed(NO_READER), &[P::Standing]),
     ("delta", L("tickets_page_on"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
     ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
-    ("delta", L("changes_page_on"), Why::NotServed(NO_READER), &[P::ChangesDelta]),
     ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
     ("code_host", L("the_marked_release_is_the_latest"), Why::NotServed(NO_READER), &[P::LatestRelease]),
     ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
