@@ -9,7 +9,7 @@
   The staged bytes are hashed and must be the bytes the entry's own
   dist hash names. The check runs while the update still holds its lock
   and has stopped and started nothing of the host, so a package that
-  is not the one its entry names — or one that cannot be fetched —
+  is not the one its entry names, or one that cannot be fetched,
   refuses the run with a reason that names the package and the
   disagreement, and no unit is restarted. With the plugins feature off
   the update asks the entries' repositories nothing (#4792).
