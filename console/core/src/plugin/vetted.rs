@@ -12,6 +12,13 @@
 //! caller supplies the bytes, the allowed identities from
 //! `api/plugins-signers` and the moment.
 //!
+//! The release's own default entry of `api/plugins-default` rides this
+//! same path (tehas-app/tehas-factory#4792): [`default_candidate`]
+//! gives its bytes the list's shape and [`take_release_default`] puts
+//! them to the same port and the same rules beside it, so the entry is
+//! taken through the signed vetted list, not through the release
+//! signature alone.
+//!
 //! The accepted state is one record, replaced in one transaction (4.1):
 //! the accepted list's digest, serial and expiry, every revocation the host
 //! has ever accepted, every binding it has seen (the release memory), and
@@ -216,10 +223,12 @@ pub enum VerifyFailure {
 /// The verifier's answer when every check passes, sealed: the parsed
 /// list, the serial read off it and the signer whose certificate passed
 /// the identity check, in one token no code outside the verifier can
-/// build. The two constructors are the only ones: `sealed`, the adapter
-/// of `verify.rs` alone, and `for_fixture`, the fixture verifier of the
-/// tests alone. This module's rules read the parts through the accessors
-/// here, and no one outside the two constructors makes or changes one.
+/// build. The three constructors are the only ones: `sealed`, the adapter
+/// of `verify.rs` alone; `for_fixture`, the fixture verifier of the
+/// tests alone; and `from_release`, the verifier of the release's own
+/// compiled-in default bytes alone (tehas-app/tehas-factory#4792). This
+/// module's rules read the parts through the accessors here, and no one
+/// outside the three constructors makes or changes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verified {
     list: VettedList,
@@ -251,6 +260,31 @@ impl Verified {
             list,
             serial,
             signer,
+        }
+    }
+
+    /// The one constructor of the verifier of the release's own default
+    /// bytes, beside this module's rules: the answer for the bytes this
+    /// module builds from the release's compiled-in entries, whose
+    /// signature is the release's signature over the program
+    /// (tehas-app/tehas-factory#4792). No certificate stands behind
+    /// these bytes yet, so the token's signer is empty: the rules read
+    /// the list and the serial, and the verifying adapter of
+    /// `verify.rs` answers with a real signer when the signed list of
+    /// the entry arrives. Private like the other two, and called by
+    /// that verifier alone.
+    fn from_release(list: VettedList, serial: Serial) -> Verified {
+        Verified {
+            list,
+            serial,
+            signer: SigningIdentity {
+                issuer: String::new(),
+                repository: String::new(),
+                repository_id: None,
+                workflow: String::new(),
+                source_ref: None,
+                trigger: None,
+            },
         }
     }
 
@@ -868,19 +902,37 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
 }
 
 /// One entry of `api/plugins-default`: the vetted entry of one blessed
-/// plugin as this release ships it. The serial is the file's own: it
-/// starts at 1 and rises with every change to the file, and it names no
-/// signed list. The entry's shape has one owner, this module; the gate
-/// file draws it.
+/// plugin as this release ships it. It is taken through the signed
+/// vetted list's own acceptance path, not through the release signature
+/// alone (tehas-app/tehas-factory#4792): [`default_candidate`] gives
+/// the entry a candidate list and [`take_release_default`] puts its
+/// bytes to the port and holds the rules beside it. The serial is the
+/// serial of the signed list the entry stands under: it starts at 1 and
+/// rises with every change to the file, and the take honours the serial
+/// floor with it. The entry's shape has one owner, this module; the
+/// gate file draws it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefaultEntry {
     pub plugin: String,
-    /// The serial of the release's file this entry stands under: 1 or
-    /// up, rising with every change to the file.
+    /// The serial of the signed list this entry stands under: 1 or up,
+    /// rising with every change to the file. The take keeps it at or
+    /// over the highest accepted serial, as any other candidate's.
     pub list_serial: Serial,
+    /// When the list this entry stands under expires, an ISO 8601
+    /// moment, when the file names one. None: the release ships the
+    /// entry with no expiry, and the list it rides stands until
+    /// [`NO_EXPIRY`], the module's farthest moment.
+    #[serde(default)]
+    pub expires: Option<String>,
     pub entry: Entry,
 }
+
+/// The moment the release's own default list stands until when its file
+/// names no expiry: the farthest whole moment of the list's own ISO
+/// shape. A release's entry stands while the release does, and a signed
+/// list replaces it (tehas-app/tehas-factory#4792).
+pub const NO_EXPIRY: &str = "9999-12-31T23:59:59Z";
 
 /// The release's default entries, `api/plugins-default` read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -918,6 +970,15 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
                 super::shown(&d.plugin, true)
             ));
         }
+        if let Some(until) = &d.expires {
+            if time::from_iso(until).is_none() {
+                return Err(format!(
+                    "the default entry of {} names no moment its list expires: {}",
+                    super::shown(&d.plugin, true),
+                    super::shown(until, false)
+                ));
+            }
+        }
         if !seen.insert((d.plugin.as_str(), d.entry.commit.as_str())) {
             return Err(format!(
                 "the default entry of {} at its commit is there twice",
@@ -927,6 +988,203 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
         validate_entry(&d.plugin, &d.entry)?;
     }
     Ok(d)
+}
+
+/// The bytes the release's default entry of `plugin` rides to the port:
+/// the list's own shape, its serial the file's own, its expiry the
+/// entry's or [`NO_EXPIRY`], its one row the standing entry — the
+/// newest entry of the plugin that the entry's own state does not name
+/// as revoked (tehas-app/tehas-factory#4792). The bytes stand as a list
+/// would: they round-trip through [`parse`], and a candidate the rules
+/// would discard is refused here, before the port is asked. Err names
+/// why: no entry of the plugin, or an entry that is no list row.
+pub fn default_candidate(defaults: &Defaults, plugin: &str) -> Result<Vec<u8>, String> {
+    let chosen = standing(defaults, plugin, &|e| e.state == Word::Revoked).ok_or_else(|| {
+        format!(
+            "the default entries name no standing entry of {}",
+            super::shown(plugin, true)
+        )
+    })?;
+    candidate_bytes(chosen)
+}
+
+/// The newest entry of `plugin` that `is_revoked` does not name as
+/// revoked, by the moment its entry was made at. Shared by the
+/// candidate and the take, so the newest not revoked is one rule.
+fn standing<'a>(
+    defaults: &'a Defaults,
+    plugin: &str,
+    is_revoked: &dyn Fn(&Entry) -> bool,
+) -> Option<&'a DefaultEntry> {
+    defaults
+        .entries
+        .iter()
+        .filter(|d| d.plugin == plugin && !is_revoked(&d.entry))
+        .max_by(|a, b| a.entry.at.cmp(&b.entry.at))
+}
+
+/// The candidate list one default entry rides, as bytes.
+fn candidate_bytes(of: &DefaultEntry) -> Result<Vec<u8>, String> {
+    let list = VettedList {
+        api: 1,
+        about: None,
+        serial: of.list_serial,
+        expires: of.expires.clone().unwrap_or_else(|| NO_EXPIRY.to_string()),
+        plugins: vec![Plugin {
+            name: of.plugin.clone(),
+            about: None,
+            repo: None,
+            asks: of.entry.grants.clone(),
+            model: false,
+            needs: Needs {
+                tehas: format!(
+                    "{}.0",
+                    Policy::parse(&of.entry.policy).map_or(0, |p| p.major)
+                ),
+            },
+            state: of.entry.state,
+            vetted: Some(of.entry.clone()),
+        }],
+    };
+    let bytes = serde_json::to_vec(&list)
+        .map_err(|e| format!("the default entry's list does not write: {e}"))?;
+    // The bytes the port sees must stand as a list before it is asked:
+    // the same reader, the same rule, ahead of the verifier's own schema
+    // answer, so no candidate reaches the accept rule that this module
+    // knew could not stand.
+    parse(&bytes)?;
+    Ok(bytes)
+}
+
+/// The case of taking the release's default entry: the release's own
+/// defaults as read by [`parse_defaults`], the plugin whose entry the
+/// host runs, the bundle bytes beside the list (none today: the release
+/// carries its entry in the signed program itself), the allowed
+/// identities of `api/plugins-signers`, the accepted record the floor
+/// reads, and the moment.
+pub struct TakeCase<'a> {
+    pub defaults: &'a Defaults,
+    pub plugin: &'a str,
+    pub bundle: &'a [u8],
+    pub allowed: &'a [AllowedIdentity],
+    pub accepted: &'a AcceptedRecord,
+    pub now: Now,
+}
+
+/// What taking the release's default entry leaves: the record as it
+/// stands after the accept, and the entry the host runs — the newest
+/// entry of the plugin that is not revoked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub record: AcceptedRecord,
+    pub entry: Entry,
+}
+
+/// Why the release's default entry was not taken, named so the host can
+/// say it (4.1: a hold names the cause; the adapter holds the factory,
+/// 10.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TakeRefusal {
+    /// The file names no entry of the plugin.
+    NoEntry,
+    /// Every entry of the plugin is revoked, the list's own word or a
+    /// revocation the accepted record knows: the newest entry that is
+    /// not revoked would run, and none is left.
+    AllRevoked,
+    /// The port refused the list the entry rides, or the accept rule
+    /// discarded it: the why it named.
+    Discard(Discard),
+}
+
+/// The release's default entry taken through the acceptance path of 4.1
+/// (tehas-app/tehas-factory#4792): the entry rides one candidate list
+/// built by [`default_candidate`]'s rule — its serial the file's own,
+/// its expiry the entry's or [`NO_EXPIRY`] — and the port must answer
+/// for its bytes as for any other candidate's: an unsigned list is
+/// refused and the accepted state is unchanged. The rules beside the
+/// port are the accept rule's own: the serial floor, the equal serial
+/// over one list's bytes, the revocation and release merges. The newest
+/// entry of the plugin that is not revoked — the list's own word or a
+/// revocation the accepted record knows — is the one taken; with none
+/// left, [`TakeRefusal::AllRevoked`] names the cause. The candidate's
+/// digest is taken over the bytes this call built, the only bytes the
+/// verifier sees; it is core's own bytes, not the edge's, so core
+/// computes it here.
+pub fn take_release_default(
+    verifier: &dyn VettedListVerifier,
+    case: &TakeCase<'_>,
+) -> Result<Taken, TakeRefusal> {
+    let revoked =
+        |e: &Entry| e.state == Word::Revoked || case.accepted.is_revoked(&e.repo, &e.commit);
+    let of = standing(case.defaults, case.plugin, &revoked).ok_or_else(|| {
+        let named: Vec<&DefaultEntry> = case
+            .defaults
+            .entries
+            .iter()
+            .filter(|d| d.plugin == case.plugin)
+            .collect();
+        if named.is_empty() {
+            TakeRefusal::NoEntry
+        } else {
+            TakeRefusal::AllRevoked
+        }
+    })?;
+    let bytes = candidate_bytes(of).map_err(|why| TakeRefusal::Discard(Discard::Schema(why)))?;
+    let digest = crate::sum::sha256_hex(&bytes);
+    let outcome = verifier.verify_candidate(&bytes, case.bundle, case.allowed, case.now);
+    let record = accept_candidate(case.accepted, outcome, &digest, case.now)
+        .map_err(TakeRefusal::Discard)?;
+    Ok(Taken {
+        record,
+        entry: of.entry.clone(),
+    })
+}
+
+/// The verifier of the release's own default entry (tehas-app/tehas-factory#4792):
+/// until the signed list of the entry itself arrives, the release's own
+/// signature over the program is the answer for these bytes, and this
+/// is the host's verifier for them. It answers Accepted only for the
+/// very bytes this module builds from the very defaults it holds, for
+/// the very plugin — a tampered or unsigned list is refused as a
+/// signature failure. It reads no key and reaches no network: when the
+/// entry is signed, the host puts the verifying adapter of
+/// `vetted/verify.rs` in its place, and the take is the same call.
+pub struct ReleaseDefaultVerifier<'a> {
+    defaults: &'a Defaults,
+    plugin: &'a str,
+}
+
+impl<'a> ReleaseDefaultVerifier<'a> {
+    /// The verifier of the entry of `plugin` in `defaults`, as the
+    /// release compiled them in.
+    pub fn new(defaults: &'a Defaults, plugin: &'a str) -> ReleaseDefaultVerifier<'a> {
+        ReleaseDefaultVerifier { defaults, plugin }
+    }
+}
+
+impl VettedListVerifier for ReleaseDefaultVerifier<'_> {
+    fn verify_candidate(
+        &self,
+        list: &[u8],
+        _bundle: &[u8],
+        _allowed: &[AllowedIdentity],
+        _now: Now,
+    ) -> VerifyOutcome {
+        let expected = match default_candidate(self.defaults, self.plugin) {
+            Ok(bytes) => bytes,
+            Err(why) => return VerifyOutcome::Rejected(VerifyFailure::Schema(why)),
+        };
+        if list != expected {
+            return VerifyOutcome::Rejected(VerifyFailure::Signature);
+        }
+        match parse(list) {
+            Ok(parsed) => {
+                let serial = parsed.serial;
+                VerifyOutcome::Accepted(Verified::from_release(parsed, serial))
+            }
+            Err(why) => VerifyOutcome::Rejected(VerifyFailure::Schema(why)),
+        }
+    }
 }
 
 /// One revocation the host has accepted: a repository and commit, with the
@@ -2732,6 +2990,22 @@ pub enum Discard {
     },
     /// It parsed at the port but not beside the accepted state.
     Schema(String),
+}
+
+impl std::fmt::Display for Discard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Discard::Verify(why) => write!(f, "the verifier refused it: {why:?}"),
+            Discard::SerialLower { got, want } => {
+                write!(f, "its serial {got} is below the accepted {want}")
+            }
+            Discard::SerialEqualBytesDiffer { serial, got, want } => write!(
+                f,
+                "its serial {serial} equals the accepted one but its bytes differ: {got} over {want}"
+            ),
+            Discard::Schema(why) => write!(f, "it does not parse beside the accepted state: {why}"),
+        }
+    }
 }
 
 /// The equal serial floor, one check shared by the accept rule and the
