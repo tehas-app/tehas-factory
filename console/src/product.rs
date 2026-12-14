@@ -1488,9 +1488,11 @@ mod tests {
     /// The direct path's gh under a law: recorded, never run.
     fn record_gh(program: &str, args: &[String]) -> tehas_core::call::Ran {
         OPEN_GH.with(|g| g.borrow_mut().push((program.to_string(), args.to_vec())));
-        let (status, out, err) = OPEN_RAN
-            .with(|r| r.borrow().clone())
-            .unwrap_or((Some(0), String::new(), String::new()));
+        let (status, out, err) = OPEN_RAN.with(|r| r.borrow().clone()).unwrap_or((
+            Some(0),
+            String::new(),
+            String::new(),
+        ));
         tehas_core::call::Ran {
             status,
             out,
@@ -1516,7 +1518,8 @@ mod tests {
 
     const LAW_REPO: &str = "acme/widget";
     const LAW_BASE: &str = "main";
-    const LAW_BODY: &str = "The files of the tehas contract that the default branch does not have yet.";
+    const LAW_BODY: &str =
+        "The files of the tehas contract that the default branch does not have yet.";
 
     /// The open of a proposal, driven with a law's branch: the world to plant
     /// (the served branch), or none (the built-in one), and what the recorded
@@ -1578,13 +1581,31 @@ mod tests {
             "the served open was refused"
         );
         let link = opened.out.unwrap_or_default();
-        assert!(!link.is_empty(), "the run said nothing of where the pull request is: {link}");
+        assert!(
+            !link.is_empty(),
+            "the run said nothing of where the pull request is: {link}"
+        );
         let changes = opened_changes(&world);
-        assert_eq!(changes.len(), 1, "the change was not opened once through the port");
+        assert_eq!(
+            changes.len(),
+            1,
+            "the change was not opened once through the port"
+        );
         let new = &changes[0];
-        assert_eq!(new.base.as_str(), LAW_BASE, "the base is not the one the gh line carries");
-        assert_eq!(new.head.as_str(), HEAD, "the head is not the one the gh line carries");
-        assert_eq!(new.title, COMMIT, "the title is not the one the gh line carries");
+        assert_eq!(
+            new.base.as_str(),
+            LAW_BASE,
+            "the base is not the one the gh line carries"
+        );
+        assert_eq!(
+            new.head.as_str(),
+            HEAD,
+            "the head is not the one the gh line carries"
+        );
+        assert_eq!(
+            new.title, COMMIT,
+            "the title is not the one the gh line carries"
+        );
         assert_eq!(
             new.body,
             tehas_ports::Body::Text(LAW_BODY.to_string()),
@@ -1593,7 +1614,10 @@ mod tests {
         assert!(!new.draft);
         assert!(new.closes.is_empty());
         let runs = gh_runs();
-        assert!(runs.is_empty(), "a served open asked the host's gh: {runs:?}");
+        assert!(
+            runs.is_empty(),
+            "a served open asked the host's gh: {runs:?}"
+        );
         assert_eq!(settles(), 1, "the settle was asked more than once");
     }
 
