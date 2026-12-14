@@ -569,7 +569,7 @@ fn blessed(text: &str) -> Blessing {
 
 /// The default entries this release ships, read at build time beside the
 /// pin: install.sh installs no api/, so a host has no copy of them to read.
-const RELEASE_DEFAULTS: &str = include_str!("../../../api/plugins-default");
+pub(crate) const RELEASE_DEFAULTS: &str = include_str!("../../../api/plugins-default");
 
 /// The serial a row shows: the serial of the signed vetted list the host
 /// accepted, only when that list has an entry of this plugin at this

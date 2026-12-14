@@ -75,6 +75,7 @@
 mod assets;
 pub mod carry;
 mod checkout;
+mod entry;
 mod files;
 pub(crate) mod findings;
 mod finish;
@@ -635,6 +636,18 @@ fn prepare(file: &Path, asked: &Asked, site: release::Releases) -> Result<Prepar
     };
     let ok = |rc: u8| if rc == 0 { Ok(()) } else { Err(rc) };
     ok(leftover(&host, &mut plan))?;
+    // The fetch rule (tehas-app/tehas-factory#4792): the entry packages of
+    // the release's own default entries are fetched over https with no
+    // credential, and each hash is checked against the entry's own, here,
+    // under the lock, before the code moves and before install.sh runs:
+    // nothing of the host has stopped or started at this point, so a
+    // package that is not the one its entry names refuses the run while
+    // the host still runs as it did. --check changes nothing and
+    // --pending runs only recorded steps, so neither asks the entries
+    // anything.
+    if plan.mode == Mode::Update {
+        entry::check(&host, site)?;
+    }
     // --pending reads no checkout and no remote: the record is the whole of the
     // work, so a host whose checkout is at a release tag finishes its install.
     if plan.mode != Mode::Pending {

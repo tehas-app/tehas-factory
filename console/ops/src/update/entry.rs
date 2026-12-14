@@ -1,0 +1,682 @@
+//! The fetch rule of `tehas update`: the entry packages of the release's
+//! own default entries (`crate::plugin::RELEASE_DEFAULTS`), fetched over
+//! https with no credential and checked before anything stops or starts.
+//!
+//! `prepare` calls [`holds`] under the update lock, before the code moves
+//! and before install.sh runs: the update has stopped or restarted nothing
+//! of the host at that point, so a package that is not the one its entry
+//! names refuses the run while the host still runs as it did. Each package
+//! is read on the anonymous handle of its own entry's repository, never on
+//! the factory's account, and staged in a place of the update's own beside
+//! the release download (`<home>/tmp`); the staged bytes are hashed and
+//! compared with the entry's own dist hash. A package that disagrees, or
+//! one that cannot be fetched, ends the run with a named reason naming the
+//! package. With the plugins feature off the update asks the entries'
+//! repositories nothing.
+
+use super::release::Releases;
+use super::{say, tell, temp_dir, Host};
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+use tehas_core::sum::sha256_hex;
+use tehas_ports::{Actor, FileName, TagName};
+
+/// The bound of one entry package read. The published packages are a few
+/// megabytes at most, and the read shares the update's own download bound
+/// (the release download's 600 seconds).
+const PACKAGE_LIMIT: u64 = 600;
+/// The most bytes one entry package may hold: far above any published
+/// package, so a larger answer is refused before it is written.
+const PACKAGE_MAX: u64 = 1 << 26;
+
+/// The published package of an entry: the release asset of the entry's own
+/// version, named as the plugin's releases name their packages:
+/// `<plugin>-<tag>.plugin.tgz` at the tag `v<version>` of the entry.
+fn package_of(plugin: &str, version: &str) -> (String, String) {
+    let tag = format!("v{version}");
+    (tag.clone(), format!("{plugin}-{tag}.plugin.tgz"))
+}
+
+/// Whether the plugin world stands on this host: the entry packages belong
+/// to it, and with the feature off the update asks their repositories
+/// nothing, as the plugins' step of the run does.
+fn plugins_on() -> bool {
+    tehas_core::features::on_in("plugins", &|name| env::var(name).unwrap_or_default())
+}
+
+/// The entry packages of the release's own default entries: each fetched
+/// anonymously into a staging place of the update's own under `<home>/tmp`,
+/// and its hash checked against the entry's own dist hash. Ok when every
+/// package is the one its entry names; the named reasons of the first that
+/// is not. The staging place is removed whether the package stands or not.
+pub(crate) fn holds(defaults: &str, host: &Host, site: Releases) -> Result<(), Vec<String>> {
+    // Red proof (tehas-app/tehas-factory#4792): this is the whole of the
+    // rule before the fetch exists — the laws below run against exactly
+    // this, and their real failures are captured in the log named in the
+    // commit's body.
+    let _ = (defaults, host, site);
+    Ok(())
+}
+
+/// What `prepare` does with the entry packages: the named reasons of a
+/// package that is not the one its entry names, said here so the run ends
+/// red before its code moves.
+pub(crate) fn check(host: &Host, site: Releases) -> Result<(), u8> {
+    match holds(crate::plugin::RELEASE_DEFAULTS, host, site) {
+        Ok(()) => Ok(()),
+        Err(whys) => {
+            whys.iter().for_each(|why| tell(why));
+            Err(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The fetch rule, on the update runner. Each law runs `prepare` (or
+    //! [`holds`] itself) in a child of this test binary whose PATH carries
+    //! recording stubs of the programs that stop and start, and whose
+    //! settings name one host: the child prints every handle the fetch
+    //! asked for and every package read it served, with the number of
+    //! stop-or-start children the stubs had recorded at each fetch. No law
+    //! reaches the network: the entries' repository answers from these
+    //! bytes, and the release's list comes from the ports' fake.
+    use super::*;
+    use crate::update::testing::dir;
+    use crate::update::{Asked, Mode, Prepared};
+    use std::num::NonZeroU32;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use tehas_core::testing::{write_exe, DOCKER_BIN, SYSTEMCTL_BIN};
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::*;
+
+    /// The bytes a published package answers with, and other bytes
+    /// answering in its place. The laws hash them at run time, so no long
+    /// hexadecimal word stands in this file.
+    const PACKAGE_BYTES: &[u8] = b"the package the entry names\n";
+    const TAMPERED_BYTES: &[u8] = b"a package answering for another\n";
+
+    /// The fixture entry's repository, plugin and version.
+    const FIX_REPO: &str = "o/plugin";
+    const FIX_PLUGIN: &str = "github";
+    const FIX_VERSION: &str = "1.2.3";
+    /// The tag and published name of the fixture package.
+    const FIX_TAG: &str = "v1.2.3";
+    const FIX_PACKAGE: &str = "github-v1.2.3.plugin.tgz";
+    /// The newest release of the factory's own repository in the fake.
+    const TEHAS_TAG: &str = "v1.0.0";
+
+    /// The release's own entry, read from the shipped file at run time:
+    /// its repository, the tag of its own version, the package that tag
+    /// names, and the dist hash it binds. The laws of the real path read
+    /// these instead of naming them here.
+    fn release_entry() -> (String, String, String, String) {
+        let d = tehas_core::plugin::vetted::parse_defaults(crate::plugin::RELEASE_DEFAULTS.as_bytes())
+            .expect("the release's own default entries parse");
+        let d = d.entries.first().expect("the release names one entry");
+        let (tag, package) = package_of(&d.plugin, &d.entry.version);
+        (
+            d.entry.repo.clone(),
+            tag,
+            package,
+            d.entry.dist_sha256.clone(),
+        )
+    }
+
+    /// The default entries of one fixture entry, its dist hash naming
+    /// `dist`.
+    fn defaults_of(repo: &str, plugin: &str, version: &str, dist: &str) -> String {
+        serde_json::json!({
+            "api": 1,
+            "entries": [{
+                "plugin": plugin,
+                "list_serial": 1,
+                "entry": {
+                    "repo": repo,
+                    "commit": "c".repeat(40),
+                    "version": version,
+                    "dist_sha256": dist,
+                    "manifest_sha256": "a".repeat(64),
+                    "routes_sha256": null,
+                    "vendor": {},
+                    "wasm": {},
+                    "origins": null,
+                    "grants": [],
+                    "policy": format!("{}@2.0.0", concat!("tehas", ":plugin")),
+                    "tests": "passed",
+                    "blessed": false,
+                    "state": "vetted",
+                    "at": "2026-12-01T00:00:00Z",
+                    "by": "vet.yml",
+                    "refusal": null
+                }
+            }]
+        })
+        .to_string()
+    }
+
+    /// Whether a handle was made with no credential.
+    fn who(by: &Actor) -> String {
+        if *by == Actor::Anonymous {
+            "anonymous".to_string()
+        } else {
+            format!("named {by:?}")
+        }
+    }
+
+    fn unsupported() -> Outcome {
+        Outcome::Refused(Refusal::Unsupported)
+    }
+
+    /// The fixture's answers: the bytes of the entry's repository, the
+    /// outcome that answer stands in for when the law says the read fails,
+    /// the fake's list of the factory's own releases, and the record of
+    /// every handle made and every package read asked for, each fetch
+    /// keeping how many stop-or-start children the stubs had recorded when
+    /// it answered.
+    #[derive(Clone)]
+    struct Fixture {
+        entry_repo: String,
+        served: Arc<Vec<u8>>,
+        fail: Arc<Option<Outcome>>,
+        asked: Arc<Mutex<Vec<(String, String)>>>,
+        fetched: Arc<Mutex<Vec<(String, String, String, usize)>>>,
+        stublog: PathBuf,
+        world: World,
+    }
+
+    impl Fixture {
+        fn stub_lines(&self) -> usize {
+            fs::read_to_string(&self.stublog).map_or(0, |t| t.lines().count())
+        }
+
+        /// The handle maker the update is given: the entry's repository
+        /// answers from the fixture, every other repository — the
+        /// factory's own — from the ports' fake. Each handle made is
+        /// recorded with the actor that asked for it.
+        fn site(&self) -> impl Fn(&Actor, &str, Duration) -> Got<Box<dyn CodeHost + Send>> + '_ {
+            move |by, repo, _bound| {
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .push((who(by), repo.to_string()));
+                if repo == self.entry_repo {
+                    Ok(Box::new(FixtureHost {
+                        fixture: self.clone(),
+                        repo: repo.to_string(),
+                    }))
+                } else {
+                    FakeSite::new(&self.world).code_host(by, Caller::new("update"))
+                }
+            }
+        }
+    }
+
+    /// The entry's repository, answered from the fixture: only the package
+    /// read stands; everything else is refused here, as nothing of the
+    /// update asks this repository anything else.
+    struct FixtureHost {
+        fixture: Fixture,
+        repo: String,
+    }
+
+    impl Reports for FixtureHost {
+        fn take_reports(&mut self) -> Vec<Report> {
+            Vec::new()
+        }
+    }
+
+    impl Cites for FixtureHost {
+        fn cite(&self, _: &Cite) -> String {
+            String::new()
+        }
+        fn link(&self, _: &Cite) -> Option<WebLink> {
+            None
+        }
+    }
+
+    impl CodeHost for FixtureHost {
+        fn download(
+            &mut self,
+            tag: &TagName,
+            file: &FileName,
+            _limit: u64,
+            into: &mut dyn std::io::Write,
+        ) -> Did {
+            self.fixture.fetched.lock().unwrap().push((
+                self.repo.clone(),
+                tag.as_str().to_string(),
+                file.as_str().to_string(),
+                self.fixture.stub_lines(),
+            ));
+            match self.fixture.fail.as_ref() {
+                Some(why) => Err(why.clone()),
+                None => into
+                    .write_all(&self.fixture.served)
+                    .map_err(|_| unsupported()),
+            }
+        }
+        fn facts(&mut self) -> Got<Facts> {
+            Err(unsupported())
+        }
+        fn branch(&mut self, _: &Branch) -> Got<Option<CommitId>> {
+            Err(unsupported())
+        }
+        fn compare(&mut self, _: &CommitId, _: &CommitId) -> Got<Compared> {
+            Err(unsupported())
+        }
+        fn file(&mut self, _: &RepoPath, _: &Rev, _: u64) -> Got<Vec<u8>> {
+            Err(unsupported())
+        }
+        fn changes(&mut self, _: &ChangeFilter, _: Bound) -> Got<Whole<ChangeDigest>> {
+            Err(unsupported())
+        }
+        fn change(&mut self, _: ChangeNo, _: Bound) -> Got<Change> {
+            Err(unsupported())
+        }
+        fn changed_files(&mut self, _: ChangeNo, _: Bound) -> Got<Whole<ChangedFile>> {
+            Err(unsupported())
+        }
+        fn activity(&mut self, _: ChangeNo, _: Window) -> Got<Took<ChangeEvent>> {
+            Err(unsupported())
+        }
+        fn checks(&mut self, _: &CommitId, _: Option<&str>) -> Got<Checks> {
+            Err(unsupported())
+        }
+        fn tags(&mut self, _: Bound) -> Got<Whole<Tag>> {
+            Err(unsupported())
+        }
+        fn recent_tags(&mut self, _: NonZeroU32) -> Got<Took<Tag>> {
+            Err(unsupported())
+        }
+        fn resolve_tag(&mut self, _: &TagName) -> Got<CommitId> {
+            Err(unsupported())
+        }
+        fn releases(&mut self, _: Bound) -> Got<Whole<Release>> {
+            Err(unsupported())
+        }
+        fn recent_releases(&mut self, _: NonZeroU32) -> Got<Took<Release>> {
+            Err(unsupported())
+        }
+        fn latest_release(&mut self) -> Got<Option<Release>> {
+            Err(unsupported())
+        }
+        fn release(&mut self, _: &TagName) -> Got<Release> {
+            Err(unsupported())
+        }
+        fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {
+            Err(unsupported())
+        }
+        fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+            Err(unsupported())
+        }
+        fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<ChangeDelta> {
+            Err(unsupported())
+        }
+        fn remote(&mut self, _: Access) -> Got<Remote> {
+            Err(unsupported())
+        }
+    }
+
+    /// A host that runs from a release of `TEHAS_TAG`, so `prepare` needs
+    /// nothing of a checkout and the release half has its newest version
+    /// already installed.
+    fn installed_host(d: &super::super::testing::Dir) {
+        d.file(
+            &format!("versions/{TEHAS_TAG}/VERSION"),
+            format!("{TEHAS_TAG}\n").as_str(),
+        );
+        symlink(format!("versions/{TEHAS_TAG}"), d.0.join("current")).unwrap();
+    }
+
+    /// The child of this binary the laws run their update in: one law name,
+    /// the host's home, the plan file's name, and the stubs' place. The
+    /// child prints `ASK <who> <repo>` for every handle made, `FETCH <repo>
+    /// <tag> <file> at=<n>` for every package read (with the stop-or-start
+    /// children the stubs had recorded when it answered), `PREPARE ...` or
+    /// `HOLDS ...` for the run, the stub's totals before and after one
+    /// control restart the child asks for itself, and the product's own
+    /// lines on standard error.
+    fn run_law(law: &str) {
+        let home = PathBuf::from(env::var("TEHAS_ENTRY_HOME").expect("the law's home"));
+        let plan = PathBuf::from(env::var("TEHAS_ENTRY_PLAN").expect("the law's plan"));
+        let stublog = PathBuf::from(env::var("TEHAS_ENTRY_STUBLOG").expect("the law's stub log"));
+        let (entry_repo, served, fail) = match law {
+            "mismatch" => (
+                release_entry().0,
+                TAMPERED_BYTES,
+                None,
+            ),
+            "unauthorized" => (release_entry().0, PACKAGE_BYTES, Some(Outcome::SignedOut)),
+            "feature-off" => (release_entry().0, PACKAGE_BYTES, None),
+            "match" => (FIX_REPO.to_string(), PACKAGE_BYTES, None),
+            "bad-defaults" => (FIX_REPO.to_string(), PACKAGE_BYTES, None),
+            other => panic!("no entry law {other}"),
+        };
+        let fixture = Fixture {
+            entry_repo,
+            served: Arc::new(served.to_vec()),
+            fail: Arc::new(fail),
+            asked: Arc::new(Mutex::new(Vec::new())),
+            fetched: Arc::new(Mutex::new(Vec::new())),
+            stublog,
+            world: World::new().release(TEHAS_TAG, &[]),
+        };
+        let site = fixture.site();
+        match law {
+            "match" | "bad-defaults" => {
+                let host = Host {
+                    home,
+                    image: String::new(),
+                    from: String::new(),
+                };
+                let defaults = if law == "match" {
+                    defaults_of(FIX_REPO, FIX_PLUGIN, FIX_VERSION, &sha256_hex(PACKAGE_BYTES))
+                } else {
+                    "{ not the default entries".to_string()
+                };
+                match holds(&defaults, &host, &site) {
+                    Ok(()) => println!("HOLDS ok"),
+                    Err(whys) => {
+                        for why in whys {
+                            println!("HOLDS refused: {why}");
+                        }
+                    }
+                }
+            }
+            _ => {
+                let asked = Asked {
+                    mode: Mode::Update,
+                    to: None,
+                    accept: Vec::new(),
+                };
+                match super::super::prepare(&plan, &asked, &site) {
+                    Ok(Prepared::Planned(_)) => println!("PREPARE planned"),
+                    Ok(Prepared::Over) => println!("PREPARE over"),
+                    Err(rc) => println!("PREPARE rc {rc}"),
+                }
+            }
+        }
+        for (by, repo) in fixture.asked.lock().unwrap().iter() {
+            println!("ASK {by} {repo}");
+        }
+        for (repo, tag, file, at) in fixture.fetched.lock().unwrap().iter() {
+            println!("FETCH {repo} {tag} {file} at={at}");
+        }
+        println!("STUBS {}", fixture.stub_lines());
+        // The control: the same stub does record a restart when one is
+        // asked for, so its silence above says something.
+        let control = Command::new(SYSTEMCTL_BIN)
+            .args(["--user", "restart", "tehas-control.service"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        println!("CONTROL ok:{control}");
+        println!("STUBS-AFTER {}", fixture.stub_lines());
+    }
+
+    /// The law's child: the same update path, in a process of its own whose
+    /// environment says which law it is and where its stubs are.
+    #[test]
+    fn the_entry_child() {
+        let Ok(law) = env::var("TEHAS_ENTRY_LAW") else {
+            return;
+        };
+        run_law(&law);
+    }
+
+    /// One law: the update it runs, in a child of this binary, with
+    /// recording stubs of the stop-and-start programs first on its PATH and
+    /// the plugins feature as the law asks.
+    fn spawn(law: &str, d: &super::super::testing::Dir, plugins: bool) -> (Vec<String>, String) {
+        let stubs = d.0.join("stubs");
+        fs::create_dir_all(&stubs).unwrap();
+        for program in [SYSTEMCTL_BIN, DOCKER_BIN] {
+            write_exe(
+                stubs.join(program),
+                format!(
+                    "#!/bin/sh\necho \"{program} $*\" >> \"$TEHAS_ENTRY_STUBLOG\"\nexit 0\n"
+                ),
+            )
+            .unwrap();
+        }
+        let path = format!(
+            "{}:{}",
+            stubs.display(),
+            env::var_os("PATH").unwrap_or_default().to_string_lossy()
+        );
+        let out = Command::new(env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                "update::entry::tests::the_entry_child",
+                "--nocapture",
+            ])
+            .env("TEHAS_ENTRY_LAW", law)
+            .env("TEHAS_ENTRY_HOME", d.0.path())
+            .env("TEHAS_ENTRY_PLAN", d.0.join("plan"))
+            .env("TEHAS_ENTRY_STUBLOG", d.0.join("stublog"))
+            .env("PATH", path)
+            .env("HOME", d.0.path())
+            .env("TEHAS_HOME", d.0.path())
+            .env("TEHAS_UPDATE_FROM", "")
+            .env("TEHAS_RELEASE_REPO", "")
+            .env("TEHAS_PLUGIN", if plugins { "on" } else { "" })
+            .env("TEHAS_TEST_FEATURES", "")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the child runs");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.success(),
+            "the child ended {}: {said}{err}",
+            out.status.code().unwrap_or(-1)
+        );
+        (
+            said.lines().map(|l| l.to_string()).collect(),
+            err,
+        )
+    }
+
+    /// Lines of a law's child that begin with a prefix.
+    fn said<'a>(lines: &'a [String], prefix: &str) -> Vec<&'a str> {
+        lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with(prefix))
+            .collect()
+    }
+
+    /// A package answering for another refuses the update with a reason
+    /// naming the package and the hash disagreement, before the update
+    /// moves any code, and no stop or restart child was asked for when the
+    /// fetch answered or after it.
+    #[test]
+    fn a_package_that_is_not_the_hash_the_entry_names_refuses_the_update() {
+        let d = dir("entry-mismatch");
+        installed_host(&d);
+        let (lines, err) = spawn("mismatch", &d, true);
+        let (repo, tag, package, want) = release_entry();
+        let got = sha256_hex(TAMPERED_BYTES);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == &format!("FETCH {repo} {tag} {package} at=0")),
+            "the package is read from the entry's own repository, at the tag of its own version, \
+             under the name the published packages use: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == &format!("ASK anonymous {repo}")),
+            "the fetch asked with no credential: {lines:?}"
+        );
+        assert!(
+            said(&lines, "ASK named").is_empty(),
+            "no handle carrying a credential was ever made: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "PREPARE rc 1"),
+            "the update is refused: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| {
+                l.starts_with("ASK") && l.ends_with(tehas_core::release::pinned_repo())
+            }),
+            "the refusal comes before the update moves any code: {lines:?}"
+        );
+        assert!(
+            err.contains(&format!(
+                "the entry package {package} is refused: its sha256 {got} does not match the entry's {want}"
+            )),
+            "the refusal names the package and both hashes: {err}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "STUBS 0"),
+            "nothing was stopped or started, at the fetch or after it: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "CONTROL ok:true"),
+            "the control restart ran: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "STUBS-AFTER 1"),
+            "the stubs do record a restart, so their silence above means none was asked: {lines:?}"
+        );
+        // The staging place is gone whatever the answer was.
+        let tmp = d.0.join("tmp");
+        let left: Vec<String> = fs::read_dir(&tmp)
+            .map(|dirs| {
+                dirs.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            left.iter().all(|n| !n.starts_with("entry.")),
+            "the staging place was left behind: {left:?}"
+        );
+    }
+
+    /// The fetch asked with no credential, and a repository that answers
+    /// 401 to the anonymous read is refused with its named reason: never
+    /// retried on a handle that carries one.
+    #[test]
+    fn a_refusal_of_the_anonymous_fetch_is_named_and_never_retried_with_a_credential() {
+        let d = dir("entry-unauthorized");
+        installed_host(&d);
+        let (lines, err) = spawn("unauthorized", &d, true);
+        let (repo, _tag, package, _want) = release_entry();
+        let asks: Vec<&str> = said(&lines, "ASK").into_iter().filter(|l| l.ends_with(&repo)).collect();
+        assert_eq!(
+            asks,
+            [format!("ASK anonymous {repo}").as_str()],
+            "the entry's repository answered one anonymous handle, and no other was made for it"
+        );
+        let fetches = said(&lines, "FETCH");
+        assert_eq!(fetches.len(), 1, "one read, never a retry: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l == "PREPARE rc 1"),
+            "the update is refused: {lines:?}"
+        );
+        assert!(
+            err.contains(&format!(
+                "could not fetch the entry package {package} of {repo}: the credential is no longer good"
+            )),
+            "the refusal names the package, its repository, and the answer: {err}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "STUBS 0"),
+            "no unit was stopped or restarted: {lines:?}"
+        );
+    }
+
+    /// A package whose hash is the entry's own stands: the fetch asks for
+    /// the entry's repository, the tag of its own version, and the name the
+    /// published packages use, the staging place is written and taken
+    /// away, and nothing of the host was stopped or started by then.
+    #[test]
+    fn a_package_whose_hash_is_the_entry_s_is_fetched_and_stands() {
+        let d = dir("entry-match");
+        let (lines, _err) = spawn("match", &d, true);
+        assert!(
+            lines.iter().any(|l| l == "HOLDS ok"),
+            "the package whose hash is the entry's is not refused: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == &format!("FETCH {FIX_REPO} {FIX_TAG} {FIX_PACKAGE} at=0")),
+            "the location is derived from the entry's own repository, version and name, \
+             and no stop or restart child had been asked for when the fetch answered: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "ASK anonymous o/plugin"),
+            "the fetch asked with no credential: {lines:?}"
+        );
+        assert!(
+            said(&lines, "ASK named").is_empty(),
+            "no handle carrying a credential was ever made: {lines:?}"
+        );
+        // The package's staged bytes hashed to the entry's own: the law
+        // above stands only because the hash was read from the staging
+        // place, so the fetch wrote it whole.
+        let tmp = d.0.join("tmp");
+        let left: Vec<String> = fs::read_dir(&tmp)
+            .map(|dirs| {
+                dirs.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(left.is_empty(), "the update's staging place is its own: {left:?}");
+    }
+
+    /// With the plugins feature off, the update asks the entries'
+    /// repositories nothing and goes on with its run.
+    #[test]
+    fn with_the_plugins_feature_off_the_update_asks_the_entries_nothing() {
+        let d = dir("entry-feature-off");
+        installed_host(&d);
+        let (lines, _err) = spawn("feature-off", &d, false);
+        let (repo, _tag, _package, _want) = release_entry();
+        assert!(
+            !lines.iter().any(|l| l.starts_with("ASK") && l.ends_with(&repo)),
+            "the entries' repository was asked nothing: {lines:?}"
+        );
+        assert!(
+            said(&lines, "FETCH").is_empty(),
+            "no entry package was fetched: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "PREPARE planned"),
+            "the update went on with its run: {lines:?}"
+        );
+    }
+
+    /// Default entries that do not parse refuse the entry packages with a
+    /// named reason: the update cannot check a package against a file it
+    /// cannot read.
+    #[test]
+    fn default_entries_that_do_not_parse_refuse_the_entry_packages() {
+        let d = dir("entry-bad-defaults");
+        let (lines, _err) = spawn("bad-defaults", &d, true);
+        assert!(
+            lines.iter().any(|l| {
+                l.starts_with("HOLDS refused: update: the release's default entries are refused")
+            }),
+            "an unreadable release file refuses the check by name: {lines:?}"
+        );
+        assert!(
+            said(&lines, "FETCH").is_empty(),
+            "nothing is fetched from an unreadable release file: {lines:?}"
+        );
+    }
+}
