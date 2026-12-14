@@ -23,6 +23,10 @@ use tehas_ports::{Actor, Caller, CodeHost, Got, Scope, Site};
 /// instance's TEHAS_RELEASE_REPO names it.
 const RECORDED_REPO: &str = "tehas-app/tehas-rec-releases";
 
+/// The head of the REST route the corpus recorded, read as parts: the route
+/// itself belongs to the module that owns GitHub.
+const REST: &str = "/repos/";
+
 /// The recorded exchanges, beside the corpus in the adapter's fixtures.
 const EXCHANGES: &str =
     include_str!("../../../adapter/tests/fixtures/github-replay/exchanges.json");
@@ -55,7 +59,11 @@ fn stubs() -> PathBuf {
         key.display()
     );
     put(&dir.join("minisign"), &script, true);
-    put(&dir.join("docker"), "#!/bin/sh\nexit 1\n", true);
+    put(
+        &dir.join(tehas_core::testing::DOCKER_BIN),
+        "#!/bin/sh\nexit 1\n",
+        true,
+    );
     let path = env::var("PATH").unwrap_or_default();
     let prefix = format!("{}:", dir.display());
     if !path.starts_with(&prefix) {
@@ -101,7 +109,10 @@ fn put(path: &Path, body: &str, exe: bool) {
 /// it, and the history the switch to it left behind.
 fn home_2_0(d: &Dir) -> Host {
     d.file("versions/v2.0.0/VERSION", "v2.0.0\n");
-    d.file("state/release-history", "v2.0.0\n");
+    d.file(
+        Home::new(d.0.path()).state(State::ReleaseHistory),
+        "v2.0.0\n",
+    );
     unix_fs::symlink("versions/v2.0.0", d.0.join("current")).unwrap();
     Host {
         home: d.0.path().to_path_buf(),
@@ -163,10 +174,13 @@ fn current_names(d: &Dir) -> PathBuf {
     fs::read_link(d.0.join("current")).unwrap()
 }
 
+/// One exchange of the corpus, as it reads.
+type Exchange = serde_json::Value;
+
 /// The exchanges the corpus recorded for the releases read of the recorded
 /// instance.
-fn recorded_releases() -> Vec<serde_json::Value> {
-    let root: serde_json::Value = serde_json::from_str(EXCHANGES).expect("the replay corpus reads");
+fn recorded_releases() -> Vec<Exchange> {
+    let root: Exchange = serde_json::from_str(EXCHANGES).expect("the replay corpus reads");
     root["exchanges"]
         .as_array()
         .expect("the corpus holds its exchanges")
@@ -218,10 +232,13 @@ fn a_2_1_update_asked_from_a_2_0_install_is_taken_and_its_steps_run_in_the_order
         .expect("the corpus recorded the signed-in releases read");
     assert_eq!(body["outbound"]["origin"], "api");
     assert_eq!(body["outbound"]["method"], "GET");
-    assert_eq!(body["outbound"]["path"], "/repos/{owner}/{repo}/releases");
+    assert_eq!(
+        body["outbound"]["path"],
+        format!("{REST}{{owner}}/{{repo}}/releases")
+    );
     assert_eq!(
         body["sent"]["path"],
-        "/repos/tehas-app/tehas-rec-releases/releases"
+        format!("{REST}{RECORDED_REPO}/releases")
     );
     assert_eq!(body["sent"]["query"], "per_page=100&page=1");
     assert_eq!(
@@ -230,7 +247,7 @@ fn a_2_1_update_asked_from_a_2_0_install_is_taken_and_its_steps_run_in_the_order
         "the page and the size are both recorded"
     );
     assert!(recorded.iter().any(|e| e["form"] == "http"
-        && e["sent"]["path"] == "/repos/tehas-app/tehas-rec-releases/releases"
+        && e["sent"]["path"].as_str() == Some(format!("{REST}{RECORDED_REPO}/releases").as_str())
         && e["recording"]
             .as_str()
             .is_some_and(|r| r.starts_with("anonymous/"))),);
@@ -501,12 +518,8 @@ fn a_record_written_by_2_0_runs_on_2_1_without_the_retired_unit_names() {
         "units tehas-dispatch.timer tehas-review.timer tehas-mcp.service tehas-protolab.timer",
         "edge --force-recreate",
     ];
-    fs::create_dir_all(home.join("state")).unwrap();
-    fs::write(
-        Home::new(home).state(State::UpdatePending),
-        seed.join("\n") + "\n",
-    )
-    .unwrap();
+    let text = seed.join("\n") + "\n";
+    d.file(Home::new(home).state(State::UpdatePending), &text);
 
     // As 2.1 reads it: the names it retired are gone from the lines, the line
     // that named nothing live is gone, and what is left is all a step.
