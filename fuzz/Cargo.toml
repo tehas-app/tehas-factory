@@ -128,3 +128,9 @@ name = "adapter_frame"
 path = "fuzz_targets/adapter_frame.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "log_lines"
+path = "fuzz_targets/log_lines.rs"
+test = false
+doc = false
