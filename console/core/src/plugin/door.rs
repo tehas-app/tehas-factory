@@ -21,7 +21,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::plugin::gate::{self, Gated, NoAnswer, Reply};
 
@@ -728,11 +728,78 @@ fn send_channel(stream: &UnixStream, channel: &UnixStream) -> io::Result<()> {
         .map(|_| ())
 }
 
-/// Open the door: the asker's connection to the door's socket. Err names
-/// it `Down`: nobody is listening where the door should be, which is no
-/// answer (part 1.2), never a pass.
+/// The asker's own bound on opening the door: a socket that stands there
+/// with a backlog full of asks its door will not read must not stand in
+/// the asker's way forever. A connection the kernel will not hand over in
+/// this time is as gone as a socket that was never there: `Down`.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Open the door: the asker's connection to the door's socket, bound by
+/// [`CONNECT_TIMEOUT`]. Err names it `Down`: nobody is listening where the
+/// door should be, and a door that cannot be reached in its own time
+/// answers none, which is no answer (part 1.2), never a pass. The dial
+/// rides the same host the credentialed send rides: the socket is opened
+/// nonblocking, a pending dial is waited for with poll only to the bound,
+/// and the kernel's own verdict on the dial — refused, or a backlog full
+/// of asks the door will not read — lands as `Down`, never as a wait
+/// without one.
 pub fn connect(path: &Path) -> Result<UnixStream, Stopped> {
-    UnixStream::connect(path).map_err(|_| Stopped::Down)
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    use rustix::io::Errno;
+    use rustix::net::sockopt::socket_error;
+    use rustix::net::{
+        connect as dial, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+
+    let at = SocketAddrUnix::new(path).map_err(|_| Stopped::Down)?;
+    let sock = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(|_| Stopped::Down)?;
+    match dial(&sock, &at) {
+        Ok(()) | Err(Errno::ISCONN) => {}
+        // A unix dial against a listening socket usually lands on the
+        // first call; a pending one — the kernel is waiting out a full
+        // backlog — rides poll, never a blocking wait of its own.
+        Err(Errno::INPROGRESS) | Err(Errno::INTR) | Err(Errno::AGAIN) => {
+            let until = Instant::now() + CONNECT_TIMEOUT;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(Stopped::Down);
+                }
+                let timeout = Timespec {
+                    tv_sec: left.as_secs() as _,
+                    tv_nsec: left.subsec_nanos() as _,
+                };
+                let mut fds = [PollFd::new(&sock, PollFlags::OUT)];
+                match poll(&mut fds, Some(&timeout)) {
+                    Ok(0) => return Err(Stopped::Down),
+                    Ok(_) => break,
+                    // A handled signal only interrupts the wait; the bound
+                    // lives in the clock above, so the poll starts again.
+                    Err(Errno::INTR) => continue,
+                    Err(_) => return Err(Stopped::Down),
+                }
+            }
+        }
+        Err(_) => return Err(Stopped::Down),
+    }
+    // Writable can carry the kernel's verdict too: a refused dial and a
+    // dial through a full backlog both surface here as the socket's own
+    // error, and both mean the same thing to the asker as a socket that
+    // was never there.
+    socket_error(&sock)
+        .map_err(|_| Stopped::Down)?
+        .map_err(|_| Stopped::Down)?;
+    // The asker reads and writes the stream in its own time, with its own
+    // timeouts: the dial's nonblocking goes away with the dial.
+    let stream = UnixStream::from(sock);
+    stream.set_nonblocking(false).map_err(|_| Stopped::Down)?;
+    Ok(stream)
 }
 
 /// How a gate reads one ask of the operator: the bytes of an answer that
@@ -767,21 +834,46 @@ fn mapped(answer: Answer) -> Result<Vec<u8>, Stopped> {
 /// other is dropped and the read goes on. The connection ending before a
 /// matching answer, or an answer that comes cut, is `Crashed`; silence
 /// past `limit` is `Late`; the answer's own bytes come back as `Ok`.
+///
+/// `limit` bounds the whole ask, every part of it: the write of the ask
+/// and its channel shares the bound, so a door that accepts and never
+/// reads cannot hold the asker's bytes in its buffer forever; and the
+/// reads share one bound too, so a door that dribbles frames the asker
+/// must drop can hold the read no longer than `limit` all told, however
+/// many frames it sends.
 pub fn ask(
     stream: &mut UnixStream,
     a: &Ask,
     channel: &UnixStream,
     limit: Duration,
 ) -> Result<Vec<u8>, Stopped> {
+    let deadline = Instant::now() + limit;
     stream
         .set_read_timeout(Some(limit))
         .map_err(|_| Stopped::Crashed)?;
-    // The ask and its channel go out whole. A write or a send that
-    // fails ends the ask at once, with the ending a failed read of the
-    // same stream answers: nothing went out, so nothing waits.
+    // The ask and its channel go out whole, and within the ask's own
+    // bound: a door that accepts and never reads its backlog holds the
+    // write, and that is the door's silence, not the asker's endless wait.
+    // A write or a send that fails or stalls ends the ask at once, with
+    // the ending a failed read of the same stream answers: nothing went
+    // out, so nothing waits.
+    stream
+        .set_write_timeout(Some(limit))
+        .map_err(|_| Stopped::Crashed)?;
     write_ask(stream, a).map_err(|_| Stopped::Crashed)?;
     send_channel(stream, channel).map_err(|_| Stopped::Crashed)?;
     loop {
+        // The bound is the ask's whole life, not each read's: what is
+        // left of it bounds the next read, and when nothing is left the
+        // answer that never came is `Late`, however lively the frames
+        // that passed were.
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Stopped::Late);
+        }
+        stream
+            .set_read_timeout(Some(left))
+            .map_err(|_| Stopped::Crashed)?;
         match read_answer(stream) {
             Ok((key, id, answer)) if key == a.key && id == a.id => return mapped(answer),
             // The door's own refusal of a peer or an ask it never read:
@@ -801,14 +893,15 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::{
-        ask, door_sock_path, gate_of, read_answer, read_head, write_ask, Answer, Ask, Cause, Ended,
-        Stopped, DOOR_SOCKET, KIND_ASK,
+        ask, connect, door_sock_path, gate_of, read_answer, read_head, write_ask, Answer, Ask,
+        Cause, Ended, Stopped, DOOR_SOCKET, KIND_ASK,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     fn law_ask(key: u64) -> Ask {
         let mut a = Ask::new(
@@ -942,6 +1035,98 @@ mod tests {
             path,
             PathBuf::from("/run/tehas/instance/sock/op.sock"),
             "the door's path is its name under the sock directory"
+        );
+    }
+
+    /// The bound of an ask is its whole life, not each read's (part 1.2):
+    /// a door that keeps the connection lively with frames the asker must
+    /// drop — an answer of another key, one after another — can hold the
+    /// read no longer than `limit` all told, however many frames it sends.
+    /// The silence past the bound reads as `Late`, as the quietest door's
+    /// does: a busy wire is no answer either.
+    #[test]
+    fn a_dribbling_door_is_answered_late_at_the_asks_own_bound() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let dribble = thread::spawn(move || {
+            let mut n = 0u64;
+            loop {
+                let frame = Answer::Returned(b"dribble".to_vec())
+                    .encode(99 + n, 1)
+                    .expect("a frame");
+                if door_end.write_all(&frame).is_err() {
+                    return;
+                }
+                n += 1;
+                if n.is_multiple_of(64) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let at = Instant::now();
+        let answer = ask(&mut asker, &a, &ours, Duration::from_millis(300));
+        assert!(
+            matches!(answer, Err(Stopped::Late)),
+            "the dribbling door ends the ask as Late, got {answer:?}"
+        );
+        assert!(
+            at.elapsed() < Duration::from_secs(30),
+            "the bound, not the door's liveliness, ended the ask: {:?}",
+            at.elapsed()
+        );
+        drop(asker);
+        dribble
+            .join()
+            .expect("the dribbling ends with its connection");
+    }
+
+    /// The bound shares its time with the way out, not only the way in:
+    /// a door that takes the connection and never reads its backlog
+    /// cannot hold the asker's bytes in its buffer for good. The ask of a
+    /// fat component against such a door ends at the bound as `Crashed`,
+    /// in the ask's own time, instead of standing in the write forever.
+    #[test]
+    fn a_door_that_never_reads_is_answered_crashed_at_the_asks_bound() {
+        let keep = crate::testdir::TestDir::new("door-never-reads");
+        let path = keep.path().join(DOOR_SOCKET);
+        let _listener = UnixListener::bind(&path).expect("a door that will not read");
+        let mut asker = UnixStream::connect(&path).expect("the connection is taken");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let mut a = law_ask(42);
+        // More bytes than any socket buffer holds: the write must stand.
+        a.component = vec![0u8; 8 << 20];
+        let at = Instant::now();
+        let answer = ask(&mut asker, &a, &ours, Duration::from_millis(500));
+        assert!(
+            matches!(answer, Err(Stopped::Crashed)),
+            "the unread ask ends as Crashed, got {answer:?}"
+        );
+        assert!(
+            at.elapsed() < Duration::from_secs(30),
+            "the bound, not the backlog, ended the write: {:?}",
+            at.elapsed()
+        );
+    }
+
+    /// A door that is not there is `Down`, and so is a plain file where
+    /// the door should stand: the asker's way to the door answers the
+    /// absence as no answer, in its own time, never standing in it.
+    #[test]
+    fn a_door_that_is_not_there_or_is_no_socket_is_down() {
+        let keep = crate::testdir::TestDir::new("door-absent");
+        let missing = keep.path().join("gone.sock");
+        let not_socket = keep.path().join("not-a-sock");
+        std::fs::write(&not_socket, b"no socket here").expect("a plain file stands");
+        let gone = connect(&missing);
+        assert!(
+            matches!(gone, Err(Stopped::Down)),
+            "no socket where the door stands is Down, got {gone:?}"
+        );
+        let file = connect(&not_socket);
+        assert!(
+            matches!(file, Err(Stopped::Down)),
+            "a file that is no socket is Down, got {file:?}"
         );
     }
 }
