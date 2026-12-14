@@ -30,6 +30,10 @@ const PACKAGE_LIMIT: u64 = 600;
 /// The most bytes one entry package may hold: far above any published
 /// package, so a larger answer is refused before it is written.
 const PACKAGE_MAX: u64 = 1 << 26;
+/// The most files the check counts under `dist/`: far above any published
+/// package's dist, so a package listing more is refused as a flood rather
+/// than unpacked.
+const DIST_FILES_MAX: usize = 1024;
 
 /// The published package of an entry: the release asset of the entry's own
 /// version, named as the plugin's releases name their packages:
@@ -171,11 +175,157 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::*;
 
-    /// The bytes a published package answers with, and other bytes
-    /// answering in its place. The laws hash them at run time, so no long
-    /// hexadecimal word stands in this file.
-    const PACKAGE_BYTES: &[u8] = b"the package the entry names\n";
-    const TAMPERED_BYTES: &[u8] = b"a package answering for another\n";
+    /// The one file a published package stands on, and the bytes answering
+    /// in its place. The laws pack these into real packages and hash them
+    /// at run time through the producer's own rule, so no long hexadecimal
+    /// word stands in this file.
+    const DIST_FILE: &str = "dist/wasm/adapter.wasm";
+    const WASM_BYTES: &[u8] = b"the plugin's own wasm\n";
+    const TAMPERED_BYTES: &[u8] = b"wasm answering for another\n";
+    /// A file a package may carry beside its dist, which the check reads
+    /// never.
+    const SIDE_FILE: &str = "README.md";
+    const SIDE_BYTES: &[u8] = b"a readme beside the dist\n";
+
+    /// The files of a package the entry names: the one dist file, whole.
+    fn named_files() -> Vec<(String, Vec<u8>)> {
+        vec![(DIST_FILE.to_string(), WASM_BYTES.to_vec())]
+    }
+
+    /// The files of a package answering for another: the same name, other
+    /// bytes under it.
+    fn tampered_files() -> Vec<(String, Vec<u8>)> {
+        vec![(DIST_FILE.to_string(), TAMPERED_BYTES.to_vec())]
+    }
+
+    /// A place of the laws' own to pack in, cut by the process id and a
+    /// word, so laws running side by side never share a name.
+    fn work_place(word: &str) -> PathBuf {
+        let work = std::env::temp_dir().join(format!(
+            "entry-pack-{}-{word}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(work.join("tree")).expect("the packing place is there");
+        work
+    }
+
+    /// Pack named places of the work's tree into a real published package:
+    /// the bytes of a tar.gz made by the same tar the host's check reads
+    /// with. `extra` carries any option the law's shape needs of tar
+    /// itself, put before the member names.
+    fn pack(work: PathBuf, members: &[String], extra: &[String]) -> Vec<u8> {
+        let tgz = work.join("package.tgz");
+        let mut args: Vec<String> = vec![
+            "-czf".into(),
+            tgz.display().to_string(),
+            "-C".into(),
+            work.join("tree").display().to_string(),
+        ];
+        args.extend(extra.iter().cloned());
+        args.extend(members.iter().cloned());
+        let made = Command::new("tar")
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("tar runs");
+        assert!(
+            made.status.success(),
+            "the package packs: {}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let bytes = fs::read(&tgz).expect("the packed package stands");
+        let _ = fs::remove_dir_all(&work);
+        bytes
+    }
+
+    /// Pack files into a real published package: the bytes of a tar.gz
+    /// whose members stand at the names given, each top-level place of
+    /// them a member of the archive as a published package's tree is.
+    fn a_package(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let work = work_place("pack");
+        let mut members: Vec<String> = Vec::new();
+        for (name, bytes) in files {
+            let to = work.join("tree").join(name);
+            fs::create_dir_all(
+                to.parent().expect("every file packs under a place"),
+            )
+            .expect("the file's place is there");
+            fs::write(&to, bytes).expect("the file stands to pack");
+            let top = name
+                .split('/')
+                .next()
+                .expect("every file has a name")
+                .to_string();
+            if !members.contains(&top) {
+                members.push(top);
+            }
+        }
+        pack(work, &members, &[])
+    }
+
+    /// A package with an empty dist place and nothing else: every rule of
+    /// the unpack passes it, and it is the hash's own leg that has no file
+    /// under dist to name.
+    fn a_package_without_dist() -> Vec<u8> {
+        let work = work_place("nodist");
+        fs::create_dir_all(work.join("tree").join("dist")).expect("the empty dist place is there");
+        pack(work, &["dist".to_string()], &[])
+    }
+
+    /// The named package with a readme standing beside the dist tree: a
+    /// plain file outside dist, which the unpack lets stand nowhere.
+    fn a_package_beyond_dist() -> Vec<u8> {
+        a_package(&[(DIST_FILE, WASM_BYTES), (SIDE_FILE, SIDE_BYTES)])
+    }
+
+    /// The named package with a link standing in its dist: a member that
+    /// answers for a file of another kind, which the unpack reads never.
+    fn a_package_with_a_link() -> Vec<u8> {
+        let work = work_place("link");
+        let dist = work.join("tree").join("dist");
+        fs::create_dir_all(dist.join("wasm")).expect("the dist place is there");
+        fs::write(dist.join("wasm").join("adapter.wasm"), WASM_BYTES)
+            .expect("the file stands to pack");
+        symlink("/etc/passwd", dist.join("escape")).expect("the link stands to pack");
+        pack(work, &["dist".to_string()], &[])
+    }
+
+    /// The named package with its file's name climbing out of the dist
+    /// place: GNU tar stores a member's internal parent step as written,
+    /// so the listing itself carries the climb.
+    fn a_package_with_a_parent_step() -> Vec<u8> {
+        let work = work_place("parent");
+        let dist = work.join("tree").join("dist");
+        fs::create_dir_all(dist.join("wasm")).expect("the dist place is there");
+        fs::write(dist.join("wasm").join("adapter.wasm"), WASM_BYTES)
+            .expect("the file stands to pack");
+        pack(
+            work,
+            &["dist".to_string()],
+            &["-P".into(), "--transform=s|wasm|../escape|".into()],
+        )
+    }
+
+    /// The named shape with the dist file grown past the read bound of its
+    /// kind: the listing names the size before any byte is read out.
+    fn a_package_over_its_bound() -> Vec<u8> {
+        let big = vec![b'x'; tehas_core::plugin::dist::read_max(DIST_FILE) as usize + 1];
+        a_package(&[(DIST_FILE, &big)])
+    }
+
+    /// The named shape with one file under dist more than the check counts:
+    /// a flood is refused as a flood, never unpacked.
+    fn a_package_of_too_many_files() -> Vec<u8> {
+        let files: Vec<(String, Vec<u8>)> = (0..=super::DIST_FILES_MAX)
+            .map(|i| (format!("dist/f-{i:05}.txt"), b"one line\n".to_vec()))
+            .collect();
+        let named: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        a_package(&named)
+    }
 
     /// The fixture entry's repository, plugin and version.
     const FIX_REPO: &str = "o/plugin";
@@ -427,12 +577,23 @@ mod tests {
         let home = PathBuf::from(env::var("TEHAS_ENTRY_HOME").expect("the law's home"));
         let plan = PathBuf::from(env::var("TEHAS_ENTRY_PLAN").expect("the law's plan"));
         let stublog = PathBuf::from(env::var("TEHAS_ENTRY_STUBLOG").expect("the law's stub log"));
+        // Every package the fixture answers with is a real published
+        // package in shape: a tar.gz whose members stand at the names the
+        // plugin's releases publish, made by the host's own tar.
+        let named = a_package(&[("dist/wasm/adapter.wasm", WASM_BYTES)]);
+        let tampered = a_package(&[("dist/wasm/adapter.wasm", TAMPERED_BYTES)]);
         let (entry_repo, served, fail) = match law {
-            "mismatch" => (release_entry().0, TAMPERED_BYTES, None),
-            "unauthorized" => (release_entry().0, PACKAGE_BYTES, Some(Outcome::SignedOut)),
-            "feature-off" => (release_entry().0, PACKAGE_BYTES, None),
-            "match" => (FIX_REPO.to_string(), PACKAGE_BYTES, None),
-            "bad-defaults" => (FIX_REPO.to_string(), PACKAGE_BYTES, None),
+            "mismatch" => (release_entry().0, tampered, None),
+            "unauthorized" => (release_entry().0, named.clone(), Some(Outcome::SignedOut)),
+            "feature-off" => (release_entry().0, named.clone(), None),
+            "match" | "differ" => (FIX_REPO.to_string(), named.clone(), None),
+            "no-dist" => (FIX_REPO.to_string(), a_package_without_dist(), None),
+            "beyond" => (FIX_REPO.to_string(), a_package_beyond_dist(), None),
+            "linked" => (FIX_REPO.to_string(), a_package_with_a_link(), None),
+            "parent" => (FIX_REPO.to_string(), a_package_with_a_parent_step(), None),
+            "oversized" => (FIX_REPO.to_string(), a_package_over_its_bound(), None),
+            "too-many" => (FIX_REPO.to_string(), a_package_of_too_many_files(), None),
+            "bad-defaults" => (FIX_REPO.to_string(), named, None),
             other => panic!("no entry law {other}"),
         };
         let fixture = Fixture {
@@ -446,22 +607,32 @@ mod tests {
         };
         let site = fixture.site();
         match law {
-            "match" | "bad-defaults" => {
+            "match" | "differ" | "no-dist" | "beyond" | "linked" | "parent" | "oversized"
+            | "too-many" | "bad-defaults" => {
                 let host = Host {
                     home,
                     image: String::new(),
                     from: String::new(),
                 };
-                let defaults = if law == "match" {
-                    defaults_of(
-                        FIX_REPO,
-                        FIX_PLUGIN,
-                        FIX_VERSION,
-                        &sha256_hex(PACKAGE_BYTES),
-                    )
-                } else {
+                // The entry's dist hash is the producer's own number: the
+                // listing digest the core hasher gives the files the
+                // package was packed from, never a hash of the package's
+                // raw bytes. Every law of the unpack shapes names that
+                // same honest number, so each refusal can rest on nothing
+                // but the shape of the package itself.
+                let want = tehas_core::plugin::dist::sha256(&named_files());
+                let defaults = if law == "bad-defaults" {
                     "{ not the default entries".to_string()
+                } else {
+                    defaults_of(FIX_REPO, FIX_PLUGIN, FIX_VERSION, &want)
                 };
+                if law == "differ" {
+                    // The ruling's leg: the child says the raw-bytes hash
+                    // of the very bytes it serves, and the law compares it
+                    // with the entry's number outside, where a failed
+                    // comparison reds the law itself.
+                    tehas_core::outln!("RAW {}", sha256_hex(&served));
+                }
                 match holds(&defaults, &host, &site) {
                     Ok(()) => tehas_core::outln!("HOLDS ok"),
                     Err(whys) => {
@@ -581,7 +752,6 @@ mod tests {
         installed_host(&d);
         let (lines, err) = spawn("mismatch", &d, true);
         let (repo, tag, package, want) = release_entry();
-        let got = sha256_hex(TAMPERED_BYTES);
         assert!(
             lines
                 .iter()
@@ -607,11 +777,13 @@ mod tests {
             }),
             "the refusal comes before the update moves any code: {lines:?}"
         );
+        let got = tehas_core::plugin::dist::sha256(&tampered_files());
         assert!(
             err.contains(&format!(
                 "the entry package {package} is refused: its sha256 {got} does not match the entry's {want}"
             )),
-            "the refusal names the package and both hashes: {err}"
+            "the refusal names the package and both hashes, the listing digest \
+             among them: {err}"
         );
         assert!(
             lines.iter().any(|l| l == "STUBS 0"),
@@ -703,20 +875,191 @@ mod tests {
             said(&lines, "ASK named").is_empty(),
             "no handle carrying a credential was ever made: {lines:?}"
         );
-        // The package's staged bytes hashed to the entry's own: the law
-        // above stands only because the hash was read from the staging
-        // place, so the fetch wrote it whole.
-        let tmp = d.0.join("tmp");
-        let left: Vec<String> = fs::read_dir(&tmp)
+        // The package's unpacked dist listed to the entry's own: the law
+        // above stands only because the files were read out of the staged
+        // package, so the fetch wrote it whole.
+        assert!(
+            left_staging(&d).is_empty(),
+            "the update's staging place is its own: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// The staging places of an update's own left under the host's tmp.
+    fn left_staging(d: &super::super::testing::Dir) -> Vec<String> {
+        fs::read_dir(d.0.join("tmp"))
             .map(|dirs| {
                 dirs.filter_map(|e| e.ok())
                     .map(|e| e.file_name().to_string_lossy().into_owned())
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// A refusal the child printed that says `needle`.
+    fn refused(lines: &[String], needle: &str) -> bool {
+        lines
+            .iter()
+            .any(|l| l.starts_with("HOLDS refused:") && l.contains(needle))
+    }
+
+    /// The one read the fixture package answers with, said as the child
+    /// says it.
+    fn one_fetch(lines: &[String]) {
         assert!(
-            left.is_empty(),
-            "the update's staging place is its own: {left:?}"
+            lines
+                .iter()
+                .any(|l| l == &format!("FETCH {FIX_REPO} {FIX_TAG} {FIX_PACKAGE} at=0")),
+            "the package was read once, anonymously: {lines:?}"
+        );
+    }
+
+    /// The ruling's own leg, red first against a check of raw bytes: the
+    /// package whose dist files list to the entry's number stands, even
+    /// though the package's own bytes hash to something else entirely. The
+    /// child says the raw-bytes hash of the very bytes it serves, and the
+    /// law demands the two numbers differ: the check can only pass by
+    /// hashing the dist files, never the package.
+    #[test]
+    fn the_check_holds_the_dist_listing_of_the_package_and_not_the_package_itself() {
+        let d = dir("entry-differ");
+        let (lines, _err) = spawn("differ", &d, true);
+        assert!(
+            lines.iter().any(|l| l == "HOLDS ok"),
+            "the package whose unpacked dist lists to the entry's hash is not refused: {lines:?}"
+        );
+        let raw: Vec<&str> = said(&lines, "RAW ");
+        assert_eq!(raw.len(), 1, "the child named its served bytes once: {lines:?}");
+        let listing = tehas_core::plugin::dist::sha256(&named_files());
+        assert_ne!(
+            raw[0].strip_prefix("RAW ").expect("the word after the mark"),
+            listing,
+            "the fixture is worthless unless the package's own hash and the \
+             listing digest of its dist files differ"
+        );
+        one_fetch(&lines);
+        assert!(
+            said(&lines, "ASK named").is_empty(),
+            "no handle carrying a credential was ever made: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed all the same: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// A package whose dist place holds no file at all is refused: the
+    /// entry's hash names files, and this package has none to read them
+    /// from. The fetch happened once, and the staging place is gone.
+    #[test]
+    fn a_package_with_no_file_under_dist_refuses_the_update() {
+        let d = dir("entry-nodist");
+        let (lines, _err) = spawn("no-dist", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "no file under dist"),
+            "a package with an empty dist is refused by that name: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// A plain file standing outside dist refuses the unpack, even when
+    /// the dist files themselves are the ones the entry names: nothing of
+    /// the package may land outside the dist place, so a package that
+    /// carries such a file is refused whole.
+    #[test]
+    fn a_package_that_stands_a_file_outside_dist_refuses_the_update() {
+        let d = dir("entry-beyond");
+        let (lines, _err) = spawn("beyond", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "outside the dist place"),
+            "a file outside dist is refused by that name, over honest dist files: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// A link inside the package refuses the unpack: a member answering
+    /// for a file of another kind is never read, and never hashed.
+    #[test]
+    fn a_package_whose_dist_holds_a_link_refuses_the_update() {
+        let d = dir("entry-linked");
+        let (lines, _err) = spawn("linked", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "the link"),
+            "a link in the package is refused by that name: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// A member whose name climbs out of the dist place refuses the unpack:
+    /// the listing itself carries the parent step, and the check reads it
+    /// there and refuses, before any byte of the package is read out.
+    #[test]
+    fn a_package_whose_file_climbs_out_of_the_dist_place_refuses_the_update() {
+        let d = dir("entry-parent");
+        let (lines, _err) = spawn("parent", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "outside the dist place"),
+            "a name that climbs out of dist is refused by that name: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// A dist file the listing sizes past the read bound of its kind
+    /// refuses the unpack: the bound is read from the listing, so the
+    /// oversized member is refused before its bytes are read out at all.
+    #[test]
+    fn a_package_whose_file_is_over_its_bound_refuses_the_update() {
+        let d = dir("entry-oversized");
+        let (lines, _err) = spawn("oversized", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "over the read bound"),
+            "a file past the bound of its kind is refused by that name: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
+        );
+    }
+
+    /// A package holding more files under dist than the check counts is
+    /// refused as a flood: the count is taken from the listing, and no
+    /// member of such a package is read out.
+    #[test]
+    fn a_package_holding_more_files_than_the_check_counts_refuses_the_update() {
+        let d = dir("entry-toomany");
+        let (lines, _err) = spawn("too-many", &d, true);
+        one_fetch(&lines);
+        assert!(
+            refused(&lines, "files under dist"),
+            "a flood of dist files is refused by that name: {lines:?}"
+        );
+        assert!(
+            left_staging(&d).is_empty(),
+            "the staging place was removed: {:?}",
+            left_staging(&d)
         );
     }
 
