@@ -1,6 +1,8 @@
 //! The 4.1 law list against fixture signed lists (plugin spec 2.0.0 part
 //! 4.1; tehas-app/tehas-factory#3302): a badly signed list changes nothing
-//! and warns; a list with a lower serial is discarded; a revoked commit
+//! and warns; a list with a lower serial is discarded; the law list
+//! carries the refusal of an equal serial over other bytes, in the accept
+//! rule and the auto-approval gate alike; a revoked commit
 //! stops receiving new port calls within the tick; a list not refreshed
 //! for 4 hours warns and holds nothing, even when its signing time is
 //! weeks old; a revoked adapter commit falls back to the newest
@@ -373,14 +375,150 @@ fn a_lower_serial_is_discarded() {
     );
     assert_eq!(out, Err(Discard::SerialLower { got: 6, want: 7 }));
     // The same serial is allowed: a candidate is accepted when its serial
-    // is at least the accepted one.
+    // is at least the accepted one. Its bytes are the accepted list's:
+    // the digest the edge computed for them is what the equal serial
+    // answers with.
     let same = accept_candidate(
         &accepted,
         accepted_outcome(&list_bytes_of(7)),
-        &"c".repeat(64),
+        accepted.digest(),
         now(),
     );
     assert!(same.is_ok());
+}
+
+/// The companion of the lower serial law: the floor of 4.1 is "at
+/// least", not "greater than". A candidate at exactly the accepted
+/// serial, over the accepted list's own bytes, is accepted, and the
+/// merged record keeps that serial. A candidate above the floor keeps
+/// its own serial: the equal case alone cannot tell which serial is
+/// kept, both answers are 7 there. The serial of the release's default
+/// file rises with every change to the file by the discipline of the
+/// file's maker: the reader alone sees one file at a time and cannot
+/// hold a rise across two of them.
+#[test]
+fn an_equal_serial_at_the_same_bytes_is_accepted_at_least_not_greater() {
+    let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
+    // The accepted list's own digest: the same list, again, at its own
+    // serial.
+    let next = accept_candidate(
+        &accepted,
+        accepted_outcome(&list_bytes_of(7)),
+        accepted.digest(),
+        now(),
+    )
+    .expect("a candidate at the accepted serial is at least it");
+    assert_eq!(next.serial, 7, "the accept keeps the serial it was given");
+    // Above the floor the answer is not in doubt: the merge keeps the
+    // candidate's serial, not the accepted one.
+    let above = accept_candidate(
+        &accepted,
+        accepted_outcome(&list_bytes_of(9)),
+        &"c".repeat(64),
+        now(),
+    )
+    .expect("9 is above the floor of 7");
+    assert_eq!(above.serial, 9, "the merge keeps the candidate serial");
+}
+
+/// The floor is "at least" over the accepted list's own bytes, not over
+/// any bytes: a validly signed candidate at the accepted serial whose
+/// bytes differ is one serial signed over two lists, and is refused.
+/// The refusal names the equal serial and both digests. Bytes to digest
+/// is the edge's contract, and core keys on the supplied digest: the law
+/// supplies one the edge would compute for other bytes.
+#[test]
+fn an_equal_serial_with_other_bytes_is_refused() {
+    let accepted = record_with(Vec::new(), vec![active("review", COMMIT)]);
+    // One plugin row renamed: different bytes at the same serial, the
+    // port still signing it.
+    let changed = String::from_utf8(fixture_list(7))
+        .expect("utf8")
+        .replace("review-old", "review-new");
+    let out = accept_candidate(
+        &accepted,
+        accepted_outcome(changed.as_bytes()),
+        &"c".repeat(64),
+        now(),
+    );
+    match out {
+        Err(Discard::SerialEqualBytesDiffer { serial, got, want }) => {
+            assert_eq!(serial, 7, "the equal serial is named");
+            assert_eq!(got, "c".repeat(64), "the candidate digest is named");
+            assert_eq!(want, accepted.digest(), "the accepted digest is named");
+        }
+        other => panic!("expected the refusal of the equal serial, got {other:?}"),
+    }
+}
+
+/// The twin of the accept law in the auto-approval gate: a validly
+/// signed candidate at the accepted serial whose bytes differ is one
+/// serial signed over two lists, and the gate must refuse it too. It
+/// can never auto-approve a pin from bytes the accept rule would
+/// discard.
+#[test]
+fn auto_approval_refuses_an_equal_serial_with_other_bytes() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    // One plugin row renamed: different bytes at the same serial, the
+    // port still signing them, and a digest the edge would compute for
+    // bytes other than the accepted list's.
+    let changed = String::from_utf8(fixture_list(7))
+        .expect("utf8")
+        .replace("review-old", "review-new");
+    let fake = Fake(accepted_outcome(changed.as_bytes()));
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: changed.as_bytes(),
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin_ok(),
+            accepted: &accepted,
+            candidate_digest: &"c".repeat(64),
+            now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
+        },
+    );
+    assert_eq!(
+        out,
+        AutoApproval::Refused(AutoApprovalRefusal::SerialEqualBytesDiffer {
+            serial: 7,
+            got: "c".repeat(64),
+            want: accepted.digest().to_string(),
+        })
+    );
+}
+
+/// The equal case with the identical list keeps answering as it does
+/// today: the accepted list, again, at its own serial re-verifies and
+/// approves its pin.
+#[test]
+fn auto_approval_re_verifies_the_accepted_list_at_its_own_serial() {
+    let accepted = record_with(Vec::new(), Vec::new());
+    let fake = Fake(accepted_outcome(&list_bytes_of(7)));
+    let out = check_auto_approval(
+        &fake,
+        &ApprovalCase {
+            list: &list_bytes_of(7),
+            bundle: b"b",
+            allowed: &[allowed()],
+            pin: &pin_ok(),
+            accepted: &accepted,
+            candidate_digest: &accepted.digest,
+            now: now(),
+            manifest_version: manifest_version(),
+            plugin: "review",
+        },
+    );
+    assert_eq!(
+        out,
+        AutoApproval::Approved {
+            serial: 7,
+            commit: COMMIT.to_string(),
+            dist_sha256: HASH.to_string(),
+        }
+    );
 }
 
 #[test]
@@ -423,14 +561,15 @@ fn an_accept_keeps_what_runs_and_merges_revocations() {
         "1111111111111111111111111111111111111111"
     ));
     // A restore of an older state that dropped the row keeps it revoked:
-    // revocations merge, never drop.
+    // revocations merge, never drop. The restored list sits above the
+    // floor: an equal serial over other bytes is the refusal's own case.
     let again = accept_candidate(
         &next,
-        accepted_outcome(&list_bytes_of(8)),
+        accepted_outcome(&list_bytes_of(9)),
         &"d".repeat(64),
         now(),
     )
-    .expect("same serial again");
+    .expect("9 is above the floor of 8");
     assert_eq!(again.revocations.len(), 1, "the revocation stays");
     assert_eq!(again.revocations[0].reason.as_deref(), Some("withdrawn"));
 }
@@ -925,6 +1064,27 @@ fn blessed_only_for_a_listed_immutable_id() {
     let run =
         run_at_seam(&list, &defaults, "review", None, &blessing).expect("the list entry runs");
     assert_eq!(run.source, EntrySource::List);
+}
+
+/// The seam's caller reads the answer's own words: the repository it was
+/// asked for, and the numeric id the code host answered for that
+/// repository. The accessors answer only what
+/// [`RepositoryAnswer::from_code_host`] tied together: the asked name is
+/// the one the caller asked and the code host confirmed, and the id is
+/// the numeric answer, never the `node_id` the fixture's answer also
+/// carries. A caller cannot point either at another repository or
+/// another id: the fields stay private.
+#[test]
+fn the_answer_keeps_its_repository_and_its_answered_id_for_its_caller() {
+    let answer = answer_for(REVIEW_REPO, BLESSED_ID);
+    assert_eq!(answer.asked(), REVIEW_REPO);
+    assert_eq!(answer.id(), BLESSED_ID);
+    // Another repository, another answer: each keeps its own pair.
+    let other_repo = "someone-else/plugin-review";
+    let other = answer_for(other_repo, OTHER_ID);
+    assert_eq!(other.asked(), other_repo);
+    assert_eq!(other.id(), OTHER_ID);
+    assert_ne!(answer.id(), other.id(), "the id answers its own repository");
 }
 
 #[test]
@@ -3118,10 +3278,11 @@ fn a_grant_dropped_in_a_patch_comes_back_only_with_a_minor() {
 }
 
 /// R6: a version carrying a pre-release is measured against the highest
-/// taken release on its whole major.minor line, above or below its own
-/// version, so a new commit cannot arrive as a pre-release of a taken
-/// patch and widen grants through the gap below that patch. A plain
-/// version keeps the highest taken release below it.
+/// and, by the mirror, the lowest taken release on its whole major.minor
+/// line, above or below its own version, so a new commit cannot arrive
+/// as a pre-release of a taken patch and widen grants through the gap
+/// below that patch, nor through the gap above it. A plain version keeps
+/// the highest taken release below and the lowest above.
 #[test]
 fn a_pre_release_is_measured_against_the_highest_taken_on_its_line() {
     // A wide 1.2.0, then a 1.2.1 taken narrow: the rc of that patch asks
@@ -3187,6 +3348,27 @@ fn a_pre_release_is_measured_against_the_highest_taken_on_its_line() {
     assert_eq!(
         release_check(&lower, rc.plugins[0].name.as_str(), &named_vetted(&rc)),
         Ok(())
+    );
+    // The mirror side: 1.2.2 taken wide and 1.2.0 taken narrow, the rc
+    // of the middle patch asks menu. The highest taken on the line asked
+    // it, so the rule below passes; the lowest taken did not, so the
+    // mirror refuses.
+    let high = accept(
+        &record_with(Vec::new(), Vec::new()),
+        &release_list(8, "1.2.2", THIRD, &["view", "menu"]),
+    );
+    let line = accept(&high, &release_list(9, "1.2.0", COMMIT, &["view"]));
+    let rc = release_list(10, "1.2.1-rc.1", OTHER, &["view", "menu"]);
+    let rc_entry = rc.plugins[0].vetted.clone().expect("vetted");
+    assert_eq!(
+        release_check(&line, rc.plugins[0].name.as_str(), &rc_entry),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: rc_entry.repo.clone(),
+            version: "1.2.1-rc.1".to_string(),
+            higher: "1.2.0".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "the lowest taken release on the line measures the rc too"
     );
 }
 
@@ -3350,6 +3532,11 @@ fn which_of(
     )
 }
 
+/// R7: the order of the rows within one list changes nothing. The order
+/// of whole lists does matter since tehas-app/tehas-factory#4712: a
+/// binding is measured when it is first taken, so which list takes a
+/// release first decides what it is measured against. The law holds the
+/// row order and names the list-order contrast.
 #[test]
 fn release_memory_does_not_depend_on_row_order() {
     // The lenses' lists: a 1.2.1 that grows a grant over the 1.2.0 of the
@@ -3396,6 +3583,43 @@ fn release_memory_does_not_depend_on_row_order() {
         let grown_entry = named_entry(&grown_first, grown);
         assert_eq!(check(&a, grown, &grown_entry), Ok(()), "{grown}");
     }
+    // The contrast, by name: the order of whole lists matters. Taken
+    // wide first, the higher narrow release runs against it; taken
+    // narrow first, it bounds the line and the mirror refuses the wide
+    // lower one.
+    let empty = record_with(Vec::new(), Vec::new());
+    let wide_row = (
+        "review",
+        release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+    );
+    let narrow_row = ("review", release_entry("1.2.1", OTHER, &["view"], None));
+    let wide_low = rows_list(8, std::slice::from_ref(&wide_row));
+    let narrow_high = rows_list(9, std::slice::from_ref(&narrow_row));
+    let both = accept(&accept(&empty, &wide_low), &narrow_high);
+    assert!(
+        both.releases
+            .iter()
+            .any(|r| r.version == "1.2.0" && r.taken && r.grants.len() == 2)
+            && both
+                .releases
+                .iter()
+                .any(|r| r.version == "1.2.1" && r.taken),
+        "taken wide first, both run: {:?}",
+        both.releases
+    );
+    let narrow_high = rows_list(8, &[narrow_row]);
+    let wide_low = rows_list(9, &[wide_row]);
+    let tried = accept(&accept(&empty, &narrow_high), &wide_low);
+    assert_eq!(
+        check(&tried, "review", &named_entry(&wide_low, "review")),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            higher: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "taken narrow first, the mirror refuses the wide lower one"
+    );
 }
 
 #[test]
@@ -3940,10 +4164,420 @@ fn binding_grew_is_per_plugin() {
     }
 }
 
-/// R6: a lower patch taken after a higher one measures the higher one too
-/// (Adversarial low).
+/// The order of taking, one side: a taken release is measured only when
+/// it is first taken. With 1.2.0 and 1.2.2 taken wide, a 1.2.1 taken
+/// late narrow keeps the taken 1.2.2 running (tehas-app/tehas-factory#4712).
 #[test]
-fn a_lower_patch_arriving_later_is_measured_too() {
+fn a_taken_higher_patch_keeps_running_when_a_lower_patch_arrives_late() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let first = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[(
+                "review",
+                release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+            )],
+        ),
+    );
+    let second = accept(
+        &first,
+        &rows_list(
+            9,
+            &[(
+                "review",
+                release_entry("1.2.2", THIRD, &["view", "menu"], None),
+            )],
+        ),
+    );
+    let third = accept(
+        &second,
+        &rows_list(
+            10,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
+    );
+    let grants = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    for (version, words) in [
+        ("1.2.0", ["view", "menu"].as_slice()),
+        ("1.2.2", ["view", "menu"].as_slice()),
+        ("1.2.1", ["view"].as_slice()),
+    ] {
+        assert!(
+            third
+                .releases
+                .iter()
+                .any(|r| r.taken && r.version == version && r.grants == grants(words)),
+            "{version} is taken: {:?}",
+            third.releases
+        );
+    }
+    // The taken 1.2.2 answers to its first measure, and it runs: the
+    // lower patch taken late never measures it again.
+    let high = rows_list(
+        11,
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&third, "review", &named_entry(&high, "review")),
+        Ok(()),
+        "the taken 1.2.2 is not measured against the late 1.2.1"
+    );
+    let out = which_kept(&high, "review", &accept(&third, &high));
+    assert_eq!(
+        out.map(|r| r.commit),
+        Ok(THIRD.to_string()),
+        "the taken 1.2.2 keeps running"
+    );
+}
+
+/// The order of taking, the issue's second case: the release that
+/// bounds the next patch is a taken, running one. With 1.2.2 taken wide
+/// and 1.2.0 taken late narrow, 1.2.2 never becomes a refused release,
+/// so a 1.2.3 asking what 1.2.2 asked is taken (tehas-app/tehas-factory#4712).
+#[test]
+fn a_refused_release_does_not_bound_the_next_patch() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let first = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[(
+                "review",
+                release_entry("1.2.2", THIRD, &["view", "menu"], None),
+            )],
+        ),
+    );
+    let second = accept(
+        &first,
+        &rows_list(
+            9,
+            &[("review", release_entry("1.2.0", COMMIT, &["view"], None))],
+        ),
+    );
+    // The late 1.2.0 asks no grant the taken 1.2.2 did not ask, so both
+    // stand taken and 1.2.2 still runs: no refused release bounds from
+    // the memory.
+    let high = rows_list(
+        10,
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&second, "review", &named_entry(&high, "review")),
+        Ok(()),
+        "1.2.2 stays a release the host takes"
+    );
+    let out = which_kept(&high, "review", &second);
+    assert_eq!(
+        out.map(|r| r.commit),
+        Ok(THIRD.to_string()),
+        "1.2.2 runs while the 1.2.0 sits below it"
+    );
+    let third = accept(
+        &second,
+        &rows_list(
+            11,
+            &[(
+                "review",
+                release_entry("1.2.3", OTHER, &["view", "menu"], None),
+            )],
+        ),
+    );
+    assert!(
+        third.releases.iter().any(|r| r.taken
+            && r.version == "1.2.3"
+            && r.grants == vec!["view".to_string(), "menu".to_string()]),
+        "1.2.3 is taken against the running 1.2.2: {:?}",
+        third.releases
+    );
+}
+
+/// The mirror: a downgrade within a line gains no grant. With 1.2.1
+/// taken narrow, a later list naming only 1.2.0 wide is refused: menu
+/// is a grant the lowest taken release above, 1.2.1, did not ask
+/// (tehas-app/tehas-factory#4712).
+#[test]
+fn a_release_below_a_taken_one_gains_no_grant() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let high = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
+    );
+    let low = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&high, "review", &named_entry(&low, "review")),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            higher: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "menu is a gain the lowest taken above did not ask"
+    );
+    // The refused row is seen, never taken, and it never runs.
+    let after = accept(&high, &low);
+    assert!(
+        after
+            .releases
+            .iter()
+            .any(|r| r.version == "1.2.0" && !r.taken),
+        "the refused row is seen and not taken: {:?}",
+        after.releases
+    );
+    assert!(
+        which_kept(&low, "review", &after).is_err(),
+        "it does not run"
+    );
+}
+
+/// The freeze never outlives a revocation: a revoked release stops
+/// running whatever order the lists came in, with the lower patch
+/// arriving before the revocation or after it, and no later vetted row
+/// of the same binding brings it back (tehas-app/tehas-factory#4712).
+#[test]
+fn a_revoked_release_stops_running_whatever_order_the_lists_came_in() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let taken_high = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[(
+                "review",
+                release_entry("1.2.2", THIRD, &["view", "menu"], None),
+            )],
+        ),
+    );
+    let late_low = rows_list(
+        9,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
+    // Order one: the lower patch is taken first, then the revocation.
+    let with_low = accept(&taken_high, &late_low);
+    let revoked_row = state_list(
+        10,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
+    );
+    let after = accept(&with_low, &revoked_row);
+    assert_eq!(
+        which_kept(&revoked_row, "review", &after),
+        Err(HoldReason::AllRevoked),
+        "the revoked 1.2.2 stops after the late lower patch"
+    );
+    // Order two: the revocation first, the lower patch after.
+    let revoked_first = accept(&taken_high, &revoked_row);
+    let later_low = rows_list(
+        11,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
+    let after = accept(&revoked_first, &later_low);
+    assert_eq!(
+        which_kept(&revoked_row, "review", &after),
+        Err(HoldReason::AllRevoked),
+        "the revoked 1.2.2 stops with the lower patch taken after"
+    );
+    // The freeze brings it back in neither order: a later vetted row of
+    // the same binding is gone all the same, the revocation never drops.
+    let again = rows_list(
+        12,
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        which_kept(&again, "review", &accept(&after, &again)),
+        Err(HoldReason::AllRevoked),
+        "the frozen taken row does not run once revoked"
+    );
+}
+
+/// The mirror counts taken rows alone: a row above that was refused or
+/// is only seen never bounds the entry below it, whatever grants it
+/// asked; the control is the same row taken, which bounds and is named
+/// (tehas-app/tehas-factory#4712).
+#[test]
+fn a_refused_or_only_seen_row_above_never_counts() {
+    let empty = record_with(Vec::new(), Vec::new());
+    // Refused above: another plugin binds 1.2.1 at COMMIT, so the row of
+    // 1.2.1 at another commit is refused by the moved tag and only seen.
+    let bound = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("aaa", release_entry("1.2.1", COMMIT, &["view"], None))],
+        ),
+    );
+    let moved = rows_list(
+        9,
+        &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+    );
+    let refused = accept(&bound, &moved);
+    assert!(
+        refused
+            .releases
+            .iter()
+            .any(|r| r.plugin == "review" && r.version == "1.2.1" && !r.taken),
+        "the moved row is seen and not taken: {:?}",
+        refused.releases
+    );
+    // The entry below asks menu, which no taken row of its own asked.
+    let low = rows_list(
+        10,
+        &[(
+            "review",
+            release_entry("1.2.0", THIRD, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&refused, "review", &named_entry(&low, "review")),
+        Ok(()),
+        "a refused row above never counts"
+    );
+    let after = accept(&refused, &low);
+    assert!(
+        after
+            .releases
+            .iter()
+            .any(|r| r.plugin == "review" && r.version == "1.2.0" && r.taken),
+        "the entry below is taken: {:?}",
+        after.releases
+    );
+    // Only seen above: the row is revoked, so it is seen and never taken.
+    let revoked_above = state_list(
+        8,
+        &[(
+            "review",
+            "revoked",
+            release_entry("1.2.1", OTHER, &["view"], None),
+        )],
+    );
+    let seen = accept(&empty, &revoked_above);
+    let low = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.0", COMMIT, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&seen, "review", &named_entry(&low, "review")),
+        Ok(()),
+        "a revoked row above never counts"
+    );
+    let after = accept(&seen, &low);
+    assert!(
+        after
+            .releases
+            .iter()
+            .any(|r| r.version == "1.2.0" && r.taken),
+        "the entry below is taken: {:?}",
+        after.releases
+    );
+    // The control: the same row taken bounds, and the refusal names it.
+    let taken_above = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
+    );
+    assert_eq!(
+        check(&taken_above, "review", &named_entry(&low, "review")),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: "tehas-app/tehas-plugin-review".to_string(),
+            version: "1.2.0".to_string(),
+            higher: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "a taken row above counts"
+    );
+}
+
+/// The freeze covers taken rows alone: a row refused first is not
+/// frozen, it is measured again when a later list presents it, and it
+/// still never runs (tehas-app/tehas-factory#4712).
+#[test]
+fn a_refused_row_is_measured_when_it_is_taken() {
+    let empty = record_with(Vec::new(), Vec::new());
+    let narrow = accept(
+        &empty,
+        &rows_list(
+            8,
+            &[("review", release_entry("1.2.1", OTHER, &["view"], None))],
+        ),
+    );
+    let want = Err(ReleaseRefusal::GrantNeedsMinor {
+        repo: "tehas-app/tehas-plugin-review".to_string(),
+        version: "1.2.2".to_string(),
+        prior: "1.2.1".to_string(),
+        grants: vec!["menu".to_string()],
+    });
+    let wide = rows_list(
+        9,
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&narrow, "review", &named_entry(&wide, "review")),
+        want,
+        "the wide row is refused by the highest taken below"
+    );
+    let refused = accept(&narrow, &wide);
+    assert!(
+        refused
+            .releases
+            .iter()
+            .any(|r| r.version == "1.2.2" && r.commit == THIRD && !r.taken),
+        "the refused row is seen and not taken: {:?}",
+        refused.releases
+    );
+    // Presenting it again measures it once more: the same refusal, not a
+    // frozen answer.
+    let again = rows_list(
+        10,
+        &[(
+            "review",
+            release_entry("1.2.2", THIRD, &["view", "menu"], None),
+        )],
+    );
+    assert_eq!(
+        check(&refused, "review", &named_entry(&again, "review")),
+        want,
+        "the never-taken row is measured again"
+    );
+    assert!(
+        which_kept(&again, "review", &accept(&refused, &again)).is_err(),
+        "it never runs"
+    );
+}
+
+/// R4: a binding taken once is not measured again. The freeze keeps a
+/// taken release runnable when a lower patch is taken late after it and
+/// it is presented again, whatever the lower one asked
+/// (tehas-app/tehas-factory#4712).
+#[test]
+fn a_taken_release_is_not_measured_again() {
     let empty = record_with(Vec::new(), Vec::new());
     let high = rows_list(
         8,
@@ -3963,6 +4597,9 @@ fn a_lower_patch_arriving_later_is_measured_too() {
     );
     let both = accept(&first, &low);
     assert_eq!(check(&both, "review", &named_entry(&low, "review")), Ok(()));
+    // The taken 1.2.1 asked menu and the late 1.2.0 did not: without the
+    // freeze the rule against the taken releases below would measure the
+    // 1.2.1 again and refuse it here.
     let again = rows_list(
         10,
         &[(
@@ -3970,19 +4607,15 @@ fn a_lower_patch_arriving_later_is_measured_too() {
             release_entry("1.2.1", OTHER, &["view", "menu"], None),
         )],
     );
-    let out = check(&both, "review", &named_entry(&again, "review"));
     assert_eq!(
-        out,
-        Err(ReleaseRefusal::GrantNeedsMinor {
-            repo: "tehas-app/tehas-plugin-review".to_string(),
-            version: "1.2.1".to_string(),
-            prior: "1.2.0".to_string(),
-            grants: vec!["menu".to_string()],
-        })
+        check(&both, "review", &named_entry(&again, "review")),
+        Ok(()),
+        "the taken release is not measured again"
     );
     assert_eq!(
-        which_kept(&again, "review", &accept(&both, &again)),
-        Err(HoldReason::Release(out.expect_err("refused")))
+        which_kept(&again, "review", &accept(&both, &again)).map(|r| r.commit),
+        Ok(OTHER.to_string()),
+        "it keeps running"
     );
 }
 
@@ -4302,8 +4935,11 @@ const M_PLUGINS: [&str; 2] = ["aa", "bb"];
 const M_REPOS: [&str; 3] = ["tehas-app/one", "tehas-app/two", "Tehas-App/One"];
 /// Each repository folded: the variant is the first.
 const M_FOLD: [usize; 3] = [0, 1, 0];
-const M_VERSIONS: [&str; 3] = ["1.2.0", "1.2.1", "1.3.0"];
-const M_PARTS: [(u32, u32, u32); 3] = [(1, 2, 0), (1, 2, 1), (1, 3, 0)];
+/// The versions of the domain. The walks of the laws below take the
+/// first four; the fifth, `1.2.3`, joins the line for the named order
+/// cases that measure a next patch.
+const M_VERSIONS: [&str; 5] = ["1.2.0", "1.2.1", "1.2.2", "1.3.0", "1.2.3"];
+const M_PARTS: [(u32, u32, u32); 5] = [(1, 2, 0), (1, 2, 1), (1, 2, 2), (1, 3, 0), (1, 2, 3)];
 const M_COMMITS: [&str; 3] = [
     "1111111111111111111111111111111111111111",
     "2222222222222222222222222222222222222222",
@@ -4313,7 +4949,7 @@ const M_GRANTS: [&[&str]; 2] = [&["view"], &["view", "menu"]];
 
 /// One row of the domain: a repository, version, commit and grant set by
 /// index, and whether the row is revoked.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MRow {
     repo: usize,
     version: usize,
@@ -4322,11 +4958,16 @@ struct MRow {
     revoked: bool,
 }
 
-/// Every row of the domain: 108.
+/// Every row of the domain: 144, the first four versions of `M_VERSIONS`.
 fn m_rows() -> Vec<MRow> {
+    m_rows_of_versions(&(0..4).collect::<Vec<usize>>())
+}
+
+/// Every row of the domain over `versions` only.
+fn m_rows_of_versions(versions: &[usize]) -> Vec<MRow> {
     let mut rows = Vec::new();
     for repo in 0..3 {
-        for version in 0..3 {
+        for &version in versions {
             for commit in 0..3 {
                 for grants in 0..2 {
                     for revoked in [false, true] {
@@ -4349,6 +4990,11 @@ fn m_strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
+/// The number of row `want` in `rows`.
+fn m_index(rows: &[MRow], want: MRow) -> usize {
+    rows.iter().position(|&r| r == want).expect("a domain row")
+}
+
 /// What was seen of one repository's version (R1, R2).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct MTag {
@@ -4364,12 +5010,13 @@ struct MTag {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct Model {
     /// By folded repository and version (R1, R2).
-    tags: [[MTag; 3]; 2],
+    tags: [[MTag; 5]; 2],
     /// Each plugin's repository as first seen (R3).
     homes: [Option<usize>; 2],
     /// The grants each binding was taken with, by plugin, folded
-    /// repository, version and commit (R4).
-    taken: [[[[Option<usize>; 3]; 3]; 2]; 2],
+    /// repository, version and commit (R4). Only taken bindings are
+    /// here: a refused or only seen row never counts in R6.
+    taken: [[[[Option<usize>; 3]; 5]; 2]; 2],
     /// The revoked commits, by folded repository (R9).
     revoked: [[bool; 3]; 2],
 }
@@ -4422,8 +5069,23 @@ impl Model {
                 });
             }
         }
-        // R6: only grants the highest taken release of the plugin below it
-        // on the line asked, unless the line has none below.
+        // R4, mirrored from the code: a binding the memory holds taken
+        // was measured when it was first taken, and the line never
+        // measures it again, so a taken release stays runnable. R5
+        // above still answers for it, and the freeze never outlives a
+        // revocation or a refused row: `step` and `which` decide those
+        // by the row's state and the revocations, before any measure.
+        if self.taken[p][rf][v][c].is_some() {
+            return Ok(());
+        }
+        // R6, mirrored from the code as it measures: the measure is the
+        // highest taken release of the plugin below the entry on the
+        // line, and a pre-release version is measured against the
+        // highest taken release on its whole line (the domain holds no
+        // pre-release version, so the plain reading is all it can
+        // reach). Refused and only seen rows never count: the taken map
+        // holds taken bindings alone. With no taken release to measure
+        // against, there is no limit.
         let (major, minor, patch) = M_PARTS[v];
         let mut prior: Option<usize> = None;
         for taken in self.taken[p] {
@@ -4451,9 +5113,49 @@ impl Model {
                 .collect();
             if !more.is_empty() {
                 return Err(ReleaseRefusal::GrantNeedsMinor {
+                    repo: repo.clone(),
+                    version: version.clone(),
+                    prior: M_VERSIONS[prior].to_string(),
+                    grants: more,
+                });
+            }
+        }
+        // The mirror, mirrored from the code as it measures: the lowest
+        // taken release of the plugin above the entry on the line, and
+        // a pre-release version is measured against the lowest taken
+        // release on its whole line (the domain holds no pre-release
+        // version, so the plain reading is all it can reach). Refused
+        // and only seen rows never count, and with no taken release
+        // above on the line there is no mirror limit.
+        let mut upper: Option<usize> = None;
+        for taken in self.taken[p] {
+            for (v2, commits) in taken.iter().enumerate() {
+                let (a, b, q) = M_PARTS[v2];
+                if (a, b) == (major, minor)
+                    && q > patch
+                    && commits.iter().any(Option::is_some)
+                    && upper.is_none_or(|old| M_PARTS[old].2 > q)
+                {
+                    upper = Some(v2);
+                }
+            }
+        }
+        if let Some(higher) = upper {
+            let mut allowed: Vec<&str> = Vec::new();
+            for taken in self.taken[p] {
+                for g in taken[higher].iter().flatten() {
+                    allowed.extend(M_GRANTS[*g]);
+                }
+            }
+            let more: Vec<String> = m_strings(asks)
+                .into_iter()
+                .filter(|a| !allowed.contains(&a.as_str()))
+                .collect();
+            if !more.is_empty() {
+                return Err(ReleaseRefusal::GrantNeedsMinorAbove {
                     repo,
                     version,
-                    prior: M_VERSIONS[prior].to_string(),
+                    higher: M_VERSIONS[higher].to_string(),
                     grants: more,
                 });
             }
@@ -4470,7 +5172,7 @@ impl Model {
             }
         }
         // R2: the commits a list gives a version it is the first to see.
-        let mut fresh = [[[false; 3]; 3]; 2];
+        let mut fresh = [[[false; 3]; 5]; 2];
         for (_, r) in &rows {
             if !self.tags[M_FOLD[r.repo]][r.version].present {
                 fresh[M_FOLD[r.repo]][r.version][r.commit] = true;
@@ -4800,20 +5502,23 @@ fn m_spread(items: usize, work: &(dyn Fn(usize) + Sync)) {
 }
 
 /// The model law, over the domain of `MDomain`: two plugins; two
-/// repositories and a case variant of the first; versions 1.2.0, 1.2.1
-/// and 1.3.0; three commits; two grant sets; rows vetted or revoked. A
-/// list holds each plugin's row or not: 108 rows a plugin, 11881 lists.
-/// After each list of a sequence, release_check of every row of the list
-/// answers as the model before the merge and after it, which_entry of
-/// each plugin answers as the model, the memory takes what the model
-/// takes, and the other row order gives the same record (R1 to R7, R10).
+/// repositories and a case variant of the first; versions 1.2.0, 1.2.1,
+/// 1.2.2 and 1.3.0; three commits; two grant sets; rows vetted or
+/// revoked. A list holds each plugin's row or not: 144 rows a plugin,
+/// 21025 lists. After each list of a sequence, release_check of every
+/// row of the list answers as the model before the merge and after it,
+/// which_entry of each plugin answers as the model, the memory takes
+/// what the model takes, and the other row order gives the same record
+/// (R1 to R7, R10).
 ///
 /// Exhaustive: every list, with every entry of the domain checked against
 /// the memory it makes; every sequence of up to three lists of at most one
 /// row each; every pair of lists one of which has at most one row. A fixed
 /// seeded sample of 200000 sequences of three lists of up to two rows,
 /// every entry checked against the memory after the second. Every pair of
-/// two-row lists, 136 million, is past the time a debug build has.
+/// two-row lists, 430 million, is past the time a debug build has; the
+/// three patches of one line are walked in full by
+/// `the_release_memory_is_the_model_on_every_sequence_of_the_three_patch_line`.
 #[test]
 fn the_release_memory_is_the_model() {
     let d = MDomain::new();
@@ -4885,35 +5590,37 @@ fn the_release_memory_is_the_model() {
     }
 }
 
-/// The model law, exhaustive on a smaller domain: plugins `aa` and `bb`;
-/// repositories `tehas-app/one` and `tehas-app/two`; the one version
-/// 1.2.0; commits c1 (`1111..`) and c2 (`2222..`); grant sets [view] and
-/// [view, menu]; rows vetted and revoked. A list holds at most one row a
-/// plugin: 16 rows a plugin, 289 lists. Every sequence of up to three
-/// lists, 289 + 289^2 + 289^3, gets the checks of
-/// `the_release_memory_is_the_model` at each list, and after the first
-/// and the second list every entry of the domain is checked against the
-/// memory.
+/// The model law, exhaustive on the three patches of one line: plugin
+/// `aa`; all three repositories and the case variant of the first; the
+/// versions 1.2.0, 1.2.1 and 1.2.2, the one line with three patches; all
+/// three commits; grant sets [view] and [view, menu]; rows vetted and
+/// revoked. A list holds no row or one row: 108 rows, 109 lists. Every
+/// sequence of up to three lists, 109 + 109^2 + 109^3, gets the checks
+/// of `the_release_memory_is_the_model` at each list, and after the
+/// first and the second list every entry of the domain is checked
+/// against the memory. Taken, refused and revoked rows are among the
+/// rows the walk reaches.
+///
+/// The line keeps three patches on purpose: the strict R6 (measure the
+/// entry against the highest taken release below it) and the readings
+/// that measure against every taken release below or their union answer
+/// alike while a line holds at most two patches. Three patches are where
+/// they part, and the sequences that tell them apart are inside this
+/// walk; `the_minor_bump_rule_measures_the_highest_taken_release_below`
+/// names the two that tell.
 ///
 /// A list's checks read only the record and the model before it and the
 /// list, so the third lists are walked once from each distinct record and
 /// model the first two leave: every sequence is still checked, and a
 /// failure names one sequence that reaches it.
-///
-/// The versions are the axis cut from two (1.2.0, 1.2.1) to one: with one
-/// grant set instead, neither R5 nor R6 could refuse anything, while one
-/// version keeps R5 and loses only R6, which the law above and its own
-/// laws hold. Measured: 87.3 s in a debug test build on 16 threads.
 #[test]
-fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
-    let rows: Vec<MRow> = m_rows()
-        .into_iter()
-        .filter(|r| r.repo < 2 && r.version == 0 && r.commit < 2)
-        .collect();
-    assert_eq!(rows.len(), 16);
-    let d = MDomain::of(rows, &|_| true);
-    let n = d.lists();
-    assert_eq!(n, 289);
+fn the_release_memory_is_the_model_on_every_sequence_of_the_three_patch_line() {
+    let rows: Vec<MRow> = m_rows().into_iter().filter(|r| r.version < 3).collect();
+    let d = MDomain::of(rows, &|rows| rows <= 1);
+    assert_eq!(d.rows.len(), 108);
+    // One plugin: each list is empty or holds one row of the domain.
+    let n = d.rows.len() + 1;
+    let single = |i: usize| [i.checked_sub(1), None];
     let empty = AcceptedRecord::initial();
     let model = Model::default();
     let show = |ls: &[[Option<usize>; 2]]| {
@@ -4924,12 +5631,12 @@ fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
         std::sync::Mutex::new(std::collections::HashMap::new());
     let started = std::time::Instant::now();
     m_spread(n, &|a| {
-        let la = d.list(a);
+        let la = single(a);
         let trail = || show(&[la]);
         let (r1, m1) = m_node(&d, &empty, &model, la, &trail);
         m_every_entry(&d, &r1, &m1, &trail);
         for b in 0..n {
-            let lb = d.list(b);
+            let lb = single(b);
             let trail = || show(&[la, lb]);
             let (r2, m2) = m_node(&d, &r1, &m1, lb, &trail);
             m_every_entry(&d, &r2, &m2, &trail);
@@ -4948,14 +5655,471 @@ fn the_release_memory_is_the_model_on_every_sequence_of_a_small_domain() {
     m_spread(reached.len(), &|i| {
         let (r2, m2, [la, lb]) = &reached[i];
         for c in 0..n {
-            let lc = d.list(c);
+            let lc = single(c);
             m_node(&d, r2, m2, lc, &|| show(&[*la, *lb, lc]));
         }
     });
     eprintln!(
-        "model law, small domain: {} sequences, {} distinct after two lists, in {:?}",
+        "model law, three patches on one line: {} sequences, {} distinct after two lists, in {:?}",
         n + n * n + n * n * n,
         reached.len(),
         started.elapsed()
+    );
+}
+
+/// R6 measured as written, with the two order rules beside it: an
+/// entry being taken is measured against the highest taken release of
+/// the plugin below it on the line and against the lowest above, and
+/// against no other, and a binding taken already is not measured again
+/// (R4 and R6, tehas-app/tehas-factory#4712). Two weaker readings pass
+/// every other law of this module, and both part from the code only
+/// where a line holds three patches:
+///
+/// - the union reading measures a grant against every taken release
+///   below, that is against the union of all their grants: it takes an
+///   entry the strict rule refuses.
+/// - the every-below reading needs a grant asked by every taken release
+///   below: it refuses an entry the strict rule takes.
+///
+/// The law walks every sequence of up to three lists of the three-patch
+/// line of one plugin (the domain of the law above) and requires the
+/// code to agree with the strict reading at each list. The telling
+/// sequences, both inside the walked domain:
+///
+/// - 1.2.1 [view, menu] taken, then 1.2.0 [view] taken late, then
+///   1.2.2 [view, menu]: the strict rule takes 1.2.2, the every-below
+///   reading refuses it (1.2.0 never asked menu).
+/// - 1.2.0 [view, menu] taken, then 1.2.1 [view] taken, then 1.2.2
+///   [view, menu]: the strict rule refuses 1.2.2 (1.2.1 did not ask
+///   menu), the union reading takes it.
+///
+/// The four order cases of the ruling are named here too, against the
+/// code and the model: a taken lower patch arriving late leaves the
+/// taken higher patch running; a next patch after such a late arrival
+/// is measured against the running release; a wide release below a
+/// taken narrow one is refused by the mirror, naming the higher
+/// release; and a revoked release stops running whatever order the
+/// lists came in.
+///
+/// The wider sweep, the two-plugin lists of the three patches, is walked
+/// by a fixed seeded sample of 200000 sequences of three lists, the
+/// pattern of `the_release_memory_is_the_model`: the same sequences on
+/// every run.
+#[test]
+fn the_minor_bump_rule_measures_the_highest_taken_release_below() {
+    let d = MDomain::of(
+        m_rows().into_iter().filter(|r| r.version < 3).collect(),
+        &|rows| rows <= 1,
+    );
+    assert_eq!(d.rows.len(), 108);
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    // The strict reading is the one the law holds the code to.
+    let strict = |m: &Model, p: usize, r: MRow| m.check(p, r);
+    // Exhaustive: every sequence of up to three one-row lists of the
+    // single-plugin line, the third list's rows judged against the
+    // memory the first two leave.
+    let n = d.rows.len() + 1;
+    let single = |i: usize| [i.checked_sub(1), None];
+    let started = std::time::Instant::now();
+    m_spread(n * n * n, &|i| {
+        let ls = [i / (n * n), (i / n) % n, i % n].map(single);
+        let trail = || show(&ls);
+        let (r1, m1) = m_node(&d, &empty, &model, ls[0], &trail);
+        let (r2, m2) = m_node(&d, &r1, &m1, ls[1], &trail);
+        for p in 0..2 {
+            if let Some(r) = ls[2][p] {
+                let e = d.plugins[p][r].vetted.as_ref().expect("an entry");
+                assert_eq!(
+                    release_check(&r2, M_PLUGINS[p], e),
+                    strict(&m2, p, d.rows[r]),
+                    "highest below, {}: {}",
+                    M_PLUGINS[p],
+                    trail()
+                );
+            }
+        }
+        m_node(&d, &r2, &m2, ls[2], &trail);
+    });
+    eprintln!(
+        "model law, strict R6: {} one-row triples in {:?}",
+        n * n * n,
+        started.elapsed()
+    );
+    // The telling sequences, by name, against the code and the model.
+    let row = |version: usize, commit: usize, grants: usize| MRow {
+        repo: 0,
+        version,
+        commit,
+        grants,
+        revoked: false,
+    };
+    // Direct slots, unlike the walk's numbered lists above.
+    let aa = |i: usize| [Some(i), None];
+    let took = |record: &AcceptedRecord, version: usize, grants: usize| {
+        record.releases.iter().any(|r| {
+            r.taken && r.version == M_VERSIONS[version] && r.grants == m_strings(M_GRANTS[grants])
+        })
+    };
+    let e122 = d.plugins[0][m_index(&d.rows, row(2, 2, 1))]
+        .vetted
+        .as_ref()
+        .expect("an entry");
+    // 1.2.1 [view, menu] taken, then 1.2.0 [view] taken late, then
+    // 1.2.2 [view, menu]: strict R6 takes 1.2.2. The every-below
+    // reading refuses it, for 1.2.0 never asked menu.
+    let l1 = d.vetted_list(aa(m_index(&d.rows, row(1, 0, 1))), false);
+    let l2 = d.vetted_list(aa(m_index(&d.rows, row(0, 1, 0))), false);
+    let after = empty.merged(&l1, "d", now()).merged(&l2, "d", now());
+    assert!(took(&after, 1, 1) && took(&after, 0, 0), "both taken first");
+    assert_eq!(
+        release_check(&after, "aa", e122),
+        Ok(()),
+        "strict takes 1.2.2 after a lower patch taken late"
+    );
+    let mut m = model;
+    m.step(&d.mrows(aa(m_index(&d.rows, row(1, 0, 1)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, row(0, 1, 0)))));
+    assert_eq!(m.check(0, row(2, 2, 1)), Ok(()), "the model agrees");
+    // 1.2.0 [view, menu] taken, then 1.2.1 [view] taken, then 1.2.2
+    // [view, menu]: strict R6 refuses 1.2.2, naming 1.2.1. The union
+    // reading takes it, for 1.2.0 asked menu.
+    let l1 = d.vetted_list(aa(m_index(&d.rows, row(0, 0, 1))), false);
+    let l2 = d.vetted_list(aa(m_index(&d.rows, row(1, 1, 0))), false);
+    let after = empty.merged(&l1, "d", now()).merged(&l2, "d", now());
+    assert!(took(&after, 0, 1) && took(&after, 1, 0), "both taken first");
+    let want = || {
+        Err(ReleaseRefusal::GrantNeedsMinor {
+            repo: M_REPOS[0].to_string(),
+            version: "1.2.2".to_string(),
+            prior: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        })
+    };
+    assert_eq!(
+        release_check(&after, "aa", e122),
+        want(),
+        "strict refuses 1.2.2 against 1.2.1"
+    );
+    let mut m = model;
+    m.step(&d.mrows(aa(m_index(&d.rows, row(0, 0, 1)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, row(1, 1, 0)))));
+    assert_eq!(m.check(0, row(2, 2, 1)), want(), "the model agrees");
+    // The four order cases, by name, against the code and the model.
+    // Case one, the late lower patch: 1.2.0 wide and 1.2.2 wide taken,
+    // then 1.2.1 narrow taken: the taken 1.2.2 is not measured again.
+    let wide = |version: usize, commit: usize| row(version, commit, 1);
+    let l1 = d.vetted_list(aa(m_index(&d.rows, wide(0, 0))), false);
+    let l2 = d.vetted_list(aa(m_index(&d.rows, wide(2, 2))), false);
+    let after = empty.merged(&l1, "d", now()).merged(&l2, "d", now());
+    let l3 = d.vetted_list(aa(m_index(&d.rows, row(1, 1, 0))), false);
+    let after = after.merged(&l3, "d", now());
+    assert!(
+        took(&after, 0, 1) && took(&after, 2, 1) && took(&after, 1, 0),
+        "all three taken"
+    );
+    assert_eq!(
+        release_check(&after, "aa", e122),
+        Ok(()),
+        "the taken 1.2.2 keeps running"
+    );
+    let mut m = model;
+    m.step(&d.mrows(aa(m_index(&d.rows, wide(0, 0)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, wide(2, 2)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, row(1, 1, 0)))));
+    assert_eq!(m.check(0, row(2, 2, 1)), Ok(()), "the model agrees");
+    // Case two, the next patch after a lower one taken late: 1.2.2 wide
+    // taken, 1.2.0 narrow taken, then 1.2.3 wide: it is taken against
+    // the running 1.2.2, so no refused release bounds it.
+    let d4 = MDomain::of(m_rows_of_versions(&[0, 1, 2, 4]), &|rows| rows <= 1);
+    let row4 = |version: usize, commit: usize, grants: usize| MRow {
+        repo: 0,
+        version,
+        commit,
+        grants,
+        revoked: false,
+    };
+    let l1 = d4.vetted_list(aa(m_index(&d4.rows, row4(2, 2, 1))), false);
+    let l2 = d4.vetted_list(aa(m_index(&d4.rows, row4(0, 1, 0))), false);
+    let l3 = d4.vetted_list(aa(m_index(&d4.rows, row4(4, 0, 1))), false);
+    let after = empty
+        .merged(&l1, "d", now())
+        .merged(&l2, "d", now())
+        .merged(&l3, "d", now());
+    assert!(
+        took(&after, 2, 1) && took(&after, 0, 0) && took(&after, 4, 1),
+        "1.2.2, 1.2.0 and 1.2.3 are taken"
+    );
+    let e123 = d4.plugins[0][m_index(&d4.rows, row4(4, 0, 1))]
+        .vetted
+        .as_ref()
+        .expect("an entry");
+    assert_eq!(
+        release_check(&after, "aa", e123),
+        Ok(()),
+        "1.2.3 is measured against the running 1.2.2, which asked menu"
+    );
+    let mut m = model;
+    m.step(&d4.mrows(aa(m_index(&d4.rows, row4(2, 2, 1)))));
+    m.step(&d4.mrows(aa(m_index(&d4.rows, row4(0, 1, 0)))));
+    m.step(&d4.mrows(aa(m_index(&d4.rows, row4(4, 0, 1)))));
+    assert_eq!(m.check(0, row4(4, 0, 1)), Ok(()), "the model agrees");
+    // Case three, the downgrade gain: 1.2.1 narrow taken, then 1.2.0
+    // wide: the mirror refuses it, naming 1.2.1.
+    let l1 = d.vetted_list(aa(m_index(&d.rows, row(1, 0, 0))), false);
+    let after = empty.merged(&l1, "d", now());
+    let e120 = d.plugins[0][m_index(&d.rows, wide(0, 1))]
+        .vetted
+        .as_ref()
+        .expect("an entry");
+    assert_eq!(
+        release_check(&after, "aa", e120),
+        Err(ReleaseRefusal::GrantNeedsMinorAbove {
+            repo: M_REPOS[0].to_string(),
+            version: "1.2.0".to_string(),
+            higher: "1.2.1".to_string(),
+            grants: vec!["menu".to_string()],
+        }),
+        "the mirror refuses the downgrade gain"
+    );
+    let mut m = model;
+    m.step(&d.mrows(aa(m_index(&d.rows, row(1, 0, 0)))));
+    assert!(m.check(0, wide(0, 1)).is_err(), "the model agrees");
+    // Case four, the revocation: the taken 1.2.2 stops running when a
+    // list revokes it, whether the late lower patch arrived before the
+    // revocation or after it. Which is `which_entry` against the
+    // revoked row alone: the frozen measure never brings it back.
+    let revoked = MRow {
+        repo: 0,
+        version: 2,
+        commit: 2,
+        grants: 1,
+        revoked: true,
+    };
+    let rlist = d.vetted_list(aa(m_index(&d.rows, revoked)), false);
+    let given = m_strings(M_GRANTS[1]);
+    let which = |record: &AcceptedRecord| {
+        which_entry(
+            &WhichCase {
+                list: &rlist,
+                defaults: &defaults_none(),
+                plugin: "aa",
+                blessed: false,
+                pins: &pins_empty(),
+                grants_given: &given,
+            },
+            &|repo: &str, commit: &str| record.is_revoked(repo, commit),
+            &supports_all,
+            record,
+        )
+    };
+    let taken_low_then_revoked = after.merged(&rlist, "d", now());
+    assert_eq!(
+        which(&taken_low_then_revoked),
+        Err(HoldReason::AllRevoked),
+        "the lower patch before the revocation"
+    );
+    let low_late = d.vetted_list(aa(m_index(&d.rows, row(1, 1, 0))), false);
+    let taken_revoked_then_low = empty
+        .merged(
+            &d.vetted_list(aa(m_index(&d.rows, wide(0, 0))), false),
+            "d",
+            now(),
+        )
+        .merged(
+            &d.vetted_list(aa(m_index(&d.rows, wide(2, 2))), false),
+            "d",
+            now(),
+        )
+        .merged(&rlist, "d", now())
+        .merged(&low_late, "d", now());
+    assert_eq!(
+        which(&taken_revoked_then_low),
+        Err(HoldReason::AllRevoked),
+        "the lower patch after the revocation"
+    );
+    let mut m = model;
+    m.step(&d.mrows(aa(m_index(&d.rows, wide(0, 0)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, wide(2, 2)))));
+    m.step(&d.mrows(aa(m_index(&d.rows, revoked))));
+    m.step(&d.mrows(aa(m_index(&d.rows, row(1, 1, 0)))));
+    assert_eq!(
+        m.which(&d.mrows(aa(m_index(&d.rows, revoked))), 0),
+        Err(HoldReason::AllRevoked),
+        "the model does not run the revoked release either"
+    );
+    // The wider sweep: two plugins, the three patches, fixed seed.
+    let two = d.lists();
+    const SAMPLE: usize = 200_000;
+    let started = std::time::Instant::now();
+    m_spread(SAMPLE, &|i| {
+        let mut random = MRandom::of(i);
+        let ls = [0; 3].map(|_| d.list(random.below(two)));
+        let trail = || show(&ls);
+        let (r1, m1) = m_node(&d, &empty, &model, ls[0], &trail);
+        let (r2, m2) = m_node(&d, &r1, &m1, ls[1], &trail);
+        m_every_entry(&d, &r2, &m2, &trail);
+        for p in 0..2 {
+            if let Some(r) = ls[2][p] {
+                let e = d.plugins[p][r].vetted.as_ref().expect("an entry");
+                assert_eq!(
+                    release_check(&r2, M_PLUGINS[p], e),
+                    strict(&m2, p, d.rows[r]),
+                    "highest below, {}: {}",
+                    M_PLUGINS[p],
+                    trail()
+                );
+            }
+        }
+        m_node(&d, &r2, &m2, ls[2], &trail);
+    });
+    eprintln!(
+        "model law, strict R6: {SAMPLE} sampled two-plugin triples in {:?}",
+        started.elapsed()
+    );
+}
+
+/// R6's measure counts taken releases alone: a row that was refused or
+/// is only seen never bounds an entry, whatever grants it asked. The
+/// law runs the three states of one row below an entry on the
+/// three-patch line, against the code and the model on the same domain:
+/// refused (its tag moved), only seen (its commit revoked), and taken
+/// as the control, where the same entry is refused.
+#[test]
+fn a_refused_or_only_seen_row_below_never_counts() {
+    let below_revoked = MRow {
+        repo: 0,
+        version: 0,
+        commit: 0,
+        grants: 0,
+        revoked: true,
+    };
+    let below_seen = MRow {
+        repo: 0,
+        version: 0,
+        commit: 0,
+        grants: 0,
+        revoked: false,
+    };
+    let below_refused = MRow {
+        repo: 0,
+        version: 0,
+        commit: 1,
+        grants: 0,
+        revoked: false,
+    };
+    let entry = MRow {
+        repo: 0,
+        version: 2,
+        commit: 2,
+        grants: 1,
+        revoked: false,
+    };
+    let rows = vec![below_revoked, below_seen, below_refused, entry];
+    let d = MDomain::of(rows.clone(), &|_| true);
+    // Direct slots by row number.
+    let single = |i: usize| [Some(i), None];
+    let other = |i: usize| [None, Some(i)];
+    let empty = AcceptedRecord::initial();
+    let model = Model::default();
+    let show = |ls: &[[Option<usize>; 2]]| {
+        format!("{:?}", ls.iter().map(|l| d.mrows(*l)).collect::<Vec<_>>())
+    };
+    let e122 = d.plugins[0][m_index(&rows, entry)]
+        .vetted
+        .as_ref()
+        .expect("an entry");
+    // The entry asks menu, which the row below asks not.
+    // Refused: the version is bound elsewhere, so the row of 1.2.0 at
+    // another commit is refused and only seen.
+    let (r, m) = m_node(
+        &d,
+        &empty,
+        &model,
+        other(m_index(&rows, below_seen)),
+        &|| show(&[other(1)]),
+    );
+    let (r, m) = m_node(&d, &r, &m, single(m_index(&rows, below_refused)), &|| {
+        show(&[single(2)])
+    });
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        m.check(0, entry),
+        "refused row below"
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        Ok(()),
+        "a refused row below never counts"
+    );
+    assert!(
+        r.releases.iter().any(|x| x.plugin == "aa"
+            && x.version == "1.2.0"
+            && x.commit == M_COMMITS[1]
+            && !x.taken),
+        "the refused row is seen and not taken: {:?}",
+        r.releases
+    );
+    // Only seen: the row is revoked, so it is seen and never taken.
+    let (r, m) = m_node(
+        &d,
+        &empty,
+        &model,
+        single(m_index(&rows, below_revoked)),
+        &|| show(&[single(0)]),
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        m.check(0, entry),
+        "revoked row below"
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        Ok(()),
+        "a revoked row below never counts"
+    );
+    assert!(
+        r.releases.iter().any(|x| x.plugin == "aa"
+            && x.version == "1.2.0"
+            && x.commit == M_COMMITS[0]
+            && !x.taken),
+        "the revoked row is seen and not taken: {:?}",
+        r.releases
+    );
+    // The control: the same row taken is the measure, and the entry is
+    // refused for the grant the taken row did not ask.
+    let (r, m) = m_node(
+        &d,
+        &empty,
+        &model,
+        single(m_index(&rows, below_seen)),
+        &|| show(&[single(1)]),
+    );
+    let want = Err(ReleaseRefusal::GrantNeedsMinor {
+        repo: M_REPOS[0].to_string(),
+        version: "1.2.2".to_string(),
+        prior: "1.2.0".to_string(),
+        grants: vec!["menu".to_string()],
+    });
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        m.check(0, entry),
+        "taken row below"
+    );
+    assert_eq!(
+        release_check(&r, "aa", e122),
+        want,
+        "a taken row below counts"
+    );
+    assert!(
+        r.releases.iter().any(|x| x.plugin == "aa"
+            && x.version == "1.2.0"
+            && x.commit == M_COMMITS[0]
+            && x.taken),
+        "the taken row is taken: {:?}",
+        r.releases
     );
 }

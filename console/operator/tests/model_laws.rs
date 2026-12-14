@@ -5,15 +5,17 @@
 //! is a scripted one that records every frame and answers as a law asks,
 //! or the core's own (`tehas_core::plugin::modelcall::respond`) with a
 //! curl of the law's, behind a relay that keeps every byte of the
-//! channel. One law for the call forwarded and answered, for each named
-//! error, the token budget, the prompt's bounds, the deadline, a channel
+//! channel. One law for the call forwarded and answered, one for the
+//! core's three refusals and one for the four errors that can follow a
+//! forwarding, the token budget, the prompt's bounds, the deadline, a channel
 //! the core breaks, and the credential that never rides a frame. A call
 //! the rules stop is never written to the channel and spends nothing.
 
 use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,11 +28,14 @@ use tehas_core::plugin::modelcall::{self, Upstream};
 use tehas_operator::{
     add_model, CoreChannel, Ended, Exports, Imports, Limits, Operator, HOST_CALLS, MODEL_CALL,
 };
-use tehas_plugin_api::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest, Message, Role};
+use tehas_plugin_api::bindings::tehas::plugin::model::{
+    self, ChatAnswer, ChatRequest, Message, Role,
+};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Grant, Grants};
 use tehas_plugin_api::host::{Host, MESSAGES_MAX, PROMPT_MAX};
+use tehas_plugin_api::port::Model;
 use wasmtime::component::Component;
 
 type Probe<'a> = Exports<'a, Host<CoreChannel>>;
@@ -146,6 +151,12 @@ fn said(text: &str, tokens: u32) -> Out {
 enum Out {
     Reply(Reply),
     Raw(Vec<u8>),
+    /// Closes the channel without an answer: the program is gone
+    /// mid-ask.
+    Close,
+    /// Writes these bytes and closes the channel: the answer is cut
+    /// short, as a core that dies mid-answer leaves it.
+    Cut(Vec<u8>),
     Hang(Duration),
     /// Wait, then answer this reply to the frame just read: the answer
     /// of a call that may already be past its deadline.
@@ -191,6 +202,11 @@ fn scripted(outs: Vec<Out>) -> (CoreChannel, Seen) {
                 }
                 Some(Out::Raw(bytes)) => {
                     let _ = theirs.write_all(&bytes);
+                }
+                Some(Out::Close) => return,
+                Some(Out::Cut(bytes)) => {
+                    let _ = theirs.write_all(&bytes);
+                    return;
                 }
                 Some(Out::Hang(time)) => thread::sleep(time),
                 Some(Out::Late(time, reply)) => {
@@ -442,31 +458,71 @@ fn the_prompts_bounds_are_the_channels() {
     assert_eq!(seen.chats()[0].messages[0].content.len(), PROMPT_MAX);
 }
 
-/// Law: each of the seven named errors the core answers comes back as
-/// that error, and a call that failed keeps its whole reservation spent.
-#[test]
-fn each_named_error_the_core_answers_comes_back_and_keeps_its_reservation() {
-    let outs = ErrorName::ALL
-        .iter()
+/// The scripted answers of the named errors, in the order of `list`.
+fn failures(list: &[ErrorName]) -> Vec<Out> {
+    list.iter()
         .map(|error| {
             Out::Reply(Reply::Failure(
                 *error,
                 format!("core said {}", error.name()),
             ))
         })
-        .collect();
-    let (channel, seen) = scripted(outs);
-    let (answers, spent) = law(channel, 100, |e| {
-        let answers: Vec<&str> = (0..ErrorName::ALL.len())
+        .collect()
+}
+
+/// The names of the errors in `list`, as the world spells them.
+fn error_names(list: &[ErrorName]) -> Vec<&'static str> {
+    list.iter().map(|error| error.name()).collect()
+}
+
+/// The core's own refusals: the answers it gives a frame before the
+/// model ever sees it.
+const CORE_REFUSALS: [ErrorName; 3] =
+    [ErrorName::NotGranted, ErrorName::Budget, ErrorName::Refused];
+
+/// The four named errors that can follow the forwarding of a chat.
+const AFTER_FORWARDING: [ErrorName; 4] = [
+    ErrorName::Missing,
+    ErrorName::TooLarge,
+    ErrorName::Timeout,
+    ErrorName::Unavailable,
+];
+
+/// Law: each of the three core refusals comes back as that error and
+/// settles with none of the run's tokens used: the model never saw the
+/// chat, so the whole reservation of each call, one token of prompt
+/// ("hi") and its ask of ten, comes back to the run.
+#[test]
+fn each_core_refusal_comes_back_and_settles_none_of_the_runs_tokens() {
+    let (channel, seen) = scripted(failures(&CORE_REFUSALS));
+    let (answers, left) = law(channel, 100, |e| {
+        let answers: Vec<&str> = (0..CORE_REFUSALS.len())
             .map(|_| named(&chat(e, request(&["hi"], 10))))
             .collect();
         Ok((answers, left(e)))
     });
-    let names: Vec<&str> = ErrorName::ALL.iter().map(|e| e.name()).collect();
-    assert_eq!(answers, names);
-    // Each call held one token of prompt ("hi") and its ask of ten.
-    assert_eq!(spent, 23, "a failed call gave its reservation back");
-    assert_eq!(seen.frames().len(), ErrorName::ALL.len());
+    assert_eq!(answers, error_names(&CORE_REFUSALS));
+    assert_eq!(left, 100, "a core refusal spent the run");
+    assert_eq!(seen.frames().len(), CORE_REFUSALS.len());
+}
+
+/// Law: each of the four named errors that can follow the forwarding
+/// comes back as that error, and a call that may have reached the model
+/// keeps its whole reservation spent: each held one token of prompt
+/// ("hi") and its ask of ten.
+#[test]
+fn each_error_past_the_forwarding_comes_back_and_keeps_its_reservation() {
+    let (channel, seen) = scripted(failures(&AFTER_FORWARDING));
+    let (answers, left) = law(channel, 100, |e| {
+        let answers: Vec<&str> = (0..AFTER_FORWARDING.len())
+            .map(|_| named(&chat(e, request(&["hi"], 10))))
+            .collect();
+        Ok((answers, left(e)))
+    });
+    assert_eq!(answers, error_names(&AFTER_FORWARDING));
+    // Four calls of eleven held tokens: prompt and ask.
+    assert_eq!(left, 56, "a failed call gave its reservation back");
+    assert_eq!(seen.frames().len(), AFTER_FORWARDING.len());
 }
 
 /// Law: an answer that breaks the channel is `unavailable`, keeps the
@@ -494,6 +550,53 @@ fn an_answer_that_breaks_the_channel_is_unavailable_for_good() {
     // Each call held one token of prompt ("hi") and its ask of ten.
     assert_eq!(spent, 28, "a failed call gave its reservation back");
     assert_eq!(seen.frames().len(), 1);
+}
+
+/// The head of a frame is ten bytes: version, call, id and length. The
+/// laws cut frames into the body.
+const FRAME_HEAD: usize = 10;
+
+/// The whole bytes of a chat answer of the first call: the bytes a core
+/// that dies mid-answer leaves half-written.
+fn chat_answer() -> Vec<u8> {
+    let body = Reply::Answer(Answer::Chat(CoreAnswer {
+        text: "the whole answer".into(),
+        tokens: 7,
+    }))
+    .encode(Call::Chat)
+    .expect("the script's reply");
+    Frame {
+        call: Call::Chat,
+        id: 1,
+        body,
+    }
+    .encode()
+    .expect("a frame")
+}
+
+/// Law: a core that closes the channel before it answers is a core that
+/// is not there: the chat answers `unavailable` and the run goes on.
+#[test]
+fn a_core_that_closes_before_it_answers_leaves_the_chat_unavailable() {
+    let (channel, _seen) = scripted(vec![Out::Close]);
+    let (answer, went_on) = law(channel, 50, |e| {
+        Ok((chat(e, request(&["hi"], 10)), after(e)))
+    });
+    assert_eq!(named(&answer), "unavailable");
+    assert_eq!(went_on, 7);
+}
+
+/// Law: a whole header and the first bytes of a chat answer, then the
+/// socket is gone: the cut never reads as the answer its bytes were.
+#[test]
+fn a_core_that_dies_halfway_through_a_chat_is_unavailable() {
+    let part = chat_answer()[..FRAME_HEAD + 4].to_vec();
+    let (channel, _seen) = scripted(vec![Out::Cut(part)]);
+    let (answer, went_on) = law(channel, 50, |e| {
+        Ok((chat(e, request(&["hi"], 10)), after(e)))
+    });
+    assert_eq!(named(&answer), "unavailable");
+    assert_eq!(went_on, 7);
 }
 
 /// Law: `model.chat` has the deadline of part 1.4, cut to what is left of
@@ -985,5 +1088,131 @@ fn a_model_call_with_no_run_time_left_gives_its_tokens_back() {
         seen.frames().len(),
         1,
         "the call with no time left sent a frame"
+    );
+}
+
+// The hold under the lock: two `model.chat` calls of one run at once
+// cannot both spend the grant.
+
+/// The meeting of the two chats: the first leaves its port waiting on the
+/// second's attempt, so the second's rules run while the first still
+/// holds its tokens.
+#[derive(Default)]
+struct Meeting {
+    asked: Mutex<bool>,
+    first: Condvar,
+    tried: Mutex<bool>,
+    second: Condvar,
+}
+
+impl Meeting {
+    /// The first chat is inside its port: its hold is taken and kept.
+    fn first_asks(&self) {
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.first.notify_all();
+    }
+
+    /// Wait until the first chat holds its tokens.
+    fn wait_first(&self) {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*asked {
+            asked = self.first.wait(asked).expect("the meeting holds");
+        }
+    }
+
+    /// The second chat has answered, whichever way it answered.
+    fn second_tried(&self) {
+        *self.tried.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.second.notify_all();
+    }
+
+    /// Wait until the second chat has answered.
+    fn wait_second(&self) {
+        let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*tried {
+            tried = self.second.wait(tried).expect("the meeting holds");
+        }
+    }
+}
+
+/// The run's `model` port: the chat of the user's role is the first one,
+/// and waits inside the port for the second's attempt, so the two calls
+/// are in flight at once; every chat that reaches the port is counted.
+struct InFlight {
+    meeting: Arc<Meeting>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Model for InFlight {
+    fn chat(&mut self, req: ChatRequest) -> Result<ChatAnswer, Error> {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        if req.messages[0].role == Role::User {
+            self.meeting.first_asks();
+            self.meeting.wait_second();
+        }
+        Ok(ChatAnswer {
+            text: "the one answer".into(),
+            tokens: req.max_tokens,
+        })
+    }
+}
+
+/// One chat of the whole grant: one message of no bytes and a token ask
+/// of 100, so its hold is exactly 100.
+fn chat_of(role: Role) -> ChatRequest {
+    ChatRequest {
+        messages: vec![Message {
+            role,
+            content: String::new(),
+        }],
+        max_tokens: 100,
+    }
+}
+
+/// Law: a run granted `model:100` with two chats of 100 at once answers
+/// exactly one: the hold of prompt and ask is taken under the budget's
+/// lock in the same step (`tehas_plugin_api::host::Host::chat_rules`),
+/// so the second call reads `budget` against the held tokens and sends
+/// nothing. The second attempt waits inside the first's port: the two
+/// calls are in flight at once, and a hold that checked without charging
+/// would let both through.
+#[test]
+fn two_chats_in_flight_never_spend_past_the_run_grant() {
+    let grant = || Grants::new([Grant::Model { tokens: 100 }]);
+    // One budget, one pool: the two calls spend the run's own 100 tokens
+    // together, as the two ports of one run do.
+    let budget = Budget::new(&grant());
+    let meeting = Arc::new(Meeting::default());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (first, second) = thread::scope(|s| {
+        let holding = {
+            let (budget, meeting, asked) = (budget.clone(), meeting.clone(), asked.clone());
+            s.spawn(move || {
+                let mut host = Host::with_budget(grant(), InFlight { meeting, asked }, budget);
+                model::Host::chat(&mut host, chat_of(Role::User)).expect("the call runs")
+            })
+        };
+        let late = {
+            let (budget, meeting, asked) = (budget.clone(), meeting.clone(), asked.clone());
+            s.spawn(move || {
+                meeting.wait_first();
+                let tried = meeting.clone();
+                let mut host = Host::with_budget(grant(), InFlight { meeting, asked }, budget);
+                let answer = model::Host::chat(&mut host, chat_of(Role::System));
+                tried.second_tried();
+                answer.expect("the call runs")
+            })
+        };
+        (
+            holding.join().expect("the first chat ends"),
+            late.join().expect("the second chat ends"),
+        )
+    });
+    assert_eq!(named(&first), "ok", "the first chat: {first:?}");
+    assert_eq!(named(&second), "budget", "the second chat: {second:?}");
+    assert_eq!(
+        asked.load(Ordering::Acquire),
+        1,
+        "both chats reached the core"
     );
 }

@@ -11,34 +11,38 @@ leaves. It gets nothing a person did not grant, by name, for that commit.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
 
-## Not in a release yet
+## What the switch does
 
-`plugins` has shipped, and a release holds it off. Its word is in
-`features`, `flags.plugins` is `false`, and its settings are public. A
-release refuses `TEHAS_PLUGIN=on` and `TEHAS_PLUGIN=1` with exit 78 and says
-`TEHAS_PLUGIN is on and this release does not turn plugins on: set it to off or take the line out`. The feature's six own settings, `TEHAS_PLUGINS`,
+`plugins` has shipped, and the release that held it off has lifted it. Its
+word is in `features`, `flags.plugins` follows `TEHAS_PLUGIN`, and its
+settings are public. `TEHAS_PLUGIN=on` or `1` turns the feature on:
+`tehas update` fetches and checks each pinned plugin, the three verbs
+that need the feature run their work, and install.sh installs the
+gate with its unit. The feature's six own settings, `TEHAS_PLUGINS`,
 `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
 `TEHAS_PLUGIN_ACCESS` and `TEHAS_PLUGIN_GATE_ADDR`, are checked by their
-rules and against each other, and otherwise inert: a malformed line stops
-every command with 78, and a good one does nothing.
+rules and against each other: a malformed line stops every command with
+78, whatever the switch says.
 `TEHAS_PLUGIN_ORIGINS_<NAME>` is not one of them: it belongs to
 `adapter-egress`, which is still being built, and a line of it stops
 every command with 78.
-`tehas plugin` and `tehas plugin --json` still answer: each plugin is
-listed `off`, with the reason that the release does not turn plugins on,
-and the adapter the release pins has a row of its own with its tag, commit
-and digests, `ready` when its host and the pinned component are installed.
-`tehas plugin review`, `skills` and `test` exit 78; `tehas plugin check`
-works. No release
-installs the gate or its unit, and no plugin is fetched on a host. There is
+With the switch off `tehas plugin` and `tehas plugin --json` still
+answer: each plugin is listed `off`, with the reason that the feature
+needs `TEHAS_PLUGIN=on`, and the adapter the release pins has a row of its
+own with its tag, commit and digests, `ready` when its host and the pinned
+component are installed. The three verbs that need the feature exit
+78; `tehas plugin check`
+works. With the switch off nothing of the feature is installed and no
+plugin is fetched on a host. There is
 no runner any more: no plugin is built or run on any host. [Features](/features) says how far each part is built and
 what has been seen working.
 
 What this means for you now:
 
-- There is nothing to turn on. A line of one of the six own settings
-  above may stay in `instance.env` if it is well formed; it does nothing
-  yet. Take out any `TEHAS_PLUGIN_ORIGINS_<NAME>` line.
+- To turn it on, set `TEHAS_PLUGIN=on` in `instance.env` and follow
+  [Setting one up](#setting-one-up) below. A line of one of the six own
+  settings may stay in `instance.env` if it is well formed. Take out any
+  `TEHAS_PLUGIN_ORIGINS_<NAME>` line.
 - A plugin's author can check a folder on any machine with
   `tehas plugin check <dir>` ([tehas plugin](/tools-control#tehas-plugin)):
   its manifest, and its `dist/` by the rules that vet the code before it
@@ -171,7 +175,7 @@ shows in:
 ```
 ---
 description: Interview the person, one question at a time
-chats: [obeya, wizard]
+chats: [obeya, assistant]
 ---
 ```
 
@@ -184,12 +188,18 @@ chats: [obeya, wizard]
   Quote a value YAML reads as a null, a bool, a number or a date, such
   as `~`, `null`, `yes`, `off`, `123`, `+.inf`, `1:30` or `2026-11-30`:
   plain, it is refused.
-- `chats` lists `wizard`, `assistant`, `plugin` or an annex by its name
+- `chats` lists `assistant`, `plugin` or an annex by its name
   (`obeya` today), each once, with no empty item. An annex's name is of
   the plugin standard's grammar: lowercase letters, digits and single
   hyphens, a letter first and no hyphen last, at most 64 characters; the
   word `annex` is reserved. A skill with no `chats` shows in no chat; the
   plugin is not refused. An empty list, `chats: []`, is refused.
+- Changed in 2.1: `wizard` is no chat, as 2.1 drops industry's ticket
+  wizard (tehas-app/tehas-factory#4886). A skill that still lists it is
+  not refused: the name is ignored, the skill shows in its other chats,
+  and `tehas plugin check` says so in a `note:` line. `tehas plugin skills
+  --chat wizard` is a bad argument (64) that says the chat is gone. Both
+  are deprecated for removal in v3.0: take `wizard` out of `chats`.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
 - Any other key, a missing `description`, or a chat name off the grammar
@@ -255,7 +265,14 @@ the view's `_tehas/policy/`, named by the sha256 of the page's bytes.
 tehas leaves the run's `/out/_tehas` out of the view it builds, and the
 step that keeps the policies refuses any `_tehas` already in that view;
 the view is swapped in only with the `_tehas` that step made, and a
-refused refresh leaves the view before in place. It reads a page of at most
+refused refresh leaves the view before in place. The run's files reach
+the view by another route: the host's `output` message keys its `files`
+by each file's name relative to `/out`, so a driver that writes
+`/out/host.json` is read by the view as `files["host.json"]`, and a
+file at `/out/sub/a.json` as `files["sub/a.json"]`; as with the view it
+builds, tehas leaves the run's `/out/_tehas` out of `files`. The
+refresh reads
+a page of at most
 512 KiB, and a larger page is not read and the gate answers 404 for it;
 it reads at most 16 MiB of pages in all, in the order of their names,
 each file once, and once the next page would pass that, it and the rest
@@ -650,14 +667,26 @@ takes them up when it is built.
 ## Our own plugins: the vetted list
 
 Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted
-through a signed list rather than a person's approval. A host will fetch
-the list, `plugins.json`, with its Sigstore signature and trust it only
-through that signature. The fetch, the stored record and what
-`tehas status` says of the list arrive in a later prerelease: nothing
-fetches, stores or applies a vetted list yet, and what follows are the
-rules of its reader. Its shape is `api/vetted-list.schema.json`, which
-ships from 2.1.0-beta.3 and is frozen at 2.1 and only added to after it.
-Every object is closed: a field the reader does not know refuses the list.
+through a signed list rather than a person's approval. A host fetches the
+list, `plugins.json`, with its Sigstore signature and trusts it only
+through that signature. `tehas update` asks each signing repository the
+release's `api/plugins-signers` names for both, at its newest release,
+and lets a candidate take the stored pair's place only when it parses,
+the signature check answers for it against the allowed identities, and
+its serial is not below the stored one: at the stored serial the
+candidate must be the stored list's own bytes again, for one serial
+never signs two lists. A candidate that fails one of
+these is discarded and said with its reason, the last known good stays in
+force, and nothing of the update is held by it: a host off the network
+runs on what it has. The listing and the approval question read the
+stored list, through the same reader that let it in. This release builds
+no signature verifier: until one ships with a pinned trust root nothing
+verifies and no fetched list is accepted, and the host runs on the
+release's default entries. What follows are the rules of the reader and
+of the memory a host will keep once fetched lists can be accepted. The
+list's shape is `api/vetted-list.schema.json`, which ships from 2.1.0-beta.3 and
+is frozen at 2.1 and only added to after it. Every object is closed: a
+field the reader does not know refuses the list.
 
 The list has `api`, `serial`, `expires` and `plugins`. Each plugin row has
 its `name`, `asks`, `model`, `needs`, `state` (`building`, `vetted`,
@@ -696,24 +725,32 @@ rules. A host will apply them once it fetches a list.
   passing in a later list is taken with the later grants.
 - **A release asks no more than it was taken with.** The same plugin,
   repository, version and commit asking a grant beyond those is refused.
-- **A new grant is at least a minor bump.** An entry may not ask a grant
-  that the highest taken release of the same plugin below it on the same
-  `<major>.<minor>` did not ask. A pre-release sorts below its release,
-  beta below rc, and is measured against the highest taken release on its
-  whole line, taken above or below its own version. With no taken release
-  to measure against on that line, there is no limit. The refusal names
-  that highest release. So
+- **A new grant is at least a minor bump.** The reader measures an entry
+  when it is first taken, in the order it takes releases, not in version
+  order. An entry may not ask a grant that the highest taken release of
+  the same plugin below it on the same `<major>.<minor>` did not ask, nor
+  a grant that the lowest taken release above it on that line did not ask.
+  A pre-release sorts below its release, beta below rc, and is measured
+  against the highest and the lowest taken releases on its whole line,
+  taken above or below its own version. With no taken release to measure
+  against on that line, there is no limit. Each refusal names the release
+  it measured against. So
   `1.2.1` may ask less than `1.2.0`, but a grant `1.2.1` dropped comes
   back only with a minor bump: `1.2.2` may not ask it again, `1.3.0` or
-  `2.0.0` may. A grant new to the line waits the same way. A release that
-  arrives below one already taken is measured the same way, and the
-  higher one is measured against it in turn. Refused releases never count.
+  `2.0.0` may. A grant new to the line waits the same way above as well as
+  below: a release that arrives below one already taken may not ask a
+  grant the taken higher one did not ask. A release taken once is not
+  measured again. Refused and revoked releases never count and never
+  freeze anything.
 - **The order of the rows changes nothing.** The memory after a list, and
   every answer after it, is the same in any order of its rows.
 - **A pin is its own plugin's.** A pin will be approved only when its
-  plugin's own entry at the pin passes against the memory as it will be
-  once the list is accepted, so nothing is approved that will not then
-  run. Another plugin's row at the same commit never decides it.
+  plugin's own entry at the pin passes the release rules against the
+  memory as it will be once the list is accepted and is the commit
+  `which_entry` would pick. The approval does not check the grants given
+  or the policy world, so an approved pin whose entry asks a grant the
+  factory did not give is held as asking grants beyond. Another plugin's
+  row at the same commit never decides it.
 - **The tag is the manifest's version.** A pin will be approved only when
   its entry's `version` equals the `version` of the manifest at the pinned
   commit; when they differ, both are named.
@@ -729,8 +766,9 @@ repository id (1 to 20 digits with no leading zero, as `1468331042`), the
 `workflow` (the repository's own `vet.yml` at
 `refs/heads/main`), the `source_ref` and the `triggers` that may sign, `push` or
 `workflow_dispatch`, never a pull request trigger. A file with no signers,
-or no file, accepts no list. The release's own file arrives in a later
-prerelease. The release's blessed list, `api/plugins-blessed`, names
+or no file, accepts no list. This release ships its own
+`api/plugins-signers`: one signer, tehas-app/tehas-plugins, the author of
+the core plugins, by its name and by its numeric repository id. The release's blessed list, `api/plugins-blessed`, names
 each repository by the numeric repository id too, one per line; a line
 that is no numeric repository id, a node id such as `R_kgDOV4T0Ig`
 among them, refuses the file and blesses nobody.
@@ -747,8 +785,7 @@ among them, refuses the file and blesses nobody.
 - [Features](/features): how far plugins are built and proven.
 - The schemas in `api/`: `plugin-manifest.schema.json`,
   `plugin.schema.json`, `plugin-review.schema.json`,
-  `plugin-context.schema.json`, `plugin-ctx.schema.json`,
-  `plugin-test.schema.json`, `plugin-verdict.schema.json`,
+  `plugin-ctx.schema.json`, `plugin-test.schema.json`,
   `adapter-routes.schema.json`, an adapter's route table,
   `adapter-operations.schema.json`, its persisted GraphQL operations,
   `vetted-list.schema.json`, the vetted list, and

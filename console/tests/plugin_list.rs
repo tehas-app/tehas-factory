@@ -1,7 +1,7 @@
-//! `tehas plugin` while a release holds plugins, end to end through
-//! bin/tehas and the settings load: the list and its `--json` form answer
-//! with 0 and write nothing, every other verb that needs the feature still
-//! stops with 78, and `TEHAS_PLUGIN=on` stops even the list at the load.
+//! `tehas plugin` end to end through bin/tehas and the settings load:
+//! while the feature is off the list and its `--json` form answer with 0
+//! and write nothing, every other verb that needs the feature stops with
+//! 78, and `TEHAS_PLUGIN=on` loads and lists the plugins of the settings.
 
 mod common;
 
@@ -89,9 +89,9 @@ fn walk(dir: &Path, all: &mut BTreeMap<PathBuf, (u64, i64, i64)>) {
 }
 
 /// The list and its `--json` form answer with 0 on a fresh, empty home
-/// while the release holds plugins, with no pin and with one.
+/// while the feature is off, with no pin and with one.
 #[test]
-fn the_list_answers_under_the_hold() {
+fn the_list_answers_while_the_feature_is_off() {
     let pin = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
     for (name, more) in [("bare", vec![]), ("pinned", vec![pin.as_str()])] {
         let h = Fresh::new(name, &more);
@@ -128,8 +128,7 @@ fn the_list_answers_under_the_hold() {
         for p in pinned {
             assert_eq!(p["state"], "off", "{out}");
             assert_eq!(
-                p["refusal"],
-                "this plugin needs the feature plugins, and this release does not turn plugins on",
+                p["refusal"], "this plugin needs the feature plugins: set TEHAS_PLUGIN=on",
                 "{out}"
             );
         }
@@ -142,11 +141,11 @@ mod fits {
     include!("../core/src/plugin/schema/fits.rs");
 }
 
-/// Under the hold the list answers with JSON its schema holds, however
-/// many plugins a host pins up to TEHAS_PLUGINS_MAX's default of 42, and
-/// with a plugin an annex delivered after them.
+/// With the feature off the list answers with JSON its schema holds,
+/// however many plugins a host pins up to TEHAS_PLUGINS_MAX's default of
+/// 42, and with a plugin an annex delivered after them.
 #[test]
-fn the_list_under_the_hold_fits_its_schema_with_many_plugins() {
+fn the_list_with_the_feature_off_fits_its_schema_with_many_plugins() {
     let schema = fs::read_to_string(root().join("api/plugin.schema.json")).unwrap();
     let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
     for count in [5, 42] {
@@ -177,9 +176,9 @@ fn the_list_under_the_hold_fits_its_schema_with_many_plugins() {
     }
 }
 
-/// Review, skills and test still need the feature: 78 under the hold.
+/// The three verbs that need the feature still stop: 78 while it is off.
 #[test]
-fn every_other_verb_stops_under_the_hold() {
+fn every_other_verb_stops_while_the_feature_is_off() {
     let h = Fresh::new(
         "verbs",
         &[&format!(
@@ -205,19 +204,52 @@ fn every_other_verb_stops_under_the_hold() {
     }
 }
 
-/// TEHAS_PLUGIN=on is refused at the load, before the list is reached.
+/// TEHAS_PLUGIN=on loads, and the list answers with the plugin of the
+/// settings: its row is of the settings' pin and no longer off.
 #[test]
-fn the_switch_on_stops_the_list_at_the_load() {
-    let h = Fresh::new("switch", &["TEHAS_PLUGIN=on"]);
+fn the_switch_on_loads_and_lists_the_pinned_plugin() {
+    let pin = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
+    let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{PIN} view\"");
+    let h = Fresh::new(
+        "switch",
+        &[
+            "TEHAS_PLUGIN=on",
+            "TEHAS_DOMAIN=example.test",
+            "TEHAS_PLUGIN_ACCESS=read",
+            &pin,
+            &grants,
+        ],
+    );
     for words in [&["plugin"][..], &["plugin", JSON]] {
         let (rc, out, err) = h.tehas(words);
-        assert_eq!(rc, 78, "{words:?}: {out}{err}");
-        assert!(
-            err.contains("TEHAS_PLUGIN is on and this release does not turn plugins on"),
-            "{err}"
-        );
-        assert!(out.is_empty(), "{out}");
+        assert_eq!(rc, 0, "{words:?}: {out}{err}");
     }
+    let (rc, out, err) = h.tehas(&["plugin", JSON]);
+    assert_eq!(rc, 0, "{out}{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows = j["plugins"].as_array().unwrap();
+    let floorplan = rows.iter().find(|p| p["name"] == "floorplan").expect(&out);
+    assert_eq!(floorplan["state"], "unbuilt", "{out}");
+    assert_eq!(floorplan["refusal"], serde_json::Value::Null, "{out}");
+    assert_eq!(floorplan["grants"], serde_json::json!(["view"]), "{out}");
+}
+
+/// On a fresh home the list on a feature that is on answers with 0: the
+/// store is absent, and its absence reads as no runs, not a failure.
+#[test]
+fn the_switch_on_answers_with_no_store_in_the_home() {
+    let h = Fresh::new("switch-nostore", &["TEHAS_PLUGIN=on"]);
+    let (rc, out, err) = h.tehas(&["plugin"]);
+    assert_eq!(rc, 0, "{out}{err}");
+    // No plugin is set: the list says so and shows the adapter's own row.
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert!(out.contains("no plugins"), "{out}");
+    assert!(out.contains("adapter"), "{out}");
+    let (rc, out, err) = h.tehas(&["plugin", JSON]);
+    assert_eq!(rc, 0, "{out}{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["plugins"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(j["plugins"][0]["kind"], "adapter", "{out}");
 }
 
 /// The list on a fresh home creates, migrates and writes nothing: every
@@ -238,14 +270,14 @@ fn the_list_on_a_fresh_home_writes_nothing() {
     assert_eq!(h.tree(), before);
 }
 
-/// Under the hold the list leaves a home that has the store's program as
-/// it was: no database is opened, created or migrated there. The store runs
-/// in the console's own process, so this test cannot see a call; the unit
-/// law `under_the_hold_the_list_reads_nothing_of_the_home` of
+/// With the feature off the list leaves a home that has the store's program
+/// as it was: no database is opened, created or migrated there. The store
+/// runs in the console's own process, so this test cannot see a call; the
+/// unit law `with_the_feature_off_the_list_reads_nothing_of_the_home` of
 /// console/ops/src/plugin.rs pins that no store is called, with readers
 /// that panic if they are.
 #[test]
-fn the_list_under_the_hold_leaves_a_home_with_a_store_unchanged() {
+fn the_list_with_the_feature_off_leaves_a_home_with_a_store_unchanged() {
     let h = Fresh::new(
         "nostore",
         &[&format!(

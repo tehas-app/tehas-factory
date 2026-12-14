@@ -110,8 +110,12 @@ pub struct App {
 }
 
 fn api() -> String {
-    env::var("TEHAS_GITHUB_API")
-        .ok()
+    api_with(&env_lookup)
+}
+
+/// The API base as the settings `lookup` gives it.
+fn api_with(lookup: &dyn Fn(&str) -> Option<String>) -> String {
+    lookup("TEHAS_GITHUB_API")
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| "https://api.github.com".to_string())
 }
@@ -510,6 +514,31 @@ const UPSTREAM_MARK: &str = "token.upstream";
 /// says its reason once.
 const FAILED_FILE: &str = "mint.failed";
 
+/// The exit of `token_env` for a mint the process never reached: no
+/// socket directory is known and nothing listens at the one named. Not
+/// a refusal of a listening port, so no `mint.failed` came of it and no
+/// later ask is held off by it. A setup run whose pin finds it records
+/// the pin at the first update instead of stopping; every other caller
+/// treats it as a failed mint.
+pub(crate) const MINT_NO_HOST: u8 = 2;
+
+/// What an ask of the mint port gives when no token came. Unreached is
+/// the failure of never arriving at the host: the mint says its own
+/// line, writes no `mint.failed`, and holds no later ask off.
+enum Miss {
+    /// The port was reached and refused, or the ask failed on its way
+    /// there, or the refusal minute holds the ask off.
+    Reached,
+    /// The host was never reached: no socket directory known, or
+    /// nothing listening at the one named.
+    Unreached,
+    /// The socket directory the mint reads its host from is set to what
+    /// cannot name one: empty, or bytes that are no text. A settings
+    /// stop naming the setting, not a host that may yet answer: no
+    /// deferral and no refusal minute stand behind it.
+    Settings,
+}
+
 /// The kept token, when it lasts until `by`. `read_only` is the instance's
 /// setting for a narrowed token, None for the app's own: a narrowed token is
 /// handed on only when it was made under the same setting.
@@ -848,7 +877,133 @@ fn no_route(what: &str) -> u8 {
 /// A command that chooses between the App's token and the cycle's mint
 /// asks this instead of reading the setting itself (#4421).
 pub fn names_upstream() -> bool {
-    UpstreamMint::of(&env_lookup, law_resolve()).is_some()
+    names_upstream_with(&env_lookup)
+}
+
+/// `names_upstream` over the settings `lookup` gives, for a command that
+/// holds its instance's settings in what it loaded: the path question
+/// must be asked where the run decided everything else, of the same
+/// lookup its mint and its read use (#4421).
+pub(crate) fn names_upstream_with(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
+    UpstreamMint::of(lookup, law_resolve()).is_some()
+}
+
+/// The file `bootstrap.sh plugins` writes beside the credential file for
+/// the login user, and the name it exports there: the adapter host's
+/// socket directory, the same one the instance's units are given. env.sh
+/// exports from it, and a command that did not start from a login shell
+/// asks it for the name, so the person's commands find the mint port
+/// where the host put it.
+pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
+
+/// The name under which the mint reads the adapter host's socket
+/// directory, the one the file exports and the units carry.
+pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
+
+/// The socket directory the host wrote in the file: the first line of the
+/// name; None where the file is not there, is no regular file, is longer
+/// than the bound, or names the name nowhere. The file is opened once,
+/// never through a link and never waiting on a pipe (`O_NOFOLLOW` and
+/// `O_NONBLOCK`), and the kind of the file is read from the open handle
+/// (fstat), so nothing swapped in between a check and the open can be
+/// followed or can block this reader. A link, a pipe or any other kind
+/// of file is refused with a line: reading through a link would hand out
+/// whatever the link names. At most a page plus a byte is read, and a
+/// file that reaches past the bound is refused with a line, never
+/// handed out with its line cut off. A value in one pair of matching
+/// double or single quotes is read without them, as env.sh sourcing the
+/// file would.
+pub(crate) fn adapter_sock_from_file() -> Option<String> {
+    let home = env::var_os("HOME")?;
+    let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
+    // Open once: the handle says what the file is, and neither a link
+    // nor a pipe swapped in before this open can mislead or delay it.
+    let file = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
+        // Silence where the file is not there: the mint says its own
+        // line that no host answers. A link is refused, never followed;
+        // so is a pipe with no writer, which `O_NONBLOCK` answers at
+        // once.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            eprintln!(
+                "tehas: {} is no regular file: the adapter socket directory is read from the file bootstrap.sh wrote, never through a link or another kind of file",
+                path.display()
+            );
+            return None;
+        }
+    };
+    // The kind comes from the open handle: a directory at the name
+    // opens but is no file to read, and nothing else can stand here.
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        eprintln!(
+            "tehas: {} is no regular file: the adapter socket directory is read from the file bootstrap.sh wrote, never through a link or another kind of file",
+            path.display()
+        );
+        return None;
+    }
+    // A page plus a byte: the file is one exported line, and a reader
+    // that met a huge file must return rather than fill up.
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut (&file).take(4097), &mut text).ok()?;
+    if text.len() >= 4097 {
+        // Past the bound: the one line the host writes does not fit, so
+        // no part of this file is handed out.
+        eprintln!(
+            "tehas: {} is longer than the one exported line the host writes: the adapter socket directory is refused, never read cut off",
+            path.display()
+        );
+        return None;
+    }
+    let prefix = format!("{}=", tehas_adapter_api::operator::SOCK_DIR);
+    text.lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::trim)
+        .map(without_one_quote_pair)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The value of the line with one pair of matching double or single
+/// quotes taken off, as sourcing the file in a shell would.
+fn without_one_quote_pair(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2
+        && (bytes[0] == b'"' || bytes[0] == b'\'')
+        && bytes[0] == bytes[bytes.len() - 1]
+    {
+        return &value[1..value.len() - 1];
+    }
+    value
+}
+
+/// Point this process at the adapter host's socket directory when its own
+/// environment does not name one: the file is the host's word, so a name
+/// already set stands, empty or not. Silence on a file that is not there:
+/// the mint says its own line that no host answers.
+pub(crate) fn give_the_process_the_adapter_socket() {
+    if env::var_os(tehas_adapter_api::operator::SOCK_DIR).is_some() {
+        return;
+    }
+    if let Some(dir) = adapter_sock_from_file() {
+        env::set_var(tehas_adapter_api::operator::SOCK_DIR, dir);
+    }
+}
+
+/// Forget a mint refusal, for the run that asks the mint again on its own
+/// account once its units are up: a refusal an earlier ask of the same
+/// run left must not hold that ask off. The refusal of a listening port
+/// is written again when the port refuses again.
+pub(crate) fn forget_the_mint_refusal(home: &Path) {
+    let _ = fs::remove_file(
+        Home::new(home.to_path_buf())
+            .token_dir(TokenDir::Cycle)
+            .join(FAILED_FILE),
+    );
 }
 
 /// The line of a mint the upstream refused: the thing asked, the path
@@ -858,9 +1013,13 @@ fn refused_line(what: &str, why: &str) -> String {
 }
 
 /// The settings as the mint reads them: the one upstream reader stays
-/// `Stamped::of`, which decides the path by the setting alone.
+/// `Stamped::of`, which decides the path by the setting alone. Read
+/// lossily, as the load reads them: bytes that are no text carry
+/// U+FFFD into `operator::sock_dir`, which refuses the name by its own
+/// line. A strict read would answer None for them and let a wrong
+/// setting be missed as "the operator gave no socket directory".
 fn env_lookup(name: &str) -> Option<String> {
-    env::var(name).ok()
+    env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
 /// The cycle's and the session's mint on the upstream path (#4421 G2b):
@@ -940,17 +1099,30 @@ impl UpstreamMint {
     /// The token of a cycle or a session, kept in `dir` under the
     /// upstream mark: the kept one while it has [`LEFT`] seconds left
     /// under the instance's read-only setting, else one mint, asked
-    /// once. None with one line on standard error naming `what`, the
-    /// path and the cause, never the token.
+    /// once. `Err` names how the mint was missed: a host never reached
+    /// is [`Miss::Unreached`], and it writes no `mint.failed`. One line
+    /// on standard error names `what`, the path and the cause, never
+    /// the token.
     fn token(
         &self,
         dir: &Path,
         lookup: &dyn Fn(&str) -> Option<String>,
         read_only: bool,
         what: &str,
-    ) -> Option<String> {
+    ) -> Result<String, Miss> {
+        // The settings stop comes before the kept token is handed out:
+        // a token kept while the setting was right must not answer for
+        // a run whose setting has gone wrong. An unset name stays as
+        // today: no directory known is no settings fault, and the mint
+        // says its own line that no host answers.
+        if lookup(operator::SOCK_DIR).is_some() {
+            if let Err(down) = operator::sock_dir(lookup) {
+                eprintln!("tehas: {}", down.why);
+                return Err(Miss::Settings);
+            }
+        }
         if let Some(token) = self.kept(dir, read_only) {
-            return Some(token);
+            return Ok(token);
         }
         let lock = fs::create_dir_all(dir).and_then(|()| {
             OpenOptions::new()
@@ -965,22 +1137,22 @@ impl UpstreamMint {
                     "tehas: the upstream's token cannot be kept in {}: {e}",
                     dir.display()
                 );
-                return None;
+                return Err(Miss::Reached);
             }
         };
         let Some(_held) = wait_for(lock, LOCK_WAIT) else {
             eprintln!("tehas: another command is making the GitHub token");
-            return None;
+            return Err(Miss::Reached);
         };
         // Another command may have minted one while this one waited.
         if let Some(token) = self.kept(dir, read_only) {
-            return Some(token);
+            return Ok(token);
         }
         if self.recently_failed(dir) {
             eprintln!(
                 "tehas: the {what} mint failed just now: none is asked again inside its minute"
             );
-            return None;
+            return Err(Miss::Reached);
         }
         // Only what could be handed out wrongly goes before the ask:
         // a token of the other path (no upstream mark beside it), or
@@ -998,9 +1170,18 @@ impl UpstreamMint {
         let sock = match operator::sock_dir(lookup) {
             Ok(sock) => sock,
             Err(down) => {
-                eprintln!("tehas: the {what} has no host to ask: {}", down.why);
-                self.failed(dir);
-                return None;
+                if lookup(operator::SOCK_DIR).is_none() {
+                    // No directory known is no refusal of a port: the
+                    // minute of refusals stands open for the run whose
+                    // host is up, and this one says so and misses.
+                    eprintln!("tehas: the {what} has no host to ask: {}", down.why);
+                    return Err(Miss::Unreached);
+                }
+                // Set but empty, or no text: the setting is wrong, no
+                // host is missing. The line names the setting; the
+                // caller stops, it defers nothing.
+                eprintln!("tehas: {}", down.why);
+                return Err(Miss::Settings);
             }
         };
         match self.ask(&sock, read_only) {
@@ -1011,15 +1192,18 @@ impl UpstreamMint {
                         "tehas: the upstream's {what} could not be kept in {}",
                         dir.display()
                     );
-                    return None;
+                    return Err(Miss::Reached);
                 }
                 let _ = fs::remove_file(dir.join(FAILED_FILE));
-                Some(token)
+                Ok(token)
             }
-            Err(why) => {
+            Err((reached, why)) => {
                 eprintln!("{}", refused_line(what, &why));
-                self.failed(dir);
-                None
+                if reached {
+                    self.failed(dir);
+                    return Err(Miss::Reached);
+                }
+                Err(Miss::Unreached)
             }
         }
     }
@@ -1082,13 +1266,20 @@ impl UpstreamMint {
     /// cycle's bound from the caller table, a fresh request id, and the
     /// addresses resolved for the upstream on this ask. The token the
     /// answer carries must be non-empty with its expiry ahead; an
-    /// answer that gives neither gives nothing.
-    fn ask(&self, sock: &Path, read_only: bool) -> Result<(String, i64), String> {
-        let mut conn = Connection::connect(sock, Socket::Cycle).map_err(|down| down.why)?;
-        let args = encode(&(read_only,)).map_err(|_| "its ask would not encode".to_string())?;
+    /// answer that gives neither gives nothing. `Err` says whether the
+    /// socket took the connection at all: one that did not is no host
+    /// reached, and writes no refusal minute.
+    fn ask(&self, sock: &Path, read_only: bool) -> Result<(String, i64), (bool, String)> {
+        let mut conn =
+            Connection::connect(sock, Socket::Cycle).map_err(|down| (false, down.why))?;
+        let args =
+            encode(&(read_only,)).map_err(|_| (true, "its ask would not encode".to_string()))?;
         let mut frame = vec![
             ("args".to_string(), args),
-            ("request".to_string(), Item::Bytes(request_id()?)),
+            (
+                "request".to_string(),
+                Item::Bytes(request_id().map_err(|e| (true, e))?),
+            ),
             ("permissions".to_string(), bound_item(read_only)),
         ];
         let resolved: Vec<(String, Item)> = self
@@ -1112,21 +1303,21 @@ impl UpstreamMint {
         }
         let end = conn
             .call(Port::Mint, "cycle", frame, None, None, &mut |_| None)
-            .map_err(|outcome| outcome.line().to_string())?;
+            .map_err(|outcome| (true, outcome.line().to_string()))?;
         match end {
             End::Answer(item) if matches!(item, Item::Map(_)) => {
                 let token = item
                     .get("token")
                     .and_then(Item::text)
                     .filter(|token| is_token(token))
-                    .ok_or("its answer held no token")?;
+                    .ok_or((true, "its answer held no token".to_string()))?;
                 let until = item
                     .get("until")
                     .and_then(Item::int)
-                    .ok_or("its answer held no expiry ahead")?;
+                    .ok_or((true, "its answer held no expiry ahead".to_string()))?;
                 let now = (self.now)();
                 if until <= now {
-                    return Err("its answer held no expiry ahead".to_string());
+                    return Err((true, "its answer held no expiry ahead".to_string()));
                 }
                 // Only an expiry no kept reader could ever read back is
                 // no answer: GitHub sets its expiry at its own clock
@@ -1138,15 +1329,21 @@ impl UpstreamMint {
                     .checked_add(MAX_ANSWER_AHEAD)
                     .is_some_and(|cap| until <= cap)
                 {
-                    return Err("its answer held an expiry no reader could keep".to_string());
+                    return Err((
+                        true,
+                        "its answer held an expiry no reader could keep".to_string(),
+                    ));
                 }
                 Ok((token.to_string(), until))
             }
-            End::Answer(_) => Err("its answer was no token".to_string()),
-            End::Outcome(outcome, cause) => Err(cause
-                .as_deref()
-                .map(host_cause)
-                .unwrap_or_else(|| outcome.line().to_string())),
+            End::Answer(_) => Err((true, "its answer was no token".to_string())),
+            End::Outcome(outcome, cause) => Err((
+                true,
+                cause
+                    .as_deref()
+                    .map(host_cause)
+                    .unwrap_or_else(|| outcome.line().to_string()),
+            )),
         }
     }
 }
@@ -1287,10 +1484,20 @@ fn settles(pages: impl Iterator<Item = Option<Answer>>) -> Option<bool> {
 /// The pages of the installation's repositories, as far as the limit: each
 /// answered page says what it says about `repo`, a failed call nothing.
 fn pages<'a>(token: &'a str, repo: &'a str) -> impl Iterator<Item = Option<Answer>> + 'a {
+    pages_with(&env_lookup, token, repo)
+}
+
+/// The pages of one read with the API base from the settings `lookup`
+/// gives.
+fn pages_with<'a>(
+    lookup: &'a dyn Fn(&str) -> Option<String>,
+    token: &'a str,
+    repo: &'a str,
+) -> impl Iterator<Item = Option<Answer>> + 'a {
     (1..=MAX_PAGES).map(move |page| {
         let url = format!(
             "{}/installation/repositories?per_page={PER_PAGE}&page={page}",
-            api()
+            api_with(lookup)
         );
         curl(token, &[], &url).map(|body| reaches(&body, repo))
     })
@@ -1308,7 +1515,18 @@ fn reaches_any(token: &str, repo: &str) -> Option<bool> {
 /// project-pin`): Some where a page lists the repository with its id, None
 /// where no page lists it, Err's line when no page answers.
 pub fn repository_id(token: &str, repo: &str) -> Result<Option<String>, String> {
-    listed(pages(token, repo))
+    repository_id_with(&env_lookup, token, repo)
+}
+
+/// `repository_id` with the API base from the settings `lookup` gives,
+/// beside a token the same lookup minted: the read of GitHub goes to the
+/// base the run loaded, never to the one its process happens to hold.
+pub(crate) fn repository_id_with(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    token: &str,
+    repo: &str,
+) -> Result<Option<String>, String> {
+    listed(pages_with(lookup, token, repo))
         .ok_or_else(|| "the token could not list its repositories".to_string())
 }
 
@@ -1386,6 +1604,72 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
 
 const NEEDS: [&str; 3] = ["TEHAS_HOME", "TEHAS_GITHUB_APP_ID", "TEHAS_REPO"];
 
+/// The environment names through which gh reads a person's own
+/// credentials: a factory acting through the upstream gives gh none of
+/// them, and a config directory of its own instead. Owned here so the
+/// run's hygiene and `ids record` drop exactly the same names.
+pub(crate) const GH_NAMES_OF_THE_PERSON: [&str; 7] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "TEHAS_GH_TOKEN",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+];
+
+/// A gh config directory of the factory's own under `home`, made empty
+/// and readable only by the run, so gh reads no hosts file, no
+/// git_protocol line and no stored token of the person's.
+pub(crate) fn own_gh_config_dir(home: &Path) -> std::io::Result<PathBuf> {
+    own_run_dir(&home.join("state/gh-config"))
+}
+
+/// A directory of the run's own at `dir`, made empty and readable only
+/// by the run.
+fn own_run_dir(dir: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    // A link at the name is refused, never followed: the reader would
+    // read whatever the link names. A directory that stands there with
+    // files in it (a stored token, a hosts file from a run under this
+    // same name) goes out before the hand, so what is read is the run's
+    // own.
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} is a link: it must be a directory of the run's own",
+                    dir.display()
+                ),
+            ))
+        }
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(dir)?,
+        Ok(_) => {}
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+        Err(why) => return Err(why),
+    }
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(dir.to_path_buf())
+}
+
+/// The HOME of the upstream run's git and gh children, and of the gh of
+/// `tehas ids record`: a directory of the run's own under the home's
+/// state, so no file of the person's home answers for them.
+pub(crate) fn git_home(home: &Path) -> PathBuf {
+    tehas_core::home::Home::new(home.to_path_buf())
+        .state_dir()
+        .join("git-home")
+}
+
+/// `git_home` made ready beside `own_gh_config_dir`, under the same
+/// rules: a link is refused, no follow; a directory that holds files is
+/// emptied.
+pub(crate) fn own_git_home(home: &Path) -> std::io::Result<PathBuf> {
+    own_run_dir(&git_home(home))
+}
+
 /// The settings the upstream path requires: the App ID, and with it the
 /// key, is needed only where the App path is chosen (#4421 G2b).
 const NEEDS_WITHOUT_APP: [&str; 2] = ["TEHAS_HOME", "TEHAS_REPO"];
@@ -1456,21 +1740,51 @@ fn home_dir(dir: &str) -> PathBuf {
 /// `--cycle` share one token. It never yields more than the cycle's
 /// table, and the App is never entered.
 pub fn token_env() -> Result<String, u8> {
-    if let Some(mint) = UpstreamMint::of(&env_lookup, law_resolve()) {
-        settings::require(&NEEDS_WITHOUT_APP)?;
-        let repo = env::var("TEHAS_REPO").unwrap_or_default();
-        if Narrowing::of(&repo, Caller::Cycle, read_only::on()).is_none() {
+    token_env_with(&env_lookup)
+}
+
+/// `token_env` over the settings `lookup` gives: the one ask of a command
+/// that holds its instance's settings in what it loaded and not in its own
+/// process environment. A setup run decides the path from what the load
+/// put into its vars, so its upstream ask must read every name it needs
+/// from the same place: a read of the process would let the shell that
+/// started the command choose the path, entering the App whenever the
+/// shell names no upstream (#4421). With no upstream named in `lookup`
+/// the ask is the App's, as ever: that branch reads the process
+/// environment, not `lookup`, which is right for a command that exported
+/// its settings and wrong for a setup run, whose caller therefore checks
+/// the path in `lookup` alone and never hands the App branch a lookup.
+pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, u8> {
+    if let Some(mint) = UpstreamMint::of(lookup, law_resolve()) {
+        for name in NEEDS_WITHOUT_APP {
+            if lookup(name)
+                .unwrap_or_default()
+                .trim_matches(' ')
+                .is_empty()
+            {
+                let mut dir = lookup("TEHAS_INSTANCE_DIR").unwrap_or_default();
+                if dir.is_empty() {
+                    dir = "?".to_string();
+                }
+                eprintln!("tehas: {name} is not set (see {dir}/instance.env)");
+                return Err(78);
+            }
+        }
+        let repo = lookup("TEHAS_REPO").unwrap_or_default();
+        let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
+        if Narrowing::of(&repo, Caller::Cycle, on).is_none() {
             eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
             return Err(78);
         }
+        let dir = Home::new(PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default()))
+            .token_dir(TokenDir::Cycle);
         return mint
-            .token(
-                &token_dir(TokenDir::Cycle),
-                &env_lookup,
-                read_only::on(),
-                "cycle token",
-            )
-            .ok_or(1);
+            .token(&dir, lookup, on, "cycle token")
+            .map_err(|miss| match miss {
+                Miss::Unreached => MINT_NO_HOST,
+                Miss::Reached => 1,
+                Miss::Settings => tehas_core::exit::SETTINGS,
+            });
     }
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -1609,6 +1923,215 @@ fn lender_with(
     Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
 }
 
+/// Where the adapter host's socket directory for this instance is, the
+/// three answers a caller of the adapter host acts on: `Ok(Some(dir))`
+/// names the directory its operator is asked at, `Ok(None)` means this
+/// instance has no adapter host and the caller reads GitHub directly, as
+/// the poll's callers do, and `Err` is the line naming what stands in the
+/// way, so a person can act on it.
+///
+/// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and naming a directory in `lookup`:
+///     that directory, any spaces about the value trimmed away. A value
+///     that is empty or only spaces counts as unset for the environment;
+///     a blank value in the drop in is refused by name under (b). (b)
+///     Else the drop in that
+///     `bootstrap.sh plugins` leaves for the dispatcher's unit,
+///     `HOME`/.config/systemd/user/tehas-dispatch.service.d/
+///     tehas-adapter.conf, read from the person's home as `lookup` gives
+///     it: the directory its `Environment` line names, spaces about it
+///     trimmed; a drop in that
+///     cannot be read, that names no `TEHAS_ADAPTER_SOCK_DIR`, or that
+///     names a blank one, is refused by name. Only the one form that
+///     `bootstrap.sh` writes is read, `Environment=TEHAS_ADAPTER_SOCK_DIR=
+///     <dir>`: any other form of the line is refused by name. (c) Else,
+///     with no drop in: no adapter host for this instance. The plugin
+///     part is what serves an instance with an adapter host: every
+///     release install carries the adapter's program in libexec, so
+///     that program alone is no evidence and the drop in is the one left.
+pub(crate) fn adapter_sock_dir(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    if let Some(dir) = lookup(tehas_core::features::ADAPTER_SOCK_VAR)
+        .map(|dir| dir.trim().to_string())
+        .filter(|dir| !dir.is_empty())
+    {
+        return Ok(Some(dir));
+    }
+    // (b) The drop in of the dispatcher's unit, under the person's home:
+    // the units take the directory from that file, and a run from a login
+    // shell asks the same file when the environment names nothing.
+    let Some(home) = lookup("HOME").filter(|home| !home.is_empty()) else {
+        return Ok(None);
+    };
+    let drop_in = std::path::Path::new(&home)
+        .join(".config/systemd/user/tehas-dispatch.service.d")
+        .join("tehas-adapter.conf");
+    // What stands where the drop in should be is itself the answer only
+    // when it says it is gone: a directory on the path that gives no
+    // search, and a link whose target is gone, are not an absent drop in.
+    // Only the plain NotFound is the absence; every other failed sight,
+    // and every failed read of an entry that was sighted, is the refusal
+    // by name, so no half-seen drop in sends the caller to gh.
+    match std::fs::symlink_metadata(&drop_in) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(refuse_the_drop_in(&drop_in, "cannot be read")),
+        Ok(_) => {}
+    }
+    let text = std::fs::read_to_string(&drop_in)
+        .map_err(|_| refuse_the_drop_in(&drop_in, "cannot be read"))?;
+    // The line the units take the directory from, last one wins as the
+    // unit manager reads the file; one pair of surrounding double quotes
+    // comes off the value, the only wrapping such a line can carry.
+    let named = text.lines().rev().find_map(|line| {
+        line.trim()
+            .strip_prefix("Environment=TEHAS_ADAPTER_SOCK_DIR=")
+            .map(|value| value.trim().trim_matches('"').trim().to_string())
+    });
+    match named {
+        None => Err(refuse_the_drop_in(
+            &drop_in,
+            "names no TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) if dir.trim().is_empty() => Err(refuse_the_drop_in(
+            &drop_in,
+            "names a blank TEHAS_ADAPTER_SOCK_DIR",
+        )),
+        Some(dir) => Ok(Some(dir)),
+    }
+}
+
+/// The reason a drop in that stands where the units' directory should be
+/// named gives none: the line names the file itself, the setting it should
+/// hold, and the directory the units take there. It never sends the person
+/// to unset the environment: on this branch that is no way to read GitHub.
+fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
+    format!(
+        "{}: the drop in of the tehas dispatcher unit at {} {said}; the tehas units take the adapter host's socket directory in that file, under /var/lib/tehas/<id>/sock; fix it and run again",
+        tehas_core::features::ADAPTER_SOCK_VAR,
+        path.display(),
+    )
+}
+
+/// The operator's site of the instance the settings `lookup` and `home`
+/// name, the three answers a caller of the adapter host acts on:
+/// `Ok(Some(site))` names the operator's site, over the console's own
+/// caller socket, at the socket directory this instance's operator is
+/// asked at, `Ok(None)` means this instance has no adapter host to ask and
+/// the caller reads GitHub directly, as the poll's callers do, and `Err`
+/// is the line naming what stands in the way, so a person can act on it.
+/// `pin` is the project's id on record as the caller read it, which the
+/// site holds its writes to. The rule is the one the reads follow: the gh
+/// stub of the suites and a lab build keeps its callers on the gh of their
+/// own PATH, whatever the host holds, as every other caller of the adapter
+/// host does there; the adapter host is taken only where it is installed
+/// and on for this home (`tehas_core::features::adapter_installed_in`, the
+/// half the poll's callers check through `adapter_host_in` before them),
+/// so a host with no adapter program reads GitHub directly whatever a
+/// drop in names; and the socket directory is the one `adapter_sock_dir`
+/// settles, from the environment or the plugin part's drop in, its
+/// refusals passing through in the drop in's own words. A caller refuses
+/// on an `Err` and asks GitHub no other way; on `Ok(None)` its own handle
+/// of the direct path answers, and on the adapter branch no runner of gh
+/// is made.
+pub fn operator_site_in(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+    // The suites and a lab build keep their callers on the gh of their own
+    // PATH: under the gh stub the direct path answers, whatever the host
+    // holds, as every other caller of the adapter host does there.
+    let get = |name: &str| lookup(name).unwrap_or_default();
+    if tehas_core::features::gh_stub_in(&get) {
+        return Ok(None);
+    }
+    // The branch is the poll's rule with the directory settled the
+    // helper's way: the adapter host is taken only where it is installed
+    // and on for this home, the half the poll's callers check through
+    // adapter_host_in before them. Where no host is installed, the caller
+    // reads GitHub directly whatever a drop in names, as the poll does.
+    if !tehas_core::features::adapter_installed_in(lookup, home) {
+        return Ok(None);
+    }
+    match adapter_sock_dir(lookup)? {
+        // The instance has an adapter host: the caller asks its operator,
+        // and no runner of the direct path is made behind this answer.
+        Some(dir) => operator_site(lookup, home, &dir, pin).map(Some),
+        // The plugin part never ran for this instance: the caller reads
+        // GitHub directly, as the poll's callers do.
+        None => Ok(None),
+    }
+}
+
+/// A tickets handle for a read a person waits on, on the branch the
+/// instance holds: the operator's site where `operator_site_in` settles
+/// one, asked as the factory by `caller`; `Err` with the reason when there
+/// is no handle, the refusal in the words `operator_site_in` gives, or the
+/// answer of a site that serves no tickets port. The caller refuses on an
+/// `Err` and asks GitHub no other way. Where `operator_site_in` answers no
+/// site, `direct` is the handle, as on a host before the plugin part and
+/// as the poll reads; on the adapter branch it never runs, so no runner of
+/// gh is made there.
+pub fn operator_tickets(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    caller: &'static str,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
+) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+    match operator_site_in(lookup, home, pin)? {
+        // The read asks the operator's site, and the caller's maker of a
+        // gh handle never runs.
+        Some(site) => {
+            use tehas_ports::{Actor, Caller, Scope};
+            site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| "no site serves the tickets port".to_string())
+        }
+        None => Ok(direct()),
+    }
+}
+
+/// The operator's site over the console's own caller socket, asked at the
+/// socket directory `sock_dir` the caller settled on, or the reason the
+/// site could not be had: the host down or silent, or the project's id on
+/// record unreadable, each said as the poll's preflight says its
+/// `down.why`. The given directory stands where the environment's own name
+/// would have it: the drop in is the witness, not the shell. The id on
+/// record names the factory to the host, as the poll's site names it, and
+/// the site holds its writes to that id.
+fn operator_site(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    sock_dir: &str,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+) -> Result<Box<dyn tehas_ports::Site>, String> {
+    // An id on record that cannot be read is refused before the host is
+    // asked, in the store's own words: the site holds its writes to a pin
+    // it does not have, and a read that cannot say what it pins is no read
+    // to answer with the host's silence or health.
+    if let Err(why) = pin.as_ref() {
+        return Err(why.clone());
+    }
+    let bot = home.map(|home| tehas_core::accounts::bot(home).1);
+    let ask = |name: &str| -> Option<String> {
+        if name == tehas_adapter_api::operator::SOCK_DIR {
+            Some(sock_dir.to_string())
+        } else {
+            lookup(name)
+        }
+    };
+    tehas_adapter_api::operator::connect_with(
+        &ask,
+        tehas_adapter_api::sockets::Socket::Console,
+        pin,
+        bot.flatten(),
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+    )
+    .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
+    .map_err(|down| down.why)
+}
+
 /// The token of the update's read of tehas's own releases, when the instance
 /// names a release repository of its own (TEHAS_RELEASE_REPO, other than the
 /// one built in): Contents read on that repository alone, kept in
@@ -1660,15 +2183,201 @@ pub fn give_gh_the_app() -> Result<(), u8> {
     Ok(())
 }
 
+/// The operator's site a law holds for the served session ask, as the
+/// cycle's and the dispatcher's verbs hold theirs: a law of the tests
+/// beside this module puts its own site here and the served branch asks it
+/// instead of connecting, so no socket is opened. Production holds nothing
+/// here and connects on the console's own caller socket.
+#[cfg(test)]
+static SESSION_SITE: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
+    std::sync::Mutex::new(None);
+
+/// A law holds `site` for the served session ask.
+#[cfg(test)]
+pub(crate) fn hold_the_session_site(site: std::sync::Arc<dyn tehas_ports::Site>) {
+    *SESSION_SITE.lock().unwrap_or_else(|e| e.into_inner()) = Some(site);
+}
+
+/// The law is done with its site.
+#[cfg(test)]
+pub(crate) fn clear_the_session_site() {
+    *SESSION_SITE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The site a law holds, if one stands held: production never does.
+fn held_session_site() -> Option<std::sync::Arc<dyn tehas_ports::Site>> {
+    #[cfg(test)]
+    {
+        SESSION_SITE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
+}
+
+// The clock a law sets for the served session ask's expiry check: with one
+// set, an answer's expiry is ahead or past by the law's choice alone. The
+// command always runs with none, which reads the clock.
+#[cfg(test)]
+thread_local! {
+    static LAW_NOW: std::sync::Mutex<Option<i64>> = const { std::sync::Mutex::new(None) };
+}
+
+/// The time the served session ask reads: a law's fixed time where one is
+/// set, else the clock.
+fn session_now() -> i64 {
+    #[cfg(test)]
+    {
+        if let Some(at) = LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner())) {
+            return at;
+        }
+    }
+    time::now()
+}
+
+/// A law sets the clock the served session ask reads.
+#[cfg(test)]
+pub(crate) fn set_law_now(at: i64) {
+    LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(at));
+}
+
+/// The law is done with its clock.
+#[cfg(test)]
+pub(crate) fn clear_law_now() {
+    LAW_NOW.with(|slot| *slot.lock().unwrap_or_else(|e| e.into_inner()) = None);
+}
+
+/// The session's token from the GitHub adapter, as the operator's site
+/// answers it (tehas-factory #4884), where the instance keeps the adapter
+/// host: the operator's site is asked for a token of the session's scope
+/// and `Ok(Some(token))` is its answer, kept in the session's directory
+/// beside the mount the container reads. `Ok(None)` says no adapter host
+/// stands for this home (or its callers run on the gh of their own PATH):
+/// the caller's direct helpers run as today. `Err` is the status whose
+/// reason was said on standard error: a grant the site refused, an answer
+/// with no token or no expiry ahead in it, a drop in that names no usable
+/// directory, or a host that cannot be reached. None of them puts anything
+/// in the environment. The App key is read nowhere on this branch and no
+/// App endpoint is asked. The renewer, which is the App path's own, does
+/// not run here either: the answer lives as long as the site's expiry says.
+fn adapter_session_token(who: &'static str) -> Result<Option<String>, u8> {
+    // Suites and lab builds keep their callers on the gh of their own
+    // PATH, as every other caller of the adapter host does there.
+    let get = |name: &str| env_lookup(name).unwrap_or_default();
+    if tehas_core::features::gh_stub_in(&get) {
+        return Ok(None);
+    }
+    let home = Home::from_env().map(|home| home.root().to_path_buf());
+    if !tehas_core::features::adapter_installed_in(&env_lookup, home.as_deref()) {
+        return Ok(None);
+    }
+    let site = match held_session_site() {
+        Some(site) => site,
+        None => {
+            let dir = match adapter_sock_dir(&env_lookup) {
+                Ok(Some(dir)) => dir,
+                Ok(None) => return Ok(None),
+                Err(why) => {
+                    eprintln!("tehas: {who}: {why}");
+                    return Err(78);
+                }
+            };
+            // The ask writes nothing, so no id is asked for to pin it.
+            match operator_site(&env_lookup, home.as_deref(), &dir, Ok(None)) {
+                Ok(site) => std::sync::Arc::from(site),
+                Err(why) => {
+                    eprintln!("tehas: {who}: the adapter is not reachable: {why}");
+                    return Err(78);
+                }
+            }
+        }
+    };
+    use tehas_ports::{Actor, Caller, Scope};
+    let answer = match site
+        .identity(&Actor::Ours(Scope::Session), Caller::new(who))
+        .map(|mut handle| handle.token(Scope::Session))
+    {
+        Ok(Ok(token)) => token,
+        Ok(Err(why)) | Err(why) => {
+            eprintln!(
+                "tehas: the session's token was not granted by the adapter: {}",
+                why.line()
+            );
+            return Err(1);
+        }
+    };
+    if answer.secret.expose().is_empty() {
+        eprintln!(
+            "tehas: the session's token was not granted by the adapter: its answer held no token"
+        );
+        return Err(1);
+    }
+    // An answer the clock has passed is the refusal it is: no expired
+    // token is handed to a container or kept beside its mount.
+    let now = session_now();
+    if answer.until.secs() <= now {
+        eprintln!("tehas: the session's token was not granted by the adapter: its answer held no expiry ahead");
+        return Err(1);
+    }
+    let token = answer.secret.expose().to_string();
+    let dir = token_dir(TokenDir::Session);
+    if fs::create_dir_all(&dir).is_err() {
+        eprintln!(
+            "tehas: the session's token directory could not be made in {}",
+            dir.display()
+        );
+        return Err(1);
+    }
+    // A token of the other path goes before this one, as on every path: no
+    // reader ever sees a token beside the upstream's mark, and a mark that
+    // will not come down keeps no token.
+    let mark = dir.join(UPSTREAM_MARK);
+    if fs::symlink_metadata(&mark).is_ok() {
+        for name in ["token", "token.expires"] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        if fs::remove_file(&mark).is_err() && mark.exists() {
+            eprintln!(
+                "tehas: the upstream's mark would not come down in {}",
+                dir.display()
+            );
+            return Err(1);
+        }
+    }
+    if !keep(&dir, &token, answer.until.secs(), Some(read_only::on())) {
+        eprintln!(
+            "tehas: the adapter's session token could not be kept in {}",
+            dir.display()
+        );
+        return Err(1);
+    }
+    Ok(Some(token))
+}
+
 /// Give this process the two tokens a planning turn's or a dev session's
-/// container is started with, the one owner of that pair. With an
-/// upstream named the App is asked nothing: the host's own name comes
-/// down and the session's mint through the port is all the container is
-/// given. Without one the App's token stands in `GH_TOKEN` and the
+/// container is started with, the one owner of that pair. Where the
+/// operator's site was kept the App is asked nothing and the adapter's
+/// answer is all the container is given, the same name as today. With an
+/// upstream named the App is asked nothing either: the host's own name
+/// comes down and the session's mint through the port is all the container
+/// is given. Without one the App's token stands in `GH_TOKEN` and the
 /// narrowed one in the container's name. `who` names the asking command
 /// in the lines said on standard error; `Err` is the status whose reason
 /// was said there.
-pub fn give_session_tokens(who: &str) -> Result<(), u8> {
+pub fn give_session_tokens(who: &'static str) -> Result<(), u8> {
+    // Where the operator's site was kept, its answer is all the container
+    // is given, under the same name as today. A refusal stops here, with
+    // nothing of it in the environment.
+    if let Some(token) = adapter_session_token(who)? {
+        env::remove_var("GH_TOKEN");
+        env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
+        env::set_var(tehas_core::sandbox::CYCLE_TOKEN, token);
+        return Ok(());
+    }
     if names_upstream() {
         // With an upstream named the App is asked nothing: the session's
         // mint below is all the session is given, and the host's ask
@@ -1718,7 +2427,7 @@ fn session_token_env() -> Result<String, u8> {
         let _ = narrowing;
         return mint
             .token(&session, &env_lookup, read_only::on(), "session token")
-            .ok_or(1);
+            .map_err(|_| 1);
     }
     token(&App::loaded(), &session, &kept_in(false), &narrowing).ok_or(1)
 }
@@ -1808,11 +2517,11 @@ pub fn main(given: &[String]) -> u8 {
         };
         let _ = narrowing;
         match mint.token(&token_dir(dir), &env_lookup, read_only::on(), what) {
-            Some(token) => {
+            Ok(token) => {
                 say(&token);
                 return 0;
             }
-            None => return 1,
+            Err(_) => return 1,
         }
     }
     let app = App::loaded();
@@ -1850,7 +2559,118 @@ mod tests {
     static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[cfg(test)]
+    mod operator_read_tests;
+    #[cfg(test)]
+    mod served_session_tests;
+    #[cfg(test)]
     mod upstream_tests;
+
+    /// The socket file is read by bootstrap's rules: a link at the name
+    /// is refused, never followed (bootstrap refuses to write over one),
+    /// and a value in one pair of matching double or single quotes is
+    /// read without them, as env.sh sourcing the file would give it.
+    #[test]
+    fn adapter_sock_from_file_refuses_a_link_and_reads_a_quoted_value_plain() {
+        let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("sock-file");
+        let old_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", d.path());
+        let conf = d.join(".config/tehas");
+        fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("adapter-sock.env");
+        fs::write(
+            &file,
+            "# Written by bootstrap.sh.\nTEHAS_ADAPTER_SOCK_DIR=\"/run/tehas-ad\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            adapter_sock_from_file().as_deref(),
+            Some("/run/tehas-ad"),
+            "one pair of double quotes comes off, as env.sh sourcing the file would"
+        );
+        fs::write(&file, "TEHAS_ADAPTER_SOCK_DIR='/run/other-ad'\n").unwrap();
+        assert_eq!(
+            adapter_sock_from_file().as_deref(),
+            Some("/run/other-ad"),
+            "one pair of single quotes comes off too"
+        );
+        // A link at the name is refused: the file is read from the name
+        // bootstrap wrote, not from whatever a link points at.
+        let real = d.join("real.env");
+        fs::write(&real, "TEHAS_ADAPTER_SOCK_DIR=/run/followed\n").unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        assert_eq!(
+            adapter_sock_from_file(),
+            None,
+            "a link at the socket file is refused, not followed"
+        );
+        if let Some(home) = old_home {
+            std::env::set_var("HOME", home);
+        } else {
+            std::env::remove_var("HOME");
+        }
+    }
+
+    /// The file must be a regular file to be read at all: a FIFO at the
+    /// name would have `File::open` wait for a writer that never comes,
+    /// and the command asking for the mint port would never return. The
+    /// read runs beside the law and is waited on briefly, so the law
+    /// fails as a timed assertion instead of hanging. A file longer
+    /// than the bound is refused too, never handed out with its line
+    /// cut off or half read.
+    #[test]
+    fn adapter_sock_from_file_never_blocks_on_a_pipe() {
+        let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("sock-fifo");
+        let old_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", d.path());
+        let conf = d.join(".config/tehas");
+        fs::create_dir_all(&conf).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(conf.join("adapter-sock.env"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo made a pipe at the file's name");
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(adapter_sock_from_file());
+        });
+        let read = got.recv_timeout(std::time::Duration::from_secs(5));
+        let answer = read.expect("the read returned instead of blocking on the pipe");
+        assert_eq!(
+            answer, None,
+            "a pipe at the socket file's name is refused, like a link"
+        );
+        // A file one byte over the bound is refused with a line and
+        // gives back nothing: a socket directory read out of a file
+        // that goes past the one line the host writes is no answer,
+        // even where its line falls inside what a reader would take.
+        let file = conf.join("adapter-sock.env");
+        let _ = fs::remove_file(&file);
+        let long = format!(
+            "{}\n{}=/run/over-ad\n",
+            "#".repeat(4060),
+            tehas_adapter_api::operator::SOCK_DIR,
+        );
+        assert_eq!(long.len(), 4097, "the file is one byte over the bound");
+        fs::write(&file, &long).unwrap();
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(adapter_sock_from_file());
+        });
+        let read = got.recv_timeout(std::time::Duration::from_secs(5));
+        if let Some(home) = old_home {
+            std::env::set_var("HOME", home);
+        } else {
+            std::env::remove_var("HOME");
+        }
+        let answer = read.expect("the read returned instead of waiting on the huge file");
+        assert_eq!(
+            answer, None,
+            "a file past the bound is refused, never handed out cut off"
+        );
+    }
 
     /// The cycle's body on `repo`, as it was made before the callers had a
     /// table.
@@ -1870,6 +2690,51 @@ mod tests {
     fn put(d: &TestDir, token: &str, until: &str) {
         fs::write(d.join("token"), token).unwrap();
         fs::write(d.join("token.expires"), until).unwrap();
+    }
+
+    /// The gh config directory of the factory's own is handed out as the
+    /// doc says: a link at the name is refused, never followed, a
+    /// directory found with files in it goes out empty, and what is made
+    /// is readable only by the run.
+    #[test]
+    fn own_gh_config_dir_refuses_a_link_and_hands_out_an_empty_directory() {
+        let d = dir("gh-config");
+        let outside = d.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("hosts.yml"), "oauth_token: personal\n").unwrap();
+        // The one name of the directory is its owner's to name: the
+        // first hand makes it, and the test works at that name.
+        let at = own_gh_config_dir(d.path()).expect("the directory is made");
+        fs::remove_dir_all(&at).unwrap();
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+        assert!(
+            own_gh_config_dir(d.path()).is_err(),
+            "a link at state/gh-config is refused, not handed to gh"
+        );
+        assert!(
+            outside.join("hosts.yml").exists(),
+            "the refused link was not followed into its target"
+        );
+        // A directory found with files in it is emptied before the hand.
+        fs::remove_file(&at).unwrap();
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("config.yml"), "git_protocol: ssh\n").unwrap();
+        fs::write(at.join("hosts.yml"), "oauth_token: personal\n").unwrap();
+        let got = own_gh_config_dir(d.path()).expect("the directory is handed out");
+        assert!(
+            fs::read_dir(&got)
+                .expect("the directory is readable")
+                .next()
+                .is_none(),
+            "a directory found with files in it goes out empty"
+        );
+        fs::remove_dir_all(&got).unwrap();
+        let fresh = own_gh_config_dir(d.path()).expect("the directory is made");
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "the fresh directory is readable only by the run"
+        );
     }
 
     #[test]

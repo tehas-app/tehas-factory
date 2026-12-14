@@ -1000,6 +1000,79 @@ fn a_refused_realm_question_stops_the_site_with_the_hosts_words() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The same three stops with the upstream path's lender kept in hand, for
+/// the factory that names its upstream (#4441): the realm question stays
+/// the preflight on the bare connection, and a stamped lender lends it no
+/// answer. These rows mirror the lender-None laws above.
+#[test]
+fn a_host_that_serves_no_realm_stops_a_lending_site_before_any_work() {
+    let (dir, listener) = listening("lend-no-realm", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let keys = Arc::new(stamped(Socket::Dispatch, "up.example", |_| Vec::new()));
+    let site = std::thread::spawn(move || {
+        AdapterSite::connect_lending(&site_dir, Socket::Dispatch, Ok(None), keys)
+    });
+    let mut host = Host::accept(&listener);
+    let frame = host.recv();
+    host.end_ok(frame.call, Item::List(Vec::new()));
+    let got = site.join().expect("the preflight returns");
+    assert!(
+        got.is_err(),
+        "no realm is no adapter to stand on, lender or none"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_realm_answer_that_does_not_read_stops_a_lending_site_before_any_work() {
+    for item in [
+        Item::Text("issues".to_string()),
+        Item::List(vec![Item::Int(1)]),
+    ] {
+        let (dir, listener) = listening("lend-unread-realm", Socket::Dispatch);
+        let site_dir = dir.clone();
+        let keys = Arc::new(stamped(Socket::Dispatch, "up.example", |_| Vec::new()));
+        let site = std::thread::spawn(move || {
+            AdapterSite::connect_lending(&site_dir, Socket::Dispatch, Ok(None), keys)
+        });
+        let mut host = Host::accept(&listener);
+        let frame = host.recv();
+        host.end_ok(frame.call, item.clone());
+        let got = site.join().expect("the preflight returns");
+        assert!(
+            got.is_err(),
+            "an unreadable realm answer is down, lender or none"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_refused_realm_question_stops_a_lending_site_with_the_hosts_words() {
+    let (dir, listener) = listening("lend-refused-realm", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let keys = Arc::new(stamped(Socket::Dispatch, "up.example", |_| Vec::new()));
+    let site = std::thread::spawn(move || {
+        AdapterSite::connect_lending(&site_dir, Socket::Dispatch, Ok(None), keys)
+    });
+    let mut host = Host::accept(&listener);
+    let frame = host.recv();
+    host.end_outcome(
+        frame.call,
+        vec![("outcome", Item::Text("forbidden".into()))],
+    );
+    let got = site.join().expect("the preflight returns");
+    let Err(down) = got else {
+        panic!("a forbidden realm question is no site, lender or none");
+    };
+    assert!(
+        down.why.contains("refused the realm question"),
+        "the words tell the operator what the host refused: {}",
+        down.why
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_hosts_outcome_words_read_back_as_the_ports_own() {
     use tehas_adapter_api::caller::{end_of, read_end};

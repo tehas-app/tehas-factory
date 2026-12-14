@@ -78,7 +78,7 @@ if [ -z "$xtask" ]; then
   target=${CARGO_TARGET_DIR:-$root/console/target}
   build() {
     cargo build --locked --offline --quiet --manifest-path "$root/console/Cargo.toml" \
-      --target-dir "$target" -p tehas-xtask
+      --target-dir "$target" --workspace --bins --tests
   }
   build 2>/dev/null || { cargo fetch --locked --quiet --manifest-path "$root/console/Cargo.toml" && build; } || {
     echo "test.sh: the runner (console/xtask) did not build" >&2
