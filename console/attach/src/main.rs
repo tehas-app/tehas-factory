@@ -280,39 +280,10 @@ fn issue_verb(args: &[String]) {
         None,
         &tehas_core::features::env_lookup,
         home.as_deref(),
-        &operator_site,
+        &take::operator_site,
     )
     .err();
     answer("issue", json!({"why": why}));
-}
-
-/// Open this instance's operator site to read its issues: the console's
-/// own caller socket, at the directory the entry settled, asking as the
-/// factory. The checker records no project of its own: it is given the
-/// issue to speak of, so the site is asked bare. A host that is down or
-/// silent is the refusal, in its own words: the read then asks GitHub no
-/// other way.
-fn operator_site(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home: Option<&std::path::Path>,
-    dir: &str,
-) -> Result<Box<dyn tehas_ports::Site>, String> {
-    let ask = |name: &str| {
-        if name == tehas_adapter_api::operator::SOCK_DIR {
-            Some(dir.to_string())
-        } else {
-            lookup(name)
-        }
-    };
-    tehas_adapter_api::operator::connect_with(
-        &ask,
-        tehas_adapter_api::sockets::Socket::Console,
-        Ok(None),
-        home.and_then(|home| tehas_core::accounts::bot(home).1),
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
-    )
-    .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
-    .map_err(|down| down.why)
 }
 
 fn answer_verb(args: &[String]) {

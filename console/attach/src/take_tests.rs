@@ -1828,3 +1828,114 @@ fn an_installed_host_with_no_directory_named_runs_the_tool() {
         "the read went to the tool, not to an operator"
     );
 }
+
+/// The shape of an instance whose home settles no bot id: the opener
+/// names no bot to the host and lends no token of the factory, so what
+/// comes back is the host's own word. A host that answers answers the
+/// read, a host that is silent refuses it, and neither road starts the
+/// tool (tehas-app/tehas-factory#4962).
+#[test]
+fn a_home_that_settles_no_bot_id_asks_the_host_and_starts_no_tool() {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "nobot-home");
+    let person = d.join("person-nobot");
+    fs::create_dir_all(&person).unwrap();
+    assert!(
+        tehas_core::accounts::bot(&home).1.is_none(),
+        "this home settles no bot id for the instance"
+    );
+    let link = file(1, "a.png");
+    let w = served_site(&format!("See {link}"), "alice", Relation::Member);
+    let faulty = std::sync::Arc::new(Faulty::new(FakeSite::new(&w)));
+    let served =
+        tehas_adapter_api::serve::Served::temp(faulty.clone()).expect("the host's sockets bind");
+    let net = Fake::default();
+    let (gh, marker) = logging_gh(&d, MEMBER_ANSWER);
+    let person_word = person.to_str().unwrap().to_string();
+    let answered = {
+        let dir = format!("{base}/images");
+        let mut run = run_of(&dir, "", "");
+        run.approved = "host";
+        let pairs = vec![
+            pair(tehas_core::features::TEST_VAR, "adapter"),
+            pair(
+                tehas_core::features::ADAPTER_SOCK_VAR,
+                served.dir().to_str().unwrap(),
+            ),
+            pair("HOME", &person_word),
+        ];
+        issue_entry(
+            &run,
+            &net,
+            Some(&gh.to_string_lossy()),
+            &fixed(&pairs),
+            Some(&home),
+            &operator_site,
+        )
+        .map(|()| {
+            let m: Value =
+                serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap())
+                    .unwrap();
+            m
+        })
+        .expect("the host answers the read though the home names no bot")
+    };
+    assert_eq!(
+        answered["images"][0]["link"], link,
+        "the file came from the body the host's port answered"
+    );
+    assert_eq!(
+        faulty.calls(Op::Tickets(TicketsOp::Ticket)),
+        1,
+        "the read was one ask of the host's tickets port"
+    );
+    assert!(
+        !marker.exists(),
+        "a home that settles no bot id starts no tool on the answered road"
+    );
+    assert!(
+        tehas_adapter_api::stamp::lender(
+            tehas_adapter_api::sockets::Socket::Console,
+            &fixed(&[pair(tehas_core::features::TEST_VAR, "adapter")]),
+        )
+        .is_none(),
+        "the checker lends no token of the factory: the host answers on its own authority"
+    );
+    // The same home and the same tool, a named directory with no host
+    // behind it: the refusal is the host's silence, in its own words, and
+    // still the tool never stands up.
+    let silent = d.join("silent-host");
+    fs::create_dir_all(&silent).unwrap();
+    let dir = format!("{base}/silent");
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(
+            tehas_core::features::ADAPTER_SOCK_VAR,
+            silent.to_str().unwrap(),
+        ),
+        pair("HOME", &person_word),
+    ];
+    let why = issue_entry(
+        &run,
+        &net,
+        Some(&gh.to_string_lossy()),
+        &fixed(&pairs),
+        Some(&home),
+        &operator_site,
+    )
+    .expect_err("a silent host is a refusal, not a read of our own");
+    assert!(
+        why.contains("the adapter host does not answer"),
+        "the refusal is the host's own words: {why}"
+    );
+    assert!(
+        !Path::new(&dir).join("manifest.json").exists(),
+        "nothing was made"
+    );
+    assert!(
+        !marker.exists(),
+        "a home that settles no bot id starts no tool on the refused road either"
+    );
+}

@@ -1077,6 +1077,38 @@ pub fn issue_entry(
     }
 }
 
+/// Open this instance's operator site to read its issues: the console's
+/// own caller socket, at the directory the entry settled, asking as the
+/// factory. The checker records no project of its own: it is given the
+/// issue to speak of, so the site is asked bare. Where the home settles
+/// no bot id the open names no bot, and where the environment names no
+/// upstream it lends no token: what the host then answers stands as the
+/// host's own word. A host that is down or silent is the refusal, in its
+/// own words: the read then asks GitHub no other way. Beside the entry it
+/// opens, so one law drives the pair.
+pub fn operator_site(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    dir: &str,
+) -> Result<Box<dyn Site>, String> {
+    let ask = |name: &str| {
+        if name == tehas_adapter_api::operator::SOCK_DIR {
+            Some(dir.to_string())
+        } else {
+            lookup(name)
+        }
+    };
+    tehas_adapter_api::operator::connect_with(
+        &ask,
+        tehas_adapter_api::sockets::Socket::Console,
+        Ok(None),
+        home.and_then(|home| tehas_core::accounts::bot(home).1),
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+    )
+    .map(|site| Box::new(site) as Box<dyn Site>)
+    .map_err(|down| down.why)
+}
+
 /// The read of the unserved path names the tool once; `program` replaces
 /// its name only for a case of this crate, which runs a stub in its place.
 pub(crate) fn issue_read(
