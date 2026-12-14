@@ -234,19 +234,18 @@ fn the_run_leaves_nothing_standing_after_its_answer() {
             Err(_) => false,
         },
     );
-    let state = op.join("state").join("tool-law");
-    if state.exists() {
-        // The plugin's own directory stands between its runs by the
-        // operator's design; what must not stand in it are the leavings
-        // of a run that ended.
-        assert_eq!(
-            fs::read_dir(&state)
-                .expect("the plugin's state directory reads")
-                .count(),
-            0,
-            "a finished run left files in the plugin's state directory"
-        );
-    }
+    // The plugin's own directory stands between its runs by the
+    // operator's design, named by the operator itself; what must not
+    // stand in it are the leavings of a run that ended.
+    let state = tehas_operator::rundirs::RunDirs::plugin_state(&op, "tool-law")
+        .expect("the plugin's own directory opens");
+    assert_eq!(
+        fs::read_dir(&state)
+            .expect("the plugin's state directory reads")
+            .count(),
+        0,
+        "a finished run left files in the plugin's state directory"
+    );
     // The slot and the plugin's place are free again: with a door that
     // holds one run at a time, the next run of the very same plugin
     // takes them.
