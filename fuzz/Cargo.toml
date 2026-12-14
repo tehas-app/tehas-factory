@@ -89,3 +89,9 @@ name = "day_book"
 path = "fuzz_targets/day_book.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "log_lines"
+path = "fuzz_targets/log_lines.rs"
+test = false
+doc = false

@@ -426,7 +426,7 @@ mod corpora {
     //! cleaning that loops fails the gate without a campaign. The long
     //! nightly runs are the fuzz workspace's; this is the floor.
 
-    use super::{door_ask, fs_open, run_clean};
+    use super::{door_ask, fs_open, log_lines, run_clean};
     use std::path::PathBuf;
 
     /// The files of one corpus, in name order.
@@ -471,5 +471,10 @@ mod corpora {
     #[test]
     fn the_run_clean_corpus_leaves_the_sentinel_whole() {
         run("run_clean", run_clean);
+    }
+
+    #[test]
+    fn the_log_lines_corpus_keeps_only_what_the_caps_allow() {
+        run("log_lines", log_lines);
     }
 }
