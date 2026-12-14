@@ -498,6 +498,40 @@ fn an_operator_that_serves_no_tickets_port_answers_no_handle() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The adapter branch on a site whose tickets port will not open: the
+/// refusal keeps the site's own line beside the fixed sentence, so the
+/// person sees what the site said, and the caller's maker still never
+/// runs, so the start refuses by name and no gh is asked.
+#[test]
+fn the_served_refusal_keeps_the_site_reason_beside_the_sentence() {
+    let world = world();
+    let served =
+        Served::temp(Arc::new(FakeSite::realm(&world, Realm::CodeHost))).expect("the sockets bind");
+    let pairs = adapter(served.dir().to_str().unwrap());
+    let home = installed();
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let site = FakeSite::new(&world);
+    let handle = operator_tickets(&lookup(&pairs), Some(&home), "start", Ok(None), move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+            .ok()
+            .map(|h| h as Box<dyn Tickets>)
+            .expect("the caller's site serves the port")
+    });
+    let Err(why) = handle else {
+        panic!("a site whose port will not open answers no handle");
+    };
+    assert!(why.contains("no site serves the tickets port"), "{why}");
+    assert!(
+        why.contains("refused: not supported here"),
+        "the site's own line stands beside the fixed sentence: {why}"
+    );
+    assert_eq!(made.load(Ordering::Relaxed), 0, "no gh runner is made");
+    drop(served);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The adapter branch on a host that does not answer at all: the reason is
 /// the host's own down reason, as the poll's preflight prints it, and no gh
 /// runner is made.
