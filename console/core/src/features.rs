@@ -309,6 +309,84 @@ pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Optio
         && home.is_some_and(|home| home.join("libexec").join("tehas-adapter").is_file())
 }
 
+/// The adapter plugin a `TEHAS_ADAPTER` value names, a value of the planned
+/// pin form `plugin:<name>@<commit>`: the plugin's name and its whole
+/// commit, `None` for any other value. The name follows the plugins'
+/// grammar ([`crate::plugin::is_name`]) and the commit is 40 lower-case hex
+/// digits ([`crate::grammar::commit_id`]). The selector's rule is the owner
+/// of what the load takes, and today it takes no value: this parse is the
+/// expand step's half, read by the wiring beside the rule, never by the
+/// load.
+pub fn adapter_named(value: &str) -> Option<(String, String)> {
+    let body = value.strip_prefix("plugin:")?;
+    let (name, commit) = body.split_once('@')?;
+    if !crate::plugin::is_name(name) || !crate::grammar::commit_id(commit) {
+        return None;
+    }
+    Some((name.to_string(), commit.to_string()))
+}
+
+/// The adapter plugin a host holds installed, as the row of the installed
+/// plugin answers it: the plugin's name and the whole commit of the release
+/// its component is pinned to.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InstalledAdapter<'a> {
+    pub name: &'a str,
+    pub commit: &'a str,
+}
+
+/// Where a run's ports come from, as the selector and the installed adapter
+/// plugin answer together.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdapterRun {
+    /// Nothing names an adapter: the line is unset or empty, and the run
+    /// takes the branch it takes today, exactly as [`adapter_host_in`]
+    /// gives it.
+    BuiltIn,
+    /// The line names the installed adapter plugin, name and commit: the
+    /// run's ports come from the plugin the adapter host runs.
+    Plugin,
+    /// The line names an adapter the host does not hold installed. The
+    /// words name the setting and what it accepts.
+    Refused(String),
+}
+
+/// Which adapter answers a run's ports: `lookup` gives the process's
+/// variables the way the callers read them ([`env_lookup`]), and `installed`
+/// is the row of the host's installed adapter plugin, `None` where the host
+/// holds none. Unset or empty leaves the run on today's branch byte for
+/// byte; a value naming the installed plugin sends it to the plugin
+/// adapter; any other value refuses the run with words naming the setting
+/// and what it accepts. This is the choice the expand wiring makes beside
+/// the selector's rule: the load still refuses every value at the rule, so
+/// a run reaches this only through a caller that reads the line as the
+/// environment holds it, which is the shape of the expand step until the
+/// contract step opens the rule.
+pub fn adapter_run_in(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    installed: Option<&InstalledAdapter>,
+) -> AdapterRun {
+    let value = lookup("TEHAS_ADAPTER").unwrap_or_default();
+    if value.is_empty() {
+        return AdapterRun::BuiltIn;
+    }
+    match (adapter_named(&value), installed) {
+        (Some((name, commit)), Some(host)) if name == host.name && commit == host.commit => {
+            AdapterRun::Plugin
+        }
+        (Some(_), Some(host)) => AdapterRun::Refused(format!(
+            "TEHAS_ADAPTER names an adapter that is not installed: expected plugin:{}@{}",
+            host.name, host.commit
+        )),
+        (Some(_), None) => AdapterRun::Refused(
+            "TEHAS_ADAPTER names an adapter that is not installed: this host runs no adapter plugin to name; take the line out to run the default this release names".to_string(),
+        ),
+        (None, _) => AdapterRun::Refused(
+            "TEHAS_ADAPTER names no adapter: expected plugin:<name>@<40 lower-case hex digits>, or the line taken out to run the default this release names".to_string(),
+        ),
+    }
+}
+
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
 /// every other run of it to `off`. Read when this crate is compiled, never
 /// while a program runs; rustc names it in the build's dependencies, so cargo
@@ -1180,6 +1258,45 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The expand wiring leaves an unset or empty selector on the built-in
+    /// adapter: whatever the host holds installed and whatever else the
+    /// environment names, a line that names nothing keeps the run's answer
+    /// the built-in one (tehas-app/tehas-factory#3327).
+    #[test]
+    fn an_unset_or_empty_selector_still_reaches_the_builtin_adapter() {
+        let host = InstalledAdapter {
+            name: "github",
+            commit: "0123456789abcdef0123456789abcdef01234567",
+        };
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        // Unset, empty, and empty with the adapter host's surroundings in
+        // the environment: none of them names anything.
+        let cases: &[&[(&str, &str)]] = &[
+            &[],
+            &[("TEHAS_ADAPTER", "")],
+            &[("TEHAS_ADAPTER", ""), (ADAPTER_SOCK_VAR, "/run/x")],
+        ];
+        for pairs in cases {
+            assert_eq!(
+                adapter_run_in(&lookup(pairs), None),
+                AdapterRun::BuiltIn,
+                "{pairs:?} with no adapter plugin installed"
+            );
+            assert_eq!(
+                adapter_run_in(&lookup(pairs), Some(&host)),
+                AdapterRun::BuiltIn,
+                "{pairs:?} with the adapter plugin installed"
+            );
+        }
     }
 
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.
