@@ -1153,17 +1153,14 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
-    use tehas_adapter_api::caller::{Connection, End};
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
-    use tehas_adapter_api::sockets::{serves, Port, Socket};
-    use tehas_adapter_api::typed::encode;
+    use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
     use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
-        Identity, Mark, MeterRow, Outcome, Passing, Realm, Scope, Sent, Site, TicketWrites,
-        Tickets,
+        Identity, Mark, MeterRow, Realm, Scope, Site, TicketWrites, Tickets,
     };
 
     /// The repository the tests write through.
@@ -1686,59 +1683,9 @@ mod tests {
         let site = served.site(Socket::Cycle);
         let by = Actor::Ours(Scope::Full);
         let caller = Caller::new("test.cycle");
-        for word in [
-            "site",
-            "tickets",
-            "ticket-writes",
-            "blueprints",
-            "blueprint-writes",
-            "code-host",
-            "code-host-writes",
-            "identity",
-            "board",
-            "mint",
-        ] {
+        for word in WORLD_PORTS {
             let port = Port::parse(word).expect(word);
-            let opened = match port {
-                Port::Site => !site.realms().is_empty(),
-                Port::Tickets => site.tickets(&by, caller).is_ok(),
-                Port::TicketWrites => site.ticket_writes(&by, caller).is_ok(),
-                Port::Blueprints => site.blueprints(&by, caller).is_ok(),
-                Port::BlueprintWrites => site.blueprint_writes(&by, caller).is_ok(),
-                Port::CodeHost => site.code_host(&by, caller).is_ok(),
-                Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
-                Port::Identity => site.identity(&by, caller).is_ok(),
-                Port::Board => site.board(&by, caller).is_ok(),
-                // The mint is the host's own port, asked by a cycle of
-                // its host alone: this socket serves it, and the frame
-                // is answered on it: with no upstream the end is the
-                // refusal the wire gives with none, unsent, and no
-                // handle and no site method comes of the mint port.
-                Port::Mint => {
-                    let mut conn =
-                        Connection::connect(served.dir(), Socket::Cycle).expect("the host is up");
-                    matches!(
-                        conn.call(
-                            Port::Mint,
-                            "cycle",
-                            vec![(
-                                "args".to_string(),
-                                encode(&(false,)).expect("a bool encodes")
-                            )],
-                            None,
-                            None,
-                            &mut |_| None,
-                        ),
-                        Ok(End::Outcome(
-                            Outcome::Unavailable {
-                                why: Passing::Unreachable,
-                                sent: Sent::No,
-                            },
-                            None
-                        ))
-                    )
-                }
-            };
+            let opened = opened_port(&site, &by, caller, served.dir(), Socket::Cycle, port);
             assert_eq!(opened, serves(Socket::Cycle, port), "{word}");
         }
         drop(served);
