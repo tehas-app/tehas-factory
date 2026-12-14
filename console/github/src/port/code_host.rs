@@ -7,13 +7,15 @@
 //! and `branch`, in `activity.rs`), and the tags and releases (`tags`,
 //! `recent_tags`, `resolve_tag`, `releases`, `recent_releases`,
 //! `latest_release` and `release`, in `releases.rs`), and one release file
-//! (`download`, in `download.rs`). Every other read
+//! (`download`, in `download.rs`), and the changes and comments changed
+//! since the site's own cursor (`delta`, in `delta.rs`). Every other read
 //! answers `Refused(Unsupported)` before any request; `archive` is a floor,
 //! since tehas fetches no commit's tarball.
 
 mod activity;
 mod change;
 mod checks;
+mod delta;
 pub(super) mod download;
 mod numbers;
 pub(super) mod releases;
@@ -286,8 +288,11 @@ impl CodeHost for GitHub {
         unsupported()
     }
 
-    fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<ChangeDelta> {
-        unsupported()
+    /// The changes that changed since the site's cursor, and the comments
+    /// on changes written or edited since it, each list oldest first,
+    /// `bound` counting both together: see `delta.rs`.
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
+        self.changes_delta(from, bound)
     }
 
     /// See `code_host/remote.rs`: no request, no credential.
@@ -403,6 +408,7 @@ pub(super) fn corpus() -> Vec<String> {
         .to_vec();
     all.extend(numbers::corpus());
     all.extend(change::corpus());
+    all.extend(delta::corpus());
     all.extend(activity::corpus());
     all.extend(checks::corpus());
     all.extend(releases::corpus());
