@@ -101,6 +101,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "git_show"
+path = "fuzz_targets/git_show.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "grant_paths"
 path = "fuzz_targets/grant_paths.rs"
 test = false
@@ -119,6 +125,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "model_chat"
+path = "fuzz_targets/model_chat.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "origins"
 path = "fuzz_targets/origins.rs"
 test = false
@@ -133,6 +145,18 @@ doc = false
 [[bin]]
 name = "run_clean"
 path = "fuzz_targets/run_clean.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "run_module"
+path = "fuzz_targets/run_module.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wasm_load"
+path = "fuzz_targets/wasm_load.rs"
 test = false
 doc = false
 # @jig:end fuzz-targets

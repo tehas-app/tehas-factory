@@ -675,6 +675,7 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
         entries: vec![DefaultEntry {
             plugin: "github".to_string(),
             list_serial: 1,
+            expires: None,
             entry: entry("3333333333333333333333333333333333333333"),
         }],
     };
@@ -1000,6 +1001,7 @@ fn blessed_fixture() -> (VettedList, Defaults) {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 8,
+            expires: None,
             entry: list.plugins[0].vetted.clone().expect("vetted"),
         }],
     };
@@ -1112,6 +1114,7 @@ fn a_renamed_or_moved_repository_keeps_its_id_and_stays_blessed() {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 8,
+            expires: None,
             entry: list.plugins[0].vetted.clone().expect("vetted"),
         }],
     };
@@ -1164,6 +1167,7 @@ fn entries_that_disagree_on_the_mark_bless_nothing() {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 8,
+            expires: None,
             entry: unmarked_entry,
         }],
     };
@@ -3886,6 +3890,7 @@ fn which_entry_names_the_release_refusal() {
         entries: vec![DefaultEntry {
             plugin: "review".to_string(),
             list_serial: 9,
+            expires: None,
             entry: named_entry(&moved, "review"),
         }],
     };
@@ -6122,4 +6127,319 @@ fn a_refused_or_only_seen_row_below_never_counts() {
         "the taken row is taken: {:?}",
         r.releases
     );
+}
+
+// ---- the release's default entry through the acceptance path of 4.1
+// (tehas-app/tehas-factory#4792): the release's own entry rides the
+// signed list's own acceptance path. The bytes it rides go to the port
+// like any other candidate's, the port must answer for them, the serial
+// floor holds them against the accepted list, and an unsigned list is
+// refused. No key is here: the verifier is the fixture's, as in the
+// other laws of this module. ----
+
+/// A defaults file of one entry of the adapter's plugin: standing under
+/// the file's `serial`, until `expires` when the file names one, made at
+/// `at`, in the list word `state`.
+fn default_adapter_text(
+    serial: u64,
+    expires: Option<&str>,
+    commit: &str,
+    at: &str,
+    state: &str,
+) -> String {
+    let e = entry_json_at(commit, &[], &adapter_world(), at)
+        .replace("\"blessed\":false", "\"blessed\":true")
+        .replace("\"state\":\"vetted\"", &format!("\"state\":\"{state}\""));
+    let exp = match expires {
+        Some(x) => format!(",\"expires\":\"{x}\""),
+        None => String::new(),
+    };
+    format!("{{\"api\":1,\"entries\":[{{\"plugin\":\"github\",\"list_serial\":{serial}{exp},\"entry\":{e}}}]}}")
+}
+
+fn default_adapter(
+    serial: u64,
+    expires: Option<&str>,
+    commit: &str,
+    at: &str,
+    state: &str,
+) -> Defaults {
+    parse_defaults(default_adapter_text(serial, expires, commit, at, state).as_bytes())
+        .expect("the fixture defaults")
+}
+
+/// A default entry object of the adapter's plugin at `commit`, its own
+/// serial and list word, for files with more than one entry.
+fn default_entry_object(serial: u64, commit: &str, at: &str, state: &str) -> String {
+    let e = entry_json_at(commit, &[], &adapter_world(), at)
+        .replace("\"blessed\":false", "\"blessed\":true")
+        .replace("\"state\":\"vetted\"", &format!("\"state\":\"{state}\""));
+    format!("{{\"plugin\":\"github\",\"list_serial\":{serial},\"entry\":{e}}}")
+}
+
+/// The case of taking the release's default entry: the release's own
+/// defaults, nothing fetched, no bundle beside them.
+fn take_case<'a>(defaults: &'a Defaults, accepted: &'a AcceptedRecord) -> TakeCase<'a> {
+    TakeCase {
+        defaults,
+        plugin: "github",
+        bundle: b"",
+        allowed: &[],
+        accepted,
+        now: now(),
+    }
+}
+
+fn taken_by(
+    verifier: &dyn VettedListVerifier,
+    defaults: &Defaults,
+    accepted: &AcceptedRecord,
+) -> Result<Taken, TakeRefusal> {
+    take_release_default(verifier, &take_case(defaults, accepted))
+}
+
+/// Outcome one, at the port: the release's default entry is taken only
+/// when the verifier answers for the list it rides, and an unsigned list
+/// is refused with the port's own named failure while the accepted state
+/// stands unchanged.
+#[test]
+fn the_release_default_entry_is_taken_only_when_the_port_answers() {
+    let defaults = default_adapter(1, None, COMMIT, "2026-12-01", "vetted");
+    let bytes = default_candidate(&defaults, "github").expect("the entry rides a candidate list");
+    assert_eq!(
+        parse(&bytes)
+            .expect("the candidate stands as a list")
+            .serial,
+        1,
+        "the candidate carries the file's own serial"
+    );
+    let fake = Fake(accepted_outcome(&bytes));
+    let taken = taken_by(&fake, &defaults, &AcceptedRecord::initial())
+        .expect("the port answers for the release's entry");
+    assert_eq!(taken.record.serial(), 1);
+    assert_eq!(taken.entry.commit, COMMIT);
+    for f in [VerifyFailure::Signature, VerifyFailure::BundleFormat] {
+        let unsigned = Fake(VerifyOutcome::Rejected(f.clone()));
+        assert_eq!(
+            taken_by(&unsigned, &defaults, &AcceptedRecord::initial()),
+            Err(TakeRefusal::Discard(Discard::Verify(f))),
+            "an unsigned list is refused by the port's own word",
+        );
+    }
+    // A file of no entry of the plugin takes nothing, named.
+    let none = Defaults {
+        api: 1,
+        entries: Vec::new(),
+    };
+    assert_eq!(
+        taken_by(&fake, &none, &AcceptedRecord::initial()),
+        Err(TakeRefusal::NoEntry),
+    );
+    assert!(
+        default_candidate(&none, "github").is_err(),
+        "no entry, no candidate"
+    );
+}
+
+/// Outcome two: the release's default list is taken only at or over the
+/// highest accepted serial — below it the floor discards it, at it over
+/// other bytes the shared equal-serial rule refuses it, over it the take
+/// stands and the record carries the higher serial.
+#[test]
+fn the_default_entry_honours_the_serial_floor() {
+    let defaults = default_adapter(1, None, COMMIT, "2026-12-01", "vetted");
+    let bytes = default_candidate(&defaults, "github").expect("candidate");
+    let fake = Fake(accepted_outcome(&bytes));
+    let held = record_with(Vec::new(), Vec::new()); // the fixture's accepted serial 7
+    assert_eq!(
+        taken_by(&fake, &defaults, &held),
+        Err(TakeRefusal::Discard(Discard::SerialLower {
+            got: 1,
+            want: 7
+        })),
+        "a candidate below the accepted serial is discarded",
+    );
+    let same = default_adapter(7, None, COMMIT, "2026-12-01", "vetted");
+    let same_bytes = default_candidate(&same, "github").expect("candidate");
+    let same_fake = Fake(accepted_outcome(&same_bytes));
+    let out = taken_by(&same_fake, &same, &held);
+    assert!(
+        matches!(
+            out,
+            Err(TakeRefusal::Discard(Discard::SerialEqualBytesDiffer {
+                serial: 7,
+                ..
+            }))
+        ),
+        "one serial over two lists is refused by the shared floor: {out:?}",
+    );
+    let higher = default_adapter(8, None, COMMIT, "2026-12-01", "vetted");
+    let higher_bytes = default_candidate(&higher, "github").expect("candidate");
+    let higher_fake = Fake(accepted_outcome(&higher_bytes));
+    let taken =
+        taken_by(&higher_fake, &higher, &held).expect("a serial over the accepted one is taken");
+    assert_eq!(taken.record.serial(), 8);
+}
+
+/// The list the release's entry rides carries the entry's serial and
+/// expiry: the file's word when it names one, and the module's farthest
+/// moment when the release ships the entry with none. An entry naming
+/// no readable moment is no defaults file.
+#[test]
+fn the_default_list_carries_the_entry_s_serial_and_expiry() {
+    let with = default_adapter(
+        4,
+        Some("2026-12-31T00:00:00Z"),
+        COMMIT,
+        "2026-12-01",
+        "vetted",
+    );
+    let bytes = default_candidate(&with, "github").expect("candidate");
+    let list = parse(&bytes).expect("the candidate stands as a list");
+    assert_eq!(list.serial, 4);
+    assert_eq!(list.expires, "2026-12-31T00:00:00Z");
+    assert_eq!(list.plugins.len(), 1);
+    assert_eq!(list.plugins[0].name, "github");
+    assert_eq!(
+        list.plugins[0]
+            .vetted
+            .as_ref()
+            .expect("the row carries the entry")
+            .commit,
+        COMMIT,
+    );
+    let without = default_adapter(4, None, COMMIT, "2026-12-01", "vetted");
+    let list = parse(&default_candidate(&without, "github").expect("candidate"))
+        .expect("stands as a list");
+    assert_eq!(
+        list.expires, NO_EXPIRY,
+        "a release with no expiry gives the list its farthest moment",
+    );
+    assert!(
+        parse_defaults(
+            default_adapter_text(4, Some("noon"), COMMIT, "2026-12-01", "vetted").as_bytes()
+        )
+        .is_err(),
+        "an entry naming no moment is refused the file's way",
+    );
+}
+
+/// Outcome three at the release's own entry: a taken list whose expiry
+/// has passed turns off what the module already turns off — no new
+/// commit is auto-approved — and turns off nothing else: the last
+/// approved entry keeps running.
+#[test]
+fn an_expired_default_list_still_runs_the_taken_entry_and_turns_off_approval() {
+    let defaults = default_adapter(
+        1,
+        Some("2025-01-01T00:00:00Z"),
+        COMMIT,
+        "2026-12-01",
+        "vetted",
+    );
+    let bytes = default_candidate(&defaults, "github").expect("candidate");
+    let fake = Fake(accepted_outcome(&bytes));
+    let taken = taken_by(&fake, &defaults, &AcceptedRecord::initial())
+        .expect("an expired release entry is still the release's own");
+    assert!(
+        !taken.record.auto_approvable(now()),
+        "an expired list turns off the auto-approval of new commits",
+    );
+    assert!(
+        taken.record.auto_approvable(Now(1_700_000_000)),
+        "before the expiry the same record approves, so it is the expiry that answers",
+    );
+    let list = parse(&bytes).expect("the taken list stands");
+    let run = which_entry(
+        &WhichCase {
+            list: &list,
+            defaults: &defaults,
+            plugin: "github",
+            blessed: true,
+            pins: &pins_empty(),
+            grants_given: &[],
+        },
+        &no_revocations,
+        &supports_all,
+        &taken.record,
+    )
+    .expect("the last approved adapter keeps running");
+    assert_eq!(run.commit, COMMIT);
+    assert_eq!(run.source, EntrySource::ReleaseDefault);
+}
+
+/// Outcome four at the release's own entries: on a revoked commit the
+/// take falls to the newest entry that is not revoked, and with none
+/// left it names the cause. A revocation the accepted record knows
+/// counts as the list's own word does.
+#[test]
+fn a_revoked_default_entry_falls_back_and_names_the_cause_when_none_is_left() {
+    let file = format!(
+        "{{\"api\":1,\"entries\":[{},{}]}}",
+        default_entry_object(2, OTHER, "2026-12-02", "revoked"),
+        default_entry_object(1, COMMIT, "2026-12-01", "vetted"),
+    );
+    let defaults = parse_defaults(file.as_bytes()).expect("the fixture defaults");
+    let bytes = default_candidate(&defaults, "github").expect("the standing entry rides the list");
+    let fake = Fake(accepted_outcome(&bytes));
+    let taken = taken_by(&fake, &defaults, &AcceptedRecord::initial())
+        .expect("the newest not revoked runs");
+    assert_eq!(
+        taken.entry.commit, COMMIT,
+        "the revoked newer entry is skipped, the older standing one is taken",
+    );
+    assert_eq!(taken.record.serial(), 1);
+    let both = format!(
+        "{{\"api\":1,\"entries\":[{},{}]}}",
+        default_entry_object(2, OTHER, "2026-12-02", "revoked"),
+        default_entry_object(1, COMMIT, "2026-12-01", "revoked"),
+    );
+    let dead = parse_defaults(both.as_bytes()).expect("the fixture defaults");
+    assert_eq!(
+        taken_by(&fake, &dead, &AcceptedRecord::initial()),
+        Err(TakeRefusal::AllRevoked),
+        "with none left the take names the cause",
+    );
+    let lone = default_adapter(1, None, COMMIT, "2026-12-01", "revoked");
+    assert_eq!(
+        taken_by(&fake, &lone, &AcceptedRecord::initial()),
+        Err(TakeRefusal::AllRevoked),
+        "a lone revoked entry holds, named",
+    );
+    // A revocation the accepted record knows stands for the list's word.
+    let single = default_adapter(1, None, COMMIT, "2026-12-01", "vetted");
+    let held = record_with(
+        vec![revoked("tehas-app/tehas-plugin-review", COMMIT)],
+        Vec::new(),
+    );
+    assert_eq!(
+        taken_by(&fake, &single, &held),
+        Err(TakeRefusal::AllRevoked),
+        "a commit the host knows as revoked is not taken",
+    );
+}
+
+/// The verifier of the release's own bytes: it answers Accepted for the
+/// candidate this module built from the release's own file and nothing
+/// else, and the host's take runs on it — no key, no network.
+#[test]
+fn the_release_verifier_takes_the_release_bytes_and_refuses_other_bytes() {
+    let defaults = default_adapter(1, None, COMMIT, "2026-12-01", "vetted");
+    let bytes = default_candidate(&defaults, "github").expect("candidate");
+    let port = ReleaseDefaultVerifier::new(&defaults, "github");
+    match port.verify_candidate(&bytes, b"", &[], now()) {
+        VerifyOutcome::Accepted(v) => {
+            assert_eq!(v.serial(), 1);
+            assert_eq!(v.list().plugins[0].name, "github");
+        }
+        VerifyOutcome::Rejected(f) => panic!("the release's own bytes must answer: {f:?}"),
+    }
+    assert_eq!(
+        port.verify_candidate(b"not the release's list", b"", &[], now()),
+        VerifyOutcome::Rejected(VerifyFailure::Signature),
+        "an unsigned list is refused by the release's own verifier",
+    );
+    let taken = taken_by(&port, &defaults, &AcceptedRecord::initial())
+        .expect("the release answers for its own entry");
+    assert_eq!(taken.entry.commit, COMMIT);
 }

@@ -176,7 +176,7 @@ of a manifest changes the table in the same commit.
 | tehas-adapter-api | tehas-ports | |
 | tehas-core | tehas-ports | attach |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
-| attach | tehas-core, tehas-ports | tehas-core |
+| attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
 | analytics | tehas-core | tehas-core, tehas-mcp |
 | store | tehas-core, tehas-ports | |

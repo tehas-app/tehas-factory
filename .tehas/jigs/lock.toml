@@ -25,7 +25,7 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs"
 region = "fuzz-targets"
-sha256 = "8659e8f9ff9ab05bb9214862c8b8388521c0dccc10c50a97926fdec438afd292"
+sha256 = "d96a84be20463b1a7f2846a5d59e1920eb03aec5dd58fe057c43808bae430be6"
 
 [[output]]
 path = "fuzz/fuzz_targets/adapter_frame.rs"
@@ -116,6 +116,14 @@ spec = "fuzz/specs/gate_paths.toml"
 sha256 = "79fa942696ca0ff84ae39073ebda21ab451e3d6e62b7a50f4ed3e69a301769fe"
 
 [[output]]
+path = "fuzz/fuzz_targets/git_show.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/git_show.toml"
+sha256 = "2532251aa737a72284a5e7c4720d003e7ea408b5443a7dca430303ac74c73f42"
+
+[[output]]
 path = "fuzz/fuzz_targets/grant_paths.rs"
 kind = "generated"
 jig = "fuzz-target"
@@ -140,6 +148,14 @@ spec = "fuzz/specs/log_lines.toml"
 sha256 = "7a087cf028f4517ead5b04ed99e3520cd33bb838f455ef1ff5ae6f59669720cc"
 
 [[output]]
+path = "fuzz/fuzz_targets/model_chat.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/model_chat.toml"
+sha256 = "4dbd8a3b39cab6fbfc6a61ef5a3f2e7e1cd08cc0b75a9d41f93846ee0f7038f7"
+
+[[output]]
 path = "fuzz/fuzz_targets/origins.rs"
 kind = "generated"
 jig = "fuzz-target"
@@ -162,3 +178,19 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs/run_clean.toml"
 sha256 = "a60ac75782715091c39557fde0c4149815429cfe15f51f885882cf28280f1111"
+
+[[output]]
+path = "fuzz/fuzz_targets/run_module.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/run_module.toml"
+sha256 = "ebfa038b8f8dc49c22dc9d217b4c124e3fdb50aa1517f934cae7cc884620dd2d"
+
+[[output]]
+path = "fuzz/fuzz_targets/wasm_load.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/wasm_load.toml"
+sha256 = "115fb286740854516f86566b9172a3e462e53d197f46a76ebfc30f81545f3a95"

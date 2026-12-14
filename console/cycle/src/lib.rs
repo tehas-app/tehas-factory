@@ -56,5 +56,8 @@ mod tells;
 pub mod watch;
 pub mod work;
 
+#[cfg(test)]
+mod testenv;
+
 pub use facts::Facts;
 pub use report::{report, Report};
