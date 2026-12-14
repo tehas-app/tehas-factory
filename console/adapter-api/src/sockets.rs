@@ -161,6 +161,11 @@ pub fn serves(socket: Socket, port: Port) -> bool {
 
 /// The ten port words the world exports, in the order the mains' laws of
 /// their sockets walk them when they open every port on their own socket.
+///
+/// The laws' own reading, named for their builds alone: the default-off
+/// `test-ports` feature of this crate, which the four binaries enable for
+/// their test builds, opens this name and [`opened_port`].
+#[cfg(any(feature = "test-ports", test))]
 pub const WORLD_PORTS: [&str; 10] = [
     "site",
     "tickets",
@@ -188,6 +193,11 @@ pub const WORLD_PORTS: [&str; 10] = [
 /// that Forbidden ending reads as not opened, so a socket that served
 /// the mint, or ended it any other way, reads as opened and fails against
 /// the table.
+///
+/// The laws' own reading, named for their builds alone: the default-off
+/// `test-ports` feature of this crate, which the four binaries enable for
+/// their test builds, opens this name and [`WORLD_PORTS`].
+#[cfg(any(feature = "test-ports", test))]
 pub fn opened_port(
     site: &std::sync::Arc<dyn tehas_ports::Site>,
     by: &tehas_ports::Actor,

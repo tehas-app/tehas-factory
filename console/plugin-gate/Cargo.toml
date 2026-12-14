@@ -20,3 +20,8 @@ tehas-github = { path = "../github" }
 tehas-ops = { path = "../ops" }
 tehas-plugin = { path = "../plugin" }
 tehas-ports = { path = "../ports" }
+
+[dev-dependencies]
+# This crate's law of its socket reads the shared port-opening check
+# (adapter-api/src/sockets.rs), named for the test builds alone.
+tehas-adapter-api = { path = "../adapter-api", features = ["test-ports"] }
