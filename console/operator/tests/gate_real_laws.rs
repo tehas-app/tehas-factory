@@ -154,6 +154,7 @@ fn a_fake(entry: &[u8]) -> Fake {
         &format!("cat-file blob {COMMIT}:{ENTRY}"),
         Done {
             ok: true,
+            exit: Some(0),
             out: entry.to_vec(),
             err: String::new(),
         },

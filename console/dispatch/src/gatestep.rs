@@ -486,7 +486,7 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
             &["cat-file", "-t", &pin.commit],
         ),
     );
-    let Done { ok, out, err } = x.run(&cmd);
+    let Done { ok, out, err, .. } = x.run(&cmd);
     if ok {
         if out.starts_with(b"commit") {
             return Ok(true);
