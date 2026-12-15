@@ -20,7 +20,7 @@ use serde_json::json;
 
 use tehas_core::features::ADAPTER_SOCK_VAR;
 use tehas_core::plugin::enablement::Enablement;
-use tehas_core::plugin::exec::fake::{fails, ok, Fake};
+use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
 use tehas_core::plugin::exec::Done;
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_core::testdir::TestDir;
@@ -144,7 +144,7 @@ fn start(issue: u64) -> Action {
 /// in for the compiled module at the path the hook names.
 fn a_fake(entry: &[u8]) -> Fake {
     let mut x = Fake::new();
-    x.on(&format!("cat-file -t {COMMIT}"), ok("commit\n"));
+    x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         ok(&manifest_text()),
@@ -154,6 +154,7 @@ fn a_fake(entry: &[u8]) -> Fake {
         &format!("cat-file blob {COMMIT}:{ENTRY}"),
         Done {
             ok: true,
+            exit: Some(0),
             out: entry.to_vec(),
             err: String::new(),
         },
