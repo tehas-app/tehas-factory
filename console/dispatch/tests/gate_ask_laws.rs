@@ -25,7 +25,7 @@ use tehas_core::plugin::door::{
     read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
 };
 use tehas_core::plugin::enablement::Enablement;
-use tehas_core::plugin::exec::fake::{fails, ok, Fake};
+use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
 use tehas_core::plugin::exec::Host;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::state::{State, Word};
@@ -86,6 +86,12 @@ fn manifest_timed(gated: bool, timeout_secs: u64) -> String {
 fn served(home: &Path, name: &str) {
     let dir = home.join("plugins").join(name);
     fs::create_dir_all(&dir).expect("the plugin's place");
+    // A plugin served here was fetched here: its `repo.git` stands, so
+    // the gate's reading of the path finds a repository and asks the
+    // fake what the check of the pinned commit answered. A law that
+    // speaks of a never-fetched plugin leaves the path down and does not
+    // use this helper.
+    fs::create_dir_all(dir.join("repo.git")).expect("the repository place stands");
     fs::write(dir.join("enablement.json"), Enablement::on().json())
         .expect("the record of served stands");
     // The fetch's own state, ready at the pin: the gate reads the same
@@ -227,12 +233,13 @@ fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
 
 /// git answering for the pinned commit as a fetched one does: the commit
 /// itself, its manifest, its driver (the browser's JS) and the hook
-/// entry's component the gate ask must carry. The `cat-file -t` answer is
-/// what makes this pin fetched; a law of the not-yet-fetched window
-/// refuses that one line.
+/// entry's component the gate ask must carry. The clean exit code of the
+/// `cat-file -e` check is what makes this pin fetched; a law of the
+/// not-yet-fetched window answers that one line with the code of a clean
+/// absence, and a law of a blind check with a code that is neither.
 fn a_fake(manifest: &str) -> Fake {
     let mut x = Fake::new();
-    x.on(&format!("cat-file -t {COMMIT}"), ok("commit\n"));
+    x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         ok(manifest),
@@ -804,10 +811,11 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
     let door = a_door("pin-unfetched", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
     // Nothing of the pin is in the repository yet: neither the commit nor
-    // any file of it reads.
+    // any file of it reads, and the check answers clean, by its code,
+    // that no such object is there.
     x.on(
-        &format!("cat-file -t {COMMIT}"),
-        fails("fatal: not a valid object name"),
+        &format!("cat-file -e {COMMIT}"),
+        exited(1, "", "fatal: git cat-file: could not get object info"),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
@@ -847,8 +855,8 @@ fn readiness_that_cannot_be_read_at_an_unfetched_pin_skips_rather_than_holds() {
     let door = a_door("unfetched-grants", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
     x.on(
-        &format!("cat-file -t {COMMIT}"),
-        fails("fatal: not a valid object name"),
+        &format!("cat-file -e {COMMIT}"),
+        exited(1, "", "fatal: git cat-file: could not get object info"),
     );
     let other = "0000000000000000000000000000000000000000";
     let home = TestDir::new("unfetched-grants-home");
@@ -951,8 +959,12 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
         fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
     );
     x.on(
-        &format!("cat-file -t {COMMIT}"),
-        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+        &format!("cat-file -e {COMMIT}"),
+        exited(
+            128,
+            "",
+            "fatal: cannot chdir to 'repo.git': No such file or directory",
+        ),
     );
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert!(
@@ -973,7 +985,7 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
         step.held[0].text
     );
     assert!(
-        x.ran_any(&format!("cat-file -t {COMMIT}")),
+        x.ran_any(&format!("cat-file -e {COMMIT}")),
         "and the check was indeed made once, and failed"
     );
     assert_eq!(
@@ -1919,7 +1931,12 @@ fn enablement_stands(home: &Path) {
 /// environment, with the host's own git running the reads of the pinned
 /// commit, so the law's answers come from the program and not from a
 /// fake that could answer the words the law expects.
-fn the_gate_real(home: &Path, actions: Vec<Action>, door: &Door, extra: &[(&str, &str)]) -> GateStep {
+fn the_gate_real(
+    home: &Path,
+    actions: Vec<Action>,
+    door: &Door,
+    extra: &[(&str, &str)],
+) -> GateStep {
     let settings = Settings::parse(&json!({}));
     let d = Decision {
         actions,
@@ -1991,7 +2008,10 @@ fn a_commit_that_is_no_object_of_a_real_repository_opens_the_window() {
     let home = TestDir::new("real-git-absent");
     let door = a_door("real-git-absent", Script::Bytes(ALLOW));
     let commit = real_repo(home.path(), &manifest_timed(true, 30));
-    assert_ne!(commit, COMMIT, "the law pins at a commit the repository has not");
+    assert_ne!(
+        commit, COMMIT,
+        "the law pins at a commit the repository has not"
+    );
     enablement_stands(home.path());
     let step = the_gate_real(home.path(), vec![start(7)], &door, &[]);
     assert_eq!(
@@ -2101,7 +2121,11 @@ fn a_standing_lift_is_honoured_and_spent_on_a_path_that_holds_every_start() {
         vec![0],
         "the lifted start goes by on the lift, unreadable pins or not"
     );
-    assert_eq!(step.spent, vec![7], "the lift is spent where it carried the start");
+    assert_eq!(
+        step.spent,
+        vec![7],
+        "the lift is spent where it carried the start"
+    );
     assert_eq!(
         step.held.len(),
         1,
@@ -2179,7 +2203,10 @@ fn a_readable_manifest_naming_no_start_hook_passes_the_plugin_over_before_readin
         "readiness that cannot be read holds nothing of a hookless plugin: {:?}",
         step.held
     );
-    assert_eq!(step.skipped, vec![format!("{PLUGIN}: no hook at the point")]);
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: no hook at the point")]
+    );
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }
 
