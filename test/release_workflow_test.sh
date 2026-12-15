@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 workflow=$T_ROOT/.github/workflows/release.yml
-name='the tag is a commit on main, pushed by an admin of the repository'
+name='the tag is a commit on main, or an alpha or a beta on v22_riphub, pushed by an admin of the repository'
 
 t_case "the check is the first step after the checkout, which fetches all of history"
 steps=$(grep -E '^      - (name|uses):' "$workflow")

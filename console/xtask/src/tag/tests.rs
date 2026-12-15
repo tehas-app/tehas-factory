@@ -129,6 +129,10 @@ fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
         parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
         refused
     );
+    assert_eq!(
+        parse(&s(&["--pre", "alpha", "--branch", "feature"]), Path::new("/")),
+        Err("--branch takes v22_riphub alone, the branch the release workflow takes an alpha or a beta from".into())
+    );
     for bad in [
         &["--branch"][..],
         &["--pre", "alpha", "--branch", "--dry-run"][..],

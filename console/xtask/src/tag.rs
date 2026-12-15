@@ -159,6 +159,10 @@ pub enum Parsed {
     Run(Args),
 }
 
+/// The one branch besides the default the release workflow takes a
+/// prerelease from (.github/workflows/release.yml, its first step).
+pub const PRERELEASE_BRANCH: &str = "v22_riphub";
+
 /// std4 §7's reason, as both refusals say it.
 const PROOFS_WHY: &str = "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included";
 
@@ -212,7 +216,12 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
                         .filter(|v| Branch::new(v.as_str()).is_ok() && !v.starts_with('-'))
                         .ok_or("--branch needs a branch name")?
                         .clone(),
-                )
+                );
+                // The release workflow takes a prerelease from this branch
+                // alone: a tag on any other would be pushed and then refused.
+                if a.branch.as_deref() != Some(PRERELEASE_BRANCH) {
+                    return Err(format!("--branch takes {PRERELEASE_BRANCH} alone, the branch the release workflow takes an alpha or a beta from"));
+                }
             }
             "--rukas-caps" => match it.next() {
                 Some(v) if pwd.join(v).is_file() => a.rukas_caps = Some(caps_path(pwd, v)),
@@ -734,7 +743,13 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
             git().args(["merge-base", "--is-ancestor", &latest_commit, &head]),
             false,
         ) {
-            say!("tag-release: {latest} is not on {branch}; tag by hand");
+            if a.branch.is_some() {
+                // A hand-made tag carries no pi-rukas line, which the release
+                // refuses: the way through is the merge, not a hand tag.
+                say!("tag-release: {latest} is not on {branch}: merge the release line that holds it into {branch} first");
+            } else {
+                say!("tag-release: {latest} is not on {branch}; tag by hand");
+            }
             return 1;
         }
     }
