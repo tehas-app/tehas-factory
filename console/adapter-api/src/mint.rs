@@ -16,8 +16,8 @@
 //! law's own message does that, and nothing the host writes does.
 
 use crate::frame::Item;
-use crate::http::wire::Fault;
-use crate::http::wire::Stamp;
+use crate::words::Fault;
+use crate::words::Stamp;
 use tehas_ports::{At, Outcome, Passing, Secret, Sent, Token};
 
 /// What the host does when core asks for the cycle's token. The host

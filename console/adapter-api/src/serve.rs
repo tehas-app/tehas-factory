@@ -36,12 +36,12 @@ use tehas_ports as p;
 use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Frame, Item, Kind};
 use crate::http::grant::Limits;
-use crate::http::wire::{self, Cause, Keys, Stamp};
 use crate::lend::{handle_of, links_of, Desk};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
+use crate::words::{dns_name, unservable, Cause, Fault, Keys, Stamp};
 
 /// The host's wall clock, seconds since the epoch: the component keeps no
 /// clock of its own, so the call's deadline is read here and in the shim.
@@ -157,7 +157,7 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
     let mut out: Vec<(String, Vec<IpAddr>)> = Vec::new();
     for (name, list) in entries {
         let list = list.list()?;
-        if !wire::dns_name(name)
+        if !dns_name(name)
             || out.iter().any(|(n, _)| n == name)
             || list.is_empty()
             || list.len() > NAME_ADDRESSES
@@ -169,7 +169,7 @@ fn resolved_of(item: &Item) -> Option<Vec<(String, Vec<IpAddr>)>> {
             // Judged and kept in its canonical form: an address of four
             // written in six is the address of four.
             let a: IpAddr = a.text()?.parse::<IpAddr>().ok()?.to_canonical();
-            if wire::unservable(a) {
+            if unservable(a) {
                 return None;
             }
             addresses.push(a);
@@ -1048,7 +1048,7 @@ impl Peer<'_> {
             // The direct path's named refusal: the same unsent end the
             // host's own minter gives with no upstream, made by the one
             // function that owns the mint's ends (#4421 G2a).
-            return Err(crate::mint::outcome(wire::Fault::Unavailable(p::Sent::No)));
+            return Err(crate::mint::outcome(Fault::Unavailable(p::Sent::No)));
         };
         let (read_only,): (bool,) = arg(args)?;
         let stamp = self
@@ -1058,7 +1058,7 @@ impl Peer<'_> {
         match minter.cycle(read_only, stamp, at.map(|a| a.secs())) {
             Ok(token) => Ok((crate::mint::item(&token), Vec::new())),
             Err(fault) => {
-                if let wire::Fault::Upstream(_, cause) = &fault {
+                if let Fault::Upstream(_, cause) = &fault {
                     // The named cause rides the unavailable end, as it
                     // does for any request of the call that failed on
                     // the upstream path (10.7).

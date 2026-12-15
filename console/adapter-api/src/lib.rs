@@ -33,6 +33,9 @@
 //!   network by, in `api/adapter/http.wit`.
 //! - `lend`: the tokens core lends the host with each port call (10.4),
 //!   the gate's keys while that call is in flight.
+//! - `words`: the words that travel on the wire, the fault, the cause,
+//!   the stamp, the keys and the checks, owned by the caller's half and
+//!   re-exported by `http::wire`.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
@@ -61,6 +64,7 @@ pub mod site;
 pub mod sockets;
 pub mod stamp;
 pub mod typed;
+pub mod words;
 
 pub use shim::Adapter;
 

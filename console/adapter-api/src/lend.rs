@@ -44,9 +44,9 @@ use tehas_ports::{
 
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use crate::http::wire::{Cause, Keys, Stamp};
 use crate::shim::BotId;
 use crate::typed::{decode, encode};
+use crate::words::{Cause, Keys, Stamp};
 
 /// One served connection's token desk: the gate's keys while a call of
 /// the connection is in flight, and nothing outside one.
