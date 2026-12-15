@@ -194,6 +194,10 @@ impl<T: 'static> Imports<T> {
         Imports { linker }
     }
 
+    pub(crate) fn linker_mut(&mut self) -> &mut Linker<Run<T>> {
+        &mut self.linker
+    }
+
     pub(crate) fn linker(&self) -> &Linker<Run<T>> {
         &self.linker
     }

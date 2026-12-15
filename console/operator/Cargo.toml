@@ -50,7 +50,7 @@ wasmparser = "0.263"
 # check (`SO_PEERCRED`, the socket's own group, the socket systemd hands
 # on standard input, spec 10.5). The one version core, cycle and the
 # adapter already use.
-rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "rand", "std"] }
 
 [dev-dependencies]
 # The read pool makers of the budget laws (tests/budget_laws.rs): the same

@@ -77,11 +77,20 @@ pub(crate) struct Run<T> {
     calls: u32,
     /// The cap [`call`](Self::call) refuses the past with `budget`.
     host_calls: u32,
+    /// Where the engine's steady clock stands, in nanoseconds.
+    steady: u64,
 }
 
 impl<T> Run<T> {
     pub(crate) fn data_mut(&mut self) -> &mut T {
         &mut self.data
+    }
+
+    /// The steady clock of the run, moved on by `step` and read: it counts
+    /// its own reads and nothing of the host's time.
+    pub(crate) fn steady(&mut self, step: u64) -> u64 {
+        self.steady = self.steady.saturating_add(step);
+        self.steady
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
@@ -326,6 +335,7 @@ impl Operator {
             data,
             calls: 0,
             host_calls: limits.host_calls,
+            steady: 0,
         };
         let mut store = Store::new(&self.engine, run);
         store.limiter(|run| &mut run.memory);

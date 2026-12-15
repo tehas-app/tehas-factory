@@ -38,10 +38,11 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{self, KIND_ASK};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
 use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
@@ -55,9 +56,10 @@ use wasmtime::component::Component;
 use wasmtime::Engine;
 
 use crate::channel::CoreChannel;
+use crate::engine::{self, add_engine, add_modules_standin, Script};
 use crate::files::Files;
 use crate::hostfns::{add_fs, add_git, add_log, add_model};
-use crate::imports::Imports;
+use crate::imports::{interface, Imports};
 use crate::limits::Limits;
 use crate::lines::Lines;
 use crate::run::{Exports, Operator, RUNS};
@@ -68,8 +70,8 @@ use crate::rundirs::RunDirs;
 /// door re-exports it so the asker and the laws keep one reading of
 /// it beside the peer check and the run wiring the door keeps here.
 pub use tehas_core::plugin::door::{
-    read_answer, read_answer_at, write_ask, write_frame, Answer, Ask, Bad, Stopped, COMPONENT_MAX,
-    CTX_MAX, DOOR_REFUSALS, GRANTS_MAX, NAME_MAX, PATH_MAX, REFUSALS,
+    read_answer, read_answer_at, write_ask, write_frame, Answer, Ask, Bad, Code, Stopped,
+    COMPONENT_MAX, CTX_MAX, DOOR_REFUSALS, GRANTS_MAX, NAME_MAX, PATH_MAX, REFUSALS,
 };
 
 /// How long the door waits for a peer to write its whole ask before it
@@ -435,6 +437,10 @@ impl Model for Bundle {
     }
 }
 
+/// Why `wasm.load` answers no module.
+pub(crate) const NO_MODULES: &str =
+    "wasm.load: the module engine of part 1.1 is not linked into the door yet";
+
 /// The rows of `wasm` and `run` the door links itself: each answers the
 /// named `unavailable`, naming the engine it waits on, and the run goes
 /// on (part 1.2: a row the host cannot serve fails the call, not the
@@ -445,12 +451,7 @@ impl Model for Bundle {
 pub(crate) fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
     imports.func("wasm.load", |_data, (_name,): (String,)| {
         Ok((
-            || -> Result<u32, Error> {
-                Err(Error::Unavailable(
-                    "wasm.load: the module engine of part 1.1 is not linked into the door yet"
-                        .to_string(),
-                ))
-            },
+            || -> Result<u32, Error> { Err(Error::Unavailable(NO_MODULES.to_string())) },
             || (),
         ))
     })
@@ -465,14 +466,27 @@ pub(crate) fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime:
             Ok((
                 || -> Result<Exit, Error> {
                     Err(Error::Unavailable(
-                        "run.module: the JavaScript engine is not linked into the door yet"
-                            .to_string(),
+                        "run.module: a second entry of a plugin does not run yet".to_string(),
                     ))
                 },
                 || (),
             ))
         },
     )
+}
+
+/// The one script of an ask's files (`tehas_core::plugin::dist::link`).
+fn joined(entry: &str, files: &[(String, String)]) -> Result<String, String> {
+    let driver = interface("driver").unwrap_or_default();
+    let (package, version) = driver
+        .split_once("/driver@")
+        .ok_or("the world names no package")?;
+    link::link(entry, package, version, &|path| {
+        files
+            .iter()
+            .find(|(at, _)| at == path)
+            .map(|(_, text)| text.clone())
+    })
 }
 
 /// The door: the operator behind it, the peer every connection must
@@ -490,6 +504,9 @@ pub struct Service {
     made: AtomicU64,
     started: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
+    /// The JavaScript engine, or why there is none. Unset while it is
+    /// being compiled.
+    script: Arc<OnceLock<Result<Script, String>>>,
 }
 
 impl Service {
@@ -512,7 +529,28 @@ impl Service {
             made: AtomicU64::new(0),
             started: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
+            script: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Opens the JavaScript engine at `path` and compiles it. Asks of a
+    /// component are answered meanwhile, so a caller does this beside the
+    /// door's loop. The answer says why there is no engine.
+    pub fn open_engine(&self, path: &Path) -> Result<(), String> {
+        let opened = self
+            .script
+            .get_or_init(|| Script::open(&self.operator, path));
+        opened.as_ref().map(|_| ()).map_err(String::clone)
+    }
+
+    /// The engine a script runs in.
+    fn script(&self) -> Result<&Script, Stopped> {
+        let why = match self.script.get() {
+            Some(Ok(script)) => return Ok(script),
+            Some(Err(why)) => why.as_str(),
+            None => "the JavaScript engine is not ready",
+        };
+        Err(failed(wasmtime::Error::msg(why.to_string())))
     }
 
     /// The engine a component is compiled with.
@@ -587,14 +625,30 @@ impl Service {
                 "the ctx is no ctx of this api: {why}"
             )))
         })?;
-        let component = Component::new(self.engine(), &ask.component).map_err(failed)?;
+        let compiled;
+        let (component, script) = match &ask.code {
+            Code::Component(bytes) => {
+                compiled = Component::new(self.engine(), bytes).map_err(failed)?;
+                (&compiled, None)
+            }
+            Code::Script { entry, files } => {
+                let source =
+                    joined(entry, files).map_err(|why| failed(wasmtime::Error::msg(why)))?;
+                (self.script()?.component(), Some((entry.as_str(), source)))
+            }
+        };
         let budget = Budget::new(&grants);
         let mut imports = Imports::new(&self.operator);
         add_fs(&mut imports).map_err(failed)?;
         add_log(&mut imports).map_err(failed)?;
         add_git(&mut imports).map_err(failed)?;
         add_model(&mut imports).map_err(failed)?;
-        add_wasm_standin(&mut imports).map_err(failed)?;
+        if script.is_some() {
+            add_engine(&mut imports).map_err(failed)?;
+            add_modules_standin(&mut imports).map_err(failed)?;
+        } else {
+            add_wasm_standin(&mut imports).map_err(failed)?;
+        }
         add_run_standin(&mut imports).map_err(failed)?;
         let limits = Limits::for_timeout(Duration::from_millis(ask.timeout_ms));
         self.started.fetch_add(1, Ordering::Relaxed);
@@ -607,7 +661,7 @@ impl Service {
         let made = &self.made;
         self.operator
             .run_made(
-                &component,
+                component,
                 &imports,
                 limits,
                 || -> Result<Host<Bundle>, crate::run::Ended> {
@@ -632,7 +686,12 @@ impl Service {
                     };
                     Ok(Host::with_budget(grants.clone(), bundle, budget.clone()))
                 },
-                body,
+                |exports| {
+                    if let Some((entry, source)) = &script {
+                        engine::load(exports, entry, source)?.map_err(wasmtime::Error::msg)?;
+                    }
+                    body(exports)
+                },
             )
             .map_err(stopped_of_ended)
     }

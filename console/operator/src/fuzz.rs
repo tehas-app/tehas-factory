@@ -143,7 +143,7 @@ pub fn door_ask(data: &[u8]) {
     );
     assert!(first.ctx.len() <= CTX_MAX, "a ctx past its cap");
     assert!(
-        first.component.len() <= COMPONENT_MAX,
+        first.code.bytes() <= COMPONENT_MAX,
         "a component past its cap"
     );
     let bounded = [&first.product, &first.feed, &first.live, &first.given];

@@ -49,6 +49,7 @@ pub mod ask;
 pub mod cases;
 mod channel;
 mod deadline;
+mod engine;
 mod files;
 #[cfg(any(feature = "fuzzing", test))]
 #[doc(hidden)]

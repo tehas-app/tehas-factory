@@ -20,7 +20,7 @@
 //! Exit, vet: 0 every file kept; 1 a file was refused; 64 usage; 78 the
 //! folder holds no manifest that reads.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::json;
@@ -63,18 +63,34 @@ fn main() -> ExitCode {
 /// accept fault it cannot pass.
 fn service() -> u8 {
     match tehas_operator::service::door_from_env() {
-        Ok((service, listener)) => match service.serve(&listener) {
-            Ok(()) => exit::OK,
-            Err(why) => {
-                eprintln!("tehas-operator: the door stopped: {why}");
-                exit::FAILED
+        // The engine takes many seconds to compile, so the door answers
+        // beside it: until it is there an ask of a script is no answer.
+        Ok((service, listener)) => std::thread::scope(|scope| {
+            scope.spawn(|| {
+                if let Err(why) = engine_path().and_then(|path| service.open_engine(&path)) {
+                    eprintln!("tehas-operator: no plugin's JavaScript runs: {why}");
+                }
+            });
+            match service.serve(&listener) {
+                Ok(()) => exit::OK,
+                Err(why) => {
+                    eprintln!("tehas-operator: the door stopped: {why}");
+                    exit::FAILED
+                }
             }
-        },
+        }),
         Err(why) => {
             eprintln!("tehas-operator: {why}");
             exit::SETTINGS
         }
     }
+}
+
+/// Where a release puts the engine: `engine/engine.wasm` beside this
+/// program.
+fn engine_path() -> Result<PathBuf, String> {
+    let program = std::env::current_exe().map_err(|e| format!("this program has no path: {e}"))?;
+    Ok(program.with_file_name("engine").join("engine.wasm"))
 }
 
 /// `vet`: the answer on standard output, and its exit.

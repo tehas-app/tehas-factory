@@ -483,7 +483,7 @@ impl<'a> Visit<'a> for Walker<'_> {
 
 /// The line of the byte at `at`, counting every line terminator of
 /// JavaScript, a CR LF as one.
-fn line_of(text: &str, at: u32) -> usize {
+pub(super) fn line_of(text: &str, at: u32) -> usize {
     let before = text.get(..at as usize).unwrap_or(text);
     let mut line = 1;
     let mut after_cr = false;

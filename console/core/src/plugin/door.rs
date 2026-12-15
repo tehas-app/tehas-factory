@@ -27,7 +27,7 @@ use crate::plugin::gate::{self, Gated, NoAnswer, Reply};
 
 /// The one version of the door's own frame. A frame of any other is
 /// refused.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /// The two frames of the door: the ask in, the answer out.
 pub const KIND_ASK: u8 = 1;
@@ -45,6 +45,9 @@ const BODY_MAX: usize = 24 << 20;
 /// a dist module is held to its own bytes by the vetting, and 16 MiB
 /// leaves room past every vetted plugin.
 pub const COMPONENT_MAX: usize = 16 << 20;
+
+/// The most files of a script one ask carries.
+pub const FILES_MAX: usize = 1024;
 
 /// The longest plugin name and grant word.
 pub const NAME_MAX: usize = 64;
@@ -300,13 +303,86 @@ pub struct Ask {
     pub live: Option<PathBuf>,
     /// The directory of the given files, one per issue, or none.
     pub given: Option<PathBuf>,
-    /// The plugin's compiled component.
-    pub component: Vec<u8>,
+    /// What the run runs.
+    pub code: Code,
+}
+
+/// The code of one run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Code {
+    /// A compiled component of the plugin world.
+    Component(Vec<u8>),
+    /// JavaScript, which the operator joins and loads into its engine: the
+    /// entry's path in `dist/`, and each file it may import by its path.
+    Script {
+        entry: String,
+        files: Vec<(String, String)>,
+    },
+}
+
+impl From<Vec<u8>> for Code {
+    fn from(component: Vec<u8>) -> Code {
+        Code::Component(component)
+    }
+}
+
+impl Code {
+    /// The bytes of code it carries, which [`COMPONENT_MAX`] holds.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Code::Component(bytes) => bytes.len(),
+            Code::Script { files, .. } => files.iter().map(|(_, text)| text.len()).sum(),
+        }
+    }
+
+    fn encode(&self, body: &mut Vec<u8>) -> Result<(), &'static str> {
+        match self {
+            Code::Component(bytes) => {
+                body.push(0);
+                bounded32(body, bytes, COMPONENT_MAX)
+            }
+            Code::Script { entry, files } => {
+                body.push(1);
+                bounded(body, entry, PATH_MAX)?;
+                if files.len() > FILES_MAX {
+                    return Err(DOOR_REFUSALS[0]);
+                }
+                body.extend_from_slice(&(files.len() as u16).to_le_bytes());
+                let mut left = COMPONENT_MAX;
+                for (path, text) in files {
+                    bounded(body, path, PATH_MAX)?;
+                    bounded32(body, text.as_bytes(), left)?;
+                    left -= text.len();
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Code, &'static str> {
+        match r.u8()? {
+            0 => Ok(Code::Component(r.bytes(COMPONENT_MAX)?)),
+            1 => {
+                let entry = r.text(PATH_MAX)?;
+                let count = r.count(FILES_MAX)?;
+                let mut files = Vec::with_capacity(count);
+                let mut left = COMPONENT_MAX;
+                for _ in 0..count {
+                    let path = r.text(PATH_MAX)?;
+                    let text = String::from_utf8(r.bytes(left)?).map_err(|_| DOOR_REFUSALS[0])?;
+                    left -= text.len();
+                    files.push((path, text));
+                }
+                Ok(Code::Script { entry, files })
+            }
+            _ => Err(DOOR_REFUSALS[0]),
+        }
+    }
 }
 
 impl Ask {
     /// One ask whole: the plugin's name, the run's grants, time and
-    /// ctx, and the component bytes to run. The asker's four roots ride
+    /// ctx, and the code to run. The asker's four roots ride
     /// as its own fields: the run's `out`, `work` and `state` are the
     /// door's own and are not sent. The asker sets `key` and `id` on the
     /// ask itself: they tie its answer.
@@ -315,7 +391,7 @@ impl Ask {
         grants: Vec<Grant>,
         timeout_ms: u64,
         ctx: String,
-        component: Vec<u8>,
+        code: impl Into<Code>,
     ) -> Ask {
         Ask {
             key: 0,
@@ -328,7 +404,7 @@ impl Ask {
             feed: None,
             live: None,
             given: None,
-            component,
+            code: code.into(),
         }
     }
 
@@ -353,7 +429,7 @@ impl Ask {
         opt_path(&mut body, self.feed.as_deref())?;
         opt_path(&mut body, self.live.as_deref())?;
         opt_path(&mut body, self.given.as_deref())?;
-        bounded32(&mut body, &self.component, COMPONENT_MAX)?;
+        self.code.encode(&mut body)?;
         Ok(frame(KIND_ASK, self.key, self.id, &body))
     }
 
@@ -376,7 +452,7 @@ impl Ask {
         let feed = r.path()?;
         let live = r.path()?;
         let given = r.path()?;
-        let component = r.bytes(COMPONENT_MAX)?;
+        let code = Code::decode(&mut r)?;
         if !r.at_end() {
             return Err(DOOR_REFUSALS[0]);
         }
@@ -391,7 +467,7 @@ impl Ask {
             feed,
             live,
             given,
-            component,
+            code,
         })
     }
 }
@@ -934,7 +1010,7 @@ mod tests {
         assert_eq!(back.plugin, a.plugin, "the plugin rode wrong");
         assert_eq!(back.timeout_ms, a.timeout_ms, "the time rode wrong");
         assert_eq!(back.ctx, a.ctx, "the ctx rode wrong");
-        assert_eq!(back.component, a.component, "the component rode wrong");
+        assert_eq!(back.code, a.code, "the component rode wrong");
         // The answer goes back the same way, keyed to its ask.
         let frame = Answer::Returned(b"answer".to_vec())
             .encode(42, 1)
@@ -1091,7 +1167,7 @@ mod tests {
         let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
         let mut a = law_ask(42);
         // More bytes than any socket buffer holds: the write must stand.
-        a.component = vec![0u8; 8 << 20];
+        a.code = vec![0u8; 8 << 20].into();
         let at = Instant::now();
         let answer = ask(&mut asker, &a, &ours, Duration::from_millis(500));
         assert!(

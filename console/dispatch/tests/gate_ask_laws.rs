@@ -22,7 +22,8 @@ use serde_json::{json, Value};
 use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::home::Home;
 use tehas_core::plugin::door::{
-    door_sock_path, read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
+    door_sock_path, read_exact, read_head, write_frame, Answer, Ask, Cause, Code, Grant,
+    DOOR_SOCKET,
 };
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
@@ -411,7 +412,8 @@ fn a_cycle_start_of_a_plugin_holding_the_cycle_started_hook_asks_the_door_before
         "the manifest's seconds ride the ask as the run's milliseconds"
     );
     assert_eq!(
-        a.component, COMPONENT,
+        a.code,
+        Code::Component(COMPONENT.to_vec()),
         "the component is the pinned commit's"
     );
 }
@@ -1300,7 +1302,8 @@ fn the_gate_ask_carries_the_hooks_entry_and_never_the_drivers_js() {
     let asks = door.asks.lock().expect("the asks");
     assert_eq!(asks.len(), 1, "the door is asked once");
     assert_eq!(
-        asks[0].component, COMPONENT,
+        asks[0].code,
+        Code::Component(COMPONENT.to_vec()),
         "the ask carries the hook entry's bytes as its component"
     );
     assert!(
@@ -2019,7 +2022,8 @@ fn a_commit_that_is_in_a_real_repository_is_fetched_and_gated_as_any_other() {
     let asks = door.asks.lock().expect("the asks");
     assert_eq!(asks.len(), 1, "the door is asked once");
     assert_eq!(
-        asks[0].component, COMPONENT,
+        asks[0].code,
+        Code::Component(COMPONENT.to_vec()),
         "the component came out of the real repository"
     );
 }
