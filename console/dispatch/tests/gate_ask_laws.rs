@@ -234,10 +234,13 @@ fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
 
 /// git answering for the pinned commit as a fetched one does: the commit
 /// itself, its manifest, its driver (the browser's JS) and the hook
-/// entry's component the gate ask must carry. The clean exit code of the
-/// `cat-file -e` check is what makes this pin fetched; a law of the
-/// not-yet-fetched window answers that one line with the code of a clean
-/// absence, and a law of a blind check with a code that is neither.
+/// entry's component the gate ask must carry. The checks of the commit
+/// and of the kept ref answer with the code and the silence of objects
+/// that stand; a law of the not-yet-fetched window answers both with the
+/// code and the silence of a clean absence (and leaves the fetch's own
+/// record away), a law of a damaged check with words or a code that is
+/// neither, and a law of the kept ref lets it answer where the check of
+/// the commit cannot.
 fn a_fake(manifest: &str) -> Fake {
     let mut x = Fake::new();
     x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
@@ -812,17 +815,31 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
     let door = a_door("pin-unfetched", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
     // Nothing of the pin is in the repository yet: neither the commit nor
-    // any file of it reads, and the check answers clean, by its code,
-    // that no such object is there.
+    // any file of it reads, the fetch wrote no record, and both checks
+    // of the repository answer clean and silent that they hold no such
+    // object or ref.
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
     x.on(
-        &format!("cat-file -e {COMMIT}"),
-        exited(1, "", "fatal: could not get object info"),
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(1, "", ""),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: not a valid object name"),
     );
-    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    let home = TestDir::new("pin-unfetched");
+    served(home.path(), PLUGIN);
+    fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+        .expect("the update wrote no record yet");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
     assert_eq!(
         step.proceed,
         vec![0],
@@ -855,18 +872,25 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
 fn readiness_that_cannot_be_read_at_an_unfetched_pin_skips_rather_than_holds() {
     let door = a_door("unfetched-grants", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
+    // Clean and silent answers of absence, as the repository itself
+    // gives them, and no record of a fetch at all.
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
     x.on(
-        &format!("cat-file -e {COMMIT}"),
-        exited(1, "", "fatal: could not get object info"),
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(1, "", ""),
     );
     let other = "0000000000000000000000000000000000000000";
     let home = TestDir::new("unfetched-grants-home");
+    served(home.path(), PLUGIN);
+    fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+        .expect("the update wrote no record yet");
     let gs = grants_setting(PLUGIN);
     let gv = format!("{other} product");
-    let step = the_gate_clocked(
+    let step = the_gate_env(
         vec![start(7)],
         home.path(),
         &door,
+        true,
         &[(gs.as_str(), gv.as_str())],
         &mut x,
         &no_elapsed,
@@ -954,7 +978,10 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
     let mut x = a_fake(&manifest_timed(true, 30));
     // Neither read lands: the manifest is unreadable, and the very check
     // of the pin fails for a reason that is not the clean absence of the
-    // object: the repository itself cannot be read.
+    // object: the repository itself cannot be read. The fetch's record
+    // only refuses at the pin, so the window stands or falls on the
+    // check of the repository alone, and a check that cannot answer
+    // opens none.
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
@@ -967,7 +994,22 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
             "fatal: cannot chdir to 'repo.git': No such file or directory",
         ),
     );
-    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    let home = TestDir::new("probe-blind");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, "the fetch of the pinned commit failed").json(),
+    )
+    .expect("the refused record stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
     assert!(
         step.proceed.is_empty(),
         "a check that cannot be made opens no window"

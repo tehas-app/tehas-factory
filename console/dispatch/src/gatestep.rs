@@ -13,13 +13,20 @@
 //! ever an answer that nothing stands gated. The one exception is the pin
 //! this host has not fetched yet — the window `tehas update` itself opens
 //! by writing enablement before the fetch — and every way a plugin is
-//! skipped writes a line to the poll's log. Absence is read from a
-//! positive answer of the repository only: the exit code of the check of
-//! the commit, or the clean reading that the plugin's `repo.git` is not
-//! there at all, and never from git's words — a git that was killed or
-//! could not start holds everything. The manifest is read first: a
-//! plugin whose readable manifest names no hook at the point is passed
-//! over with its line before its readiness is asked, while a plugin that
+//! skipped writes a line to the poll's log. The window opens only when
+//! two answers agree that nothing was fetched at the pin: the fetch's
+//! own record is cleanly not there, or reads and is neither ready at
+//! the pin's commit nor naming a manifest read there; and the
+//! repository is cleanly not there, or answers clean and silent that it
+//! holds neither the commit nor the kept ref that only a succeeded
+//! fetch writes. The exit code of the check of the commit is no answer
+//! by itself: a repository damaged past reading fails that selfsame
+//! check the way a missing object does, and only its kept ref still
+//! answers, without needing the object. A record that cannot be read or
+//! parsed holds, as does any other answer, with its reason; a git that
+//! was killed or could not start holds everything. The manifest is read
+//! first: a plugin whose readable manifest names no hook at the point
+//! is passed over with its line before its readiness is asked, while a plugin that
 //! names the hook and is not ready holds. A lift that stands is honoured,
 //! and spent, on every path that holds. The poll reads each gated manifest from the
 //! plugin's own `repo.git` at its pinned commit, asks the door of the start
@@ -213,10 +220,11 @@ fn honour_lifts(home: &Path, entries: &[gate::HeldEntry], wanted: &[u64]) -> Vec
 
 /// The window or the hold, for a pin whose manifest or readiness the poll
 /// cannot read: the one exception is the pin this host has not fetched,
-/// and it is the repository's own clean answer that no such object is
-/// there — then the plugin is passed over with its line and nothing is
-/// held or spent. When the check itself cannot answer, no window opens:
-/// every start stands held with the why of the read and the check's own
+/// and [`commit_fetched`] opens it only when the fetch's own record and
+/// the repository's checks all answer clean that nothing was fetched at
+/// the pin — then the plugin is passed over with its line and nothing is
+/// held or spent. When an answer cannot be made at all, no window opens:
+/// every start stands held with the why of the read and the answer's own
 /// reason, the lifts that stand notwithstanding.
 fn window_or_hold(
     home: &Path,
@@ -539,25 +547,60 @@ fn gateable_entry(m: &Manifest) -> bool {
     }
 }
 
-/// The check of the pinned commit in the plugin's own `repo.git`, read as
-/// three answers, never as one: the commit stands, the repository
-/// answered clean that no such object is there (the window the update
-/// itself opens by writing enablement before its fetch, and the only way
-/// an unreadable pin is that window), or the check itself could not be
-/// made. Absence is a positive answer only, read from the exit code of
-/// the check and never from its words: the code alone says the object is
-/// there (0) or that the repository answered clean that it is not (1),
-/// and a plugin never fetched here, whose `repo.git` is simply not on the
-/// path, is the same window read from a clean reading of the path. Any
-/// other answer — another code, no code at all, git killed or unable to
-/// start, or any other error of the path's own — is the check failing to
-/// answer, which opens no window: the caller holds with the words it
-/// said. Every other failure of the readiness or the manifest holds too.
+/// Whether this host has fetched the pin, read as two answers that must
+/// agree, never as one: the record the fetch left of this pin, and the
+/// repository's own clean words. The window the update itself opens by
+/// writing enablement before its fetch (the only way an unreadable pin
+/// is that window) stands only when both say nothing was fetched here.
+///
+/// The fetch's record: `state.json` is cleanly not there, or reads and
+/// is no evidence of a fetch of this pin. Evidence is a record naming
+/// the pin's own commit that is ready or carries a manifest hash: a
+/// fetch that refused wrote its refusal at the new commit and read no
+/// manifest, so it is no evidence and the window stays open while a
+/// fetch keeps failing. A record that cannot be read or parsed holds.
+///
+/// The repository: `repo.git` is cleanly not there, or the check of the
+/// commit answers clean, by its code and by its silence, that no such
+/// object is there, and the check of the kept ref answers clean and
+/// silent that that ref is not there either. The code alone is no
+/// answer: a repository damaged past reading fails the check of the
+/// commit exactly as a missing object does. The kept ref is written by
+/// no fetch that did not succeed, and its check answers without needing
+/// the object, so a fetched plugin whose objects cannot be read still
+/// says it was fetched.
+///
+/// Any other answer — another code, words on a check that should be
+/// silent, no code at all, git killed or unable to start, or any other
+/// error of a path's own — is an answer failing, which opens no window:
+/// the caller holds with the words it said. Every other failure of the
+/// readiness or the manifest holds too.
 fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, String> {
+    // The fetch's own record of this pin, asked first: its readiness is
+    // the word the fetch wrote when it ended, and neither a refusal at
+    // the new commit nor a record of another commit says anything was
+    // fetched here. A record that cannot be read or parsed is no answer.
+    let state_path = home.join("plugins").join(&pin.name).join("state.json");
+    match fs::read_to_string(&state_path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("the record of the fetch could not be read: {e}"));
+        }
+        Ok(text) => {
+            let state = State::read(&text)
+                .ok_or_else(|| "its state.json is no state: run tehas update".to_string())?;
+            let evidence = state.commit == pin.commit
+                && (state.state == Word::Ready || state.manifest_sha256.is_some());
+            if evidence {
+                return Ok(true);
+            }
+        }
+    }
+    // A plugin never fetched here has no repository at all: with the
+    // record already read as no fetch, the clean reading that the path
+    // is simply not there closes the window. Any other reading of the
+    // path is an answer failing.
     let repo = home.join("plugins").join(&pin.name).join("repo.git");
-    // A plugin never fetched here has no repository at all: the clean
-    // reading that the path is simply not there is the window. Any other
-    // reading of the path is the check failing to answer.
     match fs::metadata(&repo) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => {
@@ -567,6 +610,11 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
         }
         Ok(_) => {}
     }
+    // A clean absence is the code and the silence: the damaged
+    // repository of a fetched plugin fails this check with the code of
+    // a missing object, and says so, or fails it silent like a missing
+    // object indeed. Words on a silent answer, another code, or no code
+    // at all is the check going blind, which opens no window.
     let cmd = Cmd::git(
         Git::Local,
         fetch::git(
@@ -575,18 +623,43 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
         ),
     );
     let Done { exit, err, .. } = x.run(&cmd);
-    // The codes the check answers with, and only these: 0 the object is
-    // there, 1 the repository's clean answer that it is not. Anything
-    // else, a code of its own or no code at all, is the check itself
-    // going blind.
-    match exit {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        other => Err(format!(
-            "the check of the pinned commit could not be made: {} (exit {other:?})",
-            err.trim()
-        )),
+    if exit == Some(0) {
+        return Ok(true);
     }
+    if exit != Some(1) || !err.trim().is_empty() {
+        return Err(format!(
+            "the check of the pinned commit could not be made: {} (exit {exit:?})",
+            err.trim()
+        ));
+    }
+    // The kept ref of a fetch that succeeded: only such a fetch writes
+    // it, and its check answers it without needing the object, so it
+    // reads even when the objects themselves cannot. With the ref
+    // standing the pin was fetched, however clean the check of the
+    // commit was about the object.
+    let cmd = Cmd::git(
+        Git::Local,
+        fetch::git(
+            &repo.display().to_string(),
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &fetch::keep_ref(&pin.commit),
+            ],
+        ),
+    );
+    let Done { exit, err, .. } = x.run(&cmd);
+    if exit == Some(0) {
+        return Ok(true);
+    }
+    if exit != Some(1) || !err.trim().is_empty() {
+        return Err(format!(
+            "the check of the kept ref could not be made: {} (exit {exit:?})",
+            err.trim()
+        ));
+    }
+    Ok(false)
 }
 
 /// The host's readiness for the plugin at its pin, the same two reads every
