@@ -229,7 +229,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
   `factory_issue`, `factory_sessions`, `factory_session` and
   `factory_events`. Nothing fills it yet, and none of it is on the
   surface list until the feature ships.
-- This release does not load the GitHub adapter plugin (tehas-app/tehas-plugin-github). The built in GitHub adapter stays the only code host, issues and tickets supplier, and `TEHAS_ADAPTER` stays off: a line that turns it on is still refused. The first release candidate of 2.1 pins a release candidate of the plugin and checks in its release gate that the plugin's component fits the adapter world of that release.
+- A release carries the GitHub adapter plugin (tehas-app/tehas-plugin-github), and its release gate checks that the plugin's component fits the adapter world of that release. The plugin serves a factory only where its instance names an adapter upstream, a path that is still being built and does no work yet. Every other factory keeps the built in GitHub code as its code host, issues and tickets supplier, as in 2.0.
 - `/floor` is no longer served. Since 2.0 it only sent a reader to `/` with a permanent redirect; the factory floor it named left core in 2.0.
 - From 2.1 the repository follows tehas-standard std4, the line, not a
   pinned stamp. The architecture test takes the check library from the
@@ -1652,6 +1652,111 @@ out together.
 
 A host set up before this release has its view at 0750: run
 `sudo ./bootstrap.sh plugins <user>` once and the view becomes 2750.
+
+## v2.1.0-rc.2 (2026-12-15)
+
+The second release candidate of 2.1, for test hosts only. To move a test host
+to it, run `tehas update --to v2.1.0-rc.2`, because a plain `tehas update`
+passes over prereleases. It lets cycles start again where `tehas setup`
+gave the host its git identity, makes a factory with no adapter upstream read
+GitHub directly again, as in 2.0, and lets the installer run over a host that
+has an instance from 2.0.
+
+### Changes
+
+- A cycle starts again on a host whose git identity is the bot's, as
+  `tehas setup` writes it. In v2.1.0-rc.1 every cycle there stopped with 78
+  before its container started, and the MCP server and `tehas export` stopped
+  too: the mask refused the bot's address for its brackets. The public address
+  of a bot is no private name and is left out. A model host named for a word
+  of a key's header, such as `open` or `block`, stopped them the same way; that
+  name is now left out of the mask too, so it stays readable in the logs
+  (tehas-app/tehas-factory#5114).
+- The host's own token is asked for as in 2.0, with no list of repositories or
+  permissions. v2.1.0-rc.1 asked for one repository and a fixed list: an App
+  that lacks one of them, as the one industry's setup makes, got no token, and
+  a blocker in another private repository was not seen, so a blocked issue
+  could start. The host's token reaches every repository the App is installed
+  on, so install the App only where the factory works. The token of a cycle
+  stays narrowed to the one repository. An App made with `tehas setup
+  --new-app` now asks to read commit statuses, no longer to write them
+  (tehas-app/tehas-factory#5113, tehas-app/tehas-factory#5118).
+- While an update still has to build the sandbox image, the dispatcher starts
+  no cycle and says so; it starts again by itself after the build. Cycles
+  started in between were parked, as the image of 2.0 cannot run them. When
+  the build failed, or the image was built by hand, run
+  `tehas update --pending`: cycles start again when it has ended well
+  (tehas-app/tehas-factory#5115).
+- The plugins part of `bootstrap.sh` hands the adapter host to a factory only
+  where the instance names an upstream. v2.1.0-rc.1 handed it to every factory
+  the part ran for, and one with no upstream could no longer reach GitHub. A
+  run takes out what an earlier run wrote (tehas-app/tehas-factory#5099).
+- The installer no longer stops on a host that has an instance from 2.0 and no
+  adapter host unit. It leaves that unit out and names the command that adds it
+  (tehas-app/tehas-factory#5101).
+- The plugin units are skipped, not failed, while the program they run is not
+  installed. On a first install they used to meet their start limit, and the
+  restart after the install was refused (tehas-app/tehas-factory#4663).
+- The release installer stages under `/var/lib/tehas-install`, owned by root,
+  and no longer under the temporary directory, where a second run on a host
+  with an instance stopped with nothing placed. It checks that directory and
+  every one above it before root writes there (tehas-app/tehas-factory#5015).
+- The start gate asks the door only what it can run: a gated start hook must
+  name a module the plugin's manifest lists under `wasm`, and the step sends
+  those bytes with the grants the host gave for the pin. A hook whose entry is
+  a script holds the start, with the reason said
+  (tehas-app/tehas-factory#5020).
+- An enabled, pinned plugin the gate cannot read holds the start and is named
+  with the reason, and every plugin the gate passes over gets a line in the
+  poll's log. A pin this host has not fetched yet holds nothing, where the
+  record of the fetch and the plugin's repository both say so. A plugin whose
+  manifest names no start hook holds nothing, ready or not. `tehas phase lift
+  <issue>` clears a start on every path that holds it
+  (tehas-app/tehas-factory#5020, tehas-app/tehas-factory#5033).
+- GitHub's older node ids, base64 words with their padding, are read in the
+  changes list, in the read of one change and in the blueprint edits
+  (tehas-app/tehas-factory#5019).
+- The changes list no longer passes over a comment of the same second as the
+  last one read, and keeps its cursor while changes are still held back by the
+  cap (tehas-app/tehas-factory#5016).
+- A release ships the adapter component of the GitHub plugin's `v1.0.0-rc.10`
+  in place of `v1.0.0-rc.9` (tehas-app/tehas-factory#5028).
+
+### Known faults
+
+- A factory that names an adapter upstream does not work in this release: its
+  adapter host may stop at its start, the release carries no route table for
+  it, and the GitHub plugin refuses the read every poll makes. No work starts
+  there (tehas-app/tehas-factory#5104, tehas-app/tehas-factory#5102,
+  tehas-app/tehas-factory#5103).
+- No release carries `tehas-operator` yet, the program that runs a plugin's
+  hooks and modules, so no plugin runs its own code on a host. Its unit is
+  installed and stays stopped. `tehas plugin test` finds the program only
+  beside a build of the workspace (tehas-app/tehas-factory#3298).
+- The changes list can still miss a change or stall in the corners that
+  tehas-app/tehas-factory#5016 names. No part of the product reads it yet.
+
+### Adopter action
+
+- Before an update from 2.0, take a `TEHAS_ADAPTER` line with any value, `off`
+  and `0` too, out of `instance.env`. 2.0 took those two and 2.1 refuses them:
+  the update says so and leaves the host on the release it runs.
+- An instance whose `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line
+  before 0.17 must move it to `release:1.0`, or take the line out, before the
+  update. With an older line no sandbox image of 2.1 is built and every issue
+  started is parked.
+- Do not name an adapter upstream for a factory that has to work. Through an
+  industry of v2.1.0-rc.1 every create and every upgrade to 2.1 names one by
+  itself and takes the App key away, so do not move a working factory to this
+  release through it (tehas-app/tehas-industry#2834).
+- On a host where an earlier 2.1 candidate ran the plugins part for a factory
+  with no upstream, run `sudo ./bootstrap.sh plugins <user>` from this release
+  once. It takes the old files out, and the factory reads GitHub directly
+  again.
+- On a host with the `plugins` switch on, a pinned plugin whose manifest names
+  a start hook holds every start, since nothing in this release can answer for
+  it. Leave such a plugin unpinned, name it in `TEHAS_PLUGINS_OFF`, or clear
+  each start with `tehas phase lift <issue>` (tehas-app/tehas-factory#3298).
 
 ## v2.1.0-rc.1 (2026-12-15)
 
