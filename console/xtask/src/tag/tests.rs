@@ -12,7 +12,7 @@ use super::*;
 use std::fs;
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{ChangeFilter, ChangeStates, Item, Site, Write};
+use tehas_ports::{Actor, Caller, ChangeFilter, ChangeStates, Item, Site, Write};
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|a| a.to_string()).collect()
@@ -361,24 +361,23 @@ impl Asks {
     }
 }
 
+/// The actor and the caller the fixture's handles ask as: tag-release acts
+/// for no factory, so the operator's own.
+const BY: Actor = Actor::Operator;
+const CALLER: Caller = Caller::new("tag-release");
+
 impl CodeHost for Asks {
     fn project_of(&self, _url: &str) -> Option<String> {
         Some(PROJECT.to_string())
     }
 
-    fn open_pulls(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        project: &str,
-        bound: Bound,
-    ) -> Result<Vec<(Branch, WebLink)>, String> {
+    fn open_pulls(&self, project: &str, bound: Bound) -> Result<Vec<(Branch, WebLink)>, String> {
         let filter = ChangeFilter {
             states: ChangeStates::Open,
             ..Default::default()
         };
         self.site(project)
-            .code_host(by, caller)
+            .code_host(&BY, CALLER)
             .and_then(|mut c| c.changes(&filter, bound))
             .map(|whole| {
                 whole
@@ -390,13 +389,7 @@ impl CodeHost for Asks {
             .map_err(|o| o.line().to_string())
     }
 
-    fn pull_state(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        project: &str,
-        no: ChangeNo,
-    ) -> Option<ChangeState> {
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState> {
         let filter = ChangeFilter {
             states: ChangeStates::All,
             numbers: vec![no],
@@ -404,7 +397,7 @@ impl CodeHost for Asks {
         };
         let found = self
             .site(project)
-            .code_host(by, caller)
+            .code_host(&BY, CALLER)
             .and_then(|mut c| c.changes(&filter, ALL_MAX))
             .ok()?;
         found
@@ -414,24 +407,18 @@ impl CodeHost for Asks {
             .map(|d| d.state.clone())
     }
 
-    fn has_issue(&self, by: &Actor, caller: Caller, project: &str, number: NonZeroU64) -> bool {
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool {
         matches!(
             self.site(project)
-                .tickets(by, caller)
+                .tickets(&BY, CALLER)
                 .and_then(|mut t| t.what_is(number)),
             Ok(Item::Ticket(_))
         )
     }
 
-    fn open_pull(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        project: &str,
-        change: &NewChange,
-    ) -> Result<WebLink, String> {
+    fn open_pull(&self, project: &str, change: &NewChange) -> Result<WebLink, String> {
         self.site(project)
-            .code_host_writes(by, caller)
+            .code_host_writes(&BY, CALLER)
             .and_then(|mut w| w.open_change(change))
             .map(|posted| posted.link)
             .map_err(|o| o.line().to_string())
@@ -1260,7 +1247,10 @@ fn pi_rukas_is_asked_through_the_image_of_the_commit_versions_env_follows() {
     );
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 0, "{heard}");
-    let image = format!("registry.example.test/up-owner/pi-rukas:sha-{}", &RUKAS[..12]);
+    let image = format!(
+        "registry.example.test/up-owner/pi-rukas:sha-{}",
+        &RUKAS[..12]
+    );
     assert_eq!(
         r.calls("docker"),
         format!(

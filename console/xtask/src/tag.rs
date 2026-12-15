@@ -29,9 +29,7 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::version::{self, Stage as Pre};
-use tehas_ports::{
-    Actor, At, Body, Bound, Branch, Caller, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX,
-};
+use tehas_ports::{At, Body, Bound, Branch, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX};
 
 thread_local! {
     /// The lines a test listens for, kept in place of stderr.
@@ -84,34 +82,16 @@ pub trait CodeHost {
 
     /// The open pull requests of `project`, newest first: head branch and
     /// link, at most `bound` of them. Err says why there is no answer.
-    fn open_pulls(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        project: &str,
-        bound: Bound,
-    ) -> Result<Vec<(Branch, WebLink)>, String>;
+    fn open_pulls(&self, project: &str, bound: Bound) -> Result<Vec<(Branch, WebLink)>, String>;
 
     /// The state of one pull request; None when it cannot be found.
-    fn pull_state(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        project: &str,
-        no: ChangeNo,
-    ) -> Option<ChangeState>;
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState>;
 
     /// Whether `project` has an issue with that number.
-    fn has_issue(&self, by: &Actor, caller: Caller, project: &str, number: NonZeroU64) -> bool;
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool;
 
     /// Open a pull request: its link. Err says why there is none.
-    fn open_pull(
-        &self,
-        by: &Actor,
-        caller: Caller,
-        project: &str,
-        change: &NewChange,
-    ) -> Result<WebLink, String>;
+    fn open_pull(&self, project: &str, new: &NewChange) -> Result<WebLink, String>;
 }
 
 /// gh's own name for the branch a pull request merges from.
@@ -130,7 +110,7 @@ impl Operator {
     pub fn new() -> Operator {
         Operator {
             runner: std::cell::RefCell::new(tehas_core::forge::Bounded::new(
-                "gh",
+                "gh".to_string(),
                 tehas_ops::forge::CALL_BOUND,
             )),
         }
@@ -148,31 +128,65 @@ impl Operator {
     }
 }
 
-/// The remote as an ssh or https URL gh reads: a trailing `/` and `.git`
-/// taken off, and the scp form `user@host:path` put into the ssh form.
-fn as_url(remote: &str) -> String {
-    let text = remote.trim().trim_end_matches('/').trim_end_matches(".git");
-    let colon = text.find(':');
-    let scp = !text.contains("://")
-        && text.contains('@')
-        && colon.is_some_and(|i| !text[..i].contains('/'));
-    match scp {
-        true => format!("ssh://{}", text.replacen(':', "/", 1)),
-        false => text.to_string(),
+/// The project `owner/name` of the answer to `gh repo view --json url`, its
+/// host taken off. None when the answer names no project a code host could
+/// hold; the caller stops on None, nothing is guessed.
+fn read_project(out: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    let link = v.get("url")?.as_str()?;
+    let (_, rest) = strip_folded(link, "https://")?.split_once('/')?;
+    let (owner, name) = parts(rest)?;
+    Some(format!("{owner}/{name}"))
+}
+
+/// `text` after `prefix`, the prefix's ASCII case folded.
+fn strip_folded<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// `owner` and `name` of a repository a code host could hold: one `/`; an
+/// owner of letters, digits and inner single dashes, at most 39; a name of
+/// letters, digits, `-`, `_` and `.`, at most 100, not `.` or `..`, not
+/// ending in `.git`; neither starting with a dash.
+fn parts(repo: &str) -> Option<(&str, &str)> {
+    let (owner, name) = repo.split_once('/')?;
+    let owner_ok = !owner.is_empty()
+        && owner.len() <= 39
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+        && !owner.contains("--");
+    let name_ok = !name.is_empty()
+        && name.len() <= 100
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !name.starts_with('-')
+        && name != "."
+        && name != ".."
+        && !name.to_ascii_lowercase().ends_with(".git");
+    (owner_ok && name_ok).then_some((owner, name))
+}
+
+/// The open pull requests of the answer to `gh pr list --json url,head`:
+/// each one's head branch and link. None for an answer that is not a list,
+/// or holds one with no head or no link.
+fn read_pulls(out: &str) -> Option<Vec<(Branch, WebLink)>> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    let mut pulls = Vec::new();
+    for r in v.as_array()? {
+        let head = Branch::new(r.get(HEAD)?.as_str()?).ok()?;
+        let link = WebLink::new(r.get("url")?.as_str()?).ok()?;
+        pulls.push((head, link));
     }
+    Some(pulls)
 }
 
-/// The object gh answered to a `--json` question.
-fn answer(answer: &str) -> Result<Value, String> {
-    serde_json::from_str(answer).map_err(|_| "gh gave no answer of the kind asked for".to_string())
-}
-
-/// One string field of gh's answer; None when it holds no such string.
-fn text<'a>(row: &'a Value, field: &str) -> Option<&'a str> {
-    row.get(field)?.as_str()
-}
-
-/// The time a state the answer does not date happened: the tag reads only
+/// When a state the answer does not date happened: the tag reads only
 /// which state a pull request is in.
 fn dated_now() -> At {
     At::new(tehas_core::time::now())
@@ -180,25 +194,13 @@ fn dated_now() -> At {
 
 impl CodeHost for Operator {
     fn project_of(&self, url: &str) -> Option<String> {
-        let url = as_url(url);
         let out = self
-            .ask(&["repo", "view", &url, "--json", "url"], None)
+            .ask(&["repo", "view", url, "--json", "url"], None)
             .ok()?;
-        let asked = answer(&out).ok()?;
-        let link = text(&asked, "url")?;
-        let mut parts = link.trim_end_matches('/').rsplit('/');
-        let name = parts.next().filter(|p| !p.is_empty())?;
-        let owner = parts.next().filter(|p| !p.is_empty())?;
-        Some(format!("{owner}/{name}"))
+        read_project(&out)
     }
 
-    fn open_pulls(
-        &self,
-        _by: &Actor,
-        _caller: Caller,
-        project: &str,
-        bound: Bound,
-    ) -> Result<Vec<(Branch, WebLink)>, String> {
+    fn open_pulls(&self, project: &str, bound: Bound) -> Result<Vec<(Branch, WebLink)>, String> {
         let limit = bound.get().to_string();
         let fields = format!("url,{HEAD}");
         let out = self.ask(
@@ -208,26 +210,10 @@ impl CodeHost for Operator {
             ],
             None,
         )?;
-        Ok(answer(&out)?
-            .as_array()
-            .ok_or("gh's answer is not a list of pull requests")?
-            .iter()
-            .filter_map(|r| {
-                Some((
-                    Branch::new(text(r, HEAD)?).ok()?,
-                    WebLink::new(text(r, "url")?).ok()?,
-                ))
-            })
-            .collect())
+        read_pulls(&out).ok_or("gh's answer is not a list of pull requests".to_string())
     }
 
-    fn pull_state(
-        &self,
-        _by: &Actor,
-        _caller: Caller,
-        project: &str,
-        no: ChangeNo,
-    ) -> Option<ChangeState> {
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState> {
         let out = self
             .ask(
                 &[
@@ -242,20 +228,21 @@ impl CodeHost for Operator {
                 None,
             )
             .ok()?;
-        let asked = answer(&out).ok()?;
-        match text(&asked, "state")? {
-            "OPEN" => Some(ChangeState::Open),
-            "MERGED" => Some(ChangeState::Merged {
+        let v: Value = serde_json::from_str(out.trim()).ok()?;
+        let state = match v.get("state")?.as_str()? {
+            "OPEN" => ChangeState::Open,
+            "MERGED" => ChangeState::Merged {
                 at: dated_now(),
                 by: None,
                 commit: None,
-            }),
-            "CLOSED" => Some(ChangeState::Closed { at: dated_now() }),
-            _ => None,
-        }
+            },
+            "CLOSED" => ChangeState::Closed { at: dated_now() },
+            _ => return None,
+        };
+        Some(state)
     }
 
-    fn has_issue(&self, _by: &Actor, _caller: Caller, project: &str, number: NonZeroU64) -> bool {
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool {
         self.ask(
             &[
                 "issue",
@@ -269,19 +256,15 @@ impl CodeHost for Operator {
         .is_ok()
     }
 
-    fn open_pull(
-        &self,
-        _by: &Actor,
-        _caller: Caller,
-        project: &str,
-        change: &NewChange,
-    ) -> Result<WebLink, String> {
-        if change.draft || !change.closes.is_empty() {
+    fn open_pull(&self, project: &str, new: &NewChange) -> Result<WebLink, String> {
+        if new.draft || !new.closes.is_empty() {
             return Err("this runner opens plain pull requests only".to_string());
         }
-        let Body::Text(body) = &change.body else {
+        let Body::Text(body) = &new.body else {
             return Err("this runner sends the body as text".to_string());
         };
+        let head = new.head.as_str();
+        let base = new.base.as_str();
         let out = self.ask(
             &[
                 "pr",
@@ -289,11 +272,11 @@ impl CodeHost for Operator {
                 "--repo",
                 project,
                 "--head",
-                change.head.as_str(),
+                head,
                 "--base",
-                change.base.as_str(),
+                base,
                 "--title",
-                &change.title,
+                &new.title,
                 "--body-file",
                 "-",
             ],
@@ -312,11 +295,6 @@ pub struct Programs {
     pub console: Option<std::ffi::OsString>,
     pub path: Option<std::ffi::OsString>,
 }
-
-/// Every question is the operator's own, as the gh of the operator's shell
-/// asked them.
-const BY: Actor = Actor::Operator;
-const CALLER: Caller = Caller::new("tag-release");
 
 /// The state of an upstream pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1310,9 +1288,9 @@ impl Ctx<'_> {
     /// said, 1.
     fn open_pr(&self, prefix: &str) -> Result<String, u8> {
         let project = self.project()?;
-        match self.code_host.open_pulls(&BY, CALLER, &project, ALL_MAX) {
+        match self.code_host.open_pulls(&project, ALL_MAX) {
             Ok(open) => Ok(open
-                .iter()
+                .into_iter()
                 .find(|(head, _)| head.as_str().starts_with(prefix))
                 .map(|(_, link)| link.as_str().to_string())
                 .unwrap_or_default()),
@@ -1354,8 +1332,6 @@ impl Ctx<'_> {
             (Ok(head), Ok(base)) => self
                 .code_host
                 .open_pull(
-                    &BY,
-                    CALLER,
                     &project,
                     &NewChange {
                         head,
@@ -1711,14 +1687,12 @@ fn polyfills(ctx: &Ctx, a: &Args, scratch: &Path, head: &str, next: &str) -> Opt
     let expired: Vec<&str> = expired.lines().collect();
     // An issue is there when the number names one; any failure to say is
     // "cannot be found", as gh's empty answer was.
-    let issue_found = |i: &str| {
-        split_number(i).is_some_and(|(repo, n)| ctx.code_host.has_issue(&BY, CALLER, repo, n))
-    };
+    let issue_found =
+        |i: &str| split_number(i).is_some_and(|(repo, n)| ctx.code_host.has_issue(repo, n));
     let pr_state = |p: &str| {
         let (repo, n) = split_number(p)?;
-        let state = ctx
-            .code_host
-            .pull_state(&BY, CALLER, repo, ChangeNo::new(n.get())?)?;
+        let no = ChangeNo::new(n.get())?;
+        let state = ctx.code_host.pull_state(repo, no)?;
         Some(match state {
             ChangeState::Open => Upstream::Open,
             ChangeState::Merged { .. } => Upstream::Merged,

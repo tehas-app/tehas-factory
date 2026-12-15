@@ -393,12 +393,12 @@ fn tag_release(args: &[String]) -> ExitCode {
         }
     };
     let root = pack::logical(&pwd(), &script.join("../.."));
-    let code_host = tag::Operator::new();
+    let hosts = tag::Operator::new();
     let programs = tag::Programs {
         console: std::env::var_os("TEHAS_CONSOLE"),
         path: None,
     };
-    ExitCode::from(tag::run(&a, &root, &code_host, &programs))
+    ExitCode::from(tag::run(&a, &root, &hosts, &programs))
 }
 
 fn tag_deploy(args: &[String]) -> ExitCode {
