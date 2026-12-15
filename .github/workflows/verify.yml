@@ -1,5 +1,5 @@
 # The gate, run on every pull request into main, a release/ branch,
-# refactor/coding-standard-v2 or v2.1 and on every push to them: the lint, shellcheck,
+# refactor/coding-standard-v2, v2.1 or v22_riphub and on every push to them: the lint, shellcheck,
 # the shell tests and the console's tests. A release/vX.Y.Z branch is where the
 # next minor release is made while main takes patch releases
 # (host/docs/tools-releases.md, Branches), so it is gated as main is.
@@ -9,7 +9,7 @@
 # push does.
 # refactor/coding-standard-v2 is where 2.0 is made
 # (docs/plans/2026-11-21-coding-standard-v2.md), gated the same way, and v2.1
-# is where 2.1 is made beside the 2.0 line. A pull request onto any other branch, such as a release
+# is where 2.1 is made beside the 2.0 line, as v22_riphub is for 2.2. A pull request onto any other branch, such as a release
 # train, runs none of it: its author quotes scripts/verify.sh --changed, and the
 # train's own pull request is the gate for the whole batch. It makes scripts/verify.sh something a
 # ruleset can require, and the check of the repository's lockfiles against
@@ -24,9 +24,9 @@
 name: verify
 on:
   pull_request:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1]
+    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1, v22_riphub]
   push:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1]
+    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1, v22_riphub]
 permissions:
   contents: read
 # A new push to a pull request cancels the run it supersedes. Runs on main are
@@ -164,6 +164,18 @@ jobs:
           bin=$RUNNER_TEMP/tsc/package/lib/tsc
           test "$("$bin" --version)" = "Version $TSC_VERSION"
           echo "TEHAS_TSC=$bin" >> "$GITHUB_ENV"
+      - name: cargo-nextest at the pinned version
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The digest
+          # is of the archive, checked before anything is unpacked from it.
+          . host/versions.env
+          rm -rf "$RUNNER_TEMP/nextest" && mkdir -p "$RUNNER_TEMP/nextest"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/nextest.tar.gz" --proto '=https' --tlsv1.2 \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP/nextest" --no-same-owner cargo-nextest
+          echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/nextest/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
       - name: the toolchain the gate builds with
         run: |
           # Without cargo every Rust test fails on its own line and the red

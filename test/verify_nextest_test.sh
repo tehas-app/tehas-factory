@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Tests for the order of scripts/verify.sh, its stop at the first failure, and
+# the workspace's tests under the pinned cargo-nextest. Each case runs the gate
+# in a scratch repository whose steps are stubs.
+# shellcheck source=test/lib.sh
+. "$(dirname "$0")/lib.sh" || exit 1
+
+tree=$T/tree
+g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
+fresh() {
+  rm -rf "$tree" "$T/built"; rm -f "$T"/on.* "$T/ran"
+  mkdir -p "$tree/scripts" "$tree/host" && cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
+  echo 'NEXTEST_VERSION=1.2.3' >"$tree/host/versions.env"
+  for s in check-generic check-bash-lines check-test-lines; do printf '#!/usr/bin/env bash\nexit 0\n' >"$tree/scripts/$s.sh"; done
+  printf '%s\n' '#!/usr/bin/env bash' 'echo cargo' >"$tree/scripts/select-tests.sh"
+  cat >"$tree/scripts/test.sh" <<'EOF'
+#!/usr/bin/env bash
+echo shell >>"$T/ran"; echo "$TMPDIR" >"$T/shell-tmp"; [ ! -e "$T/on.slowshell" ] || timeout 61 sleep 60; [ ! -e "$T/on.orphan" ] || (sleep 60 & echo "$!" >"$T/orphan"); [ ! -e "$T/on.kill" ] || kill -KILL 0; [ ! -e "$T/on.shell" ]
+EOF
+  chmod +x "$tree/scripts/"*.sh
+  g init -q -b main && g add -A && g commit -q -m base && g update-ref refs/remotes/origin/main HEAD
+  echo note >"$tree/notes.md"
+}
+gate="cd '$tree' && CARGO_TARGET_DIR='$T/built' TEHAS_VERIFY_FRESH=1 TEHAS_VERIFY_LOGS='$T/logs' scripts/verify.sh"
+t_stub node 'exit 0'
+cargo_stub=$(cat <<'EOF'
+case "$*" in
+  "nextest --version") [ -e "$T/on.none" ] || echo "cargo-nextest 1.2.3 (abc 2026-01-01)"; exit 0 ;;
+  *--version) exit 0 ;;
+esac
+echo "$*" >>"$T/ran"
+case "$1" in
+  fmt) [ ! -e "$T/on.fmt" ] ;;
+  nextest)
+    [ ! -e "$T/on.slow" ] || sleep 60
+    [ ! -e "$T/on.empty" ] || exit 0
+    [ ! -e "$T/on.zero" ] || { echo "     Summary [   0.000s] 0 tests run: 0 passed, 0 skipped"; exit 0; }
+    echo "    Starting 3 tests across 2 binaries (4 tests skipped)"
+    echo "        PASS [   7.250s] crate-a tests::slowest"
+    echo "        PASS [   0.010s] crate-a tests::quick"
+    if [ -e "$T/on.bad" ]; then
+      echo "        FAIL [   0.004s] crate-b tests::bad"
+      echo "     Summary [   7.300s] 3 tests run: 2 passed, 1 failed, 4 skipped"
+      echo "        FAIL [   0.004s] crate-b tests::bad"
+      echo "    the words of the failure"
+      exit 100
+    fi
+    echo "     Summary [   7.300s] 3 tests run: 3 passed (1 slow), 4 skipped" ;;
+  test)
+    case "$*" in *--doc*) [ ! -e "$T/on.nolib" ] || { echo "error: no library targets found in package"; exit 101; }; [ ! -e "$T/on.doc" ] || exit 101 ;; esac
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out" ;;
+esac
+EOF
+)
+t_stub cargo "$cargo_stub"
+at() { grep -n "$1" <<<"$t_out" | head -n 1 | cut -d: -f1; }
+
+t_case "the cheap steps come before the tests"
+fresh
+t_run "$gate"
+t_eq "$t_rc" 0
+t_eq "$([ "$(at "the workspace's format")" -lt "$(at "the workspace's lints")" ] && echo yes)" yes
+t_eq "$([ "$(at "the workspace's lints")" -lt "$(at "shellcheck and the shell tests")" ] && echo yes)" yes
+t_eq "$(head -n 1 "$T/ran" | cut -d' ' -f1)" fmt
+
+t_case "a change stops at the first failure and names what it left out"
+fresh && touch "$T/on.fmt"
+t_run "$gate --changed"
+t_eq "$t_rc" 1
+t_contains "$t_out" "FAIL  the workspace's format"
+t_contains "$t_out" "note  stopped at the first failure, not run: "
+t_contains "$t_out" "the workspace's lints; "
+t_contains "$t_out" "the workspace's tests"
+t_eq "$(grep -cE '^(nextest|clippy|shell)' "$T/ran")" 0
+
+t_case "the whole gate runs every step after a failure, unless told to stop"
+fresh && touch "$T/on.fmt"
+t_run "$gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "ok    the workspace's tests"
+t_lacks "$t_out" "stopped at the first failure"
+t_run "export TEHAS_VERIFY_STOP=1; $gate"
+t_contains "$t_out" "stopped at the first failure"
+t_run "export TEHAS_VERIFY_STOP=0; $gate --changed"
+t_lacks "$t_out" "stopped at the first failure"
+
+t_case "a failing shell test ends the workspace's tests beside it"
+fresh && touch "$T/on.shell" "$T/on.slow"
+SECONDS=0
+t_run "$gate --changed"
+t_eq "$t_rc" 1
+t_eq "$([ "$SECONDS" -lt 45 ] && echo early)" early
+t_contains "$t_out" "FAIL  shellcheck and the shell tests of the change"
+t_contains "$t_out" "not run: the workspace's tests"
+
+t_case "a failing workspace test ends the shell tests beside it"
+fresh && touch "$T/on.bad" "$T/on.slowshell"
+SECONDS=0
+t_run "$gate --changed"
+t_eq "$t_rc" 1
+t_eq "$([ "$SECONDS" -lt 45 ] && echo early)" early
+t_contains "$t_out" "FAIL  the workspace's tests"
+t_contains "$t_out" "not run: shellcheck and the shell tests of the change"
+t_eq "$(pgrep -f "^sleep 60$" -u "$(id -u)" -a | while read -r p _; do readlink "/proc/$p/cwd"; done | grep -cF "$tree")" 0
+
+t_case "a child of a failed step that lost its parent is ended too"
+fresh && touch "$T/on.shell" "$T/on.orphan"
+t_run "$gate --changed"
+t_eq "$t_rc" 1
+t_eq "$(kill -0 "$(cat "$T/orphan")" 2>/dev/null && echo alive)" ""
+
+t_case "nextest runs the tests, with the count, the slowest and the documentation tests"
+fresh
+t_run "$gate"
+t_eq "$t_rc" 0
+t_contains "$t_out" "ok    the workspace's tests (3 passed, 4 ignored, 2 test binaries)"
+t_contains "$t_out" "note  slow test: 7.250 s crate-a tests::slowest"
+t_contains "$t_out" "ok    the documentation tests"
+t_contains "$(cat "$T/ran")" "--no-fail-fast"
+
+t_case "a failing nextest run prints the words of the failure before its step line"
+fresh && touch "$T/on.bad"
+t_run "$gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "the words of the failure"
+t_eq "$([ "$(at "the words of the failure")" -lt "$(at "^FAIL  the workspace")" ] && echo yes)" yes
+
+t_case "a test that failed runs first the next time, and is forgotten once it passes"
+fresh && touch "$T/on.bad"
+t_run "$gate --changed"
+t_eq "$(cat "$T/built/verify-failed-tests")" "tests::bad"
+rm -f "$T/ran" "$T/on.bad"
+t_run "$gate --changed"
+t_eq "$t_rc" 0
+t_contains "$(grep '^nextest' "$T/ran" | head -n 1)" "-E test(=tests::bad)"
+t_eq "$(grep -c '^nextest' "$T/ran")" 2
+t_eq "$(cat "$T/built/verify-failed-tests")" ""
+
+t_case "a nextest run without its summary fails, and so does a documentation test"
+fresh && touch "$T/on.empty"
+t_run "$gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" 'printed no "Summary" line: no test ran'
+fresh && touch "$T/on.doc"
+t_run "$gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "FAIL  the documentation tests"
+
+t_case "crates that are programs alone have no documentation tests to fail"
+fresh && touch "$T/on.nolib"
+t_run "$gate"
+t_eq "$t_rc" 0
+t_contains "$t_out" "skip  the documentation tests (no library among the crates)"
+
+t_case "a step ended from outside fails the gate, in every mode"
+for mode in "" --full --changed; do
+  fresh && touch "$T/on.kill"
+  t_run "$gate $mode"
+  t_eq "$t_rc" 1
+  t_contains "$t_out" "ended from outside before it was done"
+done
+
+t_case "a whole workspace that ran no test fails, and a stop that is no number is refused"
+fresh && touch "$T/on.zero"
+t_run "$gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "the whole workspace was asked for and no test ran"
+t_run "export TEHAS_VERIFY_STOP=yes; $gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "TEHAS_VERIFY_STOP is 0 or 1"
+
+t_case "without the pinned nextest cargo test runs them and a note says so; CI refuses"
+fresh && touch "$T/on.none"
+t_run "unset CI; $gate"
+t_eq "$t_rc" 0
+t_contains "$t_out" "note  cargo-nextest 1.2.3 is not installed"
+t_contains "$t_out" "ok    the workspace's tests (1 passed"
+t_run "export CI=1; $gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "FAIL  the test runner (cargo-nextest 1.2.3 is not installed)"
+
+# A folder of the gate's own right under the mount: this file's scratch may lie
+# deeper in the folder of the gate that runs it.
+in_memory() { grep -qE '^/dev/shm/\.tv\.[^/]+$' "$T/shell-tmp" && echo yes; }
+t_case "the shell tests keep their scratch in memory where there is room, and it is gone after"
+fresh
+if [ "$(stat -f -c %T /dev/shm 2>/dev/null)" = tmpfs ]; then
+  t_run "export TEHAS_VERIFY_MEMORY_GB=0; $gate"
+  t_eq "$t_rc" 0
+  t_eq "$(in_memory)" yes
+  t_eq "$([ -e "$(cat "$T/shell-tmp")" ] && echo kept)" ""
+fi
+t_run "export TEHAS_VERIFY_MEMORY_GB=99999999; $gate"
+t_eq "$(in_memory)" ""
+t_run "export TEHAS_VERIFY_MEMORY=; $gate"
+t_eq "$(in_memory)" ""
+
+t_done

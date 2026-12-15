@@ -126,6 +126,11 @@ pub const TOOLS: &[Tool] = &[
         source: Source::Releases("google/osv-scanner", "v"),
     },
     Tool {
+        key: "NEXTEST_VERSION",
+        name: "cargo-nextest",
+        source: Source::Releases("nextest-rs/nextest", "cargo-nextest-"),
+    },
+    Tool {
         key: "TSC_VERSION",
         name: "tsc",
         source: Source::NpmTarball(TSC_PACKAGE),
@@ -337,6 +342,14 @@ pub fn companions(
                 format!("https://github.com/google/osv-scanner/releases/download/v{v}/osv-scanner_SHA256SUMS"),
                 "osv-scanner_linux_amd64".to_string(),
             )?,
+        ),
+        // The release publishes no list of sums: the hash is of the download,
+        // the archive the gate's workflows unpack.
+        "NEXTEST_VERSION" => one(
+            "NEXTEST_SHA256",
+            sha256(&world.get(&format!(
+                "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{v}/cargo-nextest-{v}-x86_64-unknown-linux-gnu.tar.gz"
+            ))?),
         ),
         "CADDY_VERSION" => {
             let url = format!("https://hub.docker.com/v2/repositories/library/caddy/tags/{v}");
