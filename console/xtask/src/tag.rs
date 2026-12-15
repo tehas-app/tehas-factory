@@ -75,16 +75,13 @@ pub trait CodeHost {
     /// project of the code host.
     fn project_of(&self, url: &str) -> Option<String>;
 
-    /// The open pull requests of `project`: each one's head branch and link.
     fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String>;
 
     /// The state of one pull request; None when it cannot be found.
     fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState>;
 
-    /// Whether `project` has an issue with that number.
     fn has_issue(&self, project: &str, number: NonZeroU64) -> bool;
 
-    /// Open a pull request: its link. Err says why there is none.
     fn open_pull(&self, project: &str, new: &NewChange) -> Result<WebLink, String>;
 }
 
@@ -108,8 +105,7 @@ impl Operator {
         }
     }
 
-    /// One call of gh: its standard output, or the reason it gave for
-    /// failing. `input` goes on its standard input, as a body does.
+    /// One call of gh: its standard output, or the reason it gave.
     fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
         use tehas_core::forge::GhRunner;
         let mut runner = self.runner.borrow_mut();
@@ -120,8 +116,7 @@ impl Operator {
     }
 }
 
-/// The project of the answer to `gh repo view --json url`, host and scheme
-/// taken off. None when it names no project a code host could hold.
+/// The project of the answer to `gh repo view --json url`, host taken off.
 fn read_project(out: &str) -> Option<String> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
     let path = v.get("url")?.as_str()?;
@@ -168,8 +163,7 @@ fn parts(repo: &str) -> Option<(&str, &str)> {
     (owner_ok && name_ok).then_some((owner, name))
 }
 
-/// The open pull requests of the answer to `gh pr list`: head branch and
-/// link. None for an answer that is not a list of pull requests.
+/// The open pull requests of a `gh pr list --json` answer, or None.
 fn read_pulls(out: &str) -> Option<Vec<(Branch, WebLink)>> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
     let mut pulls = Vec::new();
@@ -184,7 +178,8 @@ fn read_pulls(out: &str) -> Option<Vec<(Branch, WebLink)>> {
 
 /// When a state the answer does not date happened.
 fn dated_now() -> At {
-    tehas_ports::At::new(tehas_core::time::now())
+    let now = tehas_ports::At::new(tehas_core::time::now());
+    now
 }
 
 impl CodeHost for Operator {
