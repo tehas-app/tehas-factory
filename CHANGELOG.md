@@ -1653,6 +1653,53 @@ out together.
 A host set up before this release has its view at 0750: run
 `sudo ./bootstrap.sh plugins <user>` once and the view becomes 2750.
 
+## v2.1.0-rc.1 (2026-12-15)
+
+### Changes
+
+- The changes list reads real issue comments and keeps every follower: a
+  comment stands on a change when its own address names the pull request, the
+  shape the host really answers, so the comments half is no longer empty; the
+  next cursor is bound by the instant the first read began, so a change written
+  between the two reads is not passed; and a reader with no cursor, or one far
+  behind, pages to its caps and gets a full page with the cursor that resumes,
+  where it met a too large answer for ever. A capped read of comments takes its
+  ceiling from every comment it read (tehas-app/tehas-factory#5006).
+- The start gate asks the door inside a bound: connecting times out, the ask's
+  write and every read share one deadline, and the poll stops once its budget
+  is spent, so a door that is not listening, never reads or dribbles answers
+  cannot hold a start past its bound. Pins the step cannot read, or an instance
+  max past its bound, hold every start; a plugin on the off list, or one with
+  no record that says it serves, gates nothing. The issue number goes to the
+  door as text (tehas-app/tehas-factory#5007).
+- The four socket laws open their ports through one shared check
+  (tehas-app/tehas-factory#5005).
+
+### Known faults
+
+- The start gate still cannot run a plugin's start hook: a plugin's hook is a
+  script and the door runs only a component, so on a host with the `plugins`
+  switch on, a pinned plugin whose manifest names the start hook still holds
+  every start. The adopter action of v2.1.0-beta.8 stands. The fix follows in
+  a later release candidate (tehas-app/tehas-factory#5020).
+- A pinned plugin whose manifest the gate cannot read gates nothing, and says
+  nothing, where v2.1.0-beta.8 held the start. The next release candidate holds
+  such a start and writes a line for every plugin the gate passes over
+  (tehas-app/tehas-factory#5020).
+- The changes list refuses the older node ids the host still gives for pull
+  requests and comments made before about 2021, so it cannot be followed on a
+  repository that holds them (tehas-app/tehas-factory#5019). On a very large
+  repository a follower can also stall or pass items over
+  (tehas-app/tehas-factory#5016). No part of the product reads the changes
+  list yet.
+
+### Adopter action
+
+- On a host with the `plugins` switch on, leave plugins whose manifest names
+  the start hook unpinned on hosts that start work, or clear each start with
+  `tehas phase lift <issue>`, until the start gate can run the hook
+  (tehas-app/tehas-factory#5020).
+
 ## v2.1.0-beta.8 (2026-12-14)
 
 ### Changes
