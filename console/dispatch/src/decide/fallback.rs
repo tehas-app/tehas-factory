@@ -119,8 +119,10 @@ impl Poll<'_> {
             // outage's retry rests on its own: the writer reads that row
             // from the store and binds the record to this park's attempt, so
             // a stale decision starts nothing.
-            let mut extra = StartExtra::default();
-            extra.rests_attempt = p.attempt;
+            let extra = StartExtra {
+                rests_attempt: p.attempt,
+                ..Default::default()
+            };
             self.act_start(
                 n,
                 Start {

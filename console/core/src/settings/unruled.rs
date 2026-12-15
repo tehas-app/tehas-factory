@@ -58,6 +58,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_GH_BIN",
         "the sandbox's gh shim: the real gh, for tests",
     ),
+    (
+        "TEHAS_GH_WRAPPER",
+        "the sandbox's gh shim: the gh wrapper, set by the image and by tests",
+    ),
     ("TEHAS_GH_RETRY_WAIT", "the gh shims' pause, for tests"),
     (
         "TEHAS_GH_RETRY",
