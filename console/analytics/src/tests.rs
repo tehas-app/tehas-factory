@@ -535,6 +535,28 @@ fn roles_come_from_the_progress_and_steps_from_the_stream_when_the_result_has_no
 }
 
 #[test]
+fn a_step_wrapped_by_pi_rukas_1_0_is_counted_by_name() {
+    // The stream fixture: each event sits inside a log line, so a reader
+    // that reads the wrapper reads no step at all.
+    let log = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/run-1.0-stream.txt");
+    let (steps, gates) = run::stream_lines(&log, 1, None);
+    let read: Vec<(&str, i64, Option<i64>)> = steps
+        .iter()
+        .map(|s| (s.step.as_str(), s.round, s.started))
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            ("explore", 1, Some(1796857068)),
+            ("handoff", 1, Some(1796857078)),
+        ]
+    );
+    assert!(gates.is_empty());
+    // An issue's stream names no other run.
+    assert!(run::stream_lines(&log, 2, None).0.is_empty());
+}
+
+#[test]
 fn a_run_with_no_result_is_stored_with_tehas_s_status_and_times() {
     for (status, rc) in [("killed", 137), ("stalled", 2), ("timeout", 2)] {
         let home = scratch(status);
