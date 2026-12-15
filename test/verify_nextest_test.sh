@@ -184,7 +184,7 @@ t_contains "$t_out" "FAIL  the test runner (cargo-nextest 1.2.3 is not installed
 in_memory() { grep -qE '^/dev/shm/\.tv\.[^/]+$' "$T/shell-tmp" && echo yes; }
 t_case "the shell tests keep their scratch in memory where there is room, and it is gone after"
 fresh
-if [ "$(stat -f -c %T /dev/shm 2>/dev/null)" = tmpfs ]; then
+if [ "$(stat -f -c %T /dev/shm 2>/dev/null)" = tmpfs ] && ! awk '$2 == "/dev/shm" && $4 ~ /(^|,)noexec(,|$)/ {f = 1} END {exit !f}' /proc/mounts; then
   t_run "export TEHAS_VERIFY_MEMORY_GB=0; $gate"
   t_eq "$t_rc" 0
   t_eq "$(in_memory)" yes
