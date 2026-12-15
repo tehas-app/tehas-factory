@@ -111,9 +111,7 @@ struct Item {
 }
 
 /// One entry of the record as an item of the blob, or None when it is of no
-/// shape this start may be given. `link` is the site's own link for the
-/// issue, where a handle read it; None leaves the note the link it always
-/// built.
+/// shape this start may be given.
 fn item(e: &Told, how: &str, issue: u64, repo: &str, link: Option<&WebLink>) -> Option<Item> {
     let (by, at, text, source) = (e.by, e.at, e.text, e.source);
     if source == "refresh" {
@@ -121,10 +119,8 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str, link: Option<&WebLink>) -> 
         if how != "refresh" || !is(at, &AT) {
             return None;
         }
-        let url = match link {
-            Some(l) => l.as_str().to_string(),
-            None => format!("https://github.com/{repo}/issues/{issue}"),
-        };
+        let url = format!("https://github.com/{repo}/issues/{issue}");
+        let url = link.map_or(url, |l| l.as_str().to_string());
         if !URL.is_match(&url) {
             return None;
         }
@@ -214,7 +210,6 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str, link: Option<&WebLink>) -> 
 
 /// The blob of an approval record, or None when it gives nothing. Items are
 /// oldest first; past `BLOB_MAX` the oldest are dropped and counted.
-/// `link` is the site's own link for the issue, where a handle read it.
 pub fn blob(record: &Value, issue: u64, repo: &str, link: Option<&WebLink>) -> Option<Blob> {
     let how = record.get("how").and_then(Value::as_str).unwrap_or("");
     let mut items: Vec<Item> = Vec::new();
@@ -557,18 +552,6 @@ mod tests {
         assert_eq!(v["items"][0]["text"], "Merge it.");
         assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"tehas\",\"id\":0,\"source\":\"refresh\",\"text\":\"Merge it.\",\"url\":\"https://github.com/acme/widget/issues/42\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
         assert_eq!(of("approved", &task), None);
-    }
-
-    /// The refresh note carries the site's own link for the issue where a
-    /// handle read it; the test above keeps the link of the no-handle path.
-    #[test]
-    fn a_refresh_note_takes_the_link_the_handle_gives() {
-        let task = [bare("refresh", "tehas", "Merge it.")];
-        let record = json!({"how": "refresh", "at": "2026-11-04T10:12:00Z", "retry_context": task});
-        let link = WebLink::new("https://site.test/o/p/issues/42").unwrap();
-        let b = blob(&record, ISSUE, "acme/widget", Some(&link)).unwrap();
-        let v: Value = serde_json::from_str(&b.text).unwrap();
-        assert_eq!(v["items"][0]["url"], "https://site.test/o/p/issues/42");
     }
 
     /// The refresh note has id 0, and the runner wants a positive id. Its fix

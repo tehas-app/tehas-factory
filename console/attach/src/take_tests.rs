@@ -1520,8 +1520,8 @@ fn a_served_site_fault_reads_as_a_fault_and_is_tried_three_times() {
     );
 }
 
-/// The refresh note of a served read carries the link the site gives for
-/// the issue, not a name built here.
+/// The refresh note's url: the link the site's handle gives for the issue,
+/// not the one built from the repository's name.
 #[test]
 fn a_served_refresh_note_takes_the_link_the_site_gives() {
     let (d, base) = scratch();
@@ -1531,20 +1531,17 @@ fn a_served_refresh_note_takes_the_link_the_site_gives() {
     fs::write(
         &record,
         json!({"at": "2026-11-04T10:12:00Z", "by": "tehas", "how": "refresh", "links": [],
-            "retry_context": [{"source": "refresh", "by": "tehas",
-                "at": "2026-11-03T09:00:00Z", "text": "Merge it."}]})
+            "retry_context": [{"source": "refresh", "by": "tehas", "at": "2026-11-04T10:00:00Z", "text": "Merge it."}]})
         .to_string(),
     )
     .unwrap();
+    let net = Fake::default();
+    let mut run = run_of(&dir, "", &record);
+    run.approved = "host";
     let w = served_site("Words only.", "alice", Relation::Member);
     let faulty = Faulty::new(FakeSite::new(&w));
     let mut tickets = served_handle(&faulty);
-    issue_served(
-        &run_of(&dir, "", &record),
-        &Fake::default(),
-        tickets.as_mut(),
-    )
-    .unwrap();
+    issue_served(&run, &net, tickets.as_mut()).unwrap();
     let blob: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/comments.json")).unwrap()).unwrap();
     assert_eq!(
@@ -1588,8 +1585,8 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
 }
 
 // --- The entry of the issue verb: the operator's site where the instance
-// has one, the caller's own answer where it has none, the named refusal
-// where the site is named and cannot be had (tehas-app/tehas-factory#4373) ---
+// has one, the caller's own answer where it has none, the named refusal where
+// named and cannot be had (tehas-app/tehas-factory#4373) ---
 
 /// The fixed environment of a case, as the host's units leave it.
 fn fixed(pairs: &[(String, String)]) -> impl Fn(&str) -> Option<String> {
@@ -1615,8 +1612,8 @@ fn adapter_home(d: &TestDir, name: &str) -> std::path::PathBuf {
     home
 }
 
-/// The `gh` stub of an entry case: its run touches `marker` so a law can
-/// say whether the tool ever stood up; no read may start it.
+/// The `gh` stub of an entry case: its body answers the read, and its run
+/// touches `marker` so a law can say whether the tool ever stood up.
 fn logging_gh(d: &TestDir, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let marker = d.join("gh-ran");
     let gh = d.join("gh");
@@ -1760,7 +1757,7 @@ fn a_drop_in_that_names_no_socket_directory_refuses_by_name() {
 }
 
 #[test]
-fn unserved_a_read_with_no_handle_and_no_answer_given_is_refused() {
+fn unserved_the_entry_refuses_a_read_the_caller_cannot_carry() {
     let (d, base) = scratch();
     let dir = format!("{base}/images");
     let net = Fake::default();
@@ -1773,17 +1770,14 @@ fn unserved_a_read_with_no_handle_and_no_answer_given_is_refused() {
         Some(&gh.to_string_lossy()),
         &fixed(&[]),
         None,
-        &|_lookup, _home, _dir| unreachable!("an instance with no host asks no operator"),
+        &|_lookup, _home, _dir| unreachable!("the direct path asks no operator"),
     );
     assert_eq!(
         got,
         Err("the issue could not be read for its images".to_string()),
-        "with no handle standing, the read is refused in the words a read that gave nothing always gave"
+        "no answer and no operator: the read is refused"
     );
-    assert!(
-        !marker.exists(),
-        "the refusal starts no tool: the direct read is gone"
-    );
+    assert!(!marker.exists(), "the refused read starts no tool");
 }
 
 #[test]
@@ -1812,10 +1806,10 @@ fn an_installed_host_with_no_directory_named_refuses_the_read() {
     assert_eq!(
         got,
         Err("the issue could not be read for its images".to_string()),
-        "where the plugin part never ran, only the answer the caller gives can carry the issue"
+        "with the plugin part never run, the refusal says no answer was had"
     );
     assert!(
         !marker.exists(),
-        "the refusal starts no tool, not even with a program named"
+        "the read went to no tool, and to no operator either"
     );
 }

@@ -2,8 +2,8 @@
 //! given, what each file is, and what a cycle is given of an archive. Every
 //! link, name and byte here is the input of anyone who can write on the issue.
 //!
-//! This process holds GH_TOKEN, so it reads no hostile bytes. curl is a
-//! child process, and the issue read of `issue_entry` starts none: it
+//! This process holds GH_TOKEN, so it reads no hostile bytes. curl and gh are
+//! child processes, and the served read of `issue_entry` starts neither: it
 //! is one ask of the operator's tickets port. What was fetched is read by this program run again as a
 //! child: no token and no other environment, and the same 60 seconds of a read
 //! or a fetch, so a panic or a hang is the archive's fault and leaves it out.
@@ -27,9 +27,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use tehas_ports::{
-    Actor, Caller, Cite, Depth, Outcome, Ref, Relation, Scope, Site, TicketKey, Tickets, WebLink,
-};
+use tehas_ports::{Actor, Caller, Depth, Outcome, Relation, Scope, Site, TicketKey, Tickets};
+use tehas_ports::{Cite, Ref};
 
 const LIMIT: i64 = 10 * 1024 * 1024;
 const MOST_IMAGES: i64 = 8;
@@ -995,6 +994,10 @@ fn read_issue_from_site(tickets: &mut dyn Tickets, issue: &str) -> Option<String
     None
 }
 
+fn ticket(n: u64) -> Cite {
+    Cite::Ticket(Ref::Here(TicketKey::Number(NonZeroU64::new(n).unwrap())))
+}
+
 /// Remake the directory from the issue's text, with a manifest.json. Err, with
 /// the reason, when the issue's images cannot be given and nothing may start.
 pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
@@ -1002,8 +1005,8 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
 }
 
 /// `issue` with the operator's site kept: where the caller read no answer
-/// for the issue, the read is the tickets port's `ticket` of `tickets`,
-/// the only way left to read one. A refusal of the site and its word that
+/// for the issue, the read is the tickets port's `ticket` of `tickets`, not
+/// a run of the command line tool. A refusal of the site and its word that
 /// the issue is not there answer the read as nothing at once; a site fault
 /// is tried `SITE_TRIES` times. Each leaves the empty directory and the
 /// same reason the failed read always gave.
@@ -1018,14 +1021,13 @@ pub fn issue_served(
 /// The entry of the `attach issue` verb, one function a law can drive.
 /// The environment `lookup` and the instance `home` settle the branch, by
 /// the rule every opener follows: where no adapter host is installed for
-/// this home the caller's own answer must carry the issue, and where the
-/// host is installed the socket directory `adapter_sock_dir` settles
-/// decides: none named, the same; one named, `connect` opens the operator's
-/// site there and the read is the tickets port's, through [`issue_served`].
-/// A refusal of the branch is said in the words the host or the drop in
-/// gave, and no reader of our own stands behind it: the refusal names it
-/// and the command answers nothing fetched. `_program` was the tool of the
-/// direct read, which is gone; the command still passes it.
+/// this home, the caller's own answer carries the issue, and
+/// where the host is installed the socket directory `adapter_sock_dir`
+/// settles decides: none named, the same; one named, `connect`
+/// opens the operator's site there and the read is the tickets port's,
+/// through [`issue_served`]. A refusal of the branch is said in the words
+/// the host or the drop in gave, and no reader of our own stands behind
+/// it: the refusal names it and the command answers nothing fetched.
 /// The opening of the operator's site at the settled socket directory,
 /// given to the entry so a law drives the answers a host would give.
 type SiteOpener<'a> = dyn Fn(
@@ -1046,8 +1048,6 @@ pub fn issue_entry(
         return issue_read(run, net, None);
     }
     match tehas_core::features::adapter_sock_dir(lookup)? {
-        // The plugin part never ran for this instance: no operator stands
-        // here, so only the answer the caller gives can carry the issue.
         None => issue_read(run, net, None),
         // The instance has an operator: its site answers, or its refusal
         // does. No reader of ours stands behind either answer.
@@ -1061,16 +1061,16 @@ pub fn issue_entry(
     }
 }
 
-/// The read of the issue: where the caller gave no answer, the site's,
-/// through `read_issue_from_site`; with no handle standing the read is
-/// refused, in the words a read that gave nothing always gave.
-fn issue_read(
+pub(crate) fn issue_read(
     run: &IssueRun,
     net: &dyn Net,
-    mut site: Option<&mut dyn Tickets>,
+    site: Option<&mut dyn Tickets>,
 ) -> Result<(), String> {
     // The reason of a read that gave no answer: the same words as ever.
     let not_read = || NOT_READ.to_string();
+    // The refresh note's link: the site's own page, where a handle stands.
+    let no = run.issue.parse::<u64>().ok().and_then(NonZeroU64::new);
+    let link = no.and_then(|no| site.as_ref()?.link(&ticket(no.get())));
     let dir = run.dir;
     rm_rf(dir)
         .and_then(|()| fs::create_dir_all(dir))
@@ -1080,13 +1080,11 @@ fn issue_read(
     // the read gives nothing the directory is left as the empty one made above.
     let read;
     let data = if run.data.trim_end_matches('\n').is_empty() {
-        match site.as_deref_mut() {
-            Some(tickets) => {
-                read = read_issue_from_site(tickets, run.issue).ok_or_else(not_read)?;
-                read.as_str()
-            }
+        read = match site {
+            Some(tickets) => read_issue_from_site(tickets, run.issue).ok_or_else(not_read)?,
             None => return Err(not_read()),
-        }
+        };
+        read.as_str()
     } else {
         run.data
     };
@@ -1143,12 +1141,6 @@ fn issue_read(
     let comments = if run.record.is_empty() {
         None
     } else {
-        // The refresh note's link: the site's own link for the issue, where
-        // a handle stands; with none the note keeps the link it always built.
-        let link = site.as_ref().and_then(|t| {
-            let n = NonZeroU64::new(run.issue.parse::<u64>().ok()?)?;
-            t.link(&Cite::Ticket(Ref::Here(TicketKey::Number(n))))
-        });
         write_comments(dir, run.record, &number, run.repo, link.as_ref())
             .map_err(|()| written())?
             .map(|(entry, _)| entry)
@@ -1174,14 +1166,13 @@ fn issue_read(
 type Written = (Ordered, (usize, usize));
 
 /// comments.json of an approval record into <dir>, its manifest entry and the
-/// blob's counts; None when the record gives no comments. `link` is the
-/// site's own link for the issue, where a read came through a handle.
+/// blob's counts; None when the record gives no comments.
 fn write_comments(
     dir: &str,
     record: &str,
     issue: &Value,
     repo: &str,
-    link: Option<&WebLink>,
+    link: Option<&tehas_ports::WebLink>,
 ) -> Result<Option<Written>, ()> {
     let values = given::values_of(record).map_err(|_| ())?;
     let Some(r) = values.first().filter(|r| r.is_object()) else {
