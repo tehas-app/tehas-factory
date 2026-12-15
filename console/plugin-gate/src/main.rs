@@ -451,11 +451,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
-    use tehas_adapter_api::caller::{Connection, End};
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
-    use tehas_adapter_api::sockets::{serves, Port, Socket};
-    use tehas_adapter_api::typed::encode;
+    use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
     use tehas_core::access::{GitHub as _, Permission};
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
@@ -647,56 +645,9 @@ mod tests {
         let site = served.site(Socket::PluginGate);
         let by = Actor::Ours(Scope::Read);
         let caller = Caller::new("plugin-gate");
-        for word in [
-            "site",
-            "tickets",
-            "ticket-writes",
-            "blueprints",
-            "blueprint-writes",
-            "code-host",
-            "code-host-writes",
-            "identity",
-            "board",
-            "mint",
-        ] {
+        for word in WORLD_PORTS {
             let port = Port::parse(word).expect(word);
-            let opened = match port {
-                Port::Site => !site.realms().is_empty(),
-                Port::Tickets => site.tickets(&by, caller).is_ok(),
-                Port::TicketWrites => site.ticket_writes(&by, caller).is_ok(),
-                Port::Blueprints => site.blueprints(&by, caller).is_ok(),
-                Port::BlueprintWrites => site.blueprint_writes(&by, caller).is_ok(),
-                Port::CodeHost => site.code_host(&by, caller).is_ok(),
-                Port::CodeHostWrites => site.code_host_writes(&by, caller).is_ok(),
-                Port::Identity => site.identity(&by, caller).is_ok(),
-                Port::Board => site.board(&by, caller).is_ok(),
-                // The mint is the host's own port, asked by a cycle of
-                // its host alone: this socket does not serve it, and
-                // the caller is refused before anything is asked of
-                // the upstream. Opened reads that refusal, not the
-                // absence of an answer: only the Forbidden end is not
-                // opened, so a socket that served the mint, or ended
-                // it any other way, reads as opened here and fails
-                // against the table below.
-                Port::Mint => {
-                    let mut conn = Connection::connect(served.dir(), Socket::PluginGate)
-                        .expect("the host is up");
-                    !matches!(
-                        conn.call(
-                            Port::Mint,
-                            "cycle",
-                            vec![(
-                                "args".to_string(),
-                                encode(&(false,)).expect("a bool encodes")
-                            )],
-                            None,
-                            None,
-                            &mut |_| None,
-                        ),
-                        Ok(End::Outcome(Outcome::Forbidden, None))
-                    )
-                }
-            };
+            let opened = opened_port(&site, &by, caller, served.dir(), Socket::PluginGate, port);
             assert_eq!(opened, serves(Socket::PluginGate, port), "{word}");
         }
     }
