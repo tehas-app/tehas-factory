@@ -5,7 +5,7 @@
 # @VAR@/op.
 [Unit]
 Description=Tehas: the plugin operator of the instance @ID@
-ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-operator
+ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-operator
 # Floating part 1.2: the restart is systemd's job, with a start limit. A
 # crash loop alerts the factory's owners and leaves core running, and the
 # detection reads these two numbers back from systemd: the unit is their

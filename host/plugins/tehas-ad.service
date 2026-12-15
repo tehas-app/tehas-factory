@@ -7,7 +7,7 @@
 Description=Tehas: the adapter host of the instance @ID@
 # Installed before the program is: until install.sh puts it in place, a start
 # is skipped, not failed.
-ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-adapter
+ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-adapter
 
 [Service]
 Type=simple
