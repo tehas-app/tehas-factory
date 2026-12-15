@@ -2073,6 +2073,234 @@ fn a_repo_git_directory_that_is_no_repository_holds_every_start() {
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }
 
+/// The record a succeeded fetch leaves of its pin, standing where the
+/// law's repository does: ready at the pin's own commit, naming the
+/// manifest it read there.
+fn ready_record(home: &Path, commit: &str) {
+    let dir = home.join("plugins").join(PLUGIN);
+    let mut s = State::new(Word::Ready, commit);
+    s.manifest_sha256 = Some("a".repeat(64));
+    fs::write(dir.join("state.json"), s.json()).expect("the record of ready stands");
+}
+
+/// A plugin this host fetched can outlive the readability of its own
+/// objects: with the pack's index file gone, real git fails the check of
+/// the commit exactly as it fails a missing one, clean and silent. That
+/// is no window: the fetch's record is ready at the pin, and the kept ref
+/// of the fetch that succeeded stands. Every start holds, nothing is
+/// skipped, and the door is asked nothing.
+#[test]
+fn a_fetched_plugin_with_a_missing_pack_index_holds_every_start() {
+    let home = TestDir::new("real-git-idx-gone");
+    let door = a_door("real-git-idx-gone", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    let repo = home.path().join("plugins").join(PLUGIN).join("repo.git");
+    // The fetch's own marks: the objects packed, and the commit kept
+    // under the ref only a fetch that succeeded writes.
+    git_in(&repo, &["repack", "-a", "-d"]);
+    git_in(&repo, &["update-ref", &fetch::keep_ref(&commit), &commit]);
+    let pack_dir = repo.join(".git").join("objects").join("pack");
+    let idx = fs::read_dir(&pack_dir)
+        .expect("the pack directory stands")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "idx"))
+        .expect("a pack index stands");
+    fs::remove_file(&idx).expect("the index is gone");
+    enablement_stands(home.path());
+    ready_record(home.path(), &commit);
+    let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{commit} product");
+    let step = the_gate_real(
+        home.path(),
+        vec![start(7)],
+        &door,
+        &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "a damaged repository of a fetched plugin opens no window"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "the failure of a damaged check is no clean answer of absence: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the fetched pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The same damage read one level up: when the pack directory itself
+/// cannot be opened, git fails the check of the commit too. No window
+/// opens on it either: the plugin was fetched, its record says ready at
+/// the pin, and every start holds until the repository reads again.
+#[test]
+fn a_fetched_plugin_with_an_unreadable_pack_directory_holds_every_start() {
+    let home = TestDir::new("real-git-pack-dark");
+    let door = a_door("real-git-pack-dark", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    let repo = home.path().join("plugins").join(PLUGIN).join("repo.git");
+    git_in(&repo, &["repack", "-a", "-d"]);
+    git_in(&repo, &["update-ref", &fetch::keep_ref(&commit), &commit]);
+    let pack_dir = repo.join(".git").join("objects").join("pack");
+    fs::set_permissions(&pack_dir, fs::Permissions::from_mode(0o000))
+        .expect("the pack directory is unreadable");
+    enablement_stands(home.path());
+    ready_record(home.path(), &commit);
+    let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{commit} product");
+    let step = the_gate_real(
+        home.path(),
+        vec![start(7)],
+        &door,
+        &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+    );
+    fs::set_permissions(&pack_dir, fs::Permissions::from_mode(0o755))
+        .expect("the pack directory reads again");
+    assert!(
+        step.proceed.is_empty(),
+        "an unreadable pack directory opens no window"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "the failure of a damaged check is no clean answer of absence: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the fetched pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The record of a fetch that succeeded outlives the repository it was
+/// read from: with `repo.git` gone, its own clean absence is no answer
+/// that the pin was never fetched. The record is ready at the pin, and
+/// that alone holds every start; only the update can bring the plugin
+/// back.
+#[test]
+fn a_fetched_ready_plugin_with_no_repo_git_holds_every_start() {
+    let home = TestDir::new("real-git-repo-gone");
+    let door = a_door("real-git-repo-gone", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    let dir = home.path().join("plugins").join(PLUGIN);
+    enablement_stands(home.path());
+    ready_record(home.path(), &commit);
+    fs::remove_dir_all(dir.join("repo.git")).expect("the repository is gone");
+    let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{commit} product");
+    let step = the_gate_real(
+        home.path(),
+        vec![start(7)],
+        &door,
+        &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "a ready record of the pin is evidence of a fetch, whatever the path says"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "a fetched plugin is no window, even with its repository gone: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the plugin holds its starts");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The other face of the record: a fetch that keeps failing writes its
+/// refusal at the new commit and reads no manifest there, so its record
+/// names the pin without evidence of a fetch. That is the window, not a
+/// hold: while the update keeps failing its fetch, the unfetched pin
+/// stays passed over with its line and the start goes by.
+#[test]
+fn a_fetch_that_keeps_failing_at_the_pin_is_the_window() {
+    let home = TestDir::new("real-git-refused");
+    let door = a_door("real-git-refused", Script::Bytes(ALLOW));
+    // The law pins at a commit the repository has not: the fetch of it
+    // has been refusing since the pin moved.
+    real_repo(home.path(), &manifest_timed(true, 30));
+    enablement_stands(home.path());
+    let dir = home.path().join("plugins").join(PLUGIN);
+    fs::write(
+        dir.join("state.json"),
+        State::refused(COMMIT, "the fetch of the pinned commit failed").json(),
+    )
+    .expect("the refused record stands");
+    let step = the_gate_real(home.path(), vec![start(7)], &door, &[]);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "a refused record of the pin is no evidence of a fetch: the window stands"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: its pinned commit is not fetched here")],
+        "and the skip says its line"
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The kept ref is the second word of the repository's clean answer:
+/// when the check of the commit fails clean and silent on a damaged
+/// repository, the ref that only a succeeded fetch writes still answers.
+/// With that ref standing, the pin is fetched, and the clean silence of
+/// the damaged check opens no window.
+#[test]
+fn a_clean_absence_with_the_kept_ref_standing_is_fetched_not_the_window() {
+    let door = a_door("kept-ref-standing", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    // The objects cannot be read: the check of the commit fails the very
+    // way a missing object answers, clean and silent.
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
+    // The fetch that succeeded wrote its kept ref, and rev-parse answers
+    // it without needing the object.
+    x.on(
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(0, COMMIT, ""),
+    );
+    let home = TestDir::new("kept-ref-standing");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, "the fetch of the pinned commit failed").json(),
+    )
+    .expect("the refused record stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "the kept ref says this pin was fetched: no window on a damaged check"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "a standing kept ref is no clean answer of absence: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the fetched pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert!(
+        x.ran_any(&format!(
+            "rev-parse --verify --quiet {}",
+            fetch::keep_ref(COMMIT)
+        )),
+        "the kept ref was indeed asked: {:?}",
+        x.ran
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
 /// A lift that stands is honoured, and spent, on every path that holds:
 /// a start held because the poll cannot read its settings goes by on the
 /// person's lift as any other does, and the lift is spent there. Starts
