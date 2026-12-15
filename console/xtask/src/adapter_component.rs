@@ -1029,7 +1029,7 @@ mod tests {
                 std::fs::read_to_string(root().join(".github/workflows").join(workflow)).unwrap();
             for line in [
                 "tgz=$dir/github-$tag.plugin.tgz\n",
-                "tar -xzf \"$tgz\" -C \"$dir\" --no-same-owner dist/wasm/adapter.wasm\n",
+                "tar -xzf \"$tgz\" -C \"$dir\" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json\n",
                 "adapter-component --root . --component \"$dir/dist/wasm/adapter.wasm\"\n",
             ] {
                 assert!(text.contains(line), "{workflow}: {line}");
