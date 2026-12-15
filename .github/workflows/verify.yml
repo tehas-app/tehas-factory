@@ -221,8 +221,11 @@ jobs:
           # The same comparison the release gate step makes, and the one
           # scripts/pack-release.sh makes through its pack: the asset is the
           # one the pin names, the component inside it is the one the pin
-          # names, and xtask adapter-component holds that component to the
-          # world in api/adapter. Before a merge is its only chance: a
+          # names, the route table and the operations beside it in the
+          # package are the ones the default entry of the pinned component
+          # names and read as the host reads them, and xtask
+          # adapter-component holds that component to the world in
+          # api/adapter. Before a merge is its only chance: a
           # request that moves the world without a fitting component in the
           # pin must go red here and never land. It runs only for requests
           # whose changes touch the world files, an interface declaration of
@@ -250,10 +253,11 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
             "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
           echo "$asset  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json
           echo "$component  $dir/dist/wasm/adapter.wasm" | sha256sum -c -
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
-            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm"
+            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm" \
+            --routes "$dir/dist/routes.json" --operations "$dir/dist/operations.json"
       - name: the full log of a red gate, kept as an artifact
         # A red check prints only the tail of each task; the script keeps the
         # whole lines of every task in one log and names its file on its last
