@@ -1271,13 +1271,34 @@ mod tests {
         let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         for words in [
             &["api", "repos/o/r", "-H", "Accept:x"][..],
-            &["api", "repos/o/r", "-H", "Accept:application/vnd.github+json"],
+            &[
+                "api",
+                "repos/o/r",
+                "-H",
+                "Accept:application/vnd.github+json",
+            ],
             &["api", "repos/o/r", "-HAccept:application/vnd.github+json"],
-            &["api", "repos/o/r", "--header", "Accept:application/vnd.github+json"],
-            &["api", "repos/o/r", "--header=Accept:application/vnd.github+json"],
+            &[
+                "api",
+                "repos/o/r",
+                "--header",
+                "Accept:application/vnd.github+json",
+            ],
+            &[
+                "api",
+                "repos/o/r",
+                "--header=Accept:application/vnd.github+json",
+            ],
             &["api", "repos/o/r", "--hostname", "ghe.example.com"],
             &["api", "repos/o/r", "--hostname=ghe.example.com"],
-            &["api", "--hostname", "ghe.example.com", "-X", "GET", "repos/o/r"],
+            &[
+                "api",
+                "--hostname",
+                "ghe.example.com",
+                "-X",
+                "GET",
+                "repos/o/r",
+            ],
             &["api", "repos/o/r", "-X", "GET", "--header", "Accept:x"],
         ] {
             assert!(r(words), "{words:?}");
@@ -1287,9 +1308,19 @@ mod tests {
         assert_eq!(c(&["api", "repos/o/r", "-H", "Accept:a/b"]), None);
         assert_eq!(c(&["api", "repos/o/r", "--header", "Accept:a/b"]), None);
         assert_eq!(c(&["api", "-H", "Accept:a/b", "repos/o/r"]), None);
-        assert_eq!(c(&["api", "repos/o/r", "--hostname", "ghe.example.com"]), None);
         assert_eq!(
-            c(&["api", "--hostname", "ghe.example.com", "-X", "GET", "repos/o/r"]),
+            c(&["api", "repos/o/r", "--hostname", "ghe.example.com"]),
+            None
+        );
+        assert_eq!(
+            c(&[
+                "api",
+                "--hostname",
+                "ghe.example.com",
+                "-X",
+                "GET",
+                "repos/o/r"
+            ]),
             w("api GET", "o/r", "")
         );
     }
@@ -1300,10 +1331,27 @@ mod tests {
         // or a field decides the call wherever a read flag stands beside it.
         let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         for (words, kind, repo, number) in [
-            (&["api", "-H", "Accept:x", "-f", "body=hi", "repos/o/r"][..], "api POST", "o/r", ""),
-            (&["api", "--header", "Accept:x", "-X", "POST", "repos/o/r"], "api POST", "o/r", ""),
             (
-                &["api", "--hostname", "ghe.example.com", "-X", "POST", "repos/o/r"],
+                &["api", "-H", "Accept:x", "-f", "body=hi", "repos/o/r"][..],
+                "api POST",
+                "o/r",
+                "",
+            ),
+            (
+                &["api", "--header", "Accept:x", "-X", "POST", "repos/o/r"],
+                "api POST",
+                "o/r",
+                "",
+            ),
+            (
+                &[
+                    "api",
+                    "--hostname",
+                    "ghe.example.com",
+                    "-X",
+                    "POST",
+                    "repos/o/r",
+                ],
                 "api POST",
                 "o/r",
                 "",
@@ -1337,7 +1385,14 @@ mod tests {
             w("api PATCH", "o/r", "")
         );
         assert_eq!(
-            c(&["api", "--hostname", "ghe.example.com", "-X", "DELETE", "repos/o/r/labels/x"]),
+            c(&[
+                "api",
+                "--hostname",
+                "ghe.example.com",
+                "-X",
+                "DELETE",
+                "repos/o/r/labels/x"
+            ]),
             w("api DELETE", "o/r", "")
         );
     }

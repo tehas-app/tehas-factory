@@ -209,7 +209,11 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     for value in ["off", "0"] {
         has(&section, &format!("`{value}`"));
         let done = valid("TEHAS_ADAPTER", value);
-        assert_eq!((done.rc, done.out.as_str()), (0, ""), "TEHAS_ADAPTER={value}");
+        assert_eq!(
+            (done.rc, done.out.as_str()),
+            (0, ""),
+            "TEHAS_ADAPTER={value}"
+        );
     }
     // Each value the contract names as refused, the load refuses, with a
     // reason.

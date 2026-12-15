@@ -1556,7 +1556,15 @@ mod tests {
         // The adapter's rule takes no value but the words that name
         // nothing: it is on unset, empty, and with those words, and off
         // with any value the rule refuses.
-        for value in ["", "off", "0", "on", "direct", "builtin", "plugin:github@0123"] {
+        for value in [
+            "",
+            "off",
+            "0",
+            "on",
+            "direct",
+            "builtin",
+            "plugin:github@0123",
+        ] {
             let get = vars(&[("TEHAS_ADAPTER", value)]);
             assert_eq!(
                 on_with("adapter", &get, false),

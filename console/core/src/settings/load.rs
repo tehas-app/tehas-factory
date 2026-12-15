@@ -1883,7 +1883,10 @@ mod tests {
         for value in ["off", "0"] {
             let vars = loads(&[&format!("TEHAS_ADAPTER={value}")]);
             assert!(!vars.is_set("TEHAS_ADAPTER"), "TEHAS_ADAPTER={value}");
-            assert!(vars.text("TEHAS_ADAPTER").is_empty(), "TEHAS_ADAPTER={value}");
+            assert!(
+                vars.text("TEHAS_ADAPTER").is_empty(),
+                "TEHAS_ADAPTER={value}"
+            );
             let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
             let line = format!("TEHAS_ADAPTER={value}");
             assert_eq!(load(&mut vars, &mut Fake::with(&[&line]), "1000"), Ok(()));
