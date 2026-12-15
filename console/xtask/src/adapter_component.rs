@@ -1030,7 +1030,7 @@ mod tests {
             for line in [
                 "tgz=$dir/github-$tag.plugin.tgz\n",
                 "tar -xzf \"$tgz\" -C \"$dir\" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json\n",
-                "adapter-component --root . --component \"$dir/dist/wasm/adapter.wasm\"\n",
+                "adapter-component --root . --component \"$dir/dist/wasm/adapter.wasm\" \\\n            --routes \"$dir/dist/routes.json\" --operations \"$dir/dist/operations.json\"\n",
             ] {
                 assert!(text.contains(line), "{workflow}: {line}");
             }
