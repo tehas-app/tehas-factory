@@ -479,7 +479,7 @@ impl Remote {
         r.exe(
             "bin/gh",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
             ),
         );
         r
@@ -1022,7 +1022,7 @@ impl Remote {
         );
         self.write(
             "up/host/versions.env",
-            "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
+            "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
         );
         self.write(
             "up/lib/polyfill-someFeature.sh",
@@ -1042,7 +1042,7 @@ impl Remote {
         self.exe(
             "bin/console",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"ghcr.io/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"registry.example.test/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
             ),
         );
         self.upstream(Some(ChangeState::Open));
@@ -1260,7 +1260,7 @@ fn pi_rukas_is_asked_through_the_image_of_the_commit_versions_env_follows() {
     );
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 0, "{heard}");
-    let image = format!("ghcr.io/up-owner/pi-rukas:sha-{}", &RUKAS[..12]);
+    let image = format!("registry.example.test/up-owner/pi-rukas:sha-{}", &RUKAS[..12]);
     assert_eq!(
         r.calls("docker"),
         format!(
@@ -1275,7 +1275,7 @@ fn a_pi_rukas_that_cannot_be_asked_tags_nothing() {
     r.polyfilled();
     r.write(
         "up/host/versions.env",
-        "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
+        "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
     );
     r.commit("follow nowhere");
     let (status, heard) = r.tag(&[]);
@@ -1306,7 +1306,7 @@ fn without_tehas_console_the_heads_own_console_is_run_with_cargo() {
     );
     assert!(
         cargo.contains(
-            "/console/Cargo.toml -p console -- rukas target release https://github.com/up-owner/pi-rukas.git"
+            "/console/Cargo.toml -p console -- rukas target release https://code.example.test/up-owner/pi-rukas.git"
         ),
         "{cargo}"
     );
