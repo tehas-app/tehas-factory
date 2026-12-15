@@ -91,12 +91,12 @@ done
 
 t_case "every key of the plugin units is a key systemd knows, by the list and by the analyzer alike"
 for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; do
-  bad=$(unit_keys "$T/$name" | while read -r k; do printf '%s\n' "$known_keys" | grep -qxF "$k" || echo "$k"; done)
+  bad=$(unit_keys "$T/$name" | while read -r k; do grep -qxF "$k" <<<"$known_keys" || echo "$k"; done)
   t_eq "${name}${bad:+ $bad}" "$name"
   if command -v systemd-analyze >/dev/null 2>&1; then
     out=$(systemd-analyze verify "$T/$name" 2>&1)
     rc=$?
-    unknown=$(printf %s "$out" | grep -c 'Unknown key' || true)
+    unknown=$(grep -c 'Unknown key' <<<"$out" || true)
     t_eq "$name $rc $unknown" "$name 0 0"
   fi
 done
