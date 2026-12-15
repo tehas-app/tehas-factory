@@ -178,8 +178,7 @@ fn read_pulls(out: &str) -> Option<Vec<(Branch, WebLink)>> {
 
 /// When a state the answer does not date happened.
 fn dated_now() -> At {
-    let now = tehas_ports::At::new(tehas_core::time::now());
-    now
+    tehas_ports::At::new(tehas_core::time::now())
 }
 
 impl CodeHost for Operator {
