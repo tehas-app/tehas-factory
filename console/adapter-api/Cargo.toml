@@ -15,11 +15,19 @@ rust-version = "1.97"
 publish = false
 
 [features]
+# The component runtime half: the bindings, the crossing, the import
+# check, the shim and the request gate, with the wasmtime, the URL
+# reader and the sums they need. A program that only calls the adapter
+# host links this crate with `default-features = false` and takes the
+# caller's half alone: the typed seams, the site, the desk, the mint,
+# the stamp and the wire's words.
+component = ["dep:sha2", "dep:url", "dep:wasmtime"]
+default = ["component"]
 # The fuzz surface (#3352): one default-off feature opens the
 # `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
 # the fixed-corpus tests drive. It needs no dependency of its own: the
 # request gate is the crate's own. A production build gains no new surface.
-fuzzing = []
+fuzzing = ["component"]
 # The socket laws of the four binaries (#5005): one default-off feature
 # opens the shared port-opening check and its port words in src/sockets.rs,
 # which only the mains' laws of their own sockets read, through the
@@ -35,14 +43,15 @@ tehas-ports = { path = "../ports" }
 serde = "1"
 serde_json = "1"
 # The host checks each file a write call was given against its sum before
-# the adapter reads it through `blobs` (src/blobs.rs).
-sha2 = "0.10"
+# the adapter reads it through `blobs` (src/blobs.rs). The component half
+# alone.
+sha2 = { version = "0.10", optional = true }
 # The URL of each request `http.request` sends, built from its origin and
-# parsed again before it goes (src/http.rs).
-url = "2"
+# parsed again before it goes (src/http.rs). The component half alone.
+url = { version = "2", optional = true }
 # The component bindings of api/adapter (src/bindings.rs). Only what
-# bindgen! needs: no compiler, no cache, no WASI.
-wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"] }
+# bindgen! needs: no compiler, no cache, no WASI. The component half alone.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"], optional = true }
 
 [dev-dependencies]
 # Compiles the probe component the laws run through (tests/probe): the
