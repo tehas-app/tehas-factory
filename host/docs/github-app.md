@@ -298,6 +298,30 @@ rate limit is sent once more after a minute, and only that call
 
 [The commands page](/tools-github#tehasbot-github-token) has the details.
 
+## Which tokens are narrowed, and which are not
+
+Two shapes of token come from the same app.
+
+The container's token, the one a cycle's, a planning turn's and a
+session's container is given, is narrowed at the mint: the ask names the
+product repository and the cycle's own permissions and nothing else, so
+GitHub hands out a token that cannot write more than the container is
+meant to. GitHub refuses a mint that names a permission the installation
+does not hold, so a container needs the app to hold that table before it
+starts.
+
+The host's own token, the one the gh shim, the dispatcher, the cycle
+supervisor and the console act with and `tehas setup` checks, asks
+nothing at the mint: its body is empty and GitHub gives it the
+permissions the installation holds. Its bound is the app itself: the
+manifest of `tehas setup --new-app` and the owner's acceptance of it,
+never a list pinned at the mint. A pinned list would make GitHub refuse
+even to mint a token for an app that was made with fewer permissions,
+and the factory would stop at setup saying only that the app's key could
+not make a token. A host token can still never reach more than the app
+holds, because the installation's own permissions are what answer an
+empty ask.
+
 ## What a container's token may do
 
 A cycle's, a planning turn's and a session's container get the narrowed

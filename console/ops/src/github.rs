@@ -304,9 +304,10 @@ impl App {
 
     /// GitHub's whole answer for a new installation token: the token, its
     /// expiry and its permissions. Keeps nothing. `narrowing` is the body
-    /// that limits the token to one repository and the caller's permissions:
-    /// there is no mint without one, so none asks for all the installation
-    /// has.
+    /// that limits the token to one repository and the caller's
+    /// permissions: there is no mint without one. Only the host's own
+    /// narrowing asks nothing, and GitHub then gives it what the
+    /// installation holds.
     pub fn mint(&self, installation: &str, narrowing: &Narrowing) -> Option<Vec<u8>> {
         let jwt = self.jwt()?;
         let url = format!("{}/app/installations/{installation}/access_tokens", api());
@@ -695,8 +696,10 @@ pub use tehas_adapter_api::stamp::Caller;
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
 /// and the permissions of one caller. Made only by `Narrowing::of`, and
-/// `App::mint` takes nothing else: a token for every repository the app is
-/// installed on, or with every permission it holds, cannot be asked for.
+/// `App::mint` takes nothing else: no caller but the host's own can ask
+/// for more than one repository or a permission of another caller. The
+/// host's own ask is empty and GitHub then gives what the installation
+/// holds, which the app's manifest and its acceptance bound (#5118).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Narrowing {
     repo: String,
@@ -729,7 +732,19 @@ impl Narrowing {
     /// The JSON body of the mint: the repository's name alone in
     /// `repositories`, the caller's permissions in their order. Each string
     /// is written by serde_json, so no name can end its own.
+    ///
+    /// The host's own token asks nothing: the empty object, so GitHub
+    /// answers it with the permissions the installation holds (#5118).
+    /// GitHub refuses a mint that names a permission the installation was
+    /// never given, so an ask pinned to the table would leave an App made
+    /// by the setup wizard with fewer permissions without any host token
+    /// at all; the manifest, not the mint, is what bounds the host's
+    /// token. The ask still travels as the `--data` argument of the mint,
+    /// never on the standard input the curl config is read from.
     pub fn body(&self) -> String {
+        if self.caller == Caller::Writer {
+            return "{}".to_string();
+        }
         let quote = |w: &str| Value::String(w.to_string()).to_string();
         let name = self.repo.split_once('/').map_or("", |(_, name)| name);
         let permissions: Vec<String> = self
@@ -3655,7 +3670,8 @@ mod tests {
 
     // #3338: one law per caller. Each caller's token names exactly one
     // repository and exactly its permissions; the table is the one place
-    // they are written.
+    // they are written. The host's own token asks nothing (#5118): what
+    // the installation holds is its bound, the table only the manifest's.
 
     /// The words given, as `words` reads them.
     fn asked(given: &[&str]) -> Ask {
@@ -3671,40 +3687,36 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_own_token_names_the_product_and_the_manifests_permissions() {
+    fn the_hosts_own_token_asks_nothing_and_is_kept_in_the_apps_directory() {
         // The dispatcher, the cycle supervisor and the console ask with no
         // flag, through the gh shim, `token_env` and `access`'s console.
+        // The ask names no repository and no permission: GitHub hands the
+        // token what the installation holds, so an App made without
+        // Actions, Checks or commit statuses still gets its token (#5118).
         for read_only in [false, true] {
             let (body, dir, lookup) = chosen_of(&[], read_only);
-            let body: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(body["repositories"], serde_json::json!(["widget"]));
-            assert_eq!(
-                body["permissions"],
-                serde_json::json!({
-                    "contents": "write",
-                    "issues": "write",
-                    "pull_requests": "write",
-                    "metadata": "read",
-                    "actions": "read",
-                    "checks": "read",
-                    "statuses": "read"
-                })
-            );
+            assert_eq!(body, "{}", "read only: {read_only}");
             assert_eq!((dir, lookup), (TokenDir::App, TokenDir::App));
         }
-        assert_eq!(
-            writer().body(),
-            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#
-        );
+        assert_eq!(writer().body(), "{}");
     }
 
     #[test]
-    fn the_hosts_own_token_asks_what_the_manifest_gives_and_no_more() {
+    fn the_manifest_keeps_the_whole_table_while_the_hosts_own_token_asks_nothing() {
+        // The app's bound is the manifest and the installation's acceptance
+        // of it, not the host's mint: the manifest still names every
+        // permission the factory was made for, and the host's own ask
+        // names none, so it can ask no more than the manifest gives.
         let manifest: Value =
             serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
+        let table: serde_json::Map<String, Value> = Caller::Writer
+            .permissions(false)
+            .iter()
+            .map(|(what, level)| (what.to_string(), Value::from(*level)))
+            .collect();
+        assert_eq!(manifest["default_permissions"], Value::Object(table));
         let (body, _, _) = chosen_of(&[], false);
-        let body: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["permissions"], manifest["default_permissions"]);
+        assert_eq!(body, "{}");
     }
 
     #[test]
@@ -3783,7 +3795,7 @@ mod tests {
     }
 
     #[test]
-    fn every_narrowing_names_exactly_one_repository_and_no_more_than_the_manifest() {
+    fn every_narrowing_but_the_hosts_own_names_one_repository_and_no_more_than_the_manifest() {
         let manifest: Value =
             serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
         let rank = |level: &str| match level {
@@ -3801,6 +3813,14 @@ mod tests {
             for read_only in [false, true] {
                 let n = Narrowing::of("acme/widget", caller, read_only).unwrap();
                 let body: Value = serde_json::from_str(&n.body()).unwrap();
+                if caller == Caller::Writer {
+                    // The host's own token asks nothing: the manifest and
+                    // the installation's acceptance of it are its bound,
+                    // and a list pinned at the mint would refuse the token
+                    // on an App the wizard made with fewer permissions.
+                    assert_eq!(body, serde_json::json!({}), "{caller:?}");
+                    continue;
+                }
                 let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
                 assert_eq!(keys, ["permissions", "repositories"], "{caller:?}");
                 assert_eq!(
@@ -3926,6 +3946,13 @@ mod tests {
             assert_eq!(got.as_deref(), Some("ghs_new"));
             assert_eq!(body, &n.body());
             let body: Value = serde_json::from_str(body).unwrap();
+            if n.caller == Caller::Writer {
+                // The host's own mint asks nothing: the empty object, so
+                // an installation made with fewer permissions is not
+                // refused for a permission it was never given (#5118).
+                assert_eq!(body, serde_json::json!({}), "{:?}", n.caller);
+                continue;
+            }
             assert_eq!(body["repositories"], serde_json::json!(["widget"]));
         }
         assert_eq!(f.count(ROUTE), callers.len());
