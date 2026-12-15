@@ -268,20 +268,36 @@ pub fn poll_the_gate_with(
         let (m, grants) = match at_pin {
             Ok(pair) => pair,
             Err(why) => {
-                if !commit_fetched(home, x, &pin) {
-                    skipped.push(format!(
-                        "{}: its pinned commit is not fetched here",
-                        pin.name
-                    ));
-                    continue;
+                // The one window is the clean answer that the commit is
+                // no object at all; when the check itself cannot answer,
+                // no window opens and the start holds with that reason.
+                match commit_fetched(home, x, &pin) {
+                    Ok(false) => {
+                        skipped.push(format!(
+                            "{}: its pinned commit is not fetched here",
+                            pin.name
+                        ));
+                        continue;
+                    }
+                    Ok(true) => {
+                        return held_all(
+                            &starts,
+                            &format!("plugin {}", pin.name),
+                            &pin.name,
+                            &why,
+                            skipped,
+                        );
+                    }
+                    Err(probe) => {
+                        return held_all(
+                            &starts,
+                            &format!("plugin {}", pin.name),
+                            &pin.name,
+                            &format!("{why}; {probe}"),
+                            skipped,
+                        );
+                    }
                 }
-                return held_all(
-                    &starts,
-                    &format!("plugin {}", pin.name),
-                    &pin.name,
-                    &why,
-                    skipped,
-                );
             }
         };
         if manifest::cycle_started_hooks(&m).is_empty() {
@@ -452,11 +468,16 @@ fn gateable_entry(m: &Manifest) -> bool {
     }
 }
 
-/// Whether the pinned commit stands in the plugin's own `repo.git`: the
-/// one way an unreadable pin is the window the update opens by writing
-/// enablement before its fetch, rather than a read that failed. Every
-/// other failure of the readiness or the manifest holds.
-fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> bool {
+/// The check of the pinned commit in the plugin's own `repo.git`, read as
+/// three answers, never as one: the commit stands, the repository
+/// answered clean that no such object is there (the window the update
+/// itself opens by writing enablement before its fetch, and the only way
+/// an unreadable pin is that window), or the check itself could not be
+/// made: git could not run, or could not read the repository, or answered
+/// anything other than the clean absence. That third answer opens no
+/// window: the caller holds with the words it said. Every other failure
+/// of the readiness or the manifest holds too.
+fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, String> {
     let repo = home.join("plugins").join(&pin.name).join("repo.git");
     let cmd = Cmd::git(
         Git::Local,
@@ -465,8 +486,24 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> bool {
             &["cat-file", "-t", &pin.commit],
         ),
     );
-    let Done { ok, out, .. } = x.run(&cmd);
-    ok && out.starts_with(b"commit")
+    let Done { ok, out, err } = x.run(&cmd);
+    if ok {
+        if out.starts_with(b"commit") {
+            return Ok(true);
+        }
+        return Err(
+            "the check answered the pinned commit as something other than a commit".to_string(),
+        );
+    }
+    // The clean absence is git itself naming the object it does not have;
+    // any other words are the check failing to answer at all.
+    if err.to_lowercase().contains("not a valid object name") {
+        return Ok(false);
+    }
+    Err(format!(
+        "the check of the pinned commit could not be made: {}",
+        err.trim()
+    ))
 }
 
 /// The host's readiness for the plugin at its pin, the same two reads every

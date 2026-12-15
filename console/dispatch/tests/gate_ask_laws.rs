@@ -924,6 +924,55 @@ fn a_hold_after_earlier_skips_carries_their_lines_too() {
     );
 }
 
+/// The not-yet-fetched window rests on one answer only: the repository
+/// itself, clean, naming the object it does not have. When the check
+/// itself cannot be made: git could not run, or could not read the
+/// repository: no window opens. The start holds, and the hold says the
+/// check's own reason, never a skip.
+#[test]
+fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
+    let door = a_door("probe-blind", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    // Neither read lands: the manifest is unreadable, and the very check
+    // of the pin fails for a reason that is not the clean absence of the
+    // object: the repository itself cannot be read.
+    x.on(
+        &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
+        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+    );
+    x.on(
+        &format!("cat-file -t {COMMIT}"),
+        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a check that cannot be made opens no window"
+    );
+    assert!(
+        step.refused.is_empty() && step.skipped.is_empty(),
+        "a check that failed is no answer that the commit is absent: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the unreadable pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert!(
+        step.held[0].text.contains("could not be made")
+            && step.held[0].text.contains("cannot chdir"),
+        "the hold says the check's own reason: {}",
+        step.held[0].text
+    );
+    assert!(
+        x.ran_any(&format!("cat-file -t {COMMIT}")),
+        "and the check was indeed made once, and failed"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a blind check asks the door nothing"
+    );
+}
+
 /// The state file of the fetch is one of the two reads every other run of
 /// the plugin's code requires: a plugin whose `state.json` is no state at
 /// all holds its starts, with the update named, and asks the door nothing.
