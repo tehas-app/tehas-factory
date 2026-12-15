@@ -281,7 +281,7 @@ mod tests {
                 "metadata": "read",
                 "actions": "read",
                 "checks": "read",
-                "statuses": "write"
+                "statuses": "read"
             })
         );
         assert!(m["default_permissions"].get("workflows").is_none());
