@@ -568,6 +568,103 @@ fn the_delta_reads_both_lists_oldest_first() {
     assert_eq!(plain.editor, None);
 }
 
+/// A runner for `acme/legacy`: change 12 updated at 00:59:00, and the
+/// notes 3001 and 3002 written on it at 00:40:00 and last edited at
+/// 00:45:00, each under one of GitHub's older node ids: base64 words,
+/// `MDEyOklzc3VlQ29tbWVudDI4NTU1MQ==` and `MDExOlB1bGxSZXF1ZXN0NzYyNA==`.
+struct LegacyNotes {
+    asked: Asked,
+}
+
+impl GhRunner for LegacyNotes {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args
+            .get(1)
+            .is_some_and(|p| p.starts_with("repos/acme/legacy/issues/comments?"))
+        {
+            let note = |id: u64, node: &str| {
+                format!(
+                    r#"{{"id":{id},"html_url":"https://github.com/acme/legacy/pull/12#issuecomment-{id}","issue_url":"https://api.github.com/repos/acme/legacy/issues/12","body":"Note {id}.","created_at":"2026-01-01T00:40:00Z","updated_at":"2026-01-01T00:45:00Z","node_id":"{node}","user":{{"login":"alice","id":101,"type":"User"}}}}"#
+                )
+            };
+            return Ok(format!(
+                "[{},{}]",
+                note(3001, "MDEyOklzc3VlQ29tbWVudDI4NTU1MQ=="),
+                note(3002, "MDExOlB1bGxSZXF1ZXN0NzYyNA==")
+            ));
+        }
+        let query = slots::field(args, "query").unwrap_or("");
+        if query.contains("nodes(ids: $ids)") {
+            let ids: Vec<&str> = args
+                .windows(2)
+                .filter(|w| w[0] == "-f")
+                .filter_map(|w| w[1].strip_prefix("ids[]="))
+                .collect();
+            let nodes: Vec<String> = ids
+                .iter()
+                .map(|id| {
+                    format!(
+                        r#"{{"__typename":"IssueComment","id":"{id}","lastEditedAt":"2026-01-01T00:45:00Z","editor":{{"__typename":"User","login":"bob","databaseId":102}}}}"#
+                    )
+                })
+                .collect();
+            return Ok(format!(
+                r#"{{"data":{{"repository":{{"databaseId":7040}},"nodes":[{}]}}}}"#,
+                nodes.join(",")
+            ));
+        }
+        Ok(format!(
+            r#"{{"data":{{"repository":{{"databaseId":7040,"pullRequests":{{"totalCount":1,"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
+            delta_pull(12, "2026-01-01T00:59:00Z")
+        ))
+    }
+}
+
+#[test]
+fn the_delta_reads_edited_notes_under_the_older_node_ids() {
+    // GitHub's older node ids are base64 words, `+ / =` among their
+    // characters and often a `==` at the end. An edited note under such
+    // an id is read like any other, and the question of its edits carries
+    // the id byte for byte: the id travels as a variable of the
+    // question, read there as one word, where only a quote, a backslash
+    // or a control character could cut it, and base64 gives none of
+    // those.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/legacy",
+        Box::new(LegacyNotes {
+            asked: asked.clone(),
+        }),
+    )
+    .on_clock(delta_now);
+    let whole = gh
+        .delta(None, ALL_MAX)
+        .expect("an edited note under an older node id is read, not refused");
+    let comments: Vec<(u64, &str)> = whole
+        .comments
+        .iter()
+        .map(|(n, c)| (n.get(), c.id.as_str()))
+        .collect();
+    assert_eq!(comments, [(12, "3001"), (12, "3002")]);
+    assert_eq!(whole.comments[0].1.edited, Some(At::new(1_767_228_300)));
+    assert_eq!(
+        whole.comments[0].1.editor.as_ref().unwrap().login.as_str(),
+        "bob"
+    );
+    let asked = asked.lock().unwrap();
+    let q = asked
+        .iter()
+        .find(|a| a.contains("ids[]="))
+        .expect("the edits of the two notes are asked");
+    assert!(
+        q.contains(
+            " -f ids[]=MDEyOklzc3VlQ29tbWVudDI4NTU1MQ== -f ids[]=MDExOlB1bGxSZXF1ZXN0NzYyNA== "
+        ),
+        "{q}"
+    );
+}
+
 #[test]
 fn a_cut_page_resumes_where_it_stopped() {
     let (mut gh, _) = delta_adapter("acme/delta");
