@@ -47,12 +47,17 @@ make_release() { # [machine]
 }
 
 stubs() { # [machine, as uname -m answers it]
-  rm -rf "$bob" "$T/calls"/*
-  mkdir -p "$bob"
+  rm -rf "$bob" "$T/calls"/* "$T/stage"
+  mkdir -p "$bob" "$T/stage"
+  T_ENV=("TEHAS_INSTALL_STAGE=$T/stage")
   t_stub uname "echo ${1:-$(uname -m)}"
   t_stub id 'case "$1" in -u) echo "${UID_IS:-0}" ;; -gn) echo staff ;; esac'
   t_stub getent "echo \"bob:x:1001:1001::$bob:/bin/bash\""
   t_stub chown
+  t_stub stat 'b=""
+for a in "$@"; do b=$a; done
+[ "$1" = -c ] && [ "$2" = "%u %a" ] || exec /usr/bin/stat "$@"
+case " ${BASE_BAD:-} " in *" $b "*) echo "1000 755" ;; *) echo "${BASE_STAT:-0 755}" ;; esac'
   t_stub minisign 'x=""; prev=""
 for a in "$@"; do [ "$prev" != -x ] || x=$a; prev=$a; done
 [ "$(cat "$x")" = signed ]'
@@ -158,6 +163,48 @@ t_run "BOOT_RC=1 sh '$installer' --from '$rel' --version v1.0.0 bob"
 t_eq "$t_rc" 1
 t_contains "$t_out" "bootstrap.sh root bob failed"
 t_eq "$(ls -A "$bob")" ""
+
+t_case "the tree is staged root's to write and the login user's to reach, whatever TMPDIR says"
+make_release
+stubs
+name=$(asset_for)
+printf '%s\n' '#!/bin/bash' 'printf "bootstrap %s\n" "$*" >>"'"$T"'/calls/bootstrap"' \
+  'd=$(cd "$(dirname "$0")/../.." && pwd)' 'while :; do' \
+  '  m=$(stat -c %a "$d")' '  { [ $((8#$m & 8#022)) = 0 ] && [ $((8#$m & 8#001)) = 1 ]; } || { echo "walk: $d mode $m" >&2; exit 1; }' \
+  '  [ "$(dirname "$d")" = "$WALK_STOP" ] && break' '  d=$(dirname "$d")' 'done' \
+  >"$T/src/tehas-v1.0.0/bootstrap.sh"
+chmod +x "$T/src/tehas-v1.0.0/bootstrap.sh"
+tar -czf "$rel/$name" -C "$T/src" tehas-v1.0.0
+(cd "$rel" && sha256sum "$name" >"$name.sha256")
+mkdir -p "$T/loose" && chmod 1777 "$T/loose"
+t_run "WALK_STOP='$T' TMPDIR='$T/loose' sh '$installer' --from '$rel' --version v1.0.0 bob"
+t_eq "$t_rc" 0
+t_eq "$(t_calls bootstrap)" "bootstrap root bob"
+t_eq "$(stat -c %a "$T/stage"):$(grep -o 'TEHAS_INSTALL_STAGE:-[^}]*' "$installer" | sed 's/.*:-//')" "755:/var/lib/tehas-install"
+
+t_case "the knob cannot name a base the root part could be written through: the base is checked, it and every parent"
+make_release
+stubs
+t_run "BASE_STAT='1000 755' sh '$installer' --from '$rel' --version v1.0.0 bob"
+t_eq "$t_rc" 1
+t_contains "$t_out" "not root's alone to write"
+t_eq "$(t_calls bootstrap)" ""
+t_eq "$(ls -A "$T/stage")" ""
+t_run "BASE_STAT='0 777' sh '$installer' --from '$rel' --version v1.0.0 bob"
+t_eq "$t_rc" 1
+t_contains "$t_out" "not root's alone to write"
+t_eq "$(t_calls bootstrap)" ""
+t_eq "$(ls -A "$T/stage")" ""
+t_run "BASE_BAD='$T' sh '$installer' --from '$rel' --version v1.0.0 bob"
+t_eq "$t_rc" 1
+t_contains "$t_out" "not root's alone to write"
+t_eq "$(ls -A "$T/stage")" ""
+# shellcheck source=/dev/null  # the installer's own lines, cut out at run time
+sed -n '/^base_is_root_alone()/,/^}/p' "$installer" >"$T/check.sh" && . "$T/check.sh"
+check_it() { base_is_root_alone "$1" && echo root || echo loose; }
+t_eq "$(check_it /)" root
+t_eq "$(check_it /usr)" root
+mkdir -p "$T/own/under"; t_eq "$(check_it "$T/own/under")" loose
 
 t_case "a prerelease is installed when --version names it"
 VER=v1.0.0-beta.1 make_release
