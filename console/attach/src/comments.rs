@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
+use tehas_ports::WebLink;
 
 /// Each item's text, in characters, and the whole blob, in bytes.
 pub const CUT_ITEM: usize = 4000;
@@ -110,15 +111,20 @@ struct Item {
 }
 
 /// One entry of the record as an item of the blob, or None when it is of no
-/// shape this start may be given.
-fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
+/// shape this start may be given. `link` is the site's own link for the
+/// issue, where a handle read it; None leaves the note the link it always
+/// built.
+fn item(e: &Told, how: &str, issue: u64, repo: &str, link: Option<&WebLink>) -> Option<Item> {
     let (by, at, text, source) = (e.by, e.at, e.text, e.source);
     if source == "refresh" {
         // The dispatcher's own words, on a refresh only.
         if how != "refresh" || !is(at, &AT) {
             return None;
         }
-        let url = format!("https://github.com/{repo}/issues/{issue}");
+        let url = match link {
+            Some(l) => l.as_str().to_string(),
+            None => format!("https://github.com/{repo}/issues/{issue}"),
+        };
         if !URL.is_match(&url) {
             return None;
         }
@@ -208,7 +214,8 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
 
 /// The blob of an approval record, or None when it gives nothing. Items are
 /// oldest first; past `BLOB_MAX` the oldest are dropped and counted.
-pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
+/// `link` is the site's own link for the issue, where a handle read it.
+pub fn blob(record: &Value, issue: u64, repo: &str, link: Option<&WebLink>) -> Option<Blob> {
     let how = record.get("how").and_then(Value::as_str).unwrap_or("");
     let mut items: Vec<Item> = Vec::new();
     for e in record
@@ -236,7 +243,7 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
             path: e.get("path").and_then(Value::as_str),
             line: e.get("line").and_then(Value::as_u64),
         };
-        let Some(i) = item(&told, how, issue, repo) else {
+        let Some(i) = item(&told, how, issue, repo, link) else {
             continue;
         };
         if i.source == "refresh" && items.iter().any(|x| x.source == "refresh") {
@@ -425,6 +432,7 @@ mod tests {
             &json!({"how": how, "at": "2026-11-04T10:12:00Z", "retry_context": ctx}),
             ISSUE,
             "acme/widget",
+            None,
         )
     }
 
@@ -536,7 +544,7 @@ mod tests {
         ] {
             let record =
                 json!({"how": "reply", "at": "2026-11-04T10:12:00Z", "retry_context": [bad]});
-            assert_eq!(blob(&record, ISSUE, "acme/widget"), None, "{bad}");
+            assert_eq!(blob(&record, ISSUE, "acme/widget", None), None, "{bad}");
         }
     }
 
@@ -549,6 +557,18 @@ mod tests {
         assert_eq!(v["items"][0]["text"], "Merge it.");
         assert_eq!(b.text, "{\"issue\":42,\"items\":[{\"at\":\"2026-11-03T09:00:00Z\",\"by\":\"tehas\",\"id\":0,\"source\":\"refresh\",\"text\":\"Merge it.\",\"url\":\"https://github.com/acme/widget/issues/42\"}],\"until\":\"2026-11-04T10:12:00Z\",\"version\":1}");
         assert_eq!(of("approved", &task), None);
+    }
+
+    /// The refresh note carries the site's own link for the issue where a
+    /// handle read it; the test above keeps the link of the no-handle path.
+    #[test]
+    fn a_refresh_note_takes_the_link_the_handle_gives() {
+        let task = [bare("refresh", "tehas", "Merge it.")];
+        let record = json!({"how": "refresh", "at": "2026-11-04T10:12:00Z", "retry_context": task});
+        let link = WebLink::new("https://site.test/o/p/issues/42").unwrap();
+        let b = blob(&record, ISSUE, "acme/widget", Some(&link)).unwrap();
+        let v: Value = serde_json::from_str(&b.text).unwrap();
+        assert_eq!(v["items"][0]["url"], "https://site.test/o/p/issues/42");
     }
 
     /// The refresh note has id 0, and the runner wants a positive id. Its fix
@@ -576,7 +596,11 @@ mod tests {
         ] {
             let mut record = untilless.clone();
             record["retry_context"] = json!(ctx);
-            assert_eq!(blob(&record, ISSUE, "acme/widget"), None, "{untilless}");
+            assert_eq!(
+                blob(&record, ISSUE, "acme/widget", None),
+                None,
+                "{untilless}"
+            );
         }
         let b = of("reply", &ctx).unwrap();
         assert_eq!(
@@ -751,6 +775,6 @@ mod tests {
     fn a_record_that_gives_nothing_has_no_blob() {
         assert_eq!(of("reply", &[]), None);
         let null = json!({"how": "reply", "at": "2026-11-04T10:12:00Z", "retry_context": null});
-        assert_eq!(blob(&null, ISSUE, "acme/widget"), None);
+        assert_eq!(blob(&null, ISSUE, "acme/widget", None), None);
     }
 }

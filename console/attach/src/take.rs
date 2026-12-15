@@ -2,8 +2,8 @@
 //! given, what each file is, and what a cycle is given of an archive. Every
 //! link, name and byte here is the input of anyone who can write on the issue.
 //!
-//! This process holds GH_TOKEN, so it reads no hostile bytes. curl and gh are
-//! child processes, and the served read of `issue_entry` starts neither: it
+//! This process holds GH_TOKEN, so it reads no hostile bytes. curl is a
+//! child process, and the issue read of `issue_entry` starts none: it
 //! is one ask of the operator's tickets port. What was fetched is read by this program run again as a
 //! child: no token and no other environment, and the same 60 seconds of a read
 //! or a fetch, so a panic or a hang is the archive's fault and leaves it out.
@@ -27,8 +27,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
-use tehas_ports::{Actor, Caller, Depth, Outcome, Relation, Scope, Site, TicketKey, Tickets};
+use tehas_ports::{
+    Actor, Caller, Cite, Depth, Outcome, Ref, Relation, Scope, Site, TicketKey, Tickets, WebLink,
+};
 
 const LIMIT: i64 = 10 * 1024 * 1024;
 const MOST_IMAGES: i64 = 8;
@@ -944,18 +945,6 @@ pub fn issue_input(body: Option<&str>, association: &str) -> String {
     serde_json::json!({"author_association": association, "body": body}).to_string()
 }
 
-/// The seconds a `gh api` of the issue is given before it is stopped.
-pub const READ_SECS: u64 = 60;
-
-pub(crate) fn run_issue_read(program: &str, repo: &str, issue: &str, secs: u64) -> Option<String> {
-    let ran = tehas_core::call::run(
-        program,
-        &["api".to_string(), format!("repos/{repo}/issues/{issue}")],
-        Duration::from_secs(secs),
-    );
-    ran.ok().then_some(ran.out)
-}
-
 /// The tries a site fault is given before the read says it had no answer,
 /// as the reads beside it are. A read is safe to make again, and a start
 /// whose files were approved is not refused on one passing fault. No wait
@@ -1009,12 +998,12 @@ fn read_issue_from_site(tickets: &mut dyn Tickets, issue: &str) -> Option<String
 /// Remake the directory from the issue's text, with a manifest.json. Err, with
 /// the reason, when the issue's images cannot be given and nothing may start.
 pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
-    issue_read(run, net, None, None)
+    issue_read(run, net, None)
 }
 
 /// `issue` with the operator's site kept: where the caller read no answer
-/// for the issue, the read is the tickets port's `ticket` of `tickets`, not
-/// a run of the command line tool. A refusal of the site and its word that
+/// for the issue, the read is the tickets port's `ticket` of `tickets`,
+/// the only way left to read one. A refusal of the site and its word that
 /// the issue is not there answer the read as nothing at once; a site fault
 /// is tried `SITE_TRIES` times. Each leaves the empty directory and the
 /// same reason the failed read always gave.
@@ -1023,21 +1012,20 @@ pub fn issue_served(
     net: &dyn Net,
     tickets: &mut dyn Tickets,
 ) -> Result<(), String> {
-    issue_read(run, net, Some(tickets), None)
+    issue_read(run, net, Some(tickets))
 }
 
 /// The entry of the `attach issue` verb, one function a law can drive.
 /// The environment `lookup` and the instance `home` settle the branch, by
-/// the rule every opener follows: under a test's gh stub the tool answers,
-/// where no adapter host is installed for this home the tool answers, and
-/// where the host is installed the socket directory `adapter_sock_dir`
-/// settles decides: none named, the tool answers; one named, `connect`
-/// opens the operator's site there and the read is the tickets port's,
-/// through [`issue_served`]. A refusal of the branch is said in the words
-/// the host or the drop in gave, and no reader of our own stands behind
-/// it: the refusal names it and the command answers nothing fetched.
-/// `connect` is the opening of the site and `program` the read's program,
-/// which the command itself never names: only a case gives one.
+/// the rule every opener follows: where no adapter host is installed for
+/// this home the caller's own answer must carry the issue, and where the
+/// host is installed the socket directory `adapter_sock_dir` settles
+/// decides: none named, the same; one named, `connect` opens the operator's
+/// site there and the read is the tickets port's, through [`issue_served`].
+/// A refusal of the branch is said in the words the host or the drop in
+/// gave, and no reader of our own stands behind it: the refusal names it
+/// and the command answers nothing fetched. `_program` was the tool of the
+/// direct read, which is gone; the command still passes it.
 /// The opening of the operator's site at the settled socket directory,
 /// given to the entry so a law drives the answers a host would give.
 type SiteOpener<'a> = dyn Fn(
@@ -1049,22 +1037,18 @@ type SiteOpener<'a> = dyn Fn(
 pub fn issue_entry(
     run: &IssueRun,
     net: &dyn Net,
-    program: Option<&str>,
+    _program: Option<&str>,
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
     connect: &SiteOpener,
 ) -> Result<(), String> {
-    let get = |name: &str| lookup(name).unwrap_or_default();
-    if tehas_core::features::gh_stub_in(&get) {
-        return issue_read(run, net, None, program);
-    }
     if !tehas_core::features::adapter_installed_in(lookup, home) {
-        return issue_read(run, net, None, program);
+        return issue_read(run, net, None);
     }
     match tehas_core::features::adapter_sock_dir(lookup)? {
-        // The plugin part never ran for this instance: the tool answers,
-        // as every caller of the host does there.
-        None => issue_read(run, net, None, program),
+        // The plugin part never ran for this instance: no operator stands
+        // here, so only the answer the caller gives can carry the issue.
+        None => issue_read(run, net, None),
         // The instance has an operator: its site answers, or its refusal
         // does. No reader of ours stands behind either answer.
         Some(dir) => {
@@ -1077,13 +1061,13 @@ pub fn issue_entry(
     }
 }
 
-/// The read of the unserved path names the tool once; `program` replaces
-/// its name only for a case of this crate, which runs a stub in its place.
-pub(crate) fn issue_read(
+/// The read of the issue: where the caller gave no answer, the site's,
+/// through `read_issue_from_site`; with no handle standing the read is
+/// refused, in the words a read that gave nothing always gave.
+fn issue_read(
     run: &IssueRun,
     net: &dyn Net,
-    site: Option<&mut dyn Tickets>,
-    program: Option<&str>,
+    mut site: Option<&mut dyn Tickets>,
 ) -> Result<(), String> {
     // The reason of a read that gave no answer: the same words as ever.
     let not_read = || NOT_READ.to_string();
@@ -1096,14 +1080,13 @@ pub(crate) fn issue_read(
     // the read gives nothing the directory is left as the empty one made above.
     let read;
     let data = if run.data.trim_end_matches('\n').is_empty() {
-        read = match site {
-            Some(tickets) => read_issue_from_site(tickets, run.issue).ok_or_else(not_read)?,
-            None => {
-                let program = program.unwrap_or("gh");
-                run_issue_read(program, run.repo, run.issue, READ_SECS).ok_or_else(not_read)?
+        match site.as_deref_mut() {
+            Some(tickets) => {
+                read = read_issue_from_site(tickets, run.issue).ok_or_else(not_read)?;
+                read.as_str()
             }
-        };
-        read.as_str()
+            None => return Err(not_read()),
+        }
     } else {
         run.data
     };
@@ -1160,7 +1143,13 @@ pub(crate) fn issue_read(
     let comments = if run.record.is_empty() {
         None
     } else {
-        write_comments(dir, run.record, &number, run.repo)
+        // The refresh note's link: the site's own link for the issue, where
+        // a handle stands; with none the note keeps the link it always built.
+        let link = site.as_ref().and_then(|t| {
+            let n = NonZeroU64::new(run.issue.parse::<u64>().ok()?)?;
+            t.link(&Cite::Ticket(Ref::Here(TicketKey::Number(n))))
+        });
+        write_comments(dir, run.record, &number, run.repo, link.as_ref())
             .map_err(|()| written())?
             .map(|(entry, _)| entry)
     };
@@ -1185,18 +1174,20 @@ pub(crate) fn issue_read(
 type Written = (Ordered, (usize, usize));
 
 /// comments.json of an approval record into <dir>, its manifest entry and the
-/// blob's counts; None when the record gives no comments.
+/// blob's counts; None when the record gives no comments. `link` is the
+/// site's own link for the issue, where a read came through a handle.
 fn write_comments(
     dir: &str,
     record: &str,
     issue: &Value,
     repo: &str,
+    link: Option<&WebLink>,
 ) -> Result<Option<Written>, ()> {
     let values = given::values_of(record).map_err(|_| ())?;
     let Some(r) = values.first().filter(|r| r.is_object()) else {
         return Err(());
     };
-    let Some(b) = comments::blob(r, issue.as_u64().ok_or(())?, repo) else {
+    let Some(b) = comments::blob(r, issue.as_u64().ok_or(())?, repo, link) else {
         return Ok(None);
     };
     let path = format!("{dir}/{}", comments::FILE);
@@ -1235,7 +1226,7 @@ pub fn comments_only(run: &CommentsRun) -> Result<(usize, usize), String> {
     rm_rf(dir)
         .and_then(|()| fs::create_dir_all(dir))
         .map_err(|_| "the directory for the issue's comments could not be made".to_string())?;
-    let given = write_comments(dir, run.record, &number, run.repo).map_err(|()| written())?;
+    let given = write_comments(dir, run.record, &number, run.repo, None).map_err(|()| written())?;
     let counts = given.as_ref().map_or((0, 0), |(_, c)| *c);
     let entry = given.map(|(e, _)| e);
     let plain = |key: &str| record[key].as_leaf();

@@ -882,31 +882,6 @@ fn run_of<'a>(dir: &'a str, data: &'a str, record: &'a str) -> IssueRun<'a> {
 }
 
 #[test]
-fn a_hung_gh_makes_the_read_of_the_issue_give_nothing_at_its_bound() {
-    // The program of the case is named directly: a PATH of one directory
-    // would take sh, timeout and the tools of a core away from the child.
-    let d = TestDir::new("attach-take-hung-gh");
-    let gh = gh_stub(&d, "sleep 30");
-    let got = run_issue_read(&gh.to_string_lossy(), "acme/widget", "7", 1);
-    assert_eq!(got, None, "a gh that hangs at its bound gives no answer");
-}
-
-#[test]
-fn a_gh_that_answers_gives_the_issue_as_its_words() {
-    let d = TestDir::new("attach-take-gh");
-    let gh = gh_stub(&d, "printf '%s' '{\"body\":\"x\"}'");
-    let got = run_issue_read(&gh.to_string_lossy(), "acme/widget", "7", 30);
-    assert_eq!(got.as_deref(), Some(r#"{"body":"x"}"#));
-}
-
-/// The `gh` stub of a case at <d>/gh, whose body is <body>.
-fn gh_stub(d: &TestDir, body: &str) -> std::path::PathBuf {
-    let gh = d.join("gh");
-    tehas_core::testing::write_exe(&gh, format!("#!/bin/sh\n{body}\n")).unwrap();
-    gh
-}
-
-#[test]
 fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     let (_scratch, base) = scratch();
     let dir = format!("{base}/images");
@@ -1545,26 +1520,37 @@ fn a_served_site_fault_reads_as_a_fault_and_is_tried_three_times() {
     );
 }
 
+/// The refresh note of a served read carries the link the site gives for
+/// the issue, not a name built here.
 #[test]
-fn unserved_the_issue_read_still_runs_the_tool_and_its_answer_is_unchanged() {
+fn a_served_refresh_note_takes_the_link_the_site_gives() {
     let (d, base) = scratch();
-    let gh = gh_stub(
-        &d,
-        "printf '%s' '{\"body\":\"See https://github.com/user-attachments/files/1/a.png\",\"author_association\":\"MEMBER\"}'",
-    );
+    let _ = d;
     let dir = format!("{base}/images");
-    let net = Fake::default();
-    let mut run = run_of(&dir, "", "");
-    run.approved = "host";
-    issue_read(&run, &net, None, Some(&gh.to_string_lossy())).unwrap();
-    let m: Value =
-        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    let record = format!("{base}/record.json");
+    fs::write(
+        &record,
+        json!({"at": "2026-11-04T10:12:00Z", "by": "tehas", "how": "refresh", "links": [],
+            "retry_context": [{"source": "refresh", "by": "tehas",
+                "at": "2026-11-03T09:00:00Z", "text": "Merge it."}]})
+        .to_string(),
+    )
+    .unwrap();
+    let w = served_site("Words only.", "alice", Relation::Member);
+    let faulty = Faulty::new(FakeSite::new(&w));
+    let mut tickets = served_handle(&faulty);
+    issue_served(
+        &run_of(&dir, "", &record),
+        &Fake::default(),
+        tickets.as_mut(),
+    )
+    .unwrap();
+    let blob: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/comments.json")).unwrap()).unwrap();
     assert_eq!(
-        m["images"][0]["link"],
-        "https://github.com/user-attachments/files/1/a.png",
-        "the tool's answer still names the file: the member word of the answer took the links without the approval word"
+        blob["items"][0]["url"], "https://fake.test/fake/project/t/7",
+        "the note carries the link of the site that answered the read"
     );
-    assert_eq!(net.fetched.borrow().len(), 1);
 }
 
 #[test]
@@ -1602,8 +1588,8 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
 }
 
 // --- The entry of the issue verb: the operator's site where the instance
-// has one, the tool where it has none, the named refusal where the site is
-// named and cannot be had (tehas-app/tehas-factory#4373) ---
+// has one, the caller's own answer where it has none, the named refusal
+// where the site is named and cannot be had (tehas-app/tehas-factory#4373) ---
 
 /// The fixed environment of a case, as the host's units leave it.
 fn fixed(pairs: &[(String, String)]) -> impl Fn(&str) -> Option<String> {
@@ -1629,8 +1615,8 @@ fn adapter_home(d: &TestDir, name: &str) -> std::path::PathBuf {
     home
 }
 
-/// The `gh` stub of an entry case: its body answers the read, and its run
-/// touches `marker` so a law can say whether the tool ever stood up.
+/// The `gh` stub of an entry case: its run touches `marker` so a law can
+/// say whether the tool ever stood up; no read may start it.
 fn logging_gh(d: &TestDir, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let marker = d.join("gh-ran");
     let gh = d.join("gh");
@@ -1774,7 +1760,7 @@ fn a_drop_in_that_names_no_socket_directory_refuses_by_name() {
 }
 
 #[test]
-fn unserved_the_entry_runs_the_tool_as_the_command_always_did() {
+fn unserved_a_read_with_no_handle_and_no_answer_given_is_refused() {
     let (d, base) = scratch();
     let dir = format!("{base}/images");
     let net = Fake::default();
@@ -1787,20 +1773,21 @@ fn unserved_the_entry_runs_the_tool_as_the_command_always_did() {
         Some(&gh.to_string_lossy()),
         &fixed(&[]),
         None,
-        &|_lookup, _home, _dir| unreachable!("the direct path asks no operator"),
+        &|_lookup, _home, _dir| unreachable!("an instance with no host asks no operator"),
     );
-    got.expect("the tool answers as today");
-    let m: Value =
-        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(
-        m["images"][0]["link"], "https://github.com/user-attachments/files/1/a.png",
-        "the tool's answer still names the file"
+        got,
+        Err("the issue could not be read for its images".to_string()),
+        "with no handle standing, the read is refused in the words a read that gave nothing always gave"
     );
-    assert!(marker.exists(), "the unserved road still asks the tool");
+    assert!(
+        !marker.exists(),
+        "the refusal starts no tool: the direct read is gone"
+    );
 }
 
 #[test]
-fn an_installed_host_with_no_directory_named_runs_the_tool() {
+fn an_installed_host_with_no_directory_named_refuses_the_read() {
     let (d, base) = scratch();
     let home = adapter_home(&d, "nodir-home");
     let person = d.join("person-nodir");
@@ -1822,9 +1809,13 @@ fn an_installed_host_with_no_directory_named_runs_the_tool() {
         Some(&home),
         &|_lookup, _home, _dir| unreachable!("no directory was settled, so no host is asked"),
     );
-    got.expect("with the plugin part never run, the read is the tool's, as today");
+    assert_eq!(
+        got,
+        Err("the issue could not be read for its images".to_string()),
+        "where the plugin part never ran, only the answer the caller gives can carry the issue"
+    );
     assert!(
-        marker.exists(),
-        "the read went to the tool, not to an operator"
+        !marker.exists(),
+        "the refusal starts no tool, not even with a program named"
     );
 }
