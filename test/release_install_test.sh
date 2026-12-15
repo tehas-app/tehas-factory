@@ -199,14 +199,12 @@ t_run "BASE_BAD='$T' sh '$installer' --from '$rel' --version v1.0.0 bob"
 t_eq "$t_rc" 1
 t_contains "$t_out" "not root's alone to write"
 t_eq "$(ls -A "$T/stage")" ""
-sed -n '/^base_is_root_alone()/,/^}/p' "$installer" >"$T/check.sh"
 # shellcheck source=/dev/null  # the installer's own lines, cut out at run time
-. "$T/check.sh"
+sed -n '/^base_is_root_alone()/,/^}/p' "$installer" >"$T/check.sh" && . "$T/check.sh"
 check_it() { base_is_root_alone "$1" && echo root || echo loose; }
 t_eq "$(check_it /)" root
 t_eq "$(check_it /usr)" root
-mkdir -p "$T/own/under"
-t_eq "$(check_it "$T/own/under")" loose
+mkdir -p "$T/own/under"; t_eq "$(check_it "$T/own/under")" loose
 
 t_case "a prerelease is installed when --version names it"
 VER=v1.0.0-beta.1 make_release
