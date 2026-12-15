@@ -27,13 +27,21 @@
 //! a function, or is an empty instance, is refused, and the refusal names
 //! what it misses.
 //!
-//! Exit: 0 held; 1 a file that does not read (the component, the world);
-//! 2 a component or a world it refuses; 64 an argument it does not know.
+//! Then the package the component was taken out of, when it is there: the
+//! gates keep `<plugin>-<tag>.plugin.tgz` in the folder they unpack
+//! `dist/wasm/adapter.wasm` into. It is held to its entry in
+//! api/plugins-default by the check `tehas update` makes of it on a host,
+//! so an entry no host could update with never ships.
+//!
+//! Exit: 0 held; 1 a file that does not read (the component, the world,
+//! the default entries); 2 a component, a world or a package it refuses;
+//! 64 an argument it does not know.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tehas_adapter_api::imports;
+use tehas_ops::update::entry;
 use wasmtime::component::types::{self, ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{Component, ResourceType};
 use wasmtime::Engine;
@@ -41,6 +49,12 @@ use wit_parser::{Function, Interface, Resolve, TypeDefKind, TypeId, WorldId, Wor
 
 /// The folder of the adapter's WIT, under the root.
 const WIT: &str = "api/adapter";
+
+/// Where a package holds its component.
+const COMPONENT: &str = "dist/wasm/adapter.wasm";
+
+/// The release's default entries, under the root.
+const DEFAULTS: &str = "api/plugins-default";
 
 /// The world a component is held to.
 const WORLD: &str = "adapter";
@@ -98,7 +112,8 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     let held = std::fs::read(&file)
         .map_err(|e| Refusal::Unread(format!("{}: {e}", file.display())))
-        .and_then(|bytes| check(&root, &bytes));
+        .and_then(|bytes| check(&root, &bytes))
+        .and_then(|()| packages(&root, &file));
     match held {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -110,6 +125,39 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::from(why.code())
         }
     }
+}
+
+/// Holds each package beside the component `file` to its entry among the
+/// default entries under `root`. A package that is not there is not asked
+/// for: pack-release is given the component alone.
+fn packages(root: &Path, file: &Path) -> Result<(), Refusal> {
+    let Some(dir) = file
+        .ends_with(COMPONENT)
+        .then(|| file.ancestors().nth(Path::new(COMPONENT).iter().count()))
+        .flatten()
+    else {
+        return Ok(());
+    };
+    let unread = |why: String| Refusal::Unread(format!("{DEFAULTS}: {why}"));
+    let bytes = std::fs::read(root.join(DEFAULTS)).map_err(|e| unread(e.to_string()))?;
+    let defaults = tehas_core::plugin::vetted::parse_defaults(&bytes).map_err(unread)?;
+    for d in &defaults.entries {
+        let (_, package) = entry::package_of(&d.plugin, &d.entry.version);
+        if !dir.join(&package).is_file() {
+            continue;
+        }
+        entry::stands(
+            dir,
+            &package,
+            &d.entry.dist_sha256,
+            &mut tehas_core::plugin::exec::Host,
+        )
+        .map_err(|whys| Refusal::Refused(whys.join("; ")))?;
+        tehas_core::outln!(
+            "xtask: adapter-component: {package} is the package its default entry names"
+        );
+    }
+    Ok(())
 }
 
 /// The check of `run` for pack-release: why the component `bytes` is not
@@ -693,5 +741,99 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("adapter-component");
         let why = checked_in(&d, OF_THE_WORLD).expect_err("no world");
         assert_eq!(why.code(), 1, "{why:?}");
+    }
+
+    /// A package of `files` with its index, beside the component unpacked
+    /// from it, as the gates lay them, and a root whose one default entry
+    /// names the package and the dist hash that `hash` draws of it: the
+    /// root, and the component's path.
+    fn laid(
+        files: &[(&str, &[u8])],
+        hash: impl Fn(&[(String, Vec<u8>)], &str) -> String,
+    ) -> (tehas_core::testdir::TestDir, PathBuf) {
+        let d = tehas_core::testdir::TestDir::new("adapter-package");
+        let index: String = files
+            .iter()
+            .map(|(name, bytes)| format!("{}  {name}\n", tehas_core::sum::sha256_hex(bytes)))
+            .collect();
+        let at = d.join("package");
+        for (name, bytes) in files
+            .iter()
+            .copied()
+            .chain([("tehas-package.sha256", index.as_bytes())])
+        {
+            let to = at.join(name);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, bytes).unwrap();
+        }
+        let packed = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(at.join("github-v1.2.3.plugin.tgz"))
+            .arg("-C")
+            .arg(&at)
+            .args(["dist", "tehas-package.sha256", "tehas-plugin.json"])
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let dist: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .filter(|(name, _)| name.starts_with("dist/"))
+            .map(|(name, bytes)| (name.to_string(), bytes.to_vec()))
+            .collect();
+        let mut defaults: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root().join(DEFAULTS)).unwrap()).unwrap();
+        defaults["entries"][0]["entry"]["version"] = "1.2.3".into();
+        defaults["entries"][0]["entry"]["dist_sha256"] = hash(&dist, &index).into();
+        std::fs::create_dir_all(d.join("root/api")).unwrap();
+        std::fs::write(d.join("root").join(DEFAULTS), defaults.to_string()).unwrap();
+        let component = at.join(COMPONENT);
+        (d, component)
+    }
+
+    const PACKAGE: [(&str, &[u8]); 3] = [
+        ("dist/routes.json", b"{}\n"),
+        (COMPONENT, b"the component\n"),
+        ("tehas-plugin.json", b"{\"name\":\"github\"}\n"),
+    ];
+
+    #[test]
+    fn a_package_stands_beside_its_component_by_the_hash_of_its_dist() {
+        let (d, component) = laid(&PACKAGE, |dist, _| tehas_core::plugin::dist::sha256(dist));
+        packages(&d.join("root"), &component).expect("the entry names the dist");
+    }
+
+    #[test]
+    fn an_entry_of_the_hash_of_the_package_index_is_refused() {
+        let (d, component) = laid(&PACKAGE, |_, index| {
+            tehas_core::sum::sha256_hex(index.as_bytes())
+        });
+        let why = packages(&d.join("root"), &component).expect_err("the index is not the dist");
+        assert_eq!(why.code(), 2, "{why:?}");
+        assert!(why.text().contains("does not match the entry's"), "{why:?}");
+    }
+
+    #[test]
+    fn a_component_with_no_package_beside_it_asks_for_none() {
+        let (d, component) = laid(&PACKAGE, |_, _| "0".repeat(64));
+        std::fs::remove_file(d.join("package/github-v1.2.3.plugin.tgz")).unwrap();
+        packages(&d.join("root"), &component).expect("no package to hold");
+        packages(&d.join("root"), &d.join("adapter.wasm")).expect("a component on its own");
+    }
+
+    /// The two gates lay the package where `packages` looks for it, so the
+    /// release's own entry is held to the published package at every gate.
+    #[test]
+    fn the_gates_keep_the_package_beside_the_component_they_hold() {
+        for workflow in ["verify.yml", "release-gate.yml"] {
+            let text =
+                std::fs::read_to_string(root().join(".github/workflows").join(workflow)).unwrap();
+            for line in [
+                "tgz=$dir/github-$tag.plugin.tgz\n",
+                "tar -xzf \"$tgz\" -C \"$dir\" --no-same-owner dist/wasm/adapter.wasm\n",
+                "adapter-component --root . --component \"$dir/dist/wasm/adapter.wasm\"\n",
+            ] {
+                assert!(text.contains(line), "{workflow}: {line}");
+            }
+        }
     }
 }

@@ -26,10 +26,30 @@ esac"#;
 /// `$T/mints`, unless CURL_FAILS or CURL_ANSWER says otherwise; the
 /// repository list names acme/widget, or a full page of others first when
 /// REPOS_PAGED; the URL of a later page of it is kept in `calls/pages`.
+/// With APP_HELD naming the permissions one installation holds, a mint
+/// whose body asks a permission beyond them is refused with curl's own
+/// exit for a refused answer, as GitHub refuses one it was never given
+/// (#5118).
 const CURL: &str = r#"case " $* " in *" -K - "*) cat >>"$T/calls/auth" ;; esac
 [ -z "${CURL_FAILS:-}" ] || exit 22
 case "$*" in
-*access_tokens*) if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
+*access_tokens*)
+  if [ -n "${APP_HELD:-}" ]; then
+    all=$*
+    body=${all#*--data }
+    body=${body%% *}
+    perms=
+    case "$body" in *'"permissions":{'*)
+      perms=${body#*\"permissions\":\{}
+      perms=${perms%%\}*} ;;
+    esac
+    for pair in ${perms//,/ }; do
+      k=${pair%%:*}
+      k=${k//\"/}
+      case " $APP_HELD " in *" $k "*) ;; *) exit 22 ;; esac
+    done
+  fi
+  if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
   n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
   printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)"; fi ;;
 */repos/*/installation*) printf "{\"id\":174742089}" ;;
@@ -469,38 +489,58 @@ fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothi
 }
 
 /// The body of each mint curl was asked for, in order: the word after
-/// `--data` on its line, or the empty word for a mint that sent none.
+/// `--data` on its line, or the empty word for a mint that asked
+/// nothing — the host's own, whose body is the empty object (#5118).
 fn mint_bodies(w: &World) -> Vec<String> {
     w.calls("curl")
         .lines()
         .filter(|l| l.contains("access_tokens"))
         .map(|l| {
-            l.split_once("--data ")
+            let word = l
+                .split_once("--data ")
                 .and_then(|(_, rest)| rest.split(' ').next())
-                .unwrap_or("")
-                .to_string()
+                .unwrap_or("");
+            if word == "{}" {
+                String::new()
+            } else {
+                word.to_string()
+            }
         })
         .collect()
 }
 
-// #3338: every token is narrowed. The host's own token, the one the gh
-// shim, the dispatcher, the cycle supervisor and the console ask for with
-// no flag, names TEHAS_REPO alone with the manifest's permissions.
+// #3338 and #5118: the tokens that may not get what the installation
+// holds are narrowed. The host's own token — the one the gh shim, the
+// dispatcher, the cycle supervisor and the console ask for with no flag,
+// and the setup check mints — asks nothing: the App's permissions are
+// its bound, and an ask naming more would leave an App made with fewer
+// without any token at all.
 #[test]
-fn the_hosts_own_token_is_narrowed_to_the_product_and_the_manifests_permissions() {
-    let w = host("narrowed");
+fn the_hosts_own_token_is_minted_with_an_empty_ask() {
+    let w = host("asks-nothing");
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        mint_bodies(&w),
-        [
-            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#
-        ]
-    );
+    assert_eq!(mint_bodies(&w), [""]);
 }
 
 #[test]
-fn each_flag_mints_its_callers_body_and_none_mints_without_one() {
+fn the_hosts_own_token_mints_on_an_app_that_holds_less_than_the_table() {
+    // GitHub answers a mint that asks a permission the installation was
+    // never given with a refusal and no token ("the permissions requested
+    // are not granted to this installation", #5118). The stub enforces
+    // that rule against the installation named in APP_HELD: the setup
+    // check, which mints the host's own token, must pass on an App made
+    // without Actions, Checks and commit statuses.
+    let w = host("held");
+    w.set_env(&["APP_HELD=contents issues pull_requests metadata"]);
+    let r = token(&w, "--check");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "it reaches acme/widget");
+    assert_eq!(mint_bodies(&w), [""]);
+}
+
+#[test]
+fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
     let w = host("each-flag");
     w.instance(&[APP[0], APP[1], "TEHAS_RELEASE_REPO=tehas-co/releases"]);
     for words in ["", "--cycle", "--session", "--access", "--release"] {
@@ -510,7 +550,7 @@ fn each_flag_mints_its_callers_body_and_none_mints_without_one() {
     assert_eq!(
         mint_bodies(&w),
         [
-            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#,
+            "",
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"metadata":"read"}}"#,
