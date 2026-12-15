@@ -1,8 +1,8 @@
 //! The plugin engine (plugin spec 2.0.0, part 1): StarlingMonkey as one
 //! component of the plugin world, into which a plugin's JavaScript is
 //! loaded as text, one script an instance. The release carries its bytes
-//! (`libexec/engine/engine.wasm`) and the repository pins their sha256
-//! (`api/engine/pin`); the operator compiles no other.
+//! and the repository pins their sha256 (`api/engine/pin`); the operator
+//! compiles no other.
 //!
 //! It asks the operator for more than the plugin world: random bytes, the
 //! wall clock and a steady clock. The steady clock is a counter that moves
