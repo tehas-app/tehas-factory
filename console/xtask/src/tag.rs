@@ -4,10 +4,8 @@
 //!
 //! The steps run in the order the script has always run them, with the same
 //! lines on stderr and the tag alone on stdout. The code host, its pull
-//! requests and the upstream work of a polyfill are asked through
-//! [`CodeHost`]: the wiring gives [`Operator`], which asks every question
-//! as the operator's shell does, on a plain call of its own gh, and a test
-//! answers from the ports' fake.
+//! requests and the upstream work of a polyfill are asked through the ports,
+//! as the operator, on the code host the program's wiring gives ([`CodeHost`]).
 //! git, gh for the release gate's runs, docker, the console's
 //! `rukas`, scripts/polyfills.sh, scripts/pins.sh, scripts/verify.sh and
 //! the head's scripts/collect-changelog.sh are still the programs that do
@@ -29,7 +27,7 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::version::{self, Stage as Pre};
-use tehas_ports::{At, Body, Bound, Branch, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX};
+use tehas_ports::{At, Body, Branch, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX};
 
 thread_local! {
     /// The lines a test listens for, kept in place of stderr.
@@ -71,18 +69,14 @@ fn heard() -> String {
     })
 }
 
-/// What tag-release asks the code host: the project a remote names, the
-/// pull requests of a project, and the upstream work a polyfill stands in
-/// for. The ports' shapes cross this seam; how it is asked is the
-/// implementor's: [`Operator`] on plain gh calls, a test on the fake.
+/// The code hosts tag-release asks, as the program's wiring makes them.
 pub trait CodeHost {
-    /// The project `owner/name` the remote at `url` names; None when it
-    /// names no project of the code host.
+    /// The project `owner/name` a git remote names; None when it names no
+    /// project of the code host.
     fn project_of(&self, url: &str) -> Option<String>;
 
-    /// The open pull requests of `project`, newest first: head branch and
-    /// link, at most `bound` of them. Err says why there is no answer.
-    fn open_pulls(&self, project: &str, bound: Bound) -> Result<Vec<(Branch, WebLink)>, String>;
+    /// The open pull requests of `project`: each one's head branch and link.
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String>;
 
     /// The state of one pull request; None when it cannot be found.
     fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState>;
@@ -97,16 +91,14 @@ pub trait CodeHost {
 /// gh's own name for the branch a pull request merges from.
 const HEAD: &str = "headRefName";
 
-/// The code host asked as the operator of the shell that runs the tag: the
-/// gh of its PATH answers every question of [`CodeHost`] in one call, each
-/// within the forge's call bound. tag-release acts for no factory, so gh
-/// asks as the operator and holds no token of its own.
+/// Every question is the operator's own, as the gh of the operator's shell
+/// asked them.
 pub struct Operator {
     runner: std::cell::RefCell<tehas_core::forge::Bounded>,
 }
 
 impl Operator {
-    /// gh of the operator's PATH, every call in the forge's bound.
+    /// gh of the operator's PATH, each call in the forge's bound.
     pub fn new() -> Operator {
         Operator {
             runner: std::cell::RefCell::new(tehas_core::forge::Bounded::new(
@@ -128,14 +120,21 @@ impl Operator {
     }
 }
 
-/// The project `owner/name` of the answer to `gh repo view --json url`, its
-/// host taken off. None when the answer names no project a code host could
-/// hold; the caller stops on None, nothing is guessed.
+/// The project of the answer to `gh repo view --json url`, host and scheme
+/// taken off. None when it names no project a code host could hold.
 fn read_project(out: &str) -> Option<String> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
-    let link = v.get("url")?.as_str()?;
-    let (_, rest) = strip_folded(link, "https://")?.split_once('/')?;
-    let (owner, name) = parts(rest)?;
+    let path = v.get("url")?.as_str()?;
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = strip_folded(path, "https://")?;
+    let path = match path.len().checked_sub(4) {
+        Some(at) if path.is_char_boundary(at) && path[at..].eq_ignore_ascii_case(".git") => {
+            &path[..at]
+        }
+        _ => path,
+    };
+    let (_, path) = path.split_once('/')?;
+    let (owner, name) = parts(path)?;
     Some(format!("{owner}/{name}"))
 }
 
@@ -146,10 +145,7 @@ fn strip_folded<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
         .then(|| &text[prefix.len()..])
 }
 
-/// `owner` and `name` of a repository a code host could hold: one `/`; an
-/// owner of letters, digits and inner single dashes, at most 39; a name of
-/// letters, digits, `-`, `_` and `.`, at most 100, not `.` or `..`, not
-/// ending in `.git`; neither starting with a dash.
+/// `owner` and `name` of a repository a code host could hold, or None.
 fn parts(repo: &str) -> Option<(&str, &str)> {
     let (owner, name) = repo.split_once('/')?;
     let owner_ok = !owner.is_empty()
@@ -172,24 +168,23 @@ fn parts(repo: &str) -> Option<(&str, &str)> {
     (owner_ok && name_ok).then_some((owner, name))
 }
 
-/// The open pull requests of the answer to `gh pr list --json url,head`:
-/// each one's head branch and link. None for an answer that is not a list,
-/// or holds one with no head or no link.
+/// The open pull requests of the answer to `gh pr list`: head branch and
+/// link. None for an answer that is not a list of pull requests.
 fn read_pulls(out: &str) -> Option<Vec<(Branch, WebLink)>> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
     let mut pulls = Vec::new();
     for r in v.as_array()? {
-        let head = Branch::new(r.get(HEAD)?.as_str()?).ok()?;
-        let link = WebLink::new(r.get("url")?.as_str()?).ok()?;
+        let text = |k: &str| r.get(k).and_then(Value::as_str);
+        let head = Branch::new(text(HEAD)?).ok()?;
+        let link = WebLink::new(text("url")?).ok()?;
         pulls.push((head, link));
     }
     Some(pulls)
 }
 
-/// When a state the answer does not date happened: the tag reads only
-/// which state a pull request is in.
+/// When a state the answer does not date happened.
 fn dated_now() -> At {
-    At::new(tehas_core::time::now())
+    tehas_ports::At::new(tehas_core::time::now())
 }
 
 impl CodeHost for Operator {
@@ -200,8 +195,8 @@ impl CodeHost for Operator {
         read_project(&out)
     }
 
-    fn open_pulls(&self, project: &str, bound: Bound) -> Result<Vec<(Branch, WebLink)>, String> {
-        let limit = bound.get().to_string();
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
+        let limit = ALL_MAX.get().to_string();
         let fields = format!("url,{HEAD}");
         let out = self.ask(
             &[
@@ -229,14 +224,19 @@ impl CodeHost for Operator {
             )
             .ok()?;
         let v: Value = serde_json::from_str(out.trim()).ok()?;
-        let state = match v.get("state")?.as_str()? {
+        let text = |k: &str| v.get(k).and_then(Value::as_str);
+        let state = match text("state")? {
             "OPEN" => ChangeState::Open,
             "MERGED" => ChangeState::Merged {
+                // the tag reads which state a pull request is in, not when.
                 at: dated_now(),
                 by: None,
                 commit: None,
             },
-            "CLOSED" => ChangeState::Closed { at: dated_now() },
+            "CLOSED" => ChangeState::Closed {
+                // nor by whom, nor which commit closed it.
+                at: dated_now(),
+            },
             _ => return None,
         };
         Some(state)
@@ -1288,7 +1288,7 @@ impl Ctx<'_> {
     /// said, 1.
     fn open_pr(&self, prefix: &str) -> Result<String, u8> {
         let project = self.project()?;
-        match self.code_host.open_pulls(&project, ALL_MAX) {
+        match self.code_host.open_pulls(&project) {
             Ok(open) => Ok(open
                 .into_iter()
                 .find(|(head, _)| head.as_str().starts_with(prefix))

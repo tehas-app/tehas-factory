@@ -347,9 +347,7 @@ struct Remote {
     up_world: std::cell::RefCell<World>,
 }
 
-/// The code host of a fixture: the ports' fake answering every question of
-/// [`CodeHost`]. `code` answers for the project the remote names, `up` for
-/// the upstream of a polyfill.
+/// The code host of a fixture: the ports' fake answering every question.
 struct Asks {
     code: World,
     up: World,
@@ -361,8 +359,6 @@ impl Asks {
     }
 }
 
-/// The actor and the caller the fixture's handles ask as: tag-release acts
-/// for no factory, so the operator's own.
 const BY: Actor = Actor::Operator;
 const CALLER: Caller = Caller::new("tag-release");
 
@@ -371,14 +367,14 @@ impl CodeHost for Asks {
         Some(PROJECT.to_string())
     }
 
-    fn open_pulls(&self, project: &str, bound: Bound) -> Result<Vec<(Branch, WebLink)>, String> {
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
         let filter = ChangeFilter {
             states: ChangeStates::Open,
             ..Default::default()
         };
         self.site(project)
             .code_host(&BY, CALLER)
-            .and_then(|mut c| c.changes(&filter, bound))
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
             .map(|whole| {
                 whole
                     .items()
@@ -508,13 +504,9 @@ impl Remote {
         )
     }
 
-    /// The code host the task asks: the ports' fake, over the fixture's
-    /// two worlds.
     fn asks(&self) -> Asks {
-        Asks {
-            code: self.code.clone(),
-            up: self.up_world.borrow().clone(),
-        }
+        let (code, up) = (self.code.clone(), self.up_world.borrow().clone());
+        Asks { code, up }
     }
 
     /// What the task runs, as the operator's environment would name it: no
