@@ -12,6 +12,7 @@ pub mod channel;
 pub mod day;
 #[cfg(feature = "mask")]
 pub mod dist;
+pub mod door;
 pub mod draft;
 pub mod enablement;
 pub mod exec;

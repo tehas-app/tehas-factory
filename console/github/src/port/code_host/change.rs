@@ -212,7 +212,7 @@ impl GitHub {
     /// reference names, is this project's by `is_here_id` alone: a second
     /// id learned anywhere in the read tears it, and the whole read is
     /// `Unread(Inconsistent)`.
-    fn ask_change(
+    pub(super) fn ask_change(
         &mut self,
         no: ChangeNo,
         ids: &[String],
@@ -808,7 +808,7 @@ struct Actor {
 type Edit = (Option<At>, Option<Account>);
 
 /// What GraphQL gives of the pull request, read.
-struct Node {
+pub(super) struct Node {
     /// The head and the time GitHub last saw the pull request change, as
     /// this answer gives them.
     head: String,
@@ -990,7 +990,7 @@ pub(super) fn author(user: Option<&User>, bot: Option<&Bot>) -> Option<Account> 
 
 /// A node id GitHub gives: letters, digits, `_` and `-`, so it goes in a
 /// question as it is.
-fn is_node_id(id: &str) -> bool {
+pub(super) fn is_node_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
         && id

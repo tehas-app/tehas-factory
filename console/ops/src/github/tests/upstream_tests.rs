@@ -67,7 +67,7 @@ fn kept_dir(home: &TestDir, t: TokenDir) -> std::path::PathBuf {
 /// the process's, so one law holds it at a time (the `API` lock).
 struct Env;
 
-fn env_names() -> [&'static str; 12] {
+fn env_names() -> [&'static str; 13] {
     [
         "TEHAS_HOME",
         "TEHAS_REPO",
@@ -78,6 +78,7 @@ fn env_names() -> [&'static str; 12] {
         "TEHAS_READ_ONLY",
         "TEHAS_RELEASE_REPO",
         "TEHAS_GITHUB_RENEW_EVERY",
+        "TEHAS_TEST_FEATURES",
         "GH_TOKEN",
         "TEHAS_GH_TOKEN",
         tehas_core::sandbox::CYCLE_TOKEN,
@@ -967,6 +968,54 @@ fn give_session_tokens_with_an_upstream_named_gives_the_container_its_mint_alone
     assert_eq!(
         fs::read_to_string(kept.join("token")).unwrap().trim(),
         PLANTED
+    );
+    assert!(kept.join(UPSTREAM_MARK).exists());
+}
+
+/// On a host that keeps the adapter host and names an upstream, core
+/// mints the session's token in the starting process, through the port:
+/// the container's name holds the minted token alone, no name of the
+/// App's own stands in the environment, the App answered nothing at all,
+/// and the mint is kept in the session's directory under the upstream
+/// mark (tehas-factory #4986).
+#[test]
+fn give_session_tokens_on_a_host_that_keeps_the_adapter_mints_through_the_port() {
+    let d = law_dir("give-served");
+    let (rig, sock) = rig_with(vec![yes()]);
+    law(&[SLUG, INSTALLED, MINTED], |f| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        // The adapter host stands for this home: the feature names it and
+        // its program is in the home's libexec, beside the socket
+        // directory the upstream law already gave.
+        std::env::set_var(tehas_core::features::TEST_VAR, "adapter");
+        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
+        fs::create_dir_all(d.join("libexec")).unwrap();
+        fs::write(d.join("libexec/tehas-adapter"), "").unwrap();
+        std::env::set_var("GH_TOKEN", "ghs_stale_app");
+        std::env::set_var(tehas_core::sandbox::CYCLE_TOKEN, "ghs_stale_cycle");
+        assert_eq!(give_session_tokens("tehas dev"), Ok(()));
+        assert!(
+            std::env::var("GH_TOKEN").is_err(),
+            "a name of the App's own stood in the environment"
+        );
+        assert_eq!(
+            std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
+                .ok()
+                .as_deref(),
+            Some(PLANTED),
+            "the container's name does not hold the minted token"
+        );
+        assert_eq!(rig.ask().len(), 1, "the session's mint was not asked once");
+        assert!(
+            f.hits.lock().unwrap().is_empty(),
+            "the App was asked on the host that keeps the adapter"
+        );
+    });
+    let kept = kept_dir(&d, TokenDir::Session);
+    assert_eq!(
+        fs::read_to_string(kept.join("token")).unwrap().trim(),
+        PLANTED,
+        "the minted token is not kept beside the mount the container reads"
     );
     assert!(kept.join(UPSTREAM_MARK).exists());
 }

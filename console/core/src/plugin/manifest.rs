@@ -244,6 +244,21 @@ pub struct Hook {
     pub entry: String,
 }
 
+/// The point a plugin holds to stand before a cycle starts, asked as the
+/// whole word of its `at`.
+pub const CYCLE_STARTED: &str = "hook:before:cycle.started";
+
+/// The hooks that stand before a cycle starts: the ones the poll's gate
+/// asks the door of (part 1.2). The point is read by its whole word, so a
+/// manifest that holds no hook at `hook:before:cycle.started` gates nothing.
+pub fn cycle_started_hooks(m: &Manifest) -> Vec<Hook> {
+    m.hooks
+        .iter()
+        .filter(|h| h.at == CYCLE_STARTED)
+        .cloned()
+        .collect()
+}
+
 /// One module of `wasm` or `view_wasm` (spec 2.2 :428-429, part 1.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
@@ -3798,6 +3813,42 @@ mod tests {
             "needs the ask hook:before:cycle.started",
         );
         let _ = one;
+    }
+
+    /// The gate of a cycle start: of a manifest's hooks the poll's gate
+    /// step selects the ones that stand before a cycle starts, by the
+    /// point's whole word, and nothing else.
+    #[test]
+    fn the_gate_of_a_manifest_selects_the_cycle_started_hooks() {
+        use super::{cycle_started_hooks, Hook};
+        let two = json!([
+            {"at": "hook:after:change.offered", "entry": "dist/hook/after.js"},
+            {"at": "hook:before:cycle.started", "entry": "dist/hook/before.js"}]);
+        let mut asks: Vec<String> = serde_json::from_str::<Value>(&full()).unwrap()["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        asks.push("hook:before:cycle.started".to_string());
+        let m = reads(&set(&set(&full(), "hooks", two), "asks", json!(asks)));
+        let gate = cycle_started_hooks(&m);
+        assert_eq!(gate.len(), 1, "one gate hook of two hooks");
+        assert_eq!(
+            gate[0],
+            Hook {
+                at: "hook:before:cycle.started".to_string(),
+                entry: "dist/hook/before.js".to_string(),
+            }
+        );
+        // The full manifest's one hook is the change-offered one: the gate
+        // selects nothing of it, so a plugin without the point never meets
+        // the door.
+        let plain = reads(&full());
+        assert!(
+            cycle_started_hooks(&plain).is_empty(),
+            "the plain manifest has no gate hook"
+        );
     }
 
     /// `source` names a folder, so a trailing slash is one spelling of it;

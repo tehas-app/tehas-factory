@@ -75,24 +75,6 @@ impl Limits {
     }
 }
 
-/// The limit a trapped run passed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cause {
-    Memory,
-    Time,
-    Fuel,
-}
-
-impl fmt::Display for Cause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Cause::Memory => "memory",
-            Cause::Time => "time",
-            Cause::Fuel => "fuel",
-        })
-    }
-}
-
 /// The error a growth past the cap traps with.
 #[derive(Debug)]
 pub(crate) struct OverMemory;

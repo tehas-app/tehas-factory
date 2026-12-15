@@ -619,7 +619,7 @@ fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
     match r.kind {
         routes::RouteKind::Rest => match under_repos(&segments, repository, &instance)
             || changes_search_page(r)
-            || account_read(&segments, r.method)
+            || account_read(&segments, r)
         {
             true => Ok(()),
             false => refused("a rest path is under /repos/ of the instance's repository alone, each place its own word"),
@@ -710,16 +710,20 @@ fn changes_search_page(r: &routes::Route) -> bool {
 
 /// Whether a rest path is one of the two account reads the rule admits
 /// (tehas-app/tehas-factory#4889): a GET to exactly `/user/<account id>`,
-/// the id a literal of decimal digits or a single variable, or a GET to
-/// exactly `/users/<login>`, the login a plain literal or a single
-/// variable: the word `user` or `users` as it is written, no percent
-/// escape, no segment deeper, and no method but a read, which every other
-/// path and verb keeps the `under_repos` refusal for. The account is one
-/// the call names, never a repository, so the instance holds nothing to
-/// hold it to: like a repository read, its request answers the origin's
-/// credential, the gate holding it unsent where the call cannot have one.
-fn account_read(segments: &[&str], method: Option<routes::Method>) -> bool {
-    if method != Some(routes::Method::Get) {
+/// the id a literal of decimal digits or a single variable the table
+/// declares `number` or `bigid`, or a GET to exactly `/users/<login>`,
+/// the login a plain literal or a single variable: the word `user` or
+/// `users` as it is written, no percent escape, no segment deeper, and no
+/// method but a read, which every other path and verb keeps the
+/// `under_repos` refusal for. A variable of any other declared type, or
+/// one the table never declares, could hold a login and reach another
+/// account's own endpoint under the call credential, so the rule refuses
+/// it. The account is one the call names, never a repository, so the
+/// instance holds nothing to hold it to: like a repository read, its
+/// request answers the origin's credential, the gate holding it unsent
+/// where the call cannot have one.
+fn account_read(segments: &[&str], r: &routes::Route) -> bool {
+    if r.method != Some(routes::Method::Get) {
         return false;
     }
     let [_, first, account] = segments else {
@@ -732,11 +736,25 @@ fn account_read(segments: &[&str], method: Option<routes::Method>) -> bool {
     };
     match *first {
         "user" => {
-            variable(account)
+            (variable(account) && declared_id(account, &r.variables))
                 || (!account.is_empty() && account.bytes().all(|b| b.is_ascii_digit()))
         }
         "users" => variable(account) || (!account.is_empty() && plain(account)),
         _ => false,
+    }
+}
+
+/// Whether the account segment `account` is the variable that `variables`
+/// declares with the ty word `number` or `bigid`, the two types whose
+/// every value is an account id. Any other declared type, a word with a
+/// trailing question mark or a list wrapper, and a name `variables` never
+/// declares are refused.
+fn declared_id(account: &str, variables: &[routes::Variable]) -> bool {
+    match account.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+        Some(name) => variables
+            .iter()
+            .any(|v| v.name == name && matches!(v.ty.as_str(), "number" | "bigid")),
+        None => false,
     }
 }
 

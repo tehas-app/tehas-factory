@@ -60,17 +60,33 @@ fn take_said(rc: i32, out: &str) -> Option<String> {
     Some(word(&doc, "why")).filter(|why| !why.is_empty())
 }
 
+/// A private repository answers the fetch of an issue's linked images only
+/// to a token, and the `attach` program reads one from `GH_TOKEN`. On the
+/// branch that keeps the adapter host the App's own token never stands
+/// there: core minted the session's token into the container's name, and
+/// the fetch of the same start takes that one (#4986). Where a token of
+/// the run's own already stands, the fetch keeps taking it.
+fn give_the_fetch_its_token(cmd: &mut Command) {
+    if var("GH_TOKEN").is_empty() {
+        let session = var(tehas_core::sandbox::CYCLE_TOKEN);
+        if !session.is_empty() {
+            cmd.env("GH_TOKEN", session);
+        }
+    }
+}
+
 // curl's own words go to the caller's terminal.
 fn take(bin: &Path, issue: &str, dir: &str, approved: &str) -> Result<(), String> {
-    let done = Command::new(bin)
-        .args(["issue", issue, dir, "--approved", approved, "--record", ""])
+    let mut cmd = Command::new(bin);
+    cmd.args(["issue", issue, dir, "--approved", approved, "--record", ""])
         .args(["--repo", &var("TEHAS_REPO")])
         .arg("--attach")
         .arg(bin)
         .args(["--images", &or("TEHAS_WORK_IMAGES", "1")])
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output();
+        .stderr(Stdio::inherit());
+    give_the_fetch_its_token(&mut cmd);
+    let done = cmd.output();
     let (rc, out) = done.map_or((127, Vec::new()), |o| {
         let rc = o.status.code();
         let rc = rc.unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
@@ -151,13 +167,14 @@ pub fn answer_images(dir: &str, text: &str, id: &str) -> Result<(String, String)
         }
         return Ok((String::new(), String::new()));
     };
-    let done = Command::new(&bin)
-        .args(["answer", dir, text, id, "--attach"])
+    let mut cmd = Command::new(&bin);
+    cmd.args(["answer", dir, text, id, "--attach"])
         .arg(&bin)
         .args(["--images", &or("TEHAS_WORK_IMAGES", "1")])
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output();
+        .stderr(Stdio::inherit());
+    give_the_fetch_its_token(&mut cmd);
+    let done = cmd.output();
     let (rc, out) = done.map_or((127, Vec::new()), |o| {
         let rc = o.status.code();
         let rc = rc.unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
@@ -313,5 +330,125 @@ mod tests {
         let none = br#"{"api":1,"ok":true,"verb":"said","text":null}"#;
         assert_eq!(said_text(none, b""), None);
         assert_eq!(said_text(b"{}\n{}", b""), None);
+    }
+
+    const SESSION_TOKEN: &str = "ghs_core_minted_session";
+    const APP_TOKEN: &str = "ghs_app_own";
+
+    /// The stub of the attachment program: it records the token its
+    /// environment gives it and answers as the program does, a private
+    /// repository refusing the fetch that carries no token.
+    fn stub_program(home: &Path) {
+        fs::create_dir_all(home.join("libexec")).expect("the libexec directory is made");
+        let bin = home.join("libexec/attach");
+        fs::write(
+            &bin,
+            r#"#!/bin/sh
+printf '%s' "${GH_TOKEN-}" > "$TEHAS_ATTACH_RECORD"
+if [ -z "${GH_TOKEN:-}" ]; then
+  printf '%s\n' '{"api":1,"ok":true,"verb":"issue","why":"the link could not be read: the repository is private"}'
+else
+  printf '%s\n' '{"api":1,"ok":true,"verb":"issue","why":null}'
+fi
+"#,
+        )
+        .expect("the stub is put");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("the stub runs");
+    }
+
+    /// One `issue_images` in a child of this test binary, with the law's
+    /// token names planted or taken away: the environment of a parallel
+    /// run is not one law's to set. The child's stub records the token it
+    /// was given and the child leaves one `rc=` line the law reads.
+    fn fetch_in_child(home: &Path, gh: Option<&str>, cycle: Option<&str>) -> (String, String) {
+        let record = home.join("token-seen");
+        let say = home.join("said");
+        let _ = fs::remove_file(&record);
+        let _ = fs::remove_file(&say);
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "attach::tests::the_child_fetches_the_images",
+            "--nocapture",
+        ])
+        .env("TEHAS_ATTACH_CHILD", "1")
+        .env("TEHAS_HOME", home)
+        .env("TEHAS_REPO", "acme/widget")
+        .env("TEHAS_ATTACH_RECORD", &record)
+        .env("TEHAS_ATTACH_DIR", home.join("images"))
+        .env("TEHAS_ATTACH_SAY", &say)
+        .env_remove("GH_TOKEN")
+        .env_remove(tehas_core::sandbox::CYCLE_TOKEN)
+        .stdin(Stdio::null());
+        if let Some(token) = gh {
+            cmd.env("GH_TOKEN", token);
+        }
+        if let Some(token) = cycle {
+            cmd.env(tehas_core::sandbox::CYCLE_TOKEN, token);
+        }
+        cmd.output().expect("the child runs");
+        (
+            fs::read_to_string(&say)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            fs::read_to_string(&record).unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn the_child_fetches_the_images() {
+        // Only the law below runs it with the marker; alone it is nothing.
+        if std::env::var("TEHAS_ATTACH_CHILD").is_err() {
+            return;
+        }
+        let dir = std::env::var("TEHAS_ATTACH_DIR").unwrap_or_default();
+        let line = match issue_images("7", &dir, "approved") {
+            Ok(()) => "rc=ok".to_string(),
+            Err(why) => format!("rc=err {why}"),
+        };
+        let _ = fs::write(
+            std::env::var("TEHAS_ATTACH_SAY").unwrap_or_default(),
+            format!("{line}\n"),
+        );
+    }
+
+    /// The fetch of the issue's images takes the token core minted: on
+    /// the branch that keeps the adapter host `GH_TOKEN` stands nowhere
+    /// and the session's mint in the container's name answers the private
+    /// repository. Where a token of the run's own stands, the fetch keeps
+    /// taking it, and a fetch given no token at all stops on the private
+    /// answer (#4986).
+    #[test]
+    fn the_fetch_of_the_images_takes_the_token_the_session_holds() {
+        let d = tehas_core::testdir::TestDir::new("attach-session-token");
+        stub_program(d.path());
+        // The served shape: no `GH_TOKEN`, the session's mint in the
+        // container's name: the fetch carries it and the private
+        // repository answers.
+        let (said, seen) = fetch_in_child(d.path(), None, Some(SESSION_TOKEN));
+        assert_eq!(said, "rc=ok", "the session's mint did not answer the fetch");
+        assert_eq!(
+            seen, SESSION_TOKEN,
+            "the fetch did not take the session's mint"
+        );
+        // The direct shape: the App's own stands in `GH_TOKEN` and the
+        // fetch keeps taking it, as it did.
+        let (said, seen) = fetch_in_child(d.path(), Some(APP_TOKEN), Some(SESSION_TOKEN));
+        assert_eq!(
+            said, "rc=ok",
+            "the run's own token no longer answers the fetch"
+        );
+        assert_eq!(
+            seen, APP_TOKEN,
+            "the fetch took another token than the run's own"
+        );
+        // No token at all: the private answer stops the fetch, named.
+        let (said, seen) = fetch_in_child(d.path(), None, None);
+        assert!(
+            said.starts_with("rc=err") && said.contains("private"),
+            "a fetch with no token did not stop on the private answer: {said}"
+        );
+        assert_eq!(seen, "", "a fetch with no token carried one");
     }
 }
