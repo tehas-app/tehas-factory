@@ -1,0 +1,2 @@
+import "./a9.js";
+export function run() { return 1; }

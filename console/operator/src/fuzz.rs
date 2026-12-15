@@ -33,6 +33,7 @@ use tehas_core::plugin::channel::{
     read_frame, Answer, Call, ChatAnswer as CoreAnswer, ErrorName, Frame, Reply, Request,
     ANSWER_MAX,
 };
+use tehas_core::plugin::dist::link;
 use tehas_plugin_api::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest, Message, Role};
 use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
@@ -43,7 +44,7 @@ use tehas_plugin_api::port::{Fs, Log};
 
 use crate::files::{Files, Roots};
 use crate::hostfns::{add_git, add_model};
-use crate::imports::Imports;
+use crate::imports::{interface, Imports};
 use crate::lines::{Lines, LINE_MAX, TOTAL_MAX};
 use crate::run::Operator;
 use crate::rundirs;
@@ -904,6 +905,66 @@ pub fn run_module(data: &[u8]) {
     assert_eq!(went_on, 7, "the run did not go on after its module call");
 }
 
+/// The body of the `link_join` target: the door's joiner of part 1 over
+/// a small file set, reached with its own reader. The bytes split on
+/// 0xFF: the first part is the text of the entry `dist/driver/main.js`,
+/// each later part the text of one further file, `dist/driver/a1.js`
+/// on. The entry imports every further file and each of them imports
+/// the next, so three parts already ask the joiner about a ring. The
+/// property: the joiner never panics, what it accepts ends with the
+/// driver it adds itself, what it refuses says why, and its own walk
+/// answers the same yes or no.
+pub fn link_join(bytes: &[u8]) {
+    const ENTRY: &str = "dist/driver/main.js";
+    let parts: Vec<&[u8]> = bytes.split(|b| *b == 0xFF).collect();
+    let last = parts.len() - 1;
+    let text = |i: usize| -> String {
+        let mut t = String::from_utf8_lossy(parts[i]).into_owned();
+        if i == 0 {
+            for k in 1..parts.len() {
+                t.push_str(&format!("import \"./a{k}.js\";\n"));
+            }
+        } else if last > 1 {
+            t.push_str(&format!("import \"./a{}.js\";\n", i % last + 1));
+        }
+        t
+    };
+    let file = |path: &str| -> Option<String> {
+        if path == ENTRY {
+            return Some(text(0));
+        }
+        let i = path
+            .strip_prefix("dist/driver/a")?
+            .strip_suffix(".js")?
+            .parse::<usize>()
+            .ok()?;
+        (i >= 1 && i <= last).then(|| text(i))
+    };
+    let Some(driver) = interface("driver") else {
+        return;
+    };
+    let Some((package, version)) = driver.split_once("/driver@") else {
+        return;
+    };
+    let joined = link::link(ENTRY, package, version, &file);
+    match &joined {
+        Ok(joined) => assert!(
+            joined.ends_with("export { tehas$driver as driver };\n"),
+            "an accepted join ends with no driver"
+        ),
+        Err(why) => assert!(!why.is_empty(), "a refusal says nothing at all"),
+    }
+    // The walk and the join agree: what the walk refuses the join cannot
+    // have joined. The join may refuse more: an entry that exports no run
+    // walks and joins no.
+    if joined.is_ok() {
+        assert!(
+            link::reaches(ENTRY, &file).is_ok(),
+            "the join joined what its own walk refused"
+        );
+    }
+}
+
 #[cfg(test)]
 mod corpora {
     //! The fixed corpora of #3352, run as ordinary tests in CI: every file
@@ -914,7 +975,8 @@ mod corpora {
     //! nightly runs are the fuzz workspace's; this is the floor.
 
     use super::{
-        door_ask, fs_open, git_show, log_lines, model_chat, run_clean, run_module, wasm_load,
+        door_ask, fs_open, git_show, link_join, log_lines, model_chat, run_clean, run_module,
+        wasm_load,
     };
     use std::path::PathBuf;
 
@@ -950,6 +1012,11 @@ mod corpora {
     #[test]
     fn the_door_ask_corpus_reads_and_writes_the_same_asks() {
         run("door_ask", door_ask);
+    }
+
+    #[test]
+    fn the_link_join_corpus_joins_or_refuses_with_words() {
+        run("link_join", link_join);
     }
 
     #[test]
