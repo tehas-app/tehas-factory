@@ -598,7 +598,7 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
     }
     // A plugin never fetched here has no repository at all: with the
     // record already read as no fetch, the clean reading that the path
-    // is simply not there closes the window. Any other reading of the
+    // is simply not there opens the window. Any other reading of the
     // path is an answer failing.
     let repo = home.join("plugins").join(&pin.name).join("repo.git");
     match fs::metadata(&repo) {
@@ -610,11 +610,11 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
         }
         Ok(_) => {}
     }
-    // A clean absence is the code and the silence: the damaged
-    // repository of a fetched plugin fails this check with the code of
-    // a missing object, and says so, or fails it silent like a missing
-    // object indeed. Words on a silent answer, another code, or no code
-    // at all is the check going blind, which opens no window.
+    // A clean absence is the code and the silence: a damaged repository
+    // of a fetched plugin can fail this check with the code of a missing
+    // object, with words or without. Words on a silent answer, another
+    // code, or no code at all is the check going blind, which opens no
+    // window.
     let cmd = Cmd::git(
         Git::Local,
         fetch::git(
