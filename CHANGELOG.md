@@ -19,6 +19,89 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.1.0 (2026-12-15)
+
+tehas 2.1 lets a program follow a factory as closely as a person can, ships as one signed tarball, and starts its agents faster. GitHub works as in 2.0: every factory keeps the GitHub code built into tehas.
+
+### Changes
+
+What 2.1 changes from 2.0.x:
+
+- `tehas status --json` answers everything the front page shows, `tehas console <issue> --after <next> --json` follows a cycle from its start with each line once, and `tehas epics` and `tehas preview --json` print the open epics and the previews (tehas-app/tehas-factory#3897).
+- The harness has its own name in the answers: `versions.harness` and `checks.harness` take the place of `versions.rukas` and `checks.rukas` (tehas-app/tehas-factory#4241).
+- A release is one tarball for each architecture with its checksum and its signature. The installer, the front, the plugin lists and the engine are inside it and are no longer downloads of their own.
+- A first install is one command. It checks the checksum and the signature of the release before it runs anything from it ([Start](/start)).
+- The agents of a cycle load from prebuilt bundles and start in about a second, where they took about 14 (tehas-app/tehas-factory#4245).
+- tehas follows the 1.0 line of pi-rukas. The classic driver stays the default (tehas-app/tehas-factory#4445).
+- `tehas dispatch --once` runs one poll and ends (tehas-app/tehas-factory#4441).
+- While an update still has to build the sandbox image, no cycle starts. The starts go on by themselves after the build (tehas-app/tehas-factory#5115).
+- A comment that says why an approval was refused is written once, not on every poll (tehas-app/tehas-factory#4022).
+- The front page is at `/` alone. `/floor` is gone.
+- A release carries the GitHub plugin v1.0.0 and checks its package. No factory runs on it yet (see Known issues).
+- The pinned tools moved, Node 26, Pi 1.10, Playwright 1.66 and Rust 1.100 among them. `host/versions.env` has them all.
+
+### Known issues
+
+- A factory that names an adapter upstream finds no work. That path is still being built, and a factory that has to work names no upstream (tehas-app/tehas-factory#5102, tehas-app/tehas-factory#5103, tehas-app/tehas-factory#5104).
+- No plugin runs its own code on a host: no release carries the program that does it. With the `plugins` switch on, a pinned plugin whose manifest names a start hook holds every start. Leave it unpinned, name it in `TEHAS_PLUGINS_OFF`, or clear a start with `tehas phase lift <issue>` (tehas-app/tehas-factory#3298).
+- After a sandbox image that failed to build, or one built by hand, no cycle starts until `tehas update --pending` has ended well, and the log does not name that command (tehas-app/tehas-factory#5125).
+- A queue of more than 200 watched issues is cut there, with a warning (tehas-app/tehas-factory#3912).
+
+### Still being built
+
+- The plugin line, the remote runner, work orders and adapter egress are in the code and off. A setting or a command of the last three stops with 78 and says so.
+
+### Adopter action
+
+Before the update:
+
+- Take a `TEHAS_ADAPTER` line out of `instance.env`, whatever its value, `off` and `0` too. 2.0 took those two, 2.1 refuses them.
+- If `instance.env` sets its own `PI_RUKAS_FOLLOW` to a line before 0.17, set it to `release:1.0` or take the line out. An older pi-rukas does not know the classic driver by the name 2.1 asks for, and every cycle of it is refused with 78.
+- On a host that industry runs, use industry v2.1.0 or newer, never v2.1.0-rc.1: that one takes the App key of a factory away (tehas-app/tehas-industry#2834).
+
+- Only on a host that runs a candidate from v2.1.0-beta.7 to v2.1.0-rc.3 with `TEHAS_PLUGIN=on`: set it to `off` in `instance.env`, update, then set it to `on` again and run `tehas update` once more. The candidate refuses the plugin's package otherwise, before anything changes (tehas-app/tehas-factory#5148).
+
+After the update:
+
+- Run `bootstrap.sh user` as the tehas user, from the checkout the update names. The pinned tools moved and follow only then. Until it has run, `tehas update --check` says that the dependencies are not OK.
+- An own `sandbox.Dockerfile` that runs `docker` installs the client itself now: the sandbox base no longer has it (tehas-app/tehas-factory#4245).
+- Read `versions.harness` and `checks.harness` in a program that read `versions.rukas` or `checks.rukas`, and `harness` in the MCP answer `factory_status`.
+- Take the installer, the front, the plugin lists and the engine from the tarball, under `tehas-<tag>/`, in a script that downloaded them by name.
+- Point a link to `/floor` at `/`.
+- Install `musl-tools` on a host that builds tehas from a checkout, or run `bootstrap.sh` there, which does it.
+
+The candidates below and the list under "All changes of 2.1" hold every change by its number.
+
+## All changes of 2.1
+
+### Changes
+
+- A release ships the adapter component of the GitHub plugin's
+  `v1.0.0` in place of `v1.0.0-rc.10`.
+  The path through the plugin is still off by default and still being
+  built: every factory uses the GitHub code built into tehas.
+
+### Adopter action
+
+None.
+
+### Changes
+
+- `tehas update` on a host with `TEHAS_PLUGIN=on` takes the GitHub plugin's
+  package again. The release's default entry named the hash of the package's
+  index in place of the hash of its `dist/`, so every update with plugins on
+  ended with exit 1, `the entry package ... is refused: its sha256 ... does
+  not match the entry's ...`, before anything on the host changed. The release
+  gate now makes the same check of the published package.
+
+### Adopter action
+
+Only for a host that runs v2.1.0-beta.7 to v2.1.0-rc.3 with `TEHAS_PLUGIN=on`:
+the release it runs makes the check, so it refuses this update too. Set
+`TEHAS_PLUGIN=off` in `instance.env`, run `tehas update`, set it to `on` again
+and run `tehas update` once more. Setting it in the environment alone does
+nothing. Any other host has nothing to do.
+
 ### Changes
 
 - A start refused because a plugin's filed files changed now parks with the reason `plugin-files-changed` instead of the general reason of an exit 4, and the dispatcher's hold names it (#2751).
