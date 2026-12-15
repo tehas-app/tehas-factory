@@ -6,7 +6,7 @@
 //! a query rooted at the instance's repository, at `search`, at `viewer`
 //! or at `nodes(ids:)`, names no fragment spread, aliases no proof key,
 //! classifies every response key, and selects its references' identity.
-//! On top of it: the own replay of all 58 operations, a synthesized own
+//! On top of it: the own replay of all 59 operations, a synthesized own
 //! answer per operation that passes the host's request path byte equal,
 //! and every recorded GraphQL answer of the factory's own tests among
 //! them.
@@ -124,7 +124,7 @@ fn classified(name: &str) -> bool {
 /// classifies it here. `A` is the anchored root the request proves, `N`
 /// the ids by `nodes(ids:)`, `R` reference positions of stubs alone,
 /// `V` the credential's own account.
-const GROUPS: [(&str, &str); 58] = [
+const GROUPS: [(&str, &str); 59] = [
     ("BoardMoreFiles", "A"),
     ("BodiesHistory", "A"),
     ("BodyEdit", "A"),
@@ -152,6 +152,7 @@ const GROUPS: [(&str, &str); 58] = [
     ("BoardPullsFiles", "A R"),
     ("ChangeEdits", "A R"),
     ("DeltaPulls", "A R"),
+    ("DeltaPullsOldest", "A R"),
     ("IssueBlockers", "A R"),
     ("IssueEvents", "A R"),
     ("IssueEventsLast", "A R"),
@@ -696,7 +697,7 @@ fn root_law(p: &Parsed) -> Result<(), String> {
     Ok(())
 }
 
-/// The classification law: the corpus is the 58 operations the groups
+/// The classification law: the corpus is the 59 operations the groups
 /// list, each a query whose roots the request anchors, with no named
 /// fragment spread, no alias that is or shadows a proof key, every
 /// object-valued key classified, every reference branch selecting its
@@ -706,7 +707,7 @@ fn root_law(p: &Parsed) -> Result<(), String> {
 #[test]
 fn every_operation_of_the_corpus_is_classified() {
     let ops = corpus().expect("the corpus reads");
-    assert_eq!(ops.len(), GROUPS.len(), "the corpus is 58 operations");
+    assert_eq!(ops.len(), GROUPS.len(), "the corpus is 59 operations");
     let listed: BTreeMap<&str, &str> = GROUPS.into_iter().collect();
     for p in &ops {
         let group = *listed
@@ -760,7 +761,7 @@ fn all_keys(sel: &Selection) -> Vec<String> {
 }
 
 // ------------------------------------------------------------ the own
-// replay of all 58 operations.
+// replay of all 59 operations.
 
 /// The number that answers every `databaseId` of a synthesized answer,
 /// the root's and every reference's: they are equal, so each reference
@@ -969,14 +970,14 @@ fn own_answer_of(p: &Parsed) -> String {
     format!("{{{top}}}")
 }
 
-/// The own replay of all 58 operations: a synthesized own answer per
+/// The own replay of all 59 operations: a synthesized own answer per
 /// operation, from its parsed selection, passes the host's request path
 /// byte equal. The four reads of `nodes(ids:)` answer as none of their
 /// ids resolved, with their errors beside them, and pass.
 #[test]
 fn every_operation_replays_own_through_the_host() {
     let ops = corpus().expect("the corpus reads");
-    assert_eq!(ops.len(), 58);
+    assert_eq!(ops.len(), 59);
     for p in &ops {
         let body = own_answer_of(p);
         let why = refused_persisted_answer(body.as_bytes(), Some(REPO));
