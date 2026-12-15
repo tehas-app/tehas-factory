@@ -3687,14 +3687,14 @@ mod tests {
                     "metadata": "read",
                     "actions": "read",
                     "checks": "read",
-                    "statuses": "write"
+                    "statuses": "read"
                 })
             );
             assert_eq!((dir, lookup), (TokenDir::App, TokenDir::App));
         }
         assert_eq!(
             writer().body(),
-            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#
         );
     }
 

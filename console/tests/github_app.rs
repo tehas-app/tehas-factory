@@ -494,7 +494,7 @@ fn the_hosts_own_token_is_narrowed_to_the_product_and_the_manifests_permissions(
     assert_eq!(
         mint_bodies(&w),
         [
-            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#
         ]
     );
 }
@@ -510,7 +510,7 @@ fn each_flag_mints_its_callers_body_and_none_mints_without_one() {
     assert_eq!(
         mint_bodies(&w),
         [
-            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"metadata":"read"}}"#,

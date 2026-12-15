@@ -1091,7 +1091,7 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
         let bodies = f.sent(MINTED.0);
         assert_eq!(bodies.len(), 2, "one mint for each token");
         assert!(
-            bodies[0].contains("statuses") && bodies[0].contains("write"),
+            bodies[0].contains(r#""statuses":"read""#),
             "the command's token was not minted on the writer's table: {}",
             bodies[0]
         );
@@ -1211,7 +1211,7 @@ fn the_direct_path_answers_every_ask_as_it_did() {
                 .expect("the first mint body")
                 .clone();
             assert!(
-                first.contains("statuses") && first.contains("write"),
+                first.contains(r#""statuses":"read""#),
                 "the no flag ask minted another table: {first}"
             );
             assert_eq!(f.count(MINTED.0), 5, "one mint per ask that makes one");
