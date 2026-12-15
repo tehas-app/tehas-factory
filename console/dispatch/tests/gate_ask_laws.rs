@@ -1653,15 +1653,19 @@ fn the_bound_running_out_midway_holds_only_the_asks_that_never_went() {
 /// A gated manifest hooking the point at a given entry, with the module
 /// list the manifest carries when the law names one. Laws that speak of
 /// what the door can compile give the entry and the list they need.
-fn manifest_hooking(entry: &str, wasm: Option<Value>) -> String {
+fn manifest_hooking(entry: &str, modules: Option<&[(&str, &str)]>) -> String {
     let mut m = json!({
         "plugin": 2, "spec": "2.0.0-r8", "name": PLUGIN, "label": "Guard",
         "asks": ["product", "hook:before:cycle.started"],
         "driver": DRIVER, "timeout": 30,
         "hooks": [{"at": "hook:before:cycle.started", "entry": entry}],
     });
-    if let Some(w) = wasm {
-        m["wasm"] = w;
+    if let Some(mods) = modules {
+        m["wasm"] = mods
+            .iter()
+            .map(|(name, path)| (name.to_string(), json!({ "path": *path })))
+            .collect::<serde_json::Map<String, Value>>()
+            .into();
     }
     m.to_string()
 }
@@ -1708,7 +1712,7 @@ fn a_gated_hook_entry_the_manifest_does_not_list_holds_the_start() {
     let door = a_door("hook-unlisted", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_hooking(
         "dist/wasm/rogue.wasm",
-        Some(json!({"gate": {"path": "dist/wasm/kept.wasm"}})),
+        Some(&[("gate", "dist/wasm/kept.wasm")][..]),
     ));
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert!(
