@@ -192,7 +192,8 @@ the host knows that an agent can print: each name and address in
 ordinary words. The bot's noreply email that `tehas setup` writes as git's
 identity is a public address, and a name that is a piece of a private key's
 header or footer line is a word the mask must keep: both are left out of the
-masked names. Every other name that holds `*`, `[` or `]` is refused, and the
+masked names. A git email that is not the bot noreply address is still
+masked. Every other name that holds `*`, `[` or `]` is refused, and the
 command stops: those are the characters the mask writes. They are names,
 not secrets: a token is never on a command line.
 

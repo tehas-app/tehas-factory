@@ -1979,9 +1979,9 @@ above.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
   feature and are frozen with it in `api/surface-2.1.txt`.
 - `tehasbot github-token --access`, the gate's token, belongs to the
-  feature and is not contract until a release turns the feature on. Like every token the host
-  makes from the app, it names one repository and only what its caller
-  needs: `TEHAS_REPO` with Metadata read, kept in `state/github-access`.
+  feature and is not contract until a release turns the feature on. It names one
+  repository and only what its caller needs: `TEHAS_REPO` with Metadata read,
+  kept in `state/github-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 
@@ -2104,6 +2104,9 @@ and no `building` mark.
   to the world.
 
 ### adapter-upstream
+
+The path through an adapter upstream is still being built, does no work in
+this release, and a factory that has to work names no upstream.
 
 Shipped in 2.1. The upstream the adapter speaks to, its pinning and the
 client certificate the adapter host presents to it, reserved under
