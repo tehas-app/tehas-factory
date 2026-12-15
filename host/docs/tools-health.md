@@ -186,12 +186,15 @@ a cycle lost: the cycle may still hold its lock on a file that was removed.
 
 The console, the now file of the status line, and the mask of a log, also mask in any case the names
 the host knows that an agent can print: each name and address in
-`PI_ENSEMBLE_HOST_ALIASES`, the hosts of the model provider's `baseUrl` and
-`backupBaseUrl` in `models.json`, and the bot's git email. The work script gives them with
+`PI_ENSEMBLE_HOST_ALIASES` and the hosts of the model provider's `baseUrl` and
+`backupBaseUrl` in `models.json`. The work script gives them with
 `--private`; a name shorter than 4 characters is left out, as it would mask
-ordinary words. A name that holds `*`, `[` or `]` is refused, and the
-command stops: those are the characters the mask writes. So is a name that
-is a piece of a private key's header or footer line, in any case. They are names,
+ordinary words. The bot's noreply email that `tehas setup` writes as git's
+identity is a public address, and a name that is a piece of a private key's
+header or footer line is a word the mask must keep: both are left out of the
+masked names. A git email that is not the bot noreply address is still
+masked. Every other name that holds `*`, `[` or `]` is refused, and the
+command stops: those are the characters the mask writes. They are names,
 not secrets: a token is never on a command line.
 
 ## tehasbot health

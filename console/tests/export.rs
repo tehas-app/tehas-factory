@@ -765,6 +765,39 @@ fn every_file_is_masked_with_the_host_s_names_aliases_each_role_s_endpoints_the_
 }
 
 #[test]
+fn the_setup_bot_email_of_the_git_identity_stops_nothing_and_masks_nothing_of_itself() {
+    let w = host("botemail");
+    w.minimal(&[
+        "PI_ENSEMBLE_HOST_ALIASES=gpu-one:192.0.2.5,solo-host:192.0.2.6",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=alpha",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=m1",
+        "PI_ENSEMBLE_PROVIDER_OPS=beta",
+        "PI_ENSEMBLE_MODEL_OPS=m2",
+    ]);
+    models(
+        &w,
+        r#"{"providers":{"alpha":{"baseUrl":"https://model-main.lan:8086/v1","backupBaseUrl":"http://model-backup.lan/v1"},"beta":{"baseUrl":"http://role-only.lan/v1"},"unused":{"baseUrl":"http://not-used.lan/v1"}}}
+"#,
+    );
+    w.stub(GIT_BIN, "echo 42+dana[bot]@users.noreply.github.com");
+    cycle(&w, 12, T0, MERGED);
+    let file = log(&w, "work-12-1760.jsonl");
+    fs::write(
+        &file,
+        "gpu-one SOLO-HOST model-main.lan Model-Backup.lan role-only.lan 42+dana[bot]@users.noreply.github.com\n",
+    )
+    .unwrap();
+    let r = export_json(&w, &before(12));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let copy = got(&w, "1760700000-12-1", "logs/work-12-1760.jsonl");
+    assert_eq!(
+        read(&copy),
+        "[private name] [private name] [private name] [private name] [private name] 42+dana[bot]@users.noreply.github.com\n"
+    );
+    has(&w.calls(GIT_BIN), "config --global user.email");
+}
+
+#[test]
 fn a_file_of_models_that_is_there_and_cannot_be_read_is_exit_78_and_makes_nothing() {
     let w = host("badmodels");
     cycle(&w, 12, T0, MERGED);
