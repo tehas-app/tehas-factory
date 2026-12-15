@@ -180,7 +180,7 @@ mkdir -p "$T/loose" && chmod 1777 "$T/loose"
 t_run "WALK_STOP='$T' TMPDIR='$T/loose' sh '$installer' --from '$rel' --version v1.0.0 bob"
 t_eq "$t_rc" 0
 t_eq "$(t_calls bootstrap)" "bootstrap root bob"
-t_eq "$(stat -c %a "$T/stage")" 755
+t_eq "$(stat -c %a "$T/stage"):$(grep -o 'TEHAS_INSTALL_STAGE:-[^}]*' "$installer" | sed 's/.*:-//')" "755:/var/lib/tehas-install"
 
 t_case "the knob cannot name a base the root part could be written through: the base is checked, it and every parent"
 make_release
