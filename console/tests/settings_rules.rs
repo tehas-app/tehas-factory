@@ -195,7 +195,8 @@ fn contract_section(name: &str) -> String {
 #[test]
 fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     let section = contract_section("adapter");
-    // Unset or empty is all the load takes, and the contract says so.
+    // A line that names nothing is all the load takes, and the contract
+    // says so.
     let done = valid("TEHAS_ADAPTER", "");
     assert_eq!((done.rc, done.out.as_str()), (0, ""));
     has(&section, "`TEHAS_ADAPTER` is its selector");
@@ -203,9 +204,16 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
         &section,
         "unset or empty selects the adapter the release names as its",
     );
+    // The words the 2.0 manual wrote for the default load as unset, and
+    // the contract says so.
+    for value in ["off", "0"] {
+        has(&section, &format!("`{value}`"));
+        let done = valid("TEHAS_ADAPTER", value);
+        assert_eq!((done.rc, done.out.as_str()), (0, ""), "TEHAS_ADAPTER={value}");
+    }
     // Each value the contract names as refused, the load refuses, with a
     // reason.
-    for value in ["on", "off", "1", "0"] {
+    for value in ["on", "1"] {
         has(&section, &format!("`{value}`"));
         let done = valid("TEHAS_ADAPTER", value);
         assert_eq!(done.rc, 1, "TEHAS_ADAPTER={value}");

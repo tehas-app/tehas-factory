@@ -161,9 +161,11 @@ pub enum Rule {
     /// address literal and a port that is not the dashboard's or the
     /// router's.
     GateAddress,
-    /// A selector (`features::Shape::Selector`): unset or empty runs the
-    /// default the release names, and this release takes no value. Values
-    /// are only added within 2.x, and one taken never changes meaning.
+    /// A selector (`features::Shape::Selector`): a value that names
+    /// nothing runs the default the release names, and this release takes
+    /// no other value. [`selector_names_nothing`] holds what names nothing.
+    /// Values are only added within 2.x, and one taken never changes
+    /// meaning.
     Selector,
     /// The adapter's upstream: `https://`, a host name in lower case and an
     /// optional port, nothing after them and no IP address. The word it
@@ -978,12 +980,24 @@ fn clean_dirs(v: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What a selector says to each value it refuses: none is taken yet, and
-/// the reason names why the line has to go.
+/// Whether a selector's value names nothing: unset and empty select the
+/// default the release names, and `off` and `0` are the words the 2.0
+/// manual wrote for that default. 2.1.0 refused them and stopped every
+/// command of an instance that had copied the documented line, so they
+/// load as unset (tehas-app/tehas-factory#5110). The one decision every
+/// reader of a selector takes: the load, the feature registry and the
+/// wiring beside the rule answer here.
+pub fn selector_names_nothing(v: &str) -> bool {
+    v.is_empty() || switch(v) == Some(false)
+}
+
+/// What a selector says to each value it refuses: no other value is taken
+/// yet, and the reason names why the line has to go.
 fn selector(v: &str) -> Result<(), String> {
-    let why = if v.is_empty() {
+    if selector_names_nothing(v) {
         return Ok(());
-    } else if switch(v).is_some() {
+    }
+    let why = if switch(v).is_some() {
         "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out"
     } else if v.starts_with("plugin:") {
         "expected no value: this release takes no plugin here yet; take the line out to run the default this release names"
@@ -1353,19 +1367,22 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_selector_takes_nothing_but_unset_or_empty() {
+    fn the_adapter_selector_takes_nothing_but_the_words_that_name_nothing() {
         let row = TABLE.iter().find(|s| s.name == "TEHAS_ADAPTER").unwrap();
         assert!(row.when == When::Given && row.default.is_none());
         assert_eq!(words("TEHAS_ADAPTER"), None);
         takes("TEHAS_ADAPTER", "");
+        // The words the 2.0 manual wrote for the default are no value.
+        for value in ["off", "0"] {
+            takes("TEHAS_ADAPTER", value);
+            assert!(selector_names_nothing(value), "{value}");
+        }
         let switch = "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out";
         let plugin = "expected no value: this release takes no plugin here yet; take the line out to run the default this release names";
         let other = "expected no value: this release takes none yet; take the line out to run the default this release names";
         for (value, why) in [
             ("on", switch),
-            ("off", switch),
             ("1", switch),
-            ("0", switch),
             ("builtin", other),
             ("default", other),
             (" ", other),

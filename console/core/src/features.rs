@@ -339,9 +339,9 @@ pub struct InstalledAdapter<'a> {
 /// plugin answer together.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AdapterRun {
-    /// Nothing names an adapter: the line is unset or empty, and the run
-    /// takes the branch it takes today, exactly as [`adapter_host_in`]
-    /// gives it.
+    /// Nothing names an adapter: the line is unset, empty, or one of the
+    /// words that name nothing, and the run takes the branch it takes
+    /// today, exactly as [`adapter_host_in`] gives it.
     BuiltIn,
     /// The line names the installed adapter plugin, name and commit: the
     /// run's ports come from the plugin the adapter host runs.
@@ -354,20 +354,22 @@ pub enum AdapterRun {
 /// Which adapter answers a run's ports: `lookup` gives the process's
 /// variables the way the callers read them ([`env_lookup`]), and `installed`
 /// is the row of the host's installed adapter plugin, `None` where the host
-/// holds none. Unset or empty leaves the run on today's branch byte for
-/// byte; a value naming the installed plugin sends it to the plugin
-/// adapter; any other value refuses the run with words naming the setting
-/// and what it accepts. This is the choice the expand wiring makes beside
-/// the selector's rule: the load still refuses every value at the rule, so
-/// a run reaches this only through a caller that reads the line as the
-/// environment holds it, which is the shape of the expand step until the
-/// contract step opens the rule.
+/// holds none. A value that names nothing (unset, empty, or a word
+/// [`crate::settings::rules::selector_names_nothing`] takes, which the
+/// load also writes out of the settings) leaves the run on today's branch
+/// byte for byte; a value naming the installed plugin sends it to the
+/// plugin adapter; any other value refuses the run with words naming the
+/// setting and what it accepts. This is the choice the expand wiring makes
+/// beside the selector's rule: the rule takes no value beyond the words
+/// that name nothing, so a run reaches this only through a caller that
+/// reads the line as the environment holds it, which is the shape of the
+/// expand step until the contract step opens the rule.
 pub fn adapter_run_in(
     lookup: &dyn Fn(&str) -> Option<String>,
     installed: Option<&InstalledAdapter>,
 ) -> AdapterRun {
     let value = lookup("TEHAS_ADAPTER").unwrap_or_default();
-    if value.is_empty() {
+    if crate::settings::rules::selector_names_nothing(&value) {
         return AdapterRun::BuiltIn;
     }
     match (adapter_named(&value), installed) {
@@ -556,19 +558,33 @@ fn asks(feature: &Feature, value: &str) -> bool {
     }
 }
 
-/// Whether a selector's `value` names nothing: the feature's setting
-/// holds the rule that names a word for none, and the load's one
-/// decision on the value, [`crate::settings::load::names_upstream`],
-/// says the value is empty or that word. The check of the row and the
-/// decision on the value together are the registry's half of the one
-/// decision: the load, the setup run and the update's list answer the
-/// same question at the same function, so no reader can part from
-/// another on what an upstream is.
+/// Whether a selector's `value` names nothing: unset and empty always
+/// do; the feature's setting may hold the rule that names a word for
+/// none, which the load's one decision on the value,
+/// [`crate::settings::load::names_upstream`], answers, or it may hold a
+/// plain selector, whose words [`crate::settings::rules::selector_names_nothing`]
+/// answers. The check of the row and the decision on the value together
+/// are the registry's half of the one decision: the load, the setup run
+/// and the update's list answer the same question at the same function,
+/// so no reader can part from another on what an upstream is or on what
+/// a selector names.
 fn names_nothing(feature: &Feature, value: &str) -> bool {
-    value.is_empty()
-        || (crate::settings::rules::TABLE.iter().any(|s| {
-            s.name == feature.setting && matches!(s.rule, crate::settings::rules::Rule::Upstream(_))
-        }) && !crate::settings::load::names_upstream(value))
+    if value.is_empty() {
+        return true;
+    }
+    match crate::settings::rules::TABLE
+        .iter()
+        .find(|s| s.name == feature.setting)
+        .map(|s| s.rule)
+    {
+        Some(crate::settings::rules::Rule::Upstream(_)) => {
+            !crate::settings::load::names_upstream(value)
+        }
+        Some(crate::settings::rules::Rule::Selector) => {
+            crate::settings::rules::selector_names_nothing(value)
+        }
+        _ => false,
+    }
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -1364,11 +1380,15 @@ mod tests {
                     .map(|(_, v)| v.to_string())
             }
         };
-        // Unset, empty, and empty with the adapter host's surroundings in
-        // the environment: none of them names anything.
+        // Unset, empty, the words that name nothing, and those with the
+        // adapter host's surroundings in the environment: none of them
+        // names anything.
         let cases: &[&[(&str, &str)]] = &[
             &[],
             &[("TEHAS_ADAPTER", "")],
+            &[("TEHAS_ADAPTER", "off")],
+            &[("TEHAS_ADAPTER", "0")],
+            &[("TEHAS_ADAPTER", "off"), (ADAPTER_SOCK_VAR, "/run/x")],
             &[("TEHAS_ADAPTER", ""), (ADAPTER_SOCK_VAR, "/run/x")],
         ];
         for pairs in cases {
@@ -1405,8 +1425,10 @@ mod tests {
             (&[named, ("TEHAS_ADAPTER", "")], true, true),
             (&[("TEHAS_ADAPTER", "on")], false, false),
             (&[named, ("TEHAS_ADAPTER", "1")], false, false),
-            (&[("TEHAS_ADAPTER", "off")], false, false),
-            (&[("TEHAS_ADAPTER", "0")], false, false),
+            // The words the 2.0 manual wrote for the default behave as
+            // unset in every reader (tehas-app/tehas-factory#5110).
+            (&[("TEHAS_ADAPTER", "off")], true, true),
+            (&[("TEHAS_ADAPTER", "0")], true, true),
             (&[("TEHAS_ADAPTER", "plugin:github@0123")], false, false),
             (&[(TEST_VAR, "plugins")], true, true),
             (&[(TEST_VAR, "adapter-upstream")], true, true),
@@ -1531,12 +1553,14 @@ mod tests {
             assert!(on_with(name, &get, false), "release {value:?}");
         }
         assert!(on_with(name, &vars(&[]), false));
-        // The adapter's rule takes no value: it is on only unset or empty.
-        for value in ["", "on", "direct", "builtin", "plugin:github@0123"] {
+        // The adapter's rule takes no value but the words that name
+        // nothing: it is on unset, empty, and with those words, and off
+        // with any value the rule refuses.
+        for value in ["", "off", "0", "on", "direct", "builtin", "plugin:github@0123"] {
             let get = vars(&[("TEHAS_ADAPTER", value)]);
             assert_eq!(
                 on_with("adapter", &get, false),
-                value.is_empty(),
+                crate::settings::rules::selector_names_nothing(value),
                 "{value:?}"
             );
         }
