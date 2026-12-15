@@ -22,7 +22,9 @@ unit_keys() { # <file>
 # The keys of systemd these units use, as one name a line. A key on the list
 # that no template uses is no harm; a key a template uses that is not on the
 # list is the fault this law hunts where systemd-analyze is not installed.
-known_keys='CapabilityBoundingSet
+known_keys='AmbientCapabilities
+BindReadOnlyPaths
+CapabilityBoundingSet
 ConditionFileIsExecutable
 CPUQuota
 Description
@@ -93,7 +95,7 @@ for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; d
     t_eq "$name $rc $unknown" "$name 0 0"
   else
     bad=$(unit_keys "$T/$name" | while read -r k; do printf '%s\n' "$known_keys" | grep -qxF "$k" || echo "$k"; done)
-    t_eq "$name $bad" "$name"
+    t_eq "${name}${bad:+ $bad}" "$name"
   fi
 done
 
