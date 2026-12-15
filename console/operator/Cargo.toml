@@ -64,6 +64,10 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 wasm-encoder = "0.263"
 # The run's directories in the file and log laws (tests/fs_laws.rs).
 tempfile = "3"
+# The gate step of the start gate, stood before this door for the real
+# component path (tests/gate_real_laws.rs): the poll's own code, asking
+# the standing door as the poll asks it.
+tehas-dispatch = { path = "../dispatch" }
 # The bind mount a walk law stands on (tests/walk_laws.rs), where the
 # host may refuse it and the law says so, and the pipe a gift law gifts
 # to the door (src/service.rs).
