@@ -48,6 +48,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_UPDATE_LOCK_FD",
         "handed by tehas update to install.sh",
     ),
+    (
+        "TEHAS_INSTALL_STAGE",
+        "read by the installer inside the release: the base it makes the release's root's-alone staging place under",
+    ),
     ("TEHAS_FLAGS_TEST_NOW", "a test's clock"),
     ("TEHAS_STORE_TEST_NOW", "a test's clock"),
     (
