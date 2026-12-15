@@ -131,8 +131,11 @@ fn digits(w: &str) -> Option<u64> {
 /// end.
 type ChangeRead = (Vec<(Key, ChangeDigest)>, Option<At>);
 
-/// One list of comments read by the delta, as `ChangeRead`.
-type NoteRead = (Vec<(Key, ChangeNo, Comment)>, Option<At>);
+/// One list of comments read by the delta, as `ChangeRead`, with the id
+/// of the last note the reading read: the list is ordered by the
+/// ceiling's time and its ids rise down it, so no unread note shares
+/// that second under that id.
+type NoteRead = (Vec<(Key, ChangeNo, Comment)>, Option<At>, Option<u64>);
 
 /// One item of the merged page: which list it answers in.
 enum Item {
@@ -232,7 +235,7 @@ impl GitHub {
         // pass over a change the other read never saw.
         let started = At::new((self.now)());
         let (changes, pull_ceil) = self.delta_changes(after)?;
-        let (notes, note_ceil) = self.delta_comments(after)?;
+        let (notes, note_ceil, last_read) = self.delta_comments(after)?;
         // An item stands in the page only when nothing unread can be
         // older than it. The newest-first side read down to its ceiling
         // and may have left a pull request unread at or newer than it,
@@ -247,11 +250,19 @@ impl GitHub {
         };
         let mut merged: Vec<(Key, Item)> = Vec::new();
         let mut held = false;
+        // Whether the clock or the pulls ceiling holds an item: an item
+        // the notes ceiling alone holds waits on the notes list only,
+        // but one the pulls side or the clock holds waits on the other
+        // read too, and a cursor standing past it would pass it over.
+        let mut held_by_pulls = false;
         for (k, d) in changes {
             if stands(k) {
                 merged.push((k, Item::Change(Box::new(d))));
             } else {
                 held = true;
+                if started <= k.at || pull_ceil.is_some_and(|c| k.at >= c) {
+                    held_by_pulls = true;
+                }
             }
         }
         for (k, no, c) in notes {
@@ -259,6 +270,9 @@ impl GitHub {
                 merged.push((k, Item::Comment(Box::new((no, c)))));
             } else {
                 held = true;
+                if started <= k.at || pull_ceil.is_some_and(|c| k.at >= c) {
+                    held_by_pulls = true;
+                }
             }
         }
         merged.sort_by_key(|(k, _)| *k);
@@ -272,20 +286,28 @@ impl GitHub {
             .map(|(k, _)| cursor_of(*k))
             .or_else(|| {
                 // An empty page under a notes ceiling must not hold the
-                // cursor where it is: the pages would be read again
-                // forever and the unread tail would never be reached.
-                // Every unread note is newer than the ceiling, or
-                // shares its second under a higher id than any key the
-                // ceiling can name, and nothing was delivered, so the
-                // cursor may stand at the ceiling itself: the next
-                // read's since filter returns it and the tail moves.
+                // cursor where it is when the pulls side read all it
+                // had and the clock holds nothing: the pages would be
+                // read again forever and the unread tail would never be
+                // reached. Every unread note is newer than the ceiling,
+                // or shares its second under a higher id than the last
+                // note read, and nothing was delivered, so the cursor
+                // may stand at the last note read itself: the next
+                // read's since filter returns the tail and it moves.
+                // Only then: while the pulls ceiling stands or the
+                // clock holds an item, a change may wait under the
+                // ceiling and this jump would pass it over for good —
+                // the cursor then stays, stuck and honest, as the
+                // module text says.
                 note_ceil
+                    .filter(|_| pull_ceil.is_none() && !held_by_pulls)
                     .filter(|c| after.is_none_or(|a| *c > a.at))
-                    .map(|c| {
+                    .zip(last_read)
+                    .map(|(c, id)| {
                         cursor_of(Key {
                             at: c,
                             list: List::Comment,
-                            id: u64::MAX,
+                            id,
                         })
                     })
             })
@@ -622,7 +644,7 @@ impl GitHub {
             }
         }
         let ceil = if full { last_created } else { None };
-        Ok((all, ceil))
+        Ok((all, ceil, last))
     }
 }
 
