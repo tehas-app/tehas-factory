@@ -26,7 +26,8 @@ use tehas_core::plugin::door::{
 };
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
-use tehas_core::plugin::exec::Host;
+use tehas_core::plugin::exec::{Cmd, Exec, Git, Host};
+use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{grants_setting, MAX_DEFAULT};
@@ -815,7 +816,7 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
     // that no such object is there.
     x.on(
         &format!("cat-file -e {COMMIT}"),
-        exited(1, "", "fatal: git cat-file: could not get object info"),
+        exited(1, "", "fatal: could not get object info"),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
@@ -856,7 +857,7 @@ fn readiness_that_cannot_be_read_at_an_unfetched_pin_skips_rather_than_holds() {
     let mut x = a_fake(&manifest_timed(true, 30));
     x.on(
         &format!("cat-file -e {COMMIT}"),
-        exited(1, "", "fatal: git cat-file: could not get object info"),
+        exited(1, "", "fatal: could not get object info"),
     );
     let other = "0000000000000000000000000000000000000000";
     let home = TestDir::new("unfetched-grants-home");
@@ -1898,24 +1899,15 @@ fn real_repo(home: &Path, manifest: &str) -> String {
     git_in(&repo, &["rev-parse", "HEAD"])
 }
 
-/// One git command of the law's own repository setup, outside the seam:
-/// the law builds a repository the same way a fetch leaves one.
+/// One command of the law's own repository setup, run through the host's
+/// seam and the repository command builders the gate itself uses: the
+/// law builds its repository the way a fetch leaves one, and names no
+/// program of its own.
 fn git_in(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_COUNT", "0")
-        .output()
-        .expect("git runs on the law's repository");
-    assert!(
-        out.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let cmd = Cmd::git(Git::Local, fetch::git(&dir.display().to_string(), args));
+    let done = Host.run(&cmd);
+    assert!(done.ok, "{args:?}: {}", done.err);
+    String::from_utf8_lossy(&done.out).trim().to_string()
 }
 
 /// The instance's record that the plugin stands served, without the
