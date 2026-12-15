@@ -558,7 +558,8 @@ memory.
 
 The mask takes out the tokens, keys, passwords and private addresses it
 knows, and the host's names the dashboard's console hides: the host aliases,
-the host of every model endpoint and the bot's email. It also takes out the
+the host of every model endpoint and every git email but the bot's noreply
+address, which is a public address. It also takes out the
 secret values the console hides as text: the settings whose names say they are
 secret (they hold TOKEN, SECRET, PASSWORD, PASSWD, KEY or CREDENTIAL, in any
 case) and the literal keys of `models.json`, wherever they stand, a key

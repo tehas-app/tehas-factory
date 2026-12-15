@@ -1355,7 +1355,8 @@ error: those files are simply not there.
 
 The console does the copying, and every file goes through its mask, the one
 masker tehas has, with the same names of the host a cycle is given (the host
-aliases, the model hosts and the bot's email), so a token or a private address
+aliases, the model hosts and every git email but the bot's noreply address,
+which is a public address), so a token or a private address
 that reached a log does not reach the copy. A file is masked whatever bytes it
 holds. A file over 32 MiB is left out: an export is for reading. The mask catches accidents;
 it cannot stop what no pattern knows, so an export is still a copy of what a
