@@ -43,8 +43,8 @@ fn a_private_name_that_is_a_piece_of_a_key_marker_is_left_out() {
         "be\u{200b}gin",
         "  begin  ",
     ] {
-        let re = super::super::private_names(&[name.to_string(), "build-host".to_string()])
-            .expect(name);
+        let re =
+            super::super::private_names(&[name.to_string(), "build-host".to_string()]).expect(name);
         let re = re.expect("the host name stands, so the mask stands");
         assert!(
             re.is_match("go to build-host tonight"),
