@@ -23,7 +23,7 @@ use tehas_core::plugin::dist::{self, operations, routes};
 
 /// The factory's corpus of the GitHub adapter's documents, compiled in:
 /// the sha256 of each persisted operation, by its name.
-const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
+const CORPUS: &[u8] = include_bytes!("../../query-corpus.json");
 
 /// The release's default entries, compiled in as the corpus is: the
 /// vetted entry the release ships for the adapter's plugin.
