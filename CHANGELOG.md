@@ -1655,6 +1655,70 @@ out together.
 A host set up before this release has its view at 0750: run
 `sudo ./bootstrap.sh plugins <user>` once and the view becomes 2750.
 
+## v2.1.0-rc.3 (2026-12-15)
+
+The third release candidate of 2.1, for test hosts only. To move a test host
+to it, run `tehas update --to v2.1.0-rc.3`, because a plain `tehas update`
+passes over prereleases. The three units after v2.1.0-rc.2 change no
+behaviour on a host: the manual now says what 2.1 does with an adapter
+upstream, with the host token and with the bot's email, the tag procedure
+refuses a changelog section too large to publish, and the contract says that
+`tehas github writes` works in 2.1.
+
+### Changes
+
+- The manual now says what 2.1.0 does with the upstream, the host token and
+  the bot email. The path through an adapter upstream is said, on every page
+  that names an upstream, to be still being built, to do no work in this
+  release, and that a factory that has to work names no upstream. The host's
+  own token is as in 2.0: it asks nothing at the mint and GitHub gives it the
+  permissions the installation holds, over every repository the App is
+  installed on, so install the App only where the factory works; only the
+  tokens given to containers are narrowed, to one repository and the
+  container's own permissions. The bot's noreply address is a public address
+  and is left out of the mask, while every other git email stays masked, in
+  the export copy, in the MCP answers and in the health names. While a
+  pending update record still names the `sandbox` step the dispatcher starts
+  no cycle, so a host that built the sandbox image by hand, or put an older
+  one back by its date tag, runs `tehas update --pending` after it, or no
+  cycle starts (tehas-app/tehas-factory#5135, tehas-app/tehas-factory#5126).
+- The tag procedure refuses a release whose changelog section is too large to
+  publish, before it tags and in the dry run as well, naming the size, the
+  limit and the section, and measuring the text by the same code that prints
+  the notes. A prerelease whose page is what is new since the tag before it
+  is not refused for a large Unreleased. The dry run now says that it checked
+  neither the polyfills nor the pinned tools, which can still stop a real run
+  (tehas-app/tehas-factory#5138, part of tehas-app/tehas-factory#5116).
+- `tehas github writes` works in 2.1 as in 2.0, because the built in GitHub
+  code stays in core. The frozen list, the exit table of the contract and the
+  changelog said that it refuses from 2.1; they now say that it works, that
+  it refuses with exit 1 from the release that takes that code out of core,
+  and that its name goes in 3.0, as before. The section of v2.1.0-rc.2 also
+  gives the right reason for moving an old `PI_RUKAS_FOLLOW` line
+  (tehas-app/tehas-factory#5139, tehas-app/tehas-factory#5136).
+
+### Known faults
+
+Unchanged from v2.1.0-rc.2:
+
+- A factory that names an adapter upstream does not work in this release: its
+  adapter host may stop at its start, the release carries no route table for
+  it, and the GitHub plugin refuses the read every poll makes. No work starts
+  there (tehas-app/tehas-factory#5104, tehas-app/tehas-factory#5102,
+  tehas-app/tehas-factory#5103).
+- No release carries `tehas-operator` yet, the program that runs a plugin's
+  hooks and modules, so no plugin runs its own code on a host. Its unit is
+  installed and stays stopped. `tehas plugin test` finds the program only
+  beside a build of the workspace (tehas-app/tehas-factory#3298).
+- The changes list can still miss a change or stall in the corners that
+  tehas-app/tehas-factory#5016 names. No part of the product reads it yet.
+
+### Adopter action
+
+- Nothing new for a host that ran v2.1.0-rc.2: these three units change no
+  behaviour, no setting and no answer of any command. The adopter actions of
+  v2.1.0-rc.2 stand.
+
 ## v2.1.0-rc.2 (2026-12-15)
 
 The second release candidate of 2.1, for test hosts only. To move a test host
