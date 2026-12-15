@@ -3,10 +3,11 @@
 # a key systemd knows. A key systemd does not know is only warned of and then
 # ignored, and an ignored condition lets a unit start before its program is
 # installed: it fails at once, restarts on failure, and meets the start limit
-# before install.sh puts the program in place. Where systemd-analyze is
-# installed the law is its verdict: no unknown key, and its own exit is 0.
-# Elsewhere the law is the list below: a key a template sets that the list
-# does not hold is refused.
+# before install.sh puts the program in place. The law of the list below runs
+# on every host: a key a template sets that the list does not hold is refused.
+# Where systemd-analyze is installed its verdict is asked as well: no unknown
+# key, and its own exit is 0, so the list branch stands tested on hosts that
+# also carry the analyzer.
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 
@@ -21,9 +22,11 @@ unit_keys() { # <file>
 
 # The keys of systemd these units use, as one name a line. A key on the list
 # that no template uses is no harm; a key a template uses that is not on the
-# list is the fault this law hunts where systemd-analyze is not installed.
+# list is the fault this law hunts. LoadCredential stands here for the
+# upstream lines the renderer can add to the adapter host's unit.
 known_keys='AmbientCapabilities
 BindReadOnlyPaths
+LoadCredential
 CapabilityBoundingSet
 ConditionFileIsExecutable
 CPUQuota
@@ -86,16 +89,15 @@ for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; d
   plugin_var=/var/lib plugin_unit_text "$templates/$name" deadbeef /srv/inst tuser "$T/h" 1000 acme/widget >"$T/$name"
 done
 
-t_case "every key of the plugin units is a key systemd knows"
+t_case "every key of the plugin units is a key systemd knows, by the list and by the analyzer alike"
 for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; do
+  bad=$(unit_keys "$T/$name" | while read -r k; do printf '%s\n' "$known_keys" | grep -qxF "$k" || echo "$k"; done)
+  t_eq "${name}${bad:+ $bad}" "$name"
   if command -v systemd-analyze >/dev/null 2>&1; then
     out=$(systemd-analyze verify "$T/$name" 2>&1)
     rc=$?
     unknown=$(printf %s "$out" | grep -c 'Unknown key' || true)
     t_eq "$name $rc $unknown" "$name 0 0"
-  else
-    bad=$(unit_keys "$T/$name" | while read -r k; do printf '%s\n' "$known_keys" | grep -qxF "$k" || echo "$k"; done)
-    t_eq "${name}${bad:+ $bad}" "$name"
   fi
 done
 
