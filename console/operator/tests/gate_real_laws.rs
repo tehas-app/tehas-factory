@@ -26,6 +26,7 @@ use tehas_core::plugin::exec::Done;
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_core::plugin::supervise;
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::SYSTEMCTL_BIN;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
 use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
 use tehas_operator::service::{cred_of, Peer, Service};
@@ -374,8 +375,8 @@ const KEPT: [&str; 16] = [
     "RemoveOnStop",
 ];
 
-fn systemctl(words: &[&str]) -> bool {
-    Command::new("systemctl")
+fn unit(words: &[&str]) -> bool {
+    Command::new(SYSTEMCTL_BIN)
         .arg("--user")
         .args(words)
         .stdin(Stdio::null())
@@ -399,7 +400,7 @@ impl Units {
     /// None where this host gives the test no service manager of its own.
     fn load(nth: u8) -> Option<Units> {
         let run = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-        if !systemctl(&["show-environment"]) {
+        if !unit(&["show-environment"]) {
             return None;
         }
         let id = format!("{:07x}{nth:x}", std::process::id());
@@ -451,20 +452,20 @@ impl Units {
             sock: door_sock_path(&var.join("door")),
             keep,
         };
-        assert!(systemctl(&["daemon-reload"]), "the units are read");
+        assert!(unit(&["daemon-reload"]), "the units are read");
         Some(units)
     }
 }
 
 impl Drop for Units {
     fn drop(&mut self) {
-        systemctl(&["stop", &self.socket, &self.service]);
+        unit(&["stop", &self.socket, &self.service]);
         for f in &self.files {
             let _ = fs::remove_file(f);
         }
-        systemctl(&["daemon-reload"]);
-        systemctl(&["reset-failed", &self.service]);
-        systemctl(&["reset-failed", &self.socket]);
+        unit(&["daemon-reload"]);
+        unit(&["reset-failed", &self.service]);
+        unit(&["reset-failed", &self.socket]);
     }
 }
 
@@ -483,18 +484,18 @@ fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
         let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
         assert_eq!(step.proceed, vec![0], "held: {:?}", step.held);
     };
-    assert!(systemctl(&["start", &units.socket]), "the socket starts");
+    assert!(unit(&["start", &units.socket]), "the socket starts");
     assert!(
-        !systemctl(&["is-active", "--quiet", &units.service]),
+        !unit(&["is-active", "--quiet", &units.service]),
         "nothing runs before the first ask"
     );
     allowed("gate-unit-first");
     assert!(
-        systemctl(&["is-active", "--quiet", &units.service]),
+        unit(&["is-active", "--quiet", &units.service]),
         "the door stays up for the next ask"
     );
 
-    assert!(systemctl(&["stop", &units.service, &units.socket]));
+    assert!(unit(&["stop", &units.service, &units.socket]));
     let home = TestDir::new("gate-unit-down");
     let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
     assert!(
@@ -502,7 +503,7 @@ fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
         "with both stopped the start is held"
     );
 
-    assert!(systemctl(&["restart", &units.service]));
+    assert!(unit(&["restart", &units.service]));
     allowed("gate-unit-restarted");
 }
 
@@ -517,15 +518,15 @@ fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
         return;
     };
     let program = units.keep.path().join("tehas/libexec/tehas-operator");
-    let ask = units.keep.path().join("systemctl");
-    script(&ask, "exec systemctl --user \"$@\"");
+    let ask = units.keep.path().join(SYSTEMCTL_BIN);
+    script(&ask, &format!("exec {SYSTEMCTL_BIN} --user \"$@\""));
     let looping = || {
         let report = supervise::unit_status(&ask, &units.service).expect("systemd reports");
         supervise::crash_loop_at(&report)
     };
     fs::remove_file(&program).expect("the program goes");
     script(&program, "exit 1");
-    assert!(systemctl(&["start", &units.socket]), "the socket starts");
+    assert!(unit(&["start", &units.socket]), "the socket starts");
     assert!(!looping(), "a unit no one asked is in no loop");
     let home = TestDir::new("gate-unit-loop");
     let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
@@ -542,12 +543,12 @@ fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
     fs::remove_file(&program).expect("the broken program goes");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_tehas-operator"), &program).expect("a good one");
     assert!(
-        !systemctl(&["restart", &units.service]),
+        !unit(&["restart", &units.service]),
         "inside the unit's interval systemd starts it no more"
     );
     // What the end of the interval does too.
-    assert!(systemctl(&["reset-failed", &units.service, &units.socket]));
-    assert!(systemctl(&["restart", &units.service]), "a start mends it");
+    assert!(unit(&["reset-failed", &units.service, &units.socket]));
+    assert!(unit(&["restart", &units.service]), "a start mends it");
     assert!(!looping(), "a unit that runs is in no loop");
     let home = TestDir::new("gate-unit-mended");
     let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
@@ -569,6 +570,6 @@ fn with_no_program_installed_nothing_listens() {
         return;
     };
     fs::remove_file(units.keep.path().join("tehas/libexec/tehas-operator")).expect("it goes");
-    systemctl(&["start", &units.socket]);
+    unit(&["start", &units.socket]);
     assert!(!units.sock.exists(), "a door with no program listens");
 }
