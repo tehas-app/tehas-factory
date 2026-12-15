@@ -285,3 +285,23 @@ fn a_record_of_no_eight_hex_digits_names_no_unit() {
         "a record that does not read names no unit"
     );
 }
+
+/// The door is found by the instance's record alone, at the place the
+/// socket unit of the same instance listens on.
+#[test]
+fn the_doors_socket_is_where_the_instances_socket_unit_listens() {
+    let keep = tempfile::tempdir().expect("a place for the records");
+    let recs = keep.path().join("instances");
+    let dir = keep.path().join("srv/a");
+    let var = Path::new("/var/lib/tehas");
+    assert_eq!(supervise::door_socket(&recs, var, &dir), None, "no record");
+    records(&recs, &[("0a1b2c3d", &dir.display().to_string())]);
+    let sock = supervise::door_socket(&recs, var, &dir).expect("the record names it");
+    let unit = include_str!("../../../host/plugins/tehas-op.socket")
+        .replace("@VAR@", "/var/lib/tehas/0a1b2c3d");
+    assert!(
+        unit.contains(&format!("\nListenStream={}\n", sock.display())),
+        "the unit listens elsewhere than {}",
+        sock.display()
+    );
+}

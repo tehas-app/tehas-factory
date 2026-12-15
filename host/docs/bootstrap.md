@@ -145,10 +145,15 @@ From then on the record counts, not the hash. For each instance it makes:
   host's, group `tehas-<id>`, 2750: its sockets, which only `<user>` can
   open), `fetch` (root's, group `tehas-<id>`, 0770: the jobs `<user>`
   writes), `staged` (the adapter host's, group `tehas-<id>`, 0750: what the
-  fetch-only run fetched) and `op` (the operator's own, 0700);
+  fetch-only run fetched), `op` (the operator's own, 0700) and `door`
+  (root's, group `tehas-<id>`, 0751: the operator's socket, which systemd
+  makes and only `<user>` can open; root's, so no plugin user can put
+  another socket in its place);
 - the units `tehas-ad-<id>.service` (the adapter host),
   `tehas-af-<id>.service` (its fetch-only run) and `tehas-af-<id>.timer`
-  (each 15 minutes), and `tehas-op-<id>.service` (the operator), from
+  (each 15 minutes), and `tehas-op-<id>.service` (the operator) with
+  `tehas-op-<id>.socket`, which listens for it and starts it at the first
+  ask, from
   `host/plugins`, in `/etc/systemd/system`. They run the programs in
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
   there. Each sees an empty home but for the programs, read-only, with
@@ -356,7 +361,8 @@ remove `tehas-adapter.conf` from `tehas-dispatch.service.d`,
 was made for, as that user, then a daemon-reload of that user's user manager
 (`systemctl --user daemon-reload`, as that user);
 `systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
-tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
+tehas-af-<id>.service tehas-op-<id>.socket tehas-op-<id>.service`; remove
+those five files from
 `/etc/systemd/system` and run `systemctl daemon-reload`;
 `rm -rf /var/lib/tehas/<id>`; take every member out of the group,
 `gpasswd -M '' tehas-<id>`, so no new login gets it;

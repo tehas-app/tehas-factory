@@ -11,13 +11,27 @@
 //! alert of a crash loop is [`crate::plugin::gate::crash_loop`]; one
 //! caller raises it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use crate::plugin::door::door_sock_path;
 
 /// The prefix of the operator's unit name, as the instance's bootstrap
 /// installs it: `tehas-op-<id>.service`, the id the record under the
 /// instance records names it by.
 const UNIT_PREFIX: &str = "tehas-op-";
+
+/// Where the instance records stand, as the instance's bootstrap writes
+/// them: one file an id, its first line the instance directory.
+pub const RECORDS: &str = "/etc/tehas/instances";
+
+/// Where the instance's bootstrap makes each instance's own directories,
+/// one `<id>` each.
+pub const VAR: &str = "/var/lib/tehas";
+
+/// The directory under an instance's own that the operator's socket stands
+/// in: root's, as `host/plugins/tehas-op.socket` names it.
+const DOOR_DIR: &str = "door";
 
 /// How long the ask of systemd may take before it is taken for no answer,
 /// the bound the other host reads of this kind go by.
@@ -100,6 +114,24 @@ fn is_id(name: &str) -> bool {
 /// bootstrap makes: a unit name read wrong would ask systemd about
 /// another unit. A record that does not read is passed over, not fatal.
 pub fn op_unit(records: &Path, instance: &Path) -> Option<String> {
+    Some(format!(
+        "{UNIT_PREFIX}{}.service",
+        id_of(records, instance)?
+    ))
+}
+
+/// The operator's socket of the instance directory, under `var`. It is found
+/// by the instance's record and by no setting: an instance with no adapter
+/// upstream is given no socket directory, and has an operator all the same.
+/// None where no record names the directory.
+pub fn door_socket(records: &Path, var: &Path, instance: &Path) -> Option<PathBuf> {
+    let dir = var.join(id_of(records, instance)?).join(DOOR_DIR);
+    Some(door_sock_path(&dir))
+}
+
+/// The id of the instance directory: the name of the record under `records`
+/// whose first line is that path.
+fn id_of(records: &Path, instance: &Path) -> Option<String> {
     for entry in std::fs::read_dir(records).ok()? {
         let Ok(entry) = entry else { continue };
         let name = entry.file_name();
@@ -112,7 +144,7 @@ pub fn op_unit(records: &Path, instance: &Path) -> Option<String> {
         };
         let path = text.lines().next().unwrap_or("").trim();
         if Path::new(path) == instance {
-            return Some(format!("{UNIT_PREFIX}{name}.service"));
+            return Some(name.to_string());
         }
     }
     None

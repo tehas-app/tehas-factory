@@ -2,7 +2,7 @@
 # The operator: runs the instance's plugins as a user of its own, with no
 # network (plugin spec 1 and 10.5). It is the door: every ask of a run
 # passes through it, and each run's directories stand under its own
-# @VAR@/op.
+# @VAR@/op. tehas-op-@ID@.socket listens for it.
 [Unit]
 Description=Tehas: the plugin operator of the instance @ID@
 ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-operator
@@ -12,12 +12,22 @@ ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-operator
 # one owner.
 StartLimitIntervalSec=300
 StartLimitBurst=5
+# A restart by hand, or by install.sh, brings the socket with it.
+Requires=tehas-op-@ID@.socket
+After=tehas-op-@ID@.socket
 
 [Service]
 Type=simple
 User=tehas-op-@ID@
 Group=tehas-op-@ID@
 ExecStart=@HOME@/tehas/libexec/tehas-operator service
+# The door reads its listening socket from standard input. The other two are
+# named, so neither follows it onto the socket.
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+# The one account that may ask.
+Environment=TEHAS_OPERATOR_LOGIN_UID=@UID@
 Restart=on-failure
 # 78 is the door's stop for a setting it cannot read, first of them the
 # socket it is given on its standard input: a restart would meet the same

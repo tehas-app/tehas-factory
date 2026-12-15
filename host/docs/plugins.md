@@ -50,6 +50,8 @@ page's held book and the crash loop alert read, and a person's lift,
 it touches only that book and the start goes by with the door never
 asked. The lift carries one start; after that a later no-answer can hold
 the issue again. Nothing turns the gate on by itself.
+No release carries the operator's program yet, so on a host every such
+start is held until a person lifts it.
 
 What this means for you now:
 

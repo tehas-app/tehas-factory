@@ -495,9 +495,13 @@ do_clock() {
 #     the operator's group; the views the operator reads), sock (the adapter
 #     host's, group tehas-<id>, 2750), fetch (root's, group tehas-<id>, 0770:
 #     the login user writes, the fetch-only run reads), staged (the adapter
-#     host's, group tehas-<id>, 0750) and op (the operator's own, 0700)
+#     host's, group tehas-<id>, 0750), op (the operator's own, 0700) and door
+#     (root's, group tehas-<id>, 0751: the operator's socket, which systemd
+#     makes; root's, so no plugin user can put another in its place, and open
+#     to pass through, since the operator reads its socket file's group)
 #   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
-#     and tehas-op-<id>.service, from host/plugins, in /etc/systemd/system
+#     and tehas-op-<id>.service and its socket, from host/plugins, in
+#     /etc/systemd/system
 #   - /etc/sudoers.d/tehas-<id>: the login user may start, stop and restart
 #     the adapter host and the operator, and start the fetch-only run, as one
 #     full literal command each, and nothing else
@@ -519,7 +523,7 @@ plugin_units=$plugin_etc/systemd/system
 plugin_sudoers=$plugin_etc/sudoers.d
 plugin_var=${BOOTSTRAP_VAR:-/var/lib}/tehas
 plugin_templates=$root/host/plugins
-plugin_unit_names=(ad.service af.service af.timer op.service)
+plugin_unit_names=(ad.service af.service af.timer op.service op.socket)
 # Where the unit <name> of the instance <id> goes: ad.service is tehas-ad-<id>.service.
 plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
 plugin_roles=(ad op)
@@ -1038,7 +1042,8 @@ plugin_rule_user() { # <id>
 plugin_dirs() { # <id> <login>
   local d=$plugin_var/$1
   printf '%s\n' "$d/view $2 tehas-op-$1 2750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
-    "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700"
+    "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700" \
+    "$d/door root tehas-$1 751"
 }
 
 # Writes the record of <id>: one line, the path, world-readable, put in
@@ -1125,7 +1130,7 @@ plugin_plan() { # <user>
       die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
     fi
     [ -n "$o" ] ||
-      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer, tehas-op-$plug_id.socket and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -1309,7 +1314,7 @@ plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.socket" "tehas-op-$id.service" "tehas-af-$id.timer")
   [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.

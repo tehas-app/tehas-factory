@@ -20,60 +20,20 @@ unit_keys() { # <file>
   sed -e 's/^[[:space:]]*//' "$1" | grep -v '^#\|^$\|^\[\|^@' | grep '=' | cut -d= -f1
 }
 
-# The keys of systemd these units use, as one name a line. A key on the list
+# The keys of systemd these units use, one name a line. A key on the list
 # that no template uses is no harm; a key a template uses that is not on the
 # list is the fault this law hunts. LoadCredential stands here for the
 # upstream lines the renderer can add to the adapter host's unit.
-known_keys='AmbientCapabilities
-BindReadOnlyPaths
-LoadCredential
-CapabilityBoundingSet
-ConditionFileIsExecutable
-CPUQuota
-Description
-Environment
-ExecStart
-Group
-InaccessiblePaths
-LimitCORE
-LockPersonality
-MemoryMax
-MemorySwapMax
-NoNewPrivileges
-OnBootSec
-OnUnitActiveSec
-PrivateDevices
-PrivateNetwork
-PrivateTmp
-ProtectClock
-ProtectControlGroups
-ProtectHome
-ProtectHostname
-ProtectKernelLogs
-ProtectKernelModules
-ProtectKernelTunables
-ProtectProc
-ProtectSystem
-ReadOnlyPaths
-ReadWritePaths
-Restart
-RestartPreventExitStatus
-RestrictAddressFamilies
-RestrictNamespaces
-RestrictRealtime
-RestrictSUIDSGID
-StartLimitBurst
-StartLimitIntervalSec
-SupplementaryGroups
-TemporaryFileSystem
-SystemCallArchitectures
-TimeoutStartSec
-Type
-UMask
-Unit
-UnsetEnvironment
-User
-WantedBy'
+known_keys=$(printf '%s\n' After AmbientCapabilities BindReadOnlyPaths LoadCredential CapabilityBoundingSet \
+  ConditionFileIsExecutable CPUQuota Description Environment ExecStart Group InaccessiblePaths \
+  LimitCORE ListenStream LockPersonality MemoryMax MemorySwapMax NoNewPrivileges OnBootSec \
+  OnUnitActiveSec PrivateDevices PrivateNetwork PrivateTmp ProtectClock ProtectControlGroups \
+  ProtectHome ProtectHostname ProtectKernelLogs ProtectKernelModules ProtectKernelTunables \
+  ProtectProc ProtectSystem ReadOnlyPaths ReadWritePaths RemoveOnStop Requires Restart \
+  RestartPreventExitStatus RestrictAddressFamilies RestrictNamespaces RestrictRealtime \
+  RestrictSUIDSGID SocketGroup SocketMode SocketUser StandardError StandardInput StandardOutput \
+  StartLimitBurst StartLimitIntervalSec SupplementaryGroups TemporaryFileSystem \
+  SystemCallArchitectures TimeoutStartSec Type UMask Unit UnsetEnvironment User WantedBy)
 
 # Rendered together in one directory under a scratch home, as bootstrap.sh
 # installs them in one place, so the timer's Unit= finds its service when
@@ -85,12 +45,13 @@ mkdir -p "$T/h/tehas/libexec"
 : >"$T/h/tehas/libexec/tehas-adapter"
 : >"$T/h/tehas/libexec/tehas-operator"
 chmod +x "$T/h/tehas/libexec/tehas-adapter" "$T/h/tehas/libexec/tehas-operator"
-for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; do
+for name in tehas-ad.service tehas-op.service tehas-op.socket tehas-af.service tehas-af.timer; do
   plugin_var=/var/lib plugin_unit_text "$templates/$name" deadbeef /srv/inst tuser "$T/h" 1000 acme/widget >"$T/$name"
 done
+for kind in service socket; do cp "$T/tehas-op.$kind" "$T/tehas-op-deadbeef.$kind"; done # the names the two units call each other by
 
 t_case "every key of the plugin units is a key systemd knows, by the list and by the analyzer alike"
-for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; do
+for name in tehas-ad.service tehas-op.service tehas-op.socket tehas-af.service tehas-af.timer; do
   bad=$(unit_keys "$T/$name" | while read -r k; do grep -qxF "$k" <<<"$known_keys" || echo "$k"; done)
   t_eq "${name}${bad:+ $bad}" "$name"
   if command -v systemd-analyze >/dev/null 2>&1; then

@@ -12,13 +12,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use serde_json::json;
 
-use tehas_core::features::ADAPTER_SOCK_VAR;
+use tehas_core::plugin::door::door_sock_path;
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
 use tehas_core::plugin::exec::Done;
@@ -26,7 +27,6 @@ use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
 use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
-use tehas_dispatch::Settings;
 use tehas_operator::service::{cred_of, Peer, Service};
 use tehas_operator::Operator;
 
@@ -165,8 +165,12 @@ fn a_fake(entry: &[u8]) -> Fake {
 /// One gate step of one start, of the law's home and the standing door,
 /// with the poll's own clock given.
 fn the_gate(home: &Path, door: &Door, x: &mut Fake, clock: &dyn Fn() -> Duration) -> GateStep {
+    the_gate_at(home, &door_sock_path(&door.sock_dir), x, clock)
+}
+
+/// The same step against the door whose socket is `sock`.
+fn the_gate_at(home: &Path, sock: &Path, x: &mut Fake, clock: &dyn Fn() -> Duration) -> GateStep {
     served(home, PLUGIN);
-    let settings = Settings::parse(&json!({}));
     let d = Decision {
         actions: vec![start(40)],
         ..Default::default()
@@ -177,10 +181,6 @@ fn the_gate(home: &Path, door: &Door, x: &mut Fake, clock: &dyn Fn() -> Duration
         "TEHAS_PLUGINS".to_string(),
         format!("{PLUGIN}=https://law.example/guard@{COMMIT}"),
     );
-    v.insert(
-        ADAPTER_SOCK_VAR.to_string(),
-        door.sock_dir.display().to_string(),
-    );
     // The host's grants for the pin: the gate reads them before it asks,
     // as every other run of the plugin's code does.
     v.insert(
@@ -189,7 +189,7 @@ fn the_gate(home: &Path, door: &Door, x: &mut Fake, clock: &dyn Fn() -> Duration
     );
     poll_the_gate_with(
         home,
-        &settings,
+        Some(sock),
         &d,
         1_700_000_000,
         &|k| v.get(k).cloned().unwrap_or_default(),
@@ -350,4 +350,169 @@ fn past_the_polls_bound_the_standing_door_is_asked_nothing() {
         "past the bound the component is not even read: {:?}",
         x.ran
     );
+}
+
+/// The keys of the templates that a user's own service manager can hold.
+/// The rest name accounts or a sandbox that only the system manager makes.
+const KEPT: [&str; 16] = [
+    "Description",
+    "ConditionFileIsExecutable",
+    "Requires",
+    "After",
+    "StartLimitIntervalSec",
+    "StartLimitBurst",
+    "Type",
+    "ExecStart",
+    "Restart",
+    "RestartPreventExitStatus",
+    "StandardInput",
+    "StandardOutput",
+    "StandardError",
+    "Environment",
+    "ListenStream",
+    "RemoveOnStop",
+];
+
+fn systemctl(words: &[&str]) -> bool {
+    Command::new("systemctl")
+        .arg("--user")
+        .args(words)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The operator's two units as `host/plugins` holds them, loaded in this
+/// user's service manager under an id of this process, and gone with it.
+struct Units {
+    files: Vec<PathBuf>,
+    socket: String,
+    service: String,
+    sock: PathBuf,
+    keep: tempfile::TempDir,
+}
+
+impl Units {
+    /// None where this host gives the test no service manager of its own.
+    fn load(nth: u8) -> Option<Units> {
+        let run = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        if !systemctl(&["show-environment"]) {
+            return None;
+        }
+        let id = format!("{:07x}{nth:x}", std::process::id());
+        let keep = tempfile::tempdir().expect("the instance's place");
+        let var = keep.path().join("var");
+        let libexec = keep.path().join("tehas/libexec");
+        for dir in [&var.join("door"), &var.join("op"), &libexec] {
+            fs::create_dir_all(dir).expect("a directory of the instance");
+        }
+        fs::set_permissions(var.join("op"), fs::Permissions::from_mode(0o700)).expect("0700");
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_tehas-operator"),
+            libexec.join("tehas-operator"),
+        )
+        .expect("the program is in its place");
+        let dir = run.join("systemd/user");
+        fs::create_dir_all(&dir).expect("the manager's runtime units");
+        let mut files = Vec::new();
+        for (kind, text) in [
+            (
+                "socket",
+                include_str!("../../../host/plugins/tehas-op.socket"),
+            ),
+            (
+                "service",
+                include_str!("../../../host/plugins/tehas-op.service"),
+            ),
+        ] {
+            let text: String = text
+                .lines()
+                .filter(|l| {
+                    l.starts_with('[') || l.split_once('=').is_some_and(|(k, _)| KEPT.contains(&k))
+                })
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+                .replace("@ID@", &id)
+                .replace("@UID@", &me().0.to_string())
+                .replace("@HOME@", &keep.path().display().to_string())
+                .replace("@VAR@", &var.display().to_string());
+            assert!(!text.contains('@'), "a placeholder is left: {text}");
+            let file = dir.join(format!("tehas-op-{id}.{kind}"));
+            fs::write(&file, text).expect("the unit is written");
+            files.push(file);
+        }
+        let units = Units {
+            files,
+            socket: format!("tehas-op-{id}.socket"),
+            service: format!("tehas-op-{id}.service"),
+            sock: door_sock_path(&var.join("door")),
+            keep,
+        };
+        assert!(systemctl(&["daemon-reload"]), "the units are read");
+        Some(units)
+    }
+}
+
+impl Drop for Units {
+    fn drop(&mut self) {
+        systemctl(&["stop", &self.socket, &self.service]);
+        for f in &self.files {
+            let _ = fs::remove_file(f);
+        }
+        systemctl(&["daemon-reload"]);
+        systemctl(&["reset-failed", &self.service]);
+    }
+}
+
+/// The whole path on a real service manager: it listens, the gate's ask
+/// starts the operator, and the plugin's allow lets the start through. A
+/// restart of the service alone, which is all the login user's rule and
+/// install.sh do, brings the socket back after both were stopped.
+#[test]
+fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
+    let Some(units) = Units::load(1) else {
+        eprintln!("skipped: no service manager of this user's answers here");
+        return;
+    };
+    let allowed = |name: &str| {
+        let home = TestDir::new(name);
+        let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
+        assert_eq!(step.proceed, vec![0], "held: {:?}", step.held);
+    };
+    assert!(systemctl(&["start", &units.socket]), "the socket starts");
+    assert!(
+        !systemctl(&["is-active", "--quiet", &units.service]),
+        "nothing runs before the first ask"
+    );
+    allowed("gate-unit-first");
+    assert!(
+        systemctl(&["is-active", "--quiet", &units.service]),
+        "the door stays up for the next ask"
+    );
+
+    assert!(systemctl(&["stop", &units.service, &units.socket]));
+    let home = TestDir::new("gate-unit-down");
+    let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
+    assert!(
+        step.proceed.is_empty(),
+        "with both stopped the start is held"
+    );
+
+    assert!(systemctl(&["restart", &units.service]));
+    allowed("gate-unit-restarted");
+}
+
+/// Before install.sh puts the program in place the socket unit is skipped,
+/// so nothing listens and the gate is told at once that no door is there.
+#[test]
+fn with_no_program_installed_nothing_listens() {
+    let Some(units) = Units::load(2) else {
+        eprintln!("skipped: no service manager of this user's answers here");
+        return;
+    };
+    fs::remove_file(units.keep.path().join("tehas/libexec/tehas-operator")).expect("it goes");
+    systemctl(&["start", &units.socket]);
+    assert!(!units.sock.exists(), "a door with no program listens");
 }

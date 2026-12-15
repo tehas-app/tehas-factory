@@ -2,9 +2,9 @@
 //! spec 10.5 and 10.10, floating part 1.2). The door listens on the
 //! socket it is given on its standard input, the way a systemd
 //! `StandardInput=socket` unit hands one. Its unit starts the command;
-//! until an instance's socket hands the door its standard input, the door
-//! stops on that setting and the unit stays stopped. No host program
-//! asks the door yet. It
+//! with no socket on it the door stops on that setting and the unit stays
+//! stopped. The dispatcher asks it before it starts a cycle that a plugin's
+//! start hook gates. It
 //! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
 //! links the run's four ports `fs`, `log`, `git` and `model`, and the
@@ -901,14 +901,14 @@ pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
 }
 
 /// The operator's own directory, read from the door's socket: the socket
-/// stands at `<var>/sock/op.sock`, so the operator's place is the `op`
-/// directory beside `sock`. No environment name is needed: the socket
+/// stands at `<var>/door/op.sock`, so the operator's place is the `op`
+/// directory beside `door`. No environment name is needed: the socket
 /// says where the instance's var is.
 fn operator_dir(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
     let path = bound_path(listener)?;
     let var = path
         .parent()
-        .and_then(|sock_dir| sock_dir.parent())
+        .and_then(|door| door.parent())
         .ok_or_else(|| {
             format!(
                 "the door's socket path {} stands too shallow",
@@ -1372,19 +1372,19 @@ mod tests {
         drop((_kept, gift_end));
     }
 
-    /// The socket at `<var>/sock/op.sock` names the operator's place
+    /// The socket at `<var>/door/op.sock` names the operator's place
     /// `<var>/op`, read from the listener's own bound path.
     #[test]
-    fn the_socket_names_the_operators_directory_beside_the_sock() {
+    fn the_socket_names_the_operators_directory_beside_its_own() {
         let keep = tempfile::tempdir().expect("a place for the socket");
-        let sock_dir = keep.path().join("sock");
-        fs::create_dir_all(&sock_dir).expect("the sock directory");
-        let listener = UnixListener::bind(sock_dir.join("op.sock")).expect("the door's socket");
+        let door = keep.path().join("door");
+        fs::create_dir_all(&door).expect("the door's directory");
+        let listener = UnixListener::bind(door.join("op.sock")).expect("the door's socket");
         let op = operator_dir(&listener).expect("the socket names the operator's place");
         assert_eq!(
             op,
             keep.path().join("op"),
-            "the socket at <var>/sock/op.sock must name <var>/op"
+            "the socket at <var>/door/op.sock must name <var>/op"
         );
     }
 }

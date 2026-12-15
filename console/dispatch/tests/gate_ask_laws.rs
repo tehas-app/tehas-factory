@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::home::Home;
 use tehas_core::plugin::door::{
-    read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
+    door_sock_path, read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
 };
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
@@ -34,7 +34,6 @@ use tehas_core::plugin::{grants_setting, MAX_DEFAULT};
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
 use tehas_dispatch::gatestep::{book_report, keep, poll_the_gate_with, said, GateHold, GateStep};
-use tehas_dispatch::Settings;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLUGIN: &str = "guard";
@@ -205,9 +204,8 @@ fn a_door(name: &str, script: Script) -> Door {
     }
 }
 
-/// The host's environment as the laws give it: the switch, the pins, the
-/// door's socket.
-fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
+/// The host's environment as the laws give it: the switch and the pins.
+fn vars(on: bool) -> HashMap<String, String> {
     let mut v = HashMap::new();
     v.insert(
         "TEHAS_PLUGIN".to_string(),
@@ -220,10 +218,6 @@ fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
     v.insert(
         "TEHAS_PLUGINS".to_string(),
         format!("{PLUGIN}=https://law.example/guard@{COMMIT}"),
-    );
-    v.insert(
-        "TEHAS_ADAPTER_SOCK_DIR".to_string(),
-        sock.display().to_string(),
     );
     // The host's grants for the pin: the gate asks the door with these
     // words, never the manifest's own asks. A law that speaks of other
@@ -313,18 +307,17 @@ fn the_gate_env(
     x: &mut Fake,
     clock: &dyn Fn() -> Duration,
 ) -> GateStep {
-    let settings = Settings::parse(&json!({}));
     let d = Decision {
         actions,
         ..Default::default()
     };
-    let mut v = vars(&door.dir, on);
+    let mut v = vars(on);
     for (k, val) in extra {
         v.insert((*k).to_string(), (*val).to_string());
     }
     poll_the_gate_with(
         home,
-        &settings,
+        Some(&door_sock_path(&door.dir)),
         &d,
         1_700_000_000,
         &|k| v.get(k).cloned().unwrap_or_default(),
@@ -605,11 +598,10 @@ fn the_poll_writes_a_gate_hold_into_the_held_book_of_the_report() {
         report: Some(Report::default()),
         ..Default::default()
     };
-    let settings = Settings::parse(&json!({}));
-    let v = vars(&door.dir, true);
+    let v = vars(true);
     let step = poll_the_gate_with(
         home.path(),
-        &settings,
+        Some(&door_sock_path(&door.dir)),
         &d,
         1_700_000_000,
         &|k| v.get(k).cloned().unwrap_or_default(),
@@ -1971,19 +1963,18 @@ fn the_gate_real(
     door: &Door,
     extra: &[(&str, &str)],
 ) -> GateStep {
-    let settings = Settings::parse(&json!({}));
     let d = Decision {
         actions,
         ..Default::default()
     };
-    let mut v = vars(&door.dir, true);
+    let mut v = vars(true);
     for (k, val) in extra {
         v.insert((*k).to_string(), (*val).to_string());
     }
     let mut host = Host;
     poll_the_gate_with(
         home,
-        &settings,
+        Some(&door_sock_path(&door.dir)),
         &d,
         1_700_000_000,
         &|k| v.get(k).cloned().unwrap_or_default(),

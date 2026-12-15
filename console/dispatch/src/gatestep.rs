@@ -52,7 +52,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,7 @@ use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::supervise;
 use tehas_core::plugin::{
     enablement, grants, grants_setting, off_list, pins_of, Grants, Pin, MAX_DEFAULT,
 };
@@ -271,16 +272,22 @@ pub fn poll_the_gate(home: &Path, settings: &Settings, d: &Decision, now: i64) -
     let begun = Instant::now();
     let get = |k: &str| std::env::var(k).unwrap_or_default();
     let mut host = exec::Host;
-    poll_the_gate_with(home, settings, d, now, &get, &mut host, &|| begun.elapsed())
+    let door = supervise::door_socket(
+        Path::new(supervise::RECORDS),
+        Path::new(supervise::VAR),
+        Path::new(&settings.instance_dir),
+    );
+    let clock = || begun.elapsed();
+    poll_the_gate_with(home, door.as_deref(), d, now, &get, &mut host, &clock)
 }
 
-/// [`poll_the_gate`] with its three host seams given: `get` reads the host's
-/// environment, `x` runs the reads of the pinned commits, and `clock` says
+/// [`poll_the_gate`] with its host seams given: `sock` is the door's socket,
+/// none where the instance has no record, `get` reads the host's environment, `x` runs the reads of the pinned commits, and `clock` says
 /// how long this poll has been asking, so a law can answer for the host,
 /// for git and for the poll's own bound without the world.
 pub fn poll_the_gate_with(
     home: &Path,
-    _settings: &Settings,
+    sock: Option<&Path>,
     d: &Decision,
     now: i64,
     get: &dyn Fn(&str) -> String,
@@ -440,7 +447,6 @@ pub fn poll_the_gate_with(
             skipped,
         };
     }
-    let sock = PathBuf::from(get(features::ADAPTER_SOCK_VAR));
     // A lifted issue goes by without the door being asked at all, which
     // is how the lift always works, with the operator down or not.
     let start_issues: Vec<u64> = starts.iter().map(|(_, n)| *n).collect();
@@ -475,7 +481,7 @@ pub fn poll_the_gate_with(
                     } else {
                         ask_the_door(
                             home,
-                            &sock,
+                            sock,
                             x,
                             AskOf {
                                 pin,
@@ -728,7 +734,7 @@ struct AskOf<'a> {
 /// Everything the bounded ask needs of the step's reading travels in one
 /// [`AskOf`], so the fn takes four words and needs no escape from the
 /// argument bound.
-fn ask_the_door(home: &Path, sock: &Path, x: &mut dyn Exec, a: AskOf<'_>) -> Gated {
+fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>) -> Gated {
     let AskOf {
         pin,
         m,
@@ -737,9 +743,9 @@ fn ask_the_door(home: &Path, sock: &Path, x: &mut dyn Exec, a: AskOf<'_>) -> Gat
         now,
         left,
     } = a;
-    if sock.as_os_str().is_empty() {
+    let Some(sock) = sock else {
         return Gated::Unavailable(NoAnswer::Down);
-    }
+    };
     // The gate run is the plugin's own hook code: the component its hook
     // at the point names by its entry, read at the pinned commit. That is
     // the one file of the plugin the operator can compile and drive; the
@@ -754,7 +760,7 @@ fn ask_the_door(home: &Path, sock: &Path, x: &mut dyn Exec, a: AskOf<'_>) -> Gat
         Some(c) => c,
         None => return Gated::Unavailable(NoAnswer::Failed),
     };
-    let mut stream = match door::connect(&door::door_sock_path(sock)) {
+    let mut stream = match door::connect(sock) {
         Ok(s) => s,
         Err(stopped) => return door::gate_of(Err(&stopped)),
     };

@@ -25,9 +25,7 @@ pub const CRASH_LOOP_ID: &str = "plugin-operator-crash-loop";
 /// The setting naming the instance directory, the one `lib/config.sh`
 /// loads: the record of that path names the unit to ask systemd about.
 const INSTANCE_DIR_ENV: &str = "TEHAS_INSTANCE_DIR";
-/// Where the instance records stand, as the instance's bootstrap writes
-/// them.
-pub(crate) const RECORDS: &str = "/etc/tehas/instances";
+pub(crate) use tehas_core::plugin::supervise::RECORDS;
 
 /// The step against given places: where the instance records stand, which
 /// reader of systemd to ask, the issues gates hold for want of an answer,
