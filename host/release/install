@@ -130,7 +130,7 @@ fi
 upstream_given
 [ "$(id -u)" = 0 ] || { echo "install: run this as root (sudo sh -s -- $user)" >&2; exit 64; }
 
-for tool in tar sha256sum uname; do
+for tool in tar sha256sum uname stat; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
 if ! command -v minisign >/dev/null 2>&1; then
@@ -138,6 +138,25 @@ if ! command -v minisign >/dev/null 2>&1; then
   say "installing minisign to check the signature"
   apt-get install -y minisign >/dev/null || die "apt-get could not install minisign"
 fi
+
+# Whether <dir> and every directory above it to / belong to root and are
+# written by no one else: the same demand bootstrap.sh makes of the tree
+# it runs, applied here before the root part writes anything. A knob
+# moves the base; it may not move it to a place others can write, so the
+# check runs whatever named the base. Answers through the exit code.
+base_is_root_alone() { # <dir>
+  b=$1
+  while :; do
+    fields=$(stat -c '%u %a' -- "$b" 2>/dev/null) || return 1
+    set -- $fields
+    [ "$#" = 2 ] || return 1
+    [ "$1" = 0 ] || return 1
+    case $2 in *[2367]? | *[2367]) return 1 ;; esac
+    [ "$b" = / ] && break
+    b=$(dirname "$b")
+  done
+  return 0
+}
 
 # The tree is staged where the root checks pass and the login user still
 # reaches it. bootstrap.sh reads its own directory as its root, and once
@@ -152,9 +171,13 @@ fi
 # the unit text's copy demands only that no one but root writes them, so
 # 755 passes it too. TEHAS_INSTALL_STAGE moves the base for the test of
 # this law, the way BOOTSTRAP_ETC and BOOTSTRAP_VAR move the bootstrap's
-# own places.
+# own places; whatever names the base, the base itself must be root's
+# alone to write on its way up to /, or the knob would point the root
+# part at a place others can write.
 stage=${TEHAS_INSTALL_STAGE:-/run/tehas-install}
 mkdir -p "$stage" || die "could not make the staging base $stage"
+base_is_root_alone "$stage" ||
+  die "the staging base $stage is not root's alone to write, it or a directory above it: TEHAS_INSTALL_STAGE may name only such a place"
 chmod 755 "$stage" || die "could not set the staging base $stage root's alone to write"
 work=$(mktemp -d "$stage/tehas-install.XXXXXX") || die "could not stage under $stage"
 chmod 755 "$work" || die "could not open the staged tree to the login user"
