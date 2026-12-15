@@ -974,6 +974,331 @@ fn a_capped_notes_read_of_plain_issue_comments_never_loses_the_note_under_it() {
         !second.more,
         "the short reads after the held cursor do not end the delta"
     );
+    // Presence is the floor, not the law: read on to the end and the
+    // notes and the change stand once each, the plain flood never among
+    // them and the standing note and change never twice.
+    let mut ids: Vec<String> = second
+        .comments
+        .iter()
+        .map(|(_, c)| c.id.as_str().to_string())
+        .collect();
+    let mut numbers: Vec<u64> = second.changes.iter().map(|d| d.no.get()).collect();
+    let mut at = second.next;
+    for _ in 0..5 {
+        let page = gh
+            .delta(Some(&at), ALL_MAX)
+            .expect("the read after the end resumes");
+        ids.extend(page.comments.iter().map(|(_, c)| c.id.as_str().to_string()));
+        numbers.extend(page.changes.iter().map(|d| d.no.get()));
+        if !page.more {
+            break;
+        }
+        at = page.next;
+    }
+    assert_eq!(
+        ids,
+        ["3001".to_string()],
+        "the notes of the resume stood once each"
+    );
+    assert_eq!(numbers, [12u64], "the change stood once over the resume");
+}
+
+/// The clock text of `secs` seconds into 2026-01-01.
+fn at_str(secs: i64) -> String {
+    format!(
+        "2026-01-01T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+/// A runner for `acme/delta` like `PlainFlood`, but the one pull request
+/// note 3001 shares its second with the last note the capped read
+/// reaches: written and last edited at 00:50:00, the ceiling's second,
+/// under the higher id. The change it stands on, 12, is updated at
+/// 00:59:00.
+struct SameSecond {
+    asked: Asked,
+}
+
+impl GhRunner for SameSecond {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            return Ok(format!(
+                r#"{{"data":{{"repository":{{"databaseId":7040,"pullRequests":{{"totalCount":1,"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
+                delta_pull(12, "2026-01-01T00:59:00Z"),
+            ));
+        }
+        let query = args
+            .get(1)
+            .and_then(|p| p.strip_prefix("repos/acme/delta/issues/comments?"))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        let mut page = 0;
+        let mut since = String::new();
+        for pair in query.split('&') {
+            if let Some(p) = pair.strip_prefix("page=") {
+                page = p.parse().map_err(|_| "no page of the comments")?;
+            } else if let Some(s) = pair.strip_prefix("since=") {
+                since = s.to_string();
+            }
+        }
+        let time = |id: usize| {
+            if id == 3001 {
+                "2026-01-01T00:50:00Z".to_string()
+            } else {
+                plain_at(id)
+            }
+        };
+        let from = match since.is_empty() {
+            true => 1,
+            false => (1..=3001).find(|id| time(*id) >= since).unwrap_or(3002),
+        };
+        let first = (page - 1) * 100 + 1;
+        let notes: Vec<String> = (from + first - 1..=(from + page * 100 - 1).min(3001))
+            .map(|id| {
+                let at = time(id);
+                let (issue_url, link) = match id {
+                    3001 => (
+                        "https://api.github.com/repos/acme/delta/issues/12".to_string(),
+                        format!("https://github.com/acme/delta/pull/12#issuecomment-{id}"),
+                    ),
+                    _ => (
+                        "https://api.github.com/repos/acme/delta/issues/9".to_string(),
+                        format!("https://github.com/acme/delta/issues/9#issuecomment-{id}"),
+                    ),
+                };
+                format!(
+                    r#"{{"id":{id},"html_url":"{link}","issue_url":"{issue_url}","body":"Note {id}.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}}}}"#
+                )
+            })
+            .collect();
+        Ok(format!("[{}]", notes.join(",")))
+    }
+}
+
+#[test]
+fn a_note_of_the_ceiling_second_under_a_higher_id_is_never_lost() {
+    // The cap stops mid-second: the thirty pages end at a note written
+    // at 00:50:00, and the pull request note 3001 shares that second
+    // under the higher id, unread past the cap. A cursor standing at
+    // the ceiling under the greatest id an id can hold drops that note
+    // with the already-read ones of its second, and the since filter
+    // never returns it: the ceiling cursor must stand at the last note
+    // READ, under whose id no unread note of the second can be.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/delta",
+        Box::new(SameSecond {
+            asked: Arc::clone(&asked),
+        }),
+    )
+    .on_clock(delta_now);
+    let after = Cursor::new("1767225600-c0");
+    let first = gh
+        .delta(Some(&after), ALL_MAX)
+        .expect("a cap stopped mid-second is a page, not a loss");
+    assert!(first.more, "the capped notes read ended the list");
+    assert!(first.changes.is_empty() && first.comments.is_empty());
+    let second = gh
+        .delta(Some(&first.next), ALL_MAX)
+        .expect("the read after the ceiling cursor resumes");
+    assert!(
+        second
+            .comments
+            .iter()
+            .any(|(no, c)| no.get() == 12 && c.id.as_str() == "3001"),
+        "the note of the ceiling's second, under a higher id, was passed over: next was {:?}",
+        first.next
+    );
+    assert!(
+        second.changes.iter().any(|d| d.no.get() == 12),
+        "the change of the note was lost, next was {:?}",
+        first.next
+    );
+    assert!(!second.more, "the delta did not come to its end");
+}
+
+/// A runner for `acme/delta` of 10,000 changes: the oldest 5,000 (the
+/// numbers 1 to 5,000) stand at 00:05:00 under the cursor; 100 changes,
+/// the numbers 5,001 to 5,100, at 00:10:01 through 00:11:40, between the
+/// cursor and the notes ceiling; and the other 4,900, the numbers 5,101
+/// to 10,000, spread from 00:58:20 to 00:59:59. Comments: the cap's
+/// thirty full pages of plain notes on issue 9, one a second up from
+/// 00:10:01, and one pull request note 3001 on change 12 at 00:59:10
+/// past the cap: the capped notes read sees plain notes only and holds
+/// its ceiling near 00:58:20. Once `purged` says the stale five thousand
+/// went away, the list holds the five thousand alive.
+struct BigFlood {
+    purged: Arc<Mutex<bool>>,
+    asked: Asked,
+}
+
+impl BigFlood {
+    /// The time of change `no`, seconds into the day.
+    fn secs(no: u64) -> i64 {
+        match no {
+            1..=5000 => 300,
+            5001..=5100 => 600 + (no - 5000) as i64,
+            _ => 3500 + ((no - 5101) * 99 / 4899) as i64,
+        }
+    }
+
+    /// The times of note `id`, seconds into the day: the plain flood
+    /// rises from 00:10:01 to its ceiling near 00:58:20, and the note
+    /// past the cap stands at 00:59:10.
+    fn note_secs(id: usize) -> i64 {
+        if id == 3001 {
+            3550
+        } else {
+            601 + ((id - 1) * 2900 / 3000) as i64
+        }
+    }
+}
+
+impl GhRunner for BigFlood {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args
+            .get(1)
+            .is_some_and(|p| p.starts_with("repos/acme/delta/issues/comments?"))
+        {
+            let query = args[1]
+                .strip_prefix("repos/acme/delta/issues/comments?")
+                .unwrap();
+            let mut page = 0;
+            let mut since = String::new();
+            for pair in query.split('&') {
+                if let Some(p) = pair.strip_prefix("page=") {
+                    page = p.parse().map_err(|_| "no page of the comments")?;
+                } else if let Some(s) = pair.strip_prefix("since=") {
+                    since = s.to_string();
+                }
+            }
+            let time = |id: usize| at_str(Self::note_secs(id));
+            let from = match since.is_empty() {
+                true => 1,
+                false => (1..=3001)
+                    .find(|id| at_str(Self::note_secs(*id)) >= since)
+                    .unwrap_or(3002),
+            };
+            let first = (page - 1) * 100 + 1;
+            let notes: Vec<String> = (from + first - 1..=(from + page * 100 - 1).min(3001))
+                .map(|id| {
+                    let at = time(id);
+                    let (issue_url, link) = match id {
+                        3001 => (
+                            "https://api.github.com/repos/acme/delta/issues/12".to_string(),
+                            format!("https://github.com/acme/delta/pull/12#issuecomment-{id}"),
+                        ),
+                        _ => (
+                            "https://api.github.com/repos/acme/delta/issues/9".to_string(),
+                            format!("https://github.com/acme/delta/issues/9#issuecomment-{id}"),
+                        ),
+                    };
+                    format!(
+                        r#"{{"id":{id},"html_url":"{link}","issue_url":"{issue_url}","body":"Note {id}.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}}}}"#
+                    )
+                })
+                .collect();
+            return Ok(format!("[{}]", notes.join(",")));
+        }
+        let oldest_first = slots::field(args, "query").is_some_and(|q| q.contains("ASC"));
+        let from: usize = slots::field(args, "cursor").map_or(0, |c| c.parse().unwrap_or(0));
+        let live: Vec<u64> = if *self.purged.lock().unwrap() {
+            (5001..=10_000).collect()
+        } else {
+            (1..=10_000).collect()
+        };
+        let total = live.len();
+        let mut order = live;
+        if oldest_first {
+            order.sort_by_key(|no| (Self::secs(*no), *no));
+        } else {
+            order.sort_by_key(|no| (std::cmp::Reverse(Self::secs(*no)), std::cmp::Reverse(*no)));
+        }
+        let to = (from + 100).min(total);
+        let nodes: Vec<String> = order[from..to]
+            .iter()
+            .map(|no| delta_pull(*no, &at_str(Self::secs(*no))))
+            .collect();
+        Ok(format!(
+            r#"{{"data":{{"repository":{{"databaseId":7040,"pullRequests":{{"totalCount":{total},"pageInfo":{{"hasNextPage":{more},"endCursor":"{to}"}},"nodes":[{}]}}}}}}}}"#,
+            nodes.join(","),
+            more = to < total,
+        ))
+    }
+}
+
+#[test]
+fn the_notes_ceiling_never_jumps_the_changes_the_pulls_side_holds() {
+    // Ten thousand changes put both readings under their caps and the
+    // cap's thirty full pages of plain notes, read at their since cut,
+    // hold a ceiling near 00:58:20 above the cursor at 00:10:00: the
+    // page is empty, because the pulls ceiling at 00:05:00 holds every
+    // change the newest side read, the hundred between the cursor and
+    // the ceiling among them. A cursor that jumped to the notes ceiling
+    // would pass those hundred over for good: the newest side breaks on
+    // them as older than the jumped cursor forever after, and the
+    // oldest side never reaches them. The cursor stays while the pulls
+    // side holds, stuck and honest; when the stale five thousand go
+    // away the caps lift and the hundred come, each once, with their
+    // neighbours and the note past the notes cap.
+    let asked = Asked::default();
+    let purged = Arc::new(Mutex::new(false));
+    let mut gh = GitHub::new(
+        "acme/delta",
+        Box::new(BigFlood {
+            purged: Arc::clone(&purged),
+            asked,
+        }),
+    )
+    .on_clock(delta_now);
+    let after = Cursor::new("1767226200-c0");
+    let first = gh
+        .delta(Some(&after), ALL_MAX)
+        .expect("an empty page under two ceilings is a page, not a jump");
+    assert!(first.more, "both readings stand under their caps");
+    assert!(
+        first.changes.is_empty(),
+        "every change the newest side read waits at or above the pulls ceiling of 00:05:00"
+    );
+    assert!(first.comments.is_empty(), "a plain issue note never stands");
+    assert_eq!(
+        first.next, after,
+        "the cursor jumped to the notes ceiling while the pulls side held: the hundred changes between the cursor and it are gone"
+    );
+    *purged.lock().unwrap() = true;
+    let mut changes: Vec<u64> = first.changes.iter().map(|d| d.no.get()).collect();
+    let mut comments: Vec<String> = first
+        .comments
+        .iter()
+        .map(|(_, c)| c.id.as_str().to_string())
+        .collect();
+    let mut at = first.next;
+    for _ in 0..10 {
+        let page = gh
+            .delta(Some(&at), ALL_MAX)
+            .expect("the read after the held cursor resumes");
+        changes.extend(page.changes.iter().map(|d| d.no.get()));
+        comments.extend(page.comments.iter().map(|(_, c)| c.id.as_str().to_string()));
+        if !page.more {
+            break;
+        }
+        at = page.next;
+    }
+    changes.sort_unstable();
+    assert_eq!(
+        changes,
+        (5001..=10_000u64).collect::<Vec<u64>>(),
+        "nothing lost, nothing twice, once the caps lifted"
+    );
+    assert_eq!(
+        comments,
+        ["3001".to_string()],
+        "the note past the notes cap was delivered once, or not once"
+    );
 }
 
 /// A runner that answers the delta's questions of `acme/vast` with 5100
