@@ -528,7 +528,9 @@ host's upstream options, `--upstream`, `--upstream-spki`, `--upstream-cert`
 and `--upstream-cert-key`, go through get unchanged to that
 `bootstrap.sh root <user>`; the installer holds them to the forms
 [the bootstrap page](/bootstrap) gives, and refuses them with
-`--no-bootstrap` (64). Every download get makes, the newest-release lookup
+`--no-bootstrap` (64). The path through an adapter upstream is still being
+built, does no work in this release, and a factory that has to work names no
+upstream. Every download get makes, the newest-release lookup
 among them, refuses anything but https, a redirect included.
 
 A host that will not pipe a script can do the same steps by hand. Take the

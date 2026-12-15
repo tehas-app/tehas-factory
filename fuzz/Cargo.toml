@@ -33,69 +33,10 @@ tehas-operator = { path = "../console/operator", features = ["fuzzing"] }
 # filters, and the origin and name rules of the grants, same rule.
 tehas-adapter-api = { path = "../console/adapter-api", features = ["fuzzing"] }
 
+# @jig:begin fuzz-targets (tehas-jig apply writes this block from fuzz/specs; do not edit inside)
 [[bin]]
-name = "origins"
-path = "fuzz_targets/origins.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "grant_paths"
-path = "fuzz_targets/grant_paths.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "gate_answer"
-path = "fuzz_targets/gate_answer.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "page_js"
-path = "fuzz_targets/page_js.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "gate_paths"
-path = "fuzz_targets/gate_paths.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "door_ask"
-path = "fuzz_targets/door_ask.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "fs_open"
-path = "fuzz_targets/fs_open.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "run_clean"
-path = "fuzz_targets/run_clean.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "door_serve"
-path = "fuzz_targets/door_serve.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "day_book"
-path = "fuzz_targets/day_book.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "adapter_url"
-path = "fuzz_targets/adapter_url.rs"
+name = "adapter_frame"
+path = "fuzz_targets/adapter_frame.rs"
 test = false
 doc = false
 
@@ -112,26 +53,50 @@ test = false
 doc = false
 
 [[bin]]
-name = "graphql_operation"
-path = "fuzz_targets/graphql_operation.rs"
-test = false
-doc = false
-
-[[bin]]
 name = "adapter_search"
 path = "fuzz_targets/adapter_search.rs"
 test = false
 doc = false
 
 [[bin]]
-name = "adapter_frame"
-path = "fuzz_targets/adapter_frame.rs"
+name = "adapter_url"
+path = "fuzz_targets/adapter_url.rs"
 test = false
 doc = false
 
 [[bin]]
-name = "log_lines"
-path = "fuzz_targets/log_lines.rs"
+name = "day_book"
+path = "fuzz_targets/day_book.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "door_ask"
+path = "fuzz_targets/door_ask.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "door_serve"
+path = "fuzz_targets/door_serve.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fs_open"
+path = "fuzz_targets/fs_open.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "gate_answer"
+path = "fuzz_targets/gate_answer.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "gate_paths"
+path = "fuzz_targets/gate_paths.rs"
 test = false
 doc = false
 
@@ -142,14 +107,44 @@ test = false
 doc = false
 
 [[bin]]
+name = "grant_paths"
+path = "fuzz_targets/grant_paths.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "graphql_operation"
+path = "fuzz_targets/graphql_operation.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "log_lines"
+path = "fuzz_targets/log_lines.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "model_chat"
 path = "fuzz_targets/model_chat.rs"
 test = false
 doc = false
 
 [[bin]]
-name = "wasm_load"
-path = "fuzz_targets/wasm_load.rs"
+name = "origins"
+path = "fuzz_targets/origins.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "page_js"
+path = "fuzz_targets/page_js.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "run_clean"
+path = "fuzz_targets/run_clean.rs"
 test = false
 doc = false
 
@@ -158,3 +153,10 @@ name = "run_module"
 path = "fuzz_targets/run_module.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "wasm_load"
+path = "fuzz_targets/wasm_load.rs"
+test = false
+doc = false
+# @jig:end fuzz-targets

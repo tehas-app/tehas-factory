@@ -1,0 +1,3 @@
+crate = "tehas_adapter_api"
+doc = ["The persisted operation reader `Operation::new` with a text and a kind", "bit, and the adapter's own body bytes through `operation_body`, the", "first byte choosing the reader and the kind beside it (#3352)."]
+name = "graphql_operation"
