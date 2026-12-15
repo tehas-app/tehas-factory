@@ -12,7 +12,7 @@ use super::*;
 use std::fs;
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::Write;
+use tehas_ports::{ChangeFilter, ChangeStates, Item, Site, Write};
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|a| a.to_string()).collect()
@@ -347,6 +347,97 @@ struct Remote {
     up_world: std::cell::RefCell<World>,
 }
 
+/// The code host of a fixture: the ports' fake answering every question of
+/// [`CodeHost`]. `code` answers for the project the remote names, `up` for
+/// the upstream of a polyfill.
+struct Asks {
+    code: World,
+    up: World,
+}
+
+impl Asks {
+    fn site(&self, project: &str) -> FakeSite {
+        FakeSite::new(if project == UP { &self.up } else { &self.code })
+    }
+}
+
+impl CodeHost for Asks {
+    fn project_of(&self, _url: &str) -> Option<String> {
+        Some(PROJECT.to_string())
+    }
+
+    fn open_pulls(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        project: &str,
+        bound: Bound,
+    ) -> Result<Vec<(Branch, WebLink)>, String> {
+        let filter = ChangeFilter {
+            states: ChangeStates::Open,
+            ..Default::default()
+        };
+        self.site(project)
+            .code_host(by, caller)
+            .and_then(|mut c| c.changes(&filter, bound))
+            .map(|whole| {
+                whole
+                    .items()
+                    .iter()
+                    .map(|d| (d.head.clone(), d.link.clone()))
+                    .collect()
+            })
+            .map_err(|o| o.line().to_string())
+    }
+
+    fn pull_state(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        project: &str,
+        no: ChangeNo,
+    ) -> Option<ChangeState> {
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            numbers: vec![no],
+            ..Default::default()
+        };
+        let found = self
+            .site(project)
+            .code_host(by, caller)
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
+            .ok()?;
+        found
+            .items()
+            .iter()
+            .find(|d| d.no == no)
+            .map(|d| d.state.clone())
+    }
+
+    fn has_issue(&self, by: &Actor, caller: Caller, project: &str, number: NonZeroU64) -> bool {
+        matches!(
+            self.site(project)
+                .tickets(by, caller)
+                .and_then(|mut t| t.what_is(number)),
+            Ok(Item::Ticket(_))
+        )
+    }
+
+    fn open_pull(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        project: &str,
+        change: &NewChange,
+    ) -> Result<WebLink, String> {
+        self.site(project)
+            .code_host_writes(by, caller)
+            .and_then(|mut w| w.open_change(change))
+            .map(|posted| posted.link)
+            .map_err(|o| o.line().to_string())
+    }
+}
+
 /// The project a fixture's remote names.
 const PROJECT: &str = "acme/widget";
 /// The upstream of the polyfills.
@@ -422,15 +513,21 @@ impl Remote {
     /// in bin/ answers a green run with the proofs on the head, so a case
     /// reaches its decisions without naming the gate.
     fn run(&self, v: &[&str]) -> u8 {
-        let (code, up) = (self.code.clone(), self.up_world.borrow().clone());
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
-        run(&args(v), &self.dir.join("work"), &hosts, &self.programs())
+        run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+        )
+    }
+
+    /// The code host the task asks: the ports' fake, over the fixture's
+    /// two worlds.
+    fn asks(&self) -> Asks {
+        Asks {
+            code: self.code.clone(),
+            up: self.up_world.borrow().clone(),
+        }
     }
 
     /// What the task runs, as the operator's environment would name it: no
@@ -966,17 +1063,13 @@ impl Remote {
     /// stub in bin/ answers a green run with the proofs on the commit. The
     /// gate before a pull request the task opens runs here, as it did.
     fn tag(&self, v: &[&str]) -> (u8, String) {
-        let code = self.code.clone();
-        let up = self.up_world.borrow().clone();
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
         listen();
-        let status = run(&args(v), &self.dir.join("work"), &hosts, &self.programs());
+        let status = run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+        );
         (status, heard())
     }
 

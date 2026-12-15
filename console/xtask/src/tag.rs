@@ -4,8 +4,10 @@
 //!
 //! The steps run in the order the script has always run them, with the same
 //! lines on stderr and the tag alone on stdout. The code host, its pull
-//! requests and the upstream work of a polyfill are asked through the ports,
-//! as the operator, on the sites the program's wiring gives ([`Hosts`]).
+//! requests and the upstream work of a polyfill are asked through
+//! [`CodeHost`]: the wiring gives [`Operator`], which asks every question
+//! as the operator's shell does, on a plain call of its own gh, and a test
+//! answers from the ports' fake.
 //! git, gh for the release gate's runs, docker, the console's
 //! `rukas`, scripts/polyfills.sh, scripts/pins.sh, scripts/verify.sh and
 //! the head's scripts/collect-changelog.sh are still the programs that do
@@ -21,14 +23,14 @@
 
 use crate::changelog::{collect, name_release, order, Refusal};
 use crate::pack::{is_exec, logical, Stage};
+use serde_json::Value;
 use std::fs::File;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use tehas_core::version::{self, Stage as Pre};
 use tehas_ports::{
-    Actor, Body, Branch, Caller, ChangeFilter, ChangeNo, ChangeState, ChangeStates, Item,
-    NewChange, Site, ALL_MAX,
+    Actor, At, Body, Bound, Branch, Caller, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX,
 };
 
 thread_local! {
@@ -71,13 +73,234 @@ fn heard() -> String {
     })
 }
 
-/// The code hosts tag-release asks, as the program's wiring makes them.
-pub struct Hosts<'a> {
-    /// The project `owner/name` a git remote names; None when it names no
-    /// project of the code host.
-    pub project_of: &'a dyn Fn(&str) -> Option<String>,
-    /// The code host of a project, `owner/name`.
-    pub site: &'a dyn Fn(&str) -> Arc<dyn Site>,
+/// What tag-release asks the code host: the project a remote names, the
+/// pull requests of a project, and the upstream work a polyfill stands in
+/// for. The ports' shapes cross this seam; how it is asked is the
+/// implementor's: [`Operator`] on plain gh calls, a test on the fake.
+pub trait CodeHost {
+    /// The project `owner/name` the remote at `url` names; None when it
+    /// names no project of the code host.
+    fn project_of(&self, url: &str) -> Option<String>;
+
+    /// The open pull requests of `project`, newest first: head branch and
+    /// link, at most `bound` of them. Err says why there is no answer.
+    fn open_pulls(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        project: &str,
+        bound: Bound,
+    ) -> Result<Vec<(Branch, WebLink)>, String>;
+
+    /// The state of one pull request; None when it cannot be found.
+    fn pull_state(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        project: &str,
+        no: ChangeNo,
+    ) -> Option<ChangeState>;
+
+    /// Whether `project` has an issue with that number.
+    fn has_issue(&self, by: &Actor, caller: Caller, project: &str, number: NonZeroU64) -> bool;
+
+    /// Open a pull request: its link. Err says why there is none.
+    fn open_pull(
+        &self,
+        by: &Actor,
+        caller: Caller,
+        project: &str,
+        change: &NewChange,
+    ) -> Result<WebLink, String>;
+}
+
+/// gh's own name for the branch a pull request merges from.
+const HEAD: &str = "headRefName";
+
+/// The code host asked as the operator of the shell that runs the tag: the
+/// gh of its PATH answers every question of [`CodeHost`] in one call, each
+/// within the forge's call bound. tag-release acts for no factory, so gh
+/// asks as the operator and holds no token of its own.
+pub struct Operator {
+    runner: std::cell::RefCell<tehas_core::forge::Bounded>,
+}
+
+impl Operator {
+    /// gh of the operator's PATH, every call in the forge's bound.
+    pub fn new() -> Operator {
+        Operator {
+            runner: std::cell::RefCell::new(tehas_core::forge::Bounded::new(
+                "gh",
+                tehas_ops::forge::CALL_BOUND,
+            )),
+        }
+    }
+
+    /// One call of gh: its standard output, or the reason it gave for
+    /// failing. `input` goes on its standard input, as a body does.
+    fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
+        use tehas_core::forge::GhRunner;
+        let mut runner = self.runner.borrow_mut();
+        match input {
+            Some(text) => runner.run_input(args, text),
+            None => runner.run(args),
+        }
+    }
+}
+
+/// The remote as an ssh or https URL gh reads: a trailing `/` and `.git`
+/// taken off, and the scp form `user@host:path` put into the ssh form.
+fn as_url(remote: &str) -> String {
+    let text = remote.trim().trim_end_matches('/').trim_end_matches(".git");
+    let colon = text.find(':');
+    let scp = !text.contains("://")
+        && text.contains('@')
+        && colon.is_some_and(|i| !text[..i].contains('/'));
+    match scp {
+        true => format!("ssh://{}", text.replacen(':', "/", 1)),
+        false => text.to_string(),
+    }
+}
+
+/// The object gh answered to a `--json` question.
+fn answer(answer: &str) -> Result<Value, String> {
+    serde_json::from_str(answer).map_err(|_| "gh gave no answer of the kind asked for".to_string())
+}
+
+/// One string field of gh's answer; None when it holds no such string.
+fn text<'a>(row: &'a Value, field: &str) -> Option<&'a str> {
+    row.get(field)?.as_str()
+}
+
+/// The time a state the answer does not date happened: the tag reads only
+/// which state a pull request is in.
+fn dated_now() -> At {
+    At::new(tehas_core::time::now())
+}
+
+impl CodeHost for Operator {
+    fn project_of(&self, url: &str) -> Option<String> {
+        let url = as_url(url);
+        let out = self
+            .ask(&["repo", "view", &url, "--json", "url"], None)
+            .ok()?;
+        let asked = answer(&out).ok()?;
+        let link = text(&asked, "url")?;
+        let mut parts = link.trim_end_matches('/').rsplit('/');
+        let name = parts.next().filter(|p| !p.is_empty())?;
+        let owner = parts.next().filter(|p| !p.is_empty())?;
+        Some(format!("{owner}/{name}"))
+    }
+
+    fn open_pulls(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+        project: &str,
+        bound: Bound,
+    ) -> Result<Vec<(Branch, WebLink)>, String> {
+        let limit = bound.get().to_string();
+        let fields = format!("url,{HEAD}");
+        let out = self.ask(
+            &[
+                "pr", "list", "--repo", project, "--state", "open", "--limit", &limit, "--json",
+                &fields,
+            ],
+            None,
+        )?;
+        Ok(answer(&out)?
+            .as_array()
+            .ok_or("gh's answer is not a list of pull requests")?
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    Branch::new(text(r, HEAD)?).ok()?,
+                    WebLink::new(text(r, "url")?).ok()?,
+                ))
+            })
+            .collect())
+    }
+
+    fn pull_state(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+        project: &str,
+        no: ChangeNo,
+    ) -> Option<ChangeState> {
+        let out = self
+            .ask(
+                &[
+                    "pr",
+                    "view",
+                    &no.get().to_string(),
+                    "--repo",
+                    project,
+                    "--json",
+                    "state",
+                ],
+                None,
+            )
+            .ok()?;
+        let asked = answer(&out).ok()?;
+        match text(&asked, "state")? {
+            "OPEN" => Some(ChangeState::Open),
+            "MERGED" => Some(ChangeState::Merged {
+                at: dated_now(),
+                by: None,
+                commit: None,
+            }),
+            "CLOSED" => Some(ChangeState::Closed { at: dated_now() }),
+            _ => None,
+        }
+    }
+
+    fn has_issue(&self, _by: &Actor, _caller: Caller, project: &str, number: NonZeroU64) -> bool {
+        self.ask(
+            &[
+                "issue",
+                "view",
+                &number.get().to_string(),
+                "--repo",
+                project,
+            ],
+            None,
+        )
+        .is_ok()
+    }
+
+    fn open_pull(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+        project: &str,
+        change: &NewChange,
+    ) -> Result<WebLink, String> {
+        if change.draft || !change.closes.is_empty() {
+            return Err("this runner opens plain pull requests only".to_string());
+        }
+        let Body::Text(body) = &change.body else {
+            return Err("this runner sends the body as text".to_string());
+        };
+        let out = self.ask(
+            &[
+                "pr",
+                "create",
+                "--repo",
+                project,
+                "--head",
+                change.head.as_str(),
+                "--base",
+                change.base.as_str(),
+                "--title",
+                &change.title,
+                "--body-file",
+                "-",
+            ],
+            Some(body),
+        )?;
+        WebLink::new(out.lines().next().unwrap_or_default()).map_err(|e| e.to_string())
+    }
 }
 
 /// What the operator's environment names that the task runs, read by the
@@ -473,6 +696,12 @@ pub fn split_ref(r: &str) -> (&str, &str) {
     (repo, num)
 }
 
+/// `owner/repo#N` as its project and number; None when the number is none.
+fn split_number(r: &str) -> Option<(&str, NonZeroU64)> {
+    let (repo, num) = split_ref(r);
+    Some((repo, num.parse().ok().and_then(NonZeroU64::new)?))
+}
+
 /// What the kept polyfills' upstream work says: the lines said for a merged
 /// pull request whose feature is not set, in order, and the lines of each
 /// polyfill that stands in for no work upstream is doing. `issue_found`
@@ -644,7 +873,7 @@ impl Drop for Scratch {
 
 /// The task: `root` is the checkout the script lives in. Returns the exit
 /// status; every line it says is on stderr, the tag on stdout.
-pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
+pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs) -> u8 {
     let git = || {
         let mut c = Command::new("git");
         c.current_dir(root);
@@ -868,7 +1097,7 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         remote,
         branch: &branch,
         verify: a.verify,
-        hosts,
+        code_host,
         programs,
     };
 
@@ -951,7 +1180,7 @@ struct Ctx<'a> {
     remote: &'a str,
     branch: &'a str,
     verify: bool,
-    hosts: &'a Hosts<'a>,
+    code_host: &'a dyn CodeHost,
     programs: &'a Programs,
 }
 
@@ -1067,7 +1296,7 @@ impl Ctx<'_> {
     fn project(&self) -> Result<String, u8> {
         let url =
             ok_out(self.cmd("git").args(["remote", "get-url", self.remote])).unwrap_or_default();
-        (self.hosts.project_of)(&url).ok_or_else(|| {
+        self.code_host.project_of(&url).ok_or_else(|| {
             say!(
                 "tag-release: the remote {} names no project of the code host; nothing was tagged",
                 self.remote
@@ -1081,25 +1310,14 @@ impl Ctx<'_> {
     /// said, 1.
     fn open_pr(&self, prefix: &str) -> Result<String, u8> {
         let project = self.project()?;
-        let filter = ChangeFilter {
-            states: ChangeStates::Open,
-            ..Default::default()
-        };
-        let open = (self.hosts.site)(&project)
-            .code_host(&BY, CALLER)
-            .and_then(|mut c| c.changes(&filter, ALL_MAX));
-        match open {
+        match self.code_host.open_pulls(&BY, CALLER, &project, ALL_MAX) {
             Ok(open) => Ok(open
-                .items()
                 .iter()
-                .find(|d| d.head.as_str().starts_with(prefix))
-                .map(|d| d.link.as_str().to_string())
+                .find(|(head, _)| head.as_str().starts_with(prefix))
+                .map(|(_, link)| link.as_str().to_string())
                 .unwrap_or_default()),
-            Err(o) => {
-                say!(
-                    "tag-release: cannot list the open pull requests: {}",
-                    o.line()
-                );
+            Err(why) => {
+                say!("tag-release: cannot list the open pull requests: {why}");
                 Err(1)
             }
         }
@@ -1133,21 +1351,23 @@ impl Ctx<'_> {
             return Err(1);
         }
         let opened = match (Branch::new(name), Branch::new(self.branch)) {
-            (Ok(head), Ok(base)) => (self.hosts.site)(&project)
-                .code_host_writes(&BY, CALLER)
-                .and_then(|mut w| {
-                    w.open_change(&NewChange {
+            (Ok(head), Ok(base)) => self
+                .code_host
+                .open_pull(
+                    &BY,
+                    CALLER,
+                    &project,
+                    &NewChange {
                         head,
                         base,
                         title: title.to_string(),
                         body: Body::Text(body.to_string()),
                         draft: false,
                         closes: Vec::new(),
-                    })
-                })
-                .map(|p| p.link.as_str().to_string())
-                .map_err(|o| o.line()),
-            _ => Err("a branch name the code host cannot take"),
+                    },
+                )
+                .map(|link| link.as_str().to_string()),
+            _ => Err("a branch name the code host cannot take".to_string()),
         };
         opened.map_err(|why| {
             say!("tag-release: {name} is pushed, but no pull request could be opened for it ({why}); nothing was tagged");
@@ -1489,35 +1709,17 @@ fn polyfills(ctx: &Ctx, a: &Args, scratch: &Path, head: &str, next: &str) -> Opt
         return Some(1);
     };
     let expired: Vec<&str> = expired.lines().collect();
-    let site = |r: &str| {
-        let (repo, num) = split_ref(r);
-        let num = num.parse().ok().and_then(std::num::NonZeroU64::new);
-        num.map(|n| ((ctx.hosts.site)(repo), n))
-    };
     // An issue is there when the number names one; any failure to say is
     // "cannot be found", as gh's empty answer was.
     let issue_found = |i: &str| {
-        site(i).is_some_and(|(site, n)| {
-            matches!(
-                site.tickets(&BY, CALLER).and_then(|mut t| t.what_is(n)),
-                Ok(Item::Ticket(_))
-            )
-        })
+        split_number(i).is_some_and(|(repo, n)| ctx.code_host.has_issue(&BY, CALLER, repo, n))
     };
     let pr_state = |p: &str| {
-        let (site, n) = site(p)?;
-        let no = ChangeNo::new(n.get())?;
-        let filter = ChangeFilter {
-            states: ChangeStates::All,
-            numbers: vec![no],
-            ..Default::default()
-        };
-        let found = site
-            .code_host(&BY, CALLER)
-            .and_then(|mut c| c.changes(&filter, ALL_MAX))
-            .ok()?;
-        let d = found.items().iter().find(|d| d.no == no)?;
-        Some(match d.state {
+        let (repo, n) = split_number(p)?;
+        let state = ctx
+            .code_host
+            .pull_state(&BY, CALLER, repo, ChangeNo::new(n.get())?)?;
+        Some(match state {
             ChangeState::Open => Upstream::Open,
             ChangeState::Merged { .. } => Upstream::Merged,
             ChangeState::Closed { .. } => Upstream::Closed,
