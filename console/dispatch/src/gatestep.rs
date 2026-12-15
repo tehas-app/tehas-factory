@@ -13,7 +13,22 @@
 //! ever an answer that nothing stands gated. The one exception is the pin
 //! this host has not fetched yet — the window `tehas update` itself opens
 //! by writing enablement before the fetch — and every way a plugin is
-//! skipped writes a line to the poll's log. The poll reads each gated manifest from the
+//! skipped writes a line to the poll's log. The window opens only when
+//! two answers agree that nothing was fetched at the pin: the fetch's
+//! own record is cleanly not there, or reads and is neither ready at
+//! the pin's commit nor naming a manifest read there; and the
+//! repository is cleanly not there, or answers clean and silent that it
+//! holds neither the commit nor the kept ref that only a succeeded
+//! fetch writes. The exit code of the check of the commit is no answer
+//! by itself: a repository damaged past reading fails that selfsame
+//! check the way a missing object does, and only its kept ref still
+//! answers, without needing the object. A record that cannot be read or
+//! parsed holds, as does any other answer, with its reason; a git that
+//! was killed or could not start holds everything. The manifest is read
+//! first: a plugin whose readable manifest names no hook at the point
+//! is passed over with its line before its readiness is asked, while a plugin that
+//! names the hook and is not ready holds. A lift that stands is honoured,
+//! and spent, on every path that holds. The poll reads each gated manifest from the
 //! plugin's own `repo.git` at its pinned commit, asks the door of the start
 //! on that plugin's behalf with the hook's own component, and applies what
 //! came back: an allow lets the start through, a refusal drops it as the
@@ -34,6 +49,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -130,20 +146,32 @@ impl GateStep {
 /// Every start the poll would apply, held for want of a setting the poll
 /// cannot read: an unreadable pins value or off list is no answer that
 /// nothing stands gated or kept, so each start stands held, named for the
-/// setting that could not be read, until it can be. The skip lines the
-/// loop has already earned ride along: a hold answers nothing of them,
-/// and a skip the poll already made keeps its line in the poll's log.
+/// setting that could not be read, until it can be. The person's lifts
+/// that stand are honoured first, as they are on the asking path: a
+/// lifted start goes by on its lift and the lift is spent there, and what
+/// no lift stands for keeps holding. The skip lines the loop has already
+/// earned ride along: a hold answers nothing of them, and a skip the poll
+/// already made keeps its line in the poll's log.
 fn held_all(
     starts: &[(usize, u64)],
     what: &str,
     plugin: &str,
     why: &str,
     skipped: Vec<String>,
+    home: &Path,
+    entries: &[gate::HeldEntry],
 ) -> GateStep {
+    let start_issues: Vec<u64> = starts.iter().map(|(_, n)| *n).collect();
+    let honoured = honour_lifts(home, entries, &lifted_standing(entries, &start_issues));
     GateStep {
-        proceed: Vec::new(),
+        proceed: starts
+            .iter()
+            .filter(|(_, issue)| honoured.contains(issue))
+            .map(|(i, _)| *i)
+            .collect(),
         held: starts
             .iter()
+            .filter(|(_, issue)| !honoured.contains(issue))
             .map(|(i, issue)| GateHold {
                 action: *i,
                 issue: *issue,
@@ -152,8 +180,87 @@ fn held_all(
             })
             .collect(),
         refused: Vec::new(),
-        spent: Vec::new(),
+        spent: honoured,
         skipped,
+    }
+}
+
+/// The person's lifts that stand for these starts: the issues the kept
+/// book marks lifted, among the starts of this tick, in the order the
+/// book gives them.
+fn lifted_standing(entries: &[gate::HeldEntry], start_issues: &[u64]) -> Vec<u64> {
+    entries
+        .iter()
+        .filter(|e| e.lifted && start_issues.contains(&e.issue))
+        .map(|e| e.issue)
+        .collect()
+}
+
+/// Honour the standing lifts of these starts: spend each in a copy of
+/// the kept book and write the book once. A lift is honoured only once
+/// its spend stands in the book: a start carried by a lift alone stands
+/// on nothing else, so a spend the book could not record honours no
+/// lift, and every lift stands on for a later tick whose book can be
+/// written. A path that proceeds holds nothing and asks for no lift:
+/// nothing is spent there.
+fn honour_lifts(home: &Path, entries: &[gate::HeldEntry], wanted: &[u64]) -> Vec<u64> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut book = entries.to_vec();
+    for issue in wanted {
+        gate::spend_lifted(&mut book, *issue);
+    }
+    if gate::write_book(home, &book).is_ok() {
+        wanted.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The window or the hold, for a pin whose manifest or readiness the poll
+/// cannot read: the one exception is the pin this host has not fetched,
+/// and [`commit_fetched`] opens it only when the fetch's own record and
+/// the repository's checks all answer clean that nothing was fetched at
+/// the pin — then the plugin is passed over with its line and nothing is
+/// held or spent. When an answer cannot be made at all, no window opens:
+/// every start stands held with the why of the read and the answer's own
+/// reason, the lifts that stand notwithstanding.
+fn window_or_hold(
+    home: &Path,
+    x: &mut dyn Exec,
+    starts: &[(usize, u64)],
+    pin: &Pin,
+    why: String,
+    skipped: &mut Vec<String>,
+    entries: &[gate::HeldEntry],
+) -> Option<GateStep> {
+    match commit_fetched(home, x, pin) {
+        Ok(false) => {
+            skipped.push(format!(
+                "{}: its pinned commit is not fetched here",
+                pin.name
+            ));
+            None
+        }
+        Ok(true) => Some(held_all(
+            starts,
+            &format!("plugin {}", pin.name),
+            &pin.name,
+            &why,
+            std::mem::take(skipped),
+            home,
+            entries,
+        )),
+        Err(probe) => Some(held_all(
+            starts,
+            &format!("plugin {}", pin.name),
+            &pin.name,
+            &format!("{why}; {probe}"),
+            std::mem::take(skipped),
+            home,
+            entries,
+        )),
     }
 }
 
@@ -202,6 +309,11 @@ pub fn poll_the_gate_with(
             skipped: Vec::new(),
         };
     }
+    // The person's lifts that stand in the kept book, read once for the
+    // tick: a lift is honoured, and spent, on every path that holds a
+    // start — a path that proceeds holds nothing, so nothing is spent
+    // there.
+    let entries = gate::read_book_file(home).1;
     // The plugins pinned for this instance, with the bound the instance
     // itself names, read the way the plugins' own load reads it. Pins
     // nothing sane names gate nothing; pins the poll cannot read are no
@@ -218,6 +330,8 @@ pub fn poll_the_gate_with(
                 PLUGINS_VAR,
                 &why,
                 Vec::new(),
+                home,
+                &entries,
             )
         }
     };
@@ -235,6 +349,8 @@ pub fn poll_the_gate_with(
                 PLUGINS_OFF_VAR,
                 &why,
                 Vec::new(),
+                home,
+                &entries,
             )
         }
     };
@@ -255,55 +371,44 @@ pub fn poll_the_gate_with(
             skipped.push(format!("{}: the instance serves it not", pin.name));
             continue;
         }
-        // The host's own readiness at the pin, the same two reads every
-        // other run of the plugin's code requires: the state its fetch
-        // wrote, ready at the pin's own commit, and the host's grants for
-        // that commit. Neither is an answer that nothing stands gated,
-        // and no code runs on the manifest's own asks when the host has
-        // granted nothing: the one exception is the commit this host has
-        // not fetched, the window the update itself opens by writing
-        // enablement before the fetch.
-        let at_pin = ready_at_pin(home, get, &pin)
-            .and_then(|grants| pinned_manifest(home, x, &pin).map(|m| (m, grants)));
-        let (m, grants) = match at_pin {
-            Ok(pair) => pair,
+        // The manifest is read first, from the plugin's own `repo.git`
+        // at its pinned commit: a plugin the poll can read and whose own
+        // words name no hook at the point gates nothing, and its
+        // readiness is asked no further. What the poll cannot read is no
+        // answer that nothing stands gated, except the one window.
+        let m = match pinned_manifest(home, x, &pin) {
+            Ok(m) => m,
             Err(why) => {
-                // The one window is the clean answer that the commit is
-                // no object at all; when the check itself cannot answer,
-                // no window opens and the start holds with that reason.
-                match commit_fetched(home, x, &pin) {
-                    Ok(false) => {
-                        skipped.push(format!(
-                            "{}: its pinned commit is not fetched here",
-                            pin.name
-                        ));
-                        continue;
-                    }
-                    Ok(true) => {
-                        return held_all(
-                            &starts,
-                            &format!("plugin {}", pin.name),
-                            &pin.name,
-                            &why,
-                            skipped,
-                        );
-                    }
-                    Err(probe) => {
-                        return held_all(
-                            &starts,
-                            &format!("plugin {}", pin.name),
-                            &pin.name,
-                            &format!("{why}; {probe}"),
-                            skipped,
-                        );
-                    }
+                if let Some(step) =
+                    window_or_hold(home, x, &starts, &pin, why, &mut skipped, &entries)
+                {
+                    return step;
                 }
+                continue;
             }
         };
         if manifest::cycle_started_hooks(&m).is_empty() {
             skipped.push(format!("{}: no hook at the point", pin.name));
             continue;
         }
+        // The host's own readiness at the pin, asked only of a plugin
+        // that named its hook: the same two reads every other run of the
+        // plugin's code requires, the state its fetch wrote, ready at
+        // the pin's own commit, and the host's grants for that commit.
+        // Neither is an answer that nothing stands gated, and no code
+        // runs on the manifest's own asks when the host has granted
+        // nothing: a plugin that named its gate and is not ready holds.
+        let grants = match ready_at_pin(home, get, &pin) {
+            Ok(grants) => grants,
+            Err(why) => {
+                if let Some(step) =
+                    window_or_hold(home, x, &starts, &pin, why, &mut skipped, &entries)
+                {
+                    return step;
+                }
+                continue;
+            }
+        };
         // The door compiles components and runs no script: a gated hook is
         // gateable only when its entry names a core module the manifest
         // itself lists under `wasm`, the one dist file vetting admits that
@@ -320,6 +425,8 @@ pub fn poll_the_gate_with(
                     "{entry} is not a core module the manifest lists: the door runs no script"
                 ),
                 skipped,
+                home,
+                &entries,
             );
         }
         gated.push((pin, m, grants));
@@ -334,38 +441,10 @@ pub fn poll_the_gate_with(
         };
     }
     let sock = PathBuf::from(get(features::ADAPTER_SOCK_VAR));
-    // The person's lifts that stand in the kept book, read once for the
-    // tick: a lifted issue goes by without the door being asked at all,
-    // which is how the lift always works, with the operator down or not.
-    // A lift is honoured only once its spend stands in the book: a start
-    // carried by a lift alone stands on nothing else, so a spend the book
-    // could not record honours no lift — its start falls through to the
-    // door as if never lifted, and the lift is left standing for a later
-    // tick whose book can be written.
-    let entries = gate::read_book_file(home).1;
-    let lifted: Vec<u64> = entries
-        .iter()
-        .filter(|e| e.lifted)
-        .map(|e| e.issue)
-        .collect();
+    // A lifted issue goes by without the door being asked at all, which
+    // is how the lift always works, with the operator down or not.
     let start_issues: Vec<u64> = starts.iter().map(|(_, n)| *n).collect();
-    let lift_of_starts: Vec<u64> = lifted
-        .into_iter()
-        .filter(|n| start_issues.contains(n))
-        .collect();
-    let honoured: Vec<u64> = if lift_of_starts.is_empty() {
-        Vec::new()
-    } else {
-        let mut entries = entries.clone();
-        for issue in &lift_of_starts {
-            gate::spend_lifted(&mut entries, *issue);
-        }
-        if gate::write_book(home, &entries).is_ok() {
-            lift_of_starts
-        } else {
-            Vec::new()
-        }
-    };
+    let honoured = honour_lifts(home, &entries, &lifted_standing(&entries, &start_issues));
     // One ask per issue and plugin per tick: the same issue asked twice by
     // two starts of one tick is asked once.
     let mut asked: HashMap<(String, u64), Gated> = HashMap::new();
@@ -468,42 +547,119 @@ fn gateable_entry(m: &Manifest) -> bool {
     }
 }
 
-/// The check of the pinned commit in the plugin's own `repo.git`, read as
-/// three answers, never as one: the commit stands, the repository
-/// answered clean that no such object is there (the window the update
-/// itself opens by writing enablement before its fetch, and the only way
-/// an unreadable pin is that window), or the check itself could not be
-/// made: git could not run, or could not read the repository, or answered
-/// anything other than the clean absence. That third answer opens no
-/// window: the caller holds with the words it said. Every other failure
-/// of the readiness or the manifest holds too.
+/// Whether this host has fetched the pin, read as two answers that must
+/// agree, never as one: the record the fetch left of this pin, and the
+/// repository's own clean words. The window the update itself opens by
+/// writing enablement before its fetch (the only way an unreadable pin
+/// is that window) stands only when both say nothing was fetched here.
+///
+/// The fetch's record: `state.json` is cleanly not there, or reads and
+/// is no evidence of a fetch of this pin. Evidence is a record naming
+/// the pin's own commit that is ready or carries a manifest hash: a
+/// fetch that refused wrote its refusal at the new commit and read no
+/// manifest, so it is no evidence and the window stays open while a
+/// fetch keeps failing. A record that cannot be read or parsed holds.
+///
+/// The repository: `repo.git` is cleanly not there, or the check of the
+/// commit answers clean, by its code and by its silence, that no such
+/// object is there, and the check of the kept ref answers clean and
+/// silent that that ref is not there either. The code alone is no
+/// answer: a repository damaged past reading fails the check of the
+/// commit exactly as a missing object does. The kept ref is written by
+/// no fetch that did not succeed, and its check answers without needing
+/// the object, so a fetched plugin whose objects cannot be read still
+/// says it was fetched.
+///
+/// Any other answer — another code, words on a check that should be
+/// silent, no code at all, git killed or unable to start, or any other
+/// error of a path's own — is an answer failing, which opens no window:
+/// the caller holds with the words it said. Every other failure of the
+/// readiness or the manifest holds too.
 fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, String> {
+    // The fetch's own record of this pin, asked first: its readiness is
+    // the word the fetch wrote when it ended, and neither a refusal at
+    // the new commit nor a record of another commit says anything was
+    // fetched here. A record that cannot be read or parsed is no answer.
+    let state_path = home.join("plugins").join(&pin.name).join("state.json");
+    match fs::read_to_string(&state_path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("the record of the fetch could not be read: {e}"));
+        }
+        Ok(text) => {
+            let state = State::read(&text)
+                .ok_or_else(|| "its state.json is no state: run tehas update".to_string())?;
+            let evidence = state.commit == pin.commit
+                && (state.state == Word::Ready || state.manifest_sha256.is_some());
+            if evidence {
+                return Ok(true);
+            }
+        }
+    }
+    // A plugin never fetched here has no repository at all: with the
+    // record already read as no fetch, the clean reading that the path
+    // is simply not there opens the window. Any other reading of the
+    // path is an answer failing.
     let repo = home.join("plugins").join(&pin.name).join("repo.git");
+    match fs::metadata(&repo) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "the check of the pinned commit could not be made: {e}"
+            ))
+        }
+        Ok(_) => {}
+    }
+    // A clean absence is the code and the silence: a damaged repository
+    // of a fetched plugin can fail this check with the code of a missing
+    // object, with words or without. Words on a silent answer, another
+    // code, or no code at all is the check going blind, which opens no
+    // window.
     let cmd = Cmd::git(
         Git::Local,
         fetch::git(
             &repo.display().to_string(),
-            &["cat-file", "-t", &pin.commit],
+            &["cat-file", "-e", &pin.commit],
         ),
     );
-    let Done { ok, out, err } = x.run(&cmd);
-    if ok {
-        if out.starts_with(b"commit") {
-            return Ok(true);
-        }
-        return Err(
-            "the check answered the pinned commit as something other than a commit".to_string(),
-        );
+    let Done { exit, err, .. } = x.run(&cmd);
+    if exit == Some(0) {
+        return Ok(true);
     }
-    // The clean absence is git itself naming the object it does not have;
-    // any other words are the check failing to answer at all.
-    if err.to_lowercase().contains("not a valid object name") {
-        return Ok(false);
+    if exit != Some(1) || !err.trim().is_empty() {
+        return Err(format!(
+            "the check of the pinned commit could not be made: {} (exit {exit:?})",
+            err.trim()
+        ));
     }
-    Err(format!(
-        "the check of the pinned commit could not be made: {}",
-        err.trim()
-    ))
+    // The kept ref of a fetch that succeeded: only such a fetch writes
+    // it, and its check answers it without needing the object, so it
+    // reads even when the objects themselves cannot. With the ref
+    // standing the pin was fetched, however clean the check of the
+    // commit was about the object.
+    let cmd = Cmd::git(
+        Git::Local,
+        fetch::git(
+            &repo.display().to_string(),
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &fetch::keep_ref(&pin.commit),
+            ],
+        ),
+    );
+    let Done { exit, err, .. } = x.run(&cmd);
+    if exit == Some(0) {
+        return Ok(true);
+    }
+    if exit != Some(1) || !err.trim().is_empty() {
+        return Err(format!(
+            "the check of the kept ref could not be made: {} (exit {exit:?})",
+            err.trim()
+        ));
+    }
+    Ok(false)
 }
 
 /// The host's readiness for the plugin at its pin, the same two reads every
