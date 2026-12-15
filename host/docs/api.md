@@ -158,6 +158,9 @@ tehas api [--json]
 | `poll` | What the polls of this factory cost, or `null` when no poll is on record or the state store cannot answer. `last` is the poll that most recently held the dispatcher's lock and `hour` is the sums of the polls that ended in the last hour; both are in the fields below, so a program that keeps a copy of them can add the cost of many hosts up. See [What a poll costs](/operating#what-a-poll-costs) for what each figure counts |
 | `store` | The id of this factory's state store, 32 lower-case hex digits, made once when the store was first laid and kept by `tehas state pack`, `unpack` and `load`. A cycle id is unique within one `store`: a program that keeps the cycle ids it has seen keeps them per factory and `store`, and forgets them when `store` changes. `null` when the state store cannot answer. With the feature `cycle-ids` |
 
+The path through an adapter upstream is still being built, does no work in
+this release, and a factory that has to work names no upstream.
+
 `poll` in two objects, in milliseconds and in whole numbers:
 
 | Field | Meaning |

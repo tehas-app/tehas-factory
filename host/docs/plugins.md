@@ -10,6 +10,9 @@ view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
+The GitHub plugin's path through an adapter upstream is still being built,
+does no work in this release, and a factory that has to work names no
+upstream.
 
 ## What the switch does
 

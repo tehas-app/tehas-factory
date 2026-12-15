@@ -2105,6 +2105,9 @@ and no `building` mark.
 
 ### adapter-upstream
 
+The path through an adapter upstream is still being built, does no work in
+this release, and a factory that has to work names no upstream.
+
 Shipped in 2.1. The upstream the adapter speaks to, its pinning and the
 client certificate the adapter host presents to it, reserved under
 `adapter` since 2.0. `api/surface-2.1.txt` freezes the word
