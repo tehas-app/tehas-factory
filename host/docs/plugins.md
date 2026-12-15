@@ -715,7 +715,7 @@ entry. The entry binds:
 | `repo` | The plugin's repository, owner and name. |
 | `commit` | The vetted commit. |
 | `version` | The release the commit is: its tag without the `v`, `x.y.z` with at most one `-beta.N` or `-rc.N`. A pre-release entry need not equal the manifest's `version` at the commit: the manifest may hold none. |
-| `dist_sha256`, `manifest_sha256` | The hashes of `dist/` and of the manifest. |
+| `dist_sha256`, `manifest_sha256` | The hash of the files under `dist/` alone, as `tehas plugin check` prints it, and the hash of the manifest. |
 | `routes_sha256`, `origins` | An adapter's route table hash and its origins; an ordinary plugin has neither. |
 | `vendor`, `wasm` | Each library with its upstream, and each module, hashed and rebuilt. |
 | `grants` | The grants the commit asks. |
