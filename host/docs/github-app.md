@@ -316,7 +316,9 @@ create, rename and delete them. GitHub's tables list Issues write or Pull
 requests write for those calls. So a container can rename a label, though it
 cannot apply one to an issue or comment on one with this token. The
 dispatcher does not take a label's name as proof of what it is: it pins each
-granting label, as the next section says.
+granting label, as the next section says. The host token, the app's own, is
+not narrowed like these container tokens: it also reaches every repository
+the App is installed on, so install the App only where the factory works.
 
 ## Label pins
 
