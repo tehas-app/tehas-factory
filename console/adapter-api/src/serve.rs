@@ -35,8 +35,7 @@ use tehas_ports as p;
 
 use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Frame, Item, Kind};
-use crate::http::grant::Limits;
-use crate::lend::{handle_of, links_of, Desk};
+use crate::lend::{handle_of, links_of, Desk, RENEW};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -1115,7 +1114,7 @@ impl Peer<'_> {
             .get("by")
             .and_then(|by| decode(&by).ok())
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
-        let caller = crate::cross::from::caller(body.text("caller").unwrap_or_default());
+        let caller = crate::typed::caller(body.text("caller").unwrap_or_default());
         let view;
         let site: &dyn p::Site = match at {
             Some(until) => {
@@ -1394,7 +1393,7 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
                 let make = make.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
-                    let desk = Desk::new(Limits::default().renew);
+                    let desk = Desk::new(RENEW);
                     let site = make(&desk);
                     answer(stream, socket, site.as_ref(), &desk);
                     // The thread is the connection: when it ends, one
@@ -1480,7 +1479,7 @@ mod tests {
         during: impl FnOnce(&mut Caller),
     ) -> (Option<()>, BTreeSet<u64>, bool) {
         let (host, theirs) = UnixStream::pair().expect("a pair");
-        let desk = Desk::new(Limits::default().renew);
+        let desk = Desk::new(RENEW);
         desk.attach(host);
         let mut peer = Peer {
             desk: &desk,
