@@ -10,7 +10,7 @@ bootstrap="$T_ROOT/bootstrap.sh"
 etc=$T/etc
 var=$T/var/lib
 db=$T/db
-T_ENV=(BOOTSTRAP_ETC="$etc" BOOTSTRAP_VAR="$var" PATH="$T/bin:/usr/bin:/bin")
+T_ENV=(BOOTSTRAP_ETC="$etc" BOOTSTRAP_VAR="$var" BOOTSTRAP_PROC="$T/proc" PATH="$T/bin:/usr/bin:/bin")
 
 # The accounts and groups in /etc-shaped files; the owner and mode of a path
 # in $db/own, one file a path, "<uid> <gid> <mode>", root's 755 when none.
@@ -38,7 +38,10 @@ t_stub visudo "$visudo"
 # read since its file changed, until a daemon-reload.
 t_stub systemctl 'case $1 in
   is-enabled) grep -qx "$3" "$T/db/enabled" 2>/dev/null ;;
-  show) grep -qx "$2" "$T/db/stale" 2>/dev/null && echo NeedDaemonReload=yes || echo NeedDaemonReload=no ;;
+  show) if [ "${4:-}" = MainPID ]; then # a running main process, when the case names one in $db/pid
+      echo "MainPID=$(cat "$T/db/pid/$2" 2>/dev/null || echo 0)"
+    elif grep -qx "$2" "$T/db/stale" 2>/dev/null; then echo NeedDaemonReload=yes
+    else echo NeedDaemonReload=no; fi ;;
   daemon-reload) rm -f "$T/db/stale"
     [ "${T_HOW:-}" != plant ] || { mkdir -p "$T/bob/.config/systemd/user/tehas-mcp.service.d" && echo usersown >"$T/bob/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf"; } ;;
   enable) [ ! -e "$T/enable-fails" ] || exit 1; shift 2; printf "%s\n" "$@" >>"$T/db/enabled" ;;
@@ -46,8 +49,8 @@ esac'
 
 # A host with alice and bob, no records and nothing of the plugin part.
 fresh() {
-  chmod -R u+w "$T/lk" 2>/dev/null; rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails" "$T/lk" "$T"/stdin-* "$T/at-hang"
-  mkdir -p "$db/own" "$etc" "$var" "$T/srv/a" "$T/srv/a-3p" "$T/alice/.config/tehas" "$T/bob/.config/tehas"
+  chmod -R u+w "$T/lk" 2>/dev/null; rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails" "$T/lk" "$T"/stdin-* "$T/at-hang" "$T/proc"
+  mkdir -p "$db/own" "$etc" "$var" "$T/proc" "$T/srv/a" "$T/srv/a-3p" "$T/alice/.config/tehas" "$T/bob/.config/tehas"
   echo 0 >"$db/uid"
   printf '%s\n' "root:x:0:0:root:/root:/bin/bash" "alice:x:1001:1001::$T/alice:/bin/bash" "bob:x:1002:1002::$T/bob:/bin/bash" >"$db/passwd"
   printf '%s\n' "root:x:0:" "alice:x:1001:" "bob:x:1002:" >"$db/group"
@@ -88,6 +91,7 @@ t_eq "$(owner "$var/tehas/$a/op")" "$(uid "tehas-op-$a") $(gid "tehas-op-$a") 70
 # The operator's user is in no group that opens the adapter host's sockets.
 t_lacks "$(getent_db group "tehas-$a" 4)" "tehas-op-$a"
 t_eq "$(ls "$etc/systemd/system")" "tehas-ad-$a.service
+tehas-ad-$a.service.d
 tehas-af-$a.service
 tehas-af-$a.timer
 tehas-op-$a.service"
@@ -122,7 +126,7 @@ t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$unit")" "Environment=TEHA
 t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$etc/systemd/system/tehas-af-$a.service")" "Environment=TEHAS_ADAPTER_LOGIN_UID=1001"
 # A home outside /home and /root is emptied by a tmpfs of its own, whichever $T is in.
 t_eq "$(eval "$(sed -n '/^repo_shaped()/,/^}/p;/^plugin_unit_text()/,/^}/p' "$bootstrap")"; for h in /home/al /root /root/al /srv/al /homes/al /rooted; do plugin_var=/v plugin_unit_text "$T_ROOT/host/plugins/tehas-ad.service" i i al "$h" 1000 a/b | grep '^TemporaryFileSystem=\|@'; done)" "$(printf 'TemporaryFileSystem=%s:ro\n' /srv/al /homes/al /rooted)"
-t_lacks "$(cat "$etc"/systemd/system/*)" "@"
+t_lacks "$(cat "$etc"/systemd/system/*.service "$etc"/systemd/system/*.timer "$etc"/systemd/system/tehas-ad-*.service.d/*)" "@"
 t_eq "$(grep -v '^#' "$etc/sudoers.d/tehas-$a")" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-ad-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-ad-$a.service
 alice ALL=(root) NOPASSWD: /usr/bin/systemctl restart tehas-ad-$a.service
@@ -144,7 +148,8 @@ show tehas-op-$a.service -p NeedDaemonReload
 show tehas-af-$a.timer -p NeedDaemonReload
 is-enabled --quiet tehas-ad-$a.service
 is-enabled --quiet tehas-op-$a.service
-is-enabled --quiet tehas-af-$a.timer"
+is-enabled --quiet tehas-af-$a.timer
+show tehas-ad-$a.service -p MainPID"
 t_eq "$(own "$var/tehas/$a/view" "1001 $(gid "tehas-op-$a") 750"; t_run "$bootstrap plugins alice --repo acme/widget"; mend="$t_rc $(owner "$var/tehas/$a/view")"; own "$var/tehas/$a/view" "1001 $(gid "tehas-op-$a") 6750"; t_run "$bootstrap plugins alice --repo acme/widget"; echo "$mend $t_rc $(owner "$var/tehas/$a/view")")" "0 1001 $(gid "tehas-op-$a") 2750 0 1001 $(gid "tehas-op-$a") 2750" # an intact view left at 750 by an older release, and one with a stray setuid bit, both end at the setgid mode
 
 t_case "a unit left not enabled, by a failed enable or by hand, is enabled on the next run"
@@ -214,7 +219,7 @@ for order in "alice bob" "bob alice"; do
   t_eq "$(cut -d: -f1,3 "$db/group" | sort -t: -k2 | cut -d: -f2 | uniq -d)" ""
   t_eq "$(getent_db group "tehas-$b" 4)" bob
   t_eq "$(owner "$var/tehas/$b/view")" "1002 $(gid "tehas-op-$b") 2750"
-  t_eq "$(find "$etc/systemd/system" -type f | wc -l)" 8
+  t_eq "$(find "$etc/systemd/system" -type f | wc -l)" 10 # four units and a drop in, of each instance
   t_eq "$(cat "$etc/tehas/instances/$b")" "$T/srv/a-3p"
 done
 
@@ -570,11 +575,11 @@ rc_refused() { before=$(state) && rm -f "$T"/calls/* && t_run "$2"; t_eq "$t_rc:
 t_case "the upstream options render the upstream, its quoted pins and both credentials on the adapter host's unit alone, beside 243"
 upfresh
 t_run "$bootstrap plugins alice --repo acme/widget $up"
-t_eq "$t_rc:$(upl):$(grep -l 'UPSTREAM\|LoadCredential' "$etc"/systemd/system/*)" "0:RestartPreventExitStatus=78 243
+t_eq "$t_rc:$(upl):$(grep -rl 'UPSTREAM\|LoadCredential' "$etc"/systemd/system | sort | paste -sd,)" "0:RestartPreventExitStatus=78 243
 Environment=TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443
 Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$P1 $P2\"
 LoadCredential=upstream-cert:$c
-LoadCredential=upstream-key:$k:$unit"
+LoadCredential=upstream-key:$k:$unit,$etc/systemd/system/tehas-ad-$a.service.d/zzzz-tehas.conf"
 t_lacks "$t_out" "$k"
 t_case "a run with no upstream option keeps the four lines byte for byte; --upstream direct takes them out"
 before=$(cat "$unit")
@@ -650,5 +655,52 @@ t_run "$bootstrap root alice --root-only --repo acme/widget $up"
 t_eq "$t_rc:$(upl | tail -n 1)" "0:LoadCredential=upstream-key:$k"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only --upstream-spki $P1"
 t_eq "$t_rc:$(t_calls apt-get)" "64:"
+
+# A system container image writes a drop in for every service at each start:
+# an empty LoadCredential= and opened fences. The unit's own drop in beats it,
+# and the proof reads NoNewPrivs of the running process, for a host that only
+# got its credentials back starts, answers and looks right without them.
+drop() { echo "$etc/systemd/system/tehas-ad-$1.service.d/zzzz-tehas.conf"; }
+# A main process <pid> of the unit, and its NoNewPrivs, as the kernel's status
+# names it: the systemctl stub gives the pid from $db/pid, the proof reads the
+# status from $T/proc.
+nnp() { mkdir -p "$T/proc/$2" "$db/pid" && printf 'Name:\ttehas-adapter\nNoNewPrivs:\t%s\n' "$3" >"$T/proc/$2/status" && echo "$2" >"$db/pid/$1"; }
+
+t_case "the_drop_in_sorts_after_the_images"
+fresh
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc:$(ls "$etc/systemd/system/tehas-ad-$a.service.d")" "0:zzzz-tehas.conf"
+t_eq "$(printf '%s\n' zzz-lxc-service.conf zzzz-tehas.conf | sort | paste -sd,)" "zzz-lxc-service.conf,zzzz-tehas.conf"
+
+t_case "a_unit_for_a_container_says_its_credentials_and_fences_twice"
+upfresh
+t_run "$bootstrap plugins alice --repo acme/widget $up"
+t_eq "$t_rc" 0
+t_eq "$(sed "1s|^# Written by bootstrap.sh for the instance $a .*|mark|" "$(drop "$a")")" "$(printf 'mark\n[Service]\nLoadCredential=upstream-cert:%s\nLoadCredential=upstream-key:%s\nNoNewPrivileges=yes\nProtectProc=invisible\nProtectKernelTunables=yes\nProtectControlGroups=yes' "$c" "$k")"
+fences() { grep -E '^(LoadCredential=upstream-|NoNewPrivileges=|ProtectProc=|ProtectKernelTunables=|ProtectControlGroups=)' -- "$1" | sort; }
+t_eq "$(fences "$(drop "$a")")" "$(fences "$unit")"
+t_eq "$(fences "$unit" | wc -l)" 6
+# No upstream: the drop in takes the two credential lines out with the unit's
+# and keeps the four protections: on a plain host it says what the unit says.
+t_run "$bootstrap plugins alice --upstream direct"
+t_eq "$t_rc:$(grep -c '^LoadCredential=' "$(drop "$a")"):$(grep -c '^LoadCredential=' "$unit"):$(grep -cE '^(NoNewPrivileges=yes|ProtectProc=invisible|ProtectKernelTunables=yes|ProtectControlGroups=yes)$' "$(drop "$a")"):$(grep -cE '^(NoNewPrivileges=yes|ProtectProc=invisible|ProtectKernelTunables=yes|ProtectControlGroups=yes)$' "$unit")" "0:0:0:4:4"
+
+t_case "an_agent_with_new_privileges_fails_the_check"
+fresh
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc" 0 # no main process at all: the proof waits for install.sh's program
+nnp "tehas-ad-$a.service" 4321 0
+rm -f "$T"/calls/*
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc:$(changes)" "1:"
+t_contains "$t_out" "tehas-ad-$a.service: its main process 4321 runs with NoNewPrivs 0"
+nnp "tehas-ad-$a.service" 4321 1
+rm -f "$T"/calls/*
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc:$(changes)" "0:"
+rm -rf "$T/proc/4321"
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc" 1
+t_contains "$t_out" "cannot read the status of its main process 4321"
 
 t_done
