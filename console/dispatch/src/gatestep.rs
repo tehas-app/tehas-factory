@@ -336,8 +336,7 @@ pub fn poll_the_gate_with(
     // One ask per issue and plugin per tick: the same issue asked twice by
     // two starts of one tick is asked once.
     let mut asked: HashMap<(String, u64), Gated> = HashMap::new();
-    let mut step = GateStep::default();
-    step.skipped = skipped;
+    let mut step = GateStep { skipped, ..Default::default() };
     for (i, issue) in &starts {
         if honoured.contains(issue) {
             step.proceed.push(*i);
