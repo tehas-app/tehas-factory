@@ -74,8 +74,8 @@ fn manifest_timed(gated: bool, timeout_secs: u64) -> String {
     });
     if gated {
         // The gated hook's entry is a core module the manifest itself
-        // lists: the door compiles components and runs no script, so a
-        // hook the gate may ask names a module under `wasm`.
+        // lists: a compiled hook the gate may ask names a module under
+        // `wasm`; JavaScript travels under `dist/` instead.
         m["wasm"] = json!({"gate": {"path": ENTRY}});
     }
     m.to_string()
@@ -1730,36 +1730,140 @@ fn manifest_hooking(entry: &str, modules: Option<&[(&str, &str)]>) -> String {
     m.to_string()
 }
 
-/// The door compiles components and runs no script: a gated plugin whose
-/// hook at the point names a JavaScript file has no way to answer its
-/// gate. That holds every start, with the reason said, and never passes:
-/// the door is connected no once and the script is never even read.
+/// The door runs the plugin's own JavaScript too: a gated plugin whose
+/// hook at the point names a file under `dist/` with the `.js`
+/// extension is asked as itself. Its code travels as a script, not a
+/// blob: the entry and the files it reaches through its imports, each
+/// read at the pinned commit, the door's own joiner making one source
+/// when it runs the ask.
 #[test]
-fn a_gated_hook_whose_entry_is_javascript_holds_the_start_and_asks_nothing() {
-    let door = a_door("hook-js", Script::Bytes(ALLOW));
+fn a_gated_hook_whose_entry_is_javascript_is_asked_with_its_own_script() {
+    let door = a_door("hook-js-asked", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok("import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n"),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok("export const hello = (ctx) => JSON.stringify(ctx);\n"),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the script hook answers its own gate"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert_eq!(
+        asks[0].code,
+        Code::Script {
+            entry: "dist/hook/before.js".to_string(),
+            files: vec![
+                (
+                    "dist/hook/before.js".to_string(),
+                    "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n".to_string(),
+                ),
+                (
+                    "dist/hook/words.js".to_string(),
+                    "export const hello = (ctx) => JSON.stringify(ctx);\n".to_string(),
+                ),
+            ],
+        },
+        "the ask carries the entry and the file it reaches, each text as the pin holds it"
+    );
+}
+
+/// A file the plugin reaches but the pinned commit cannot answer for is
+/// no gate: the script the door would run is incomplete, so the start
+/// holds as the failed no answer and the door is connected no once. The
+/// unreadable half of a script is never sent as if it were whole.
+#[test]
+fn a_gated_hook_that_imports_a_file_the_pin_does_not_answer_for_is_held() {
+    let door = a_door("hook-js-missing", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok("import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n"),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        fails("fatal: not a valid object name"),
+    );
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert!(
         step.proceed.is_empty(),
-        "a script hook answers no gate: its starts go nowhere"
+        "a script with an unreadable import starts nothing"
     );
     assert!(step.refused.is_empty(), "no answer came to refuse anything");
-    assert_eq!(step.held.len(), 1, "the ungatable hook holds");
-    assert!(
-        step.held[0].text.contains(
-            "dist/hook/before.js is not a core module the manifest lists: the door runs no script"
-        ),
-        "the hold says what the door cannot run: {}",
-        step.held[0].text
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the unreadable import holds as the failed no answer"
     );
     assert_eq!(
         door.connects.load(Ordering::SeqCst),
         0,
-        "a hook the door cannot run asks the door nothing"
+        "a script that cannot be completed asks the door nothing"
     );
+}
+
+/// Files that import each other in a ring reach no end and join to
+/// nothing: as with an unreadable file, the script is no answer, the
+/// start holds and the door hears nothing.
+#[test]
+fn a_gated_hook_whose_files_import_each_other_in_a_ring_is_held() {
+    let door = a_door("hook-js-ring", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok("import { other } from \"./around.js\";\nexport function run(ctx) { return other(ctx); }\n"),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/around.js"),
+        ok("import { run } from \"./before.js\";\nexport const other = (ctx) => run(ctx);\n"),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(step.proceed.is_empty(), "a ring of imports starts nothing");
+    assert_eq!(step.held.len(), 1, "the ring holds as no answer");
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a script that reaches no end asks the door nothing"
+    );
+}
+
+/// An entry that is neither JavaScript nor a named component is no
+/// answer at all: it holds with the reason said, and is never read.
+#[test]
+fn a_gated_hook_entry_of_no_known_shape_holds_the_start() {
+    let door = a_door("hook-shape", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.txt", None));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert!(
-        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/before.js")),
-        "the script itself is never read: {:?}",
+        step.proceed.is_empty(),
+        "an entry of no shape answers no gate"
+    );
+    assert_eq!(step.held.len(), 1, "the shapeless entry holds");
+    assert!(
+        step.held[0]
+            .text
+            .contains("dist/hook/before.txt names neither a core module nor JavaScript"),
+        "the hold says what the door cannot run: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/before.txt")),
+        "the unreadable shape is never even read: {:?}",
         x.ran
     );
 }

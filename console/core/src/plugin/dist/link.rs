@@ -84,6 +84,24 @@ pub fn link(
     Ok(out)
 }
 
+/// The `dist/` files the module at `entry` reaches through its imports,
+/// by name, `file` answering the text of a path of `dist/` or none.
+/// The one walk of the joiner answers them, so no other reader of
+/// a plugin's JavaScript needs the rules of an import. Err names the
+/// file and why; a file that does not answer, or a ring, or a file over
+/// the bound, is Err.
+pub fn reaches(entry: &str, file: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
+    let mut linker = Linker {
+        file,
+        done: BTreeMap::new(),
+        open: Vec::new(),
+        tehas: BTreeSet::new(),
+        scopes: String::new(),
+    };
+    linker.module(entry)?;
+    Ok(linker.done.into_keys().collect())
+}
+
 /// An interface of the host as the plugin's own code expects it. The engine
 /// makes what a host call answers or throws with built-ins that are not the
 /// ones the plugin's code sees, so `e instanceof Error`, which the published
@@ -719,5 +737,64 @@ mod tests {
             "dist/driver/a.js: line 2: an await at the file's top: a driver is synchronous"
         );
         assert!(join(&[("main.js", RUNS)]).is_ok(), "{MAIN} alone joins");
+    }
+    /// Reaches the files of `files`, the first the entry, each a name in
+    /// `dist/driver/`.
+    fn reached(files: &[(&str, &str)]) -> Result<Vec<String>, String> {
+        let at = |name: &str| format!("dist/driver/{name}");
+        reaches(&at(files[0].0), &|path| {
+            files
+                .iter()
+                .find(|(name, _)| at(name) == path)
+                .map(|(_, text)| text.to_string())
+        })
+    }
+
+    #[test]
+    fn reaching_walks_each_import_once_and_no_further_than_it_reaches() {
+        let got = reached(&[
+            ("main.js", "import \"./a.js\";\nimport \"./b.js\";\n"),
+            ("a.js", "import \"./b.js\";\nconst inA = 1;\n"),
+            ("b.js", "const inB = 1;\n"),
+            ("aside.js", "const no = 1;\n"),
+        ])
+        .expect("they reach");
+        assert_eq!(
+            got,
+            vec![
+                "dist/driver/a.js",
+                "dist/driver/b.js",
+                "dist/driver/main.js"
+            ],
+            "the reached files, by name; the file no import names is none of them"
+        );
+    }
+
+    #[test]
+    fn the_world_a_file_imports_is_no_file_to_reach() {
+        let got = reached(&[("main.js", "import { log } from \"tehas\";\nlog.log(1);\n")])
+            .expect("it reaches");
+        assert_eq!(
+            got,
+            vec![MAIN.to_string()],
+            "an import of the world reaches no file of the plugin"
+        );
+    }
+
+    #[test]
+    fn a_file_no_import_can_answer_for_is_no_reach_at_all() {
+        let got = reached(&[("main.js", "import \"./gone.js\";\n")])
+            .expect_err("the missing file refuses the reach");
+        assert!(got.contains("dist/driver/gone.js: not in dist/"), "{got:?}");
+    }
+
+    #[test]
+    fn a_ring_is_no_reach_at_all() {
+        let got = reached(&[
+            ("main.js", "import \"./a.js\";\n"),
+            ("a.js", "import \"./main.js\";\n"),
+        ])
+        .expect_err("the ring refuses the reach");
+        assert!(got.contains("in a ring"), "{got:?}");
     }
 }

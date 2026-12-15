@@ -47,6 +47,7 @@
 //! With the plugins switch off the step reads no manifest and connects the
 //! door no once: every start proceeds as it did before the gate.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
@@ -61,7 +62,8 @@ use serde_json::json;
 use tehas_core::features;
 use tehas_core::hold::{Held as ReportHeld, HELD_GATE};
 use tehas_core::plugin::channel::{serve, ErrorName, Reply};
-use tehas_core::plugin::door::{self, Ask, Grant, GRANTS_MAX, NAME_MAX};
+use tehas_core::plugin::dist::link;
+use tehas_core::plugin::door::{self, Ask, Code, Grant, GRANTS_MAX, NAME_MAX};
 use tehas_core::plugin::exec::{self, Cmd, Done, Exec, Git};
 use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
@@ -416,21 +418,25 @@ pub fn poll_the_gate_with(
                 continue;
             }
         };
-        // The door compiles components and runs no script: a gated hook is
-        // gateable only when its entry names a core module the manifest
-        // itself lists under `wasm`, the one dist file vetting admits that
-        // the door can compile. A JavaScript entry, or a module the
-        // manifest does not list, gives the plugin no way to answer its
-        // gate: that holds, with the reason said, and never passes.
+        // The door compiles components and runs the plugin's own
+        // JavaScript: a gated hook is gateable when its entry names a
+        // core module the manifest itself lists under `wasm`, or ends
+        // `.js` (the manifest's own reading keeps every hook entry a
+        // file under `dist/`). Any other entry gives the plugin no way
+        // to answer its gate: that holds, with the reason said, and
+        // never passes.
         if !gateable_entry(&m) {
             let entry = manifest::cycle_started_hooks(&m)[0].entry.clone();
+            let why = if entry.ends_with(".wasm") {
+                format!("{entry} is not a core module the manifest lists")
+            } else {
+                format!("{entry} names neither a core module nor JavaScript")
+            };
             return held_all(
                 &starts,
                 &format!("the gate hook of plugin {}", pin.name),
                 &pin.name,
-                &format!(
-                    "{entry} is not a core module the manifest lists: the door runs no script"
-                ),
+                &why,
                 skipped,
                 home,
                 &entries,
@@ -547,7 +553,11 @@ fn pinned_manifest(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<Manifest,
 fn gateable_entry(m: &Manifest) -> bool {
     match manifest::cycle_started_hooks(m).first() {
         Some(hook) => {
-            hook.entry.ends_with(".wasm") && m.wasm.iter().any(|mo| mo.path == hook.entry)
+            if hook.entry.ends_with(".js") {
+                true
+            } else {
+                hook.entry.ends_with(".wasm") && m.wasm.iter().any(|mo| mo.path == hook.entry)
+            }
         }
         None => false,
     }
@@ -723,8 +733,9 @@ struct AskOf<'a> {
 }
 
 /// The one ask of the door for one issue on one gated plugin: the plugin's
-/// hook component read at the entry its hook at the point names, at the
-/// pinned commit, its run asked with the host's grants for the pin —
+/// hook code, component or JavaScript, read at the entry its hook at the
+/// point names, at the pinned commit, its run asked with the host's grants
+/// for the pin —
 /// never the manifest's own asks, which grant nothing — and the time and
 /// bounded by the time `left` the poll still has, and its channel served
 /// the refusal of every call — the gate run answers from its own code.
@@ -756,9 +767,38 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         Some(hook) => hook.entry.clone(),
         None => return Gated::Unavailable(NoAnswer::Failed),
     };
-    let component = match blob(home, x, pin, &entry, COMPONENT_MAX) {
-        Some(c) => c,
-        None => return Gated::Unavailable(NoAnswer::Failed),
+    // A hook whose entry is JavaScript travels as itself: the entry and
+    // the files it reaches through its imports, each read at the pinned
+    // commit, the door joining them when it runs the ask. A compiled
+    // entry travels as its bytes. A file the pinned commit does not
+    // answer for is no component: the plugin cannot answer the gate.
+    let code = if entry.ends_with(".js") {
+        let reads: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+        let runner = RefCell::new(&mut *x);
+        let read = |path: &str| -> Option<String> {
+            if let Some(seen) = reads.borrow().get(path) {
+                return seen.clone();
+            }
+            let text = blob(home, *runner.borrow_mut(), pin, path, COMPONENT_MAX)
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            reads.borrow_mut().insert(path.to_string(), text.clone());
+            text
+        };
+        match link::reaches(&entry, &read) {
+            Err(_) => return Gated::Unavailable(NoAnswer::Failed),
+            Ok(paths) => Code::Script {
+                entry: entry.clone(),
+                files: paths
+                    .into_iter()
+                    .filter_map(|p| read(&p).map(|text| (p, text)))
+                    .collect(),
+            },
+        }
+    } else {
+        match blob(home, x, pin, &entry, COMPONENT_MAX) {
+            Some(c) => Code::Component(c),
+            None => return Gated::Unavailable(NoAnswer::Failed),
+        }
     };
     let mut stream = match door::connect(sock) {
         Ok(s) => s,
@@ -796,7 +836,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         wire_grants(&grants.words),
         timeout_ms,
         ctx,
-        component,
+        code,
     );
     a.key = (now.unsigned_abs() << 8) ^ issue;
     a.id = 1;
