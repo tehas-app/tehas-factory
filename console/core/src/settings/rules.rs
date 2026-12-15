@@ -427,6 +427,9 @@ pub const TABLE: &[Setting] = &[
     // load refuses a line that sets one of these while it is building. An
     // instance that sets no placement is local.
     always("TEHAS_REMOTE_RUNNER", SWITCH, "0"),
+    // A plugin's ordinary runs, being built (core/src/features.rs): the
+    // switch only.
+    always("TEHAS_PLUGIN_RUNS", SWITCH, "0"),
     given(
         "TEHAS_PLACEMENT",
         Rule::OneOf(
@@ -1200,11 +1203,12 @@ mod tests {
             "TEHAS_PLUGIN",
             "TEHAS_WORK_ORDERS",
             "TEHAS_REMOTE_RUNNER",
+            "TEHAS_PLUGIN_RUNS",
             "TEHAS_ADAPTER_EGRESS",
         ] {
             assert!(switches.contains(&name), "{name}");
         }
-        assert_eq!(switches.len(), 16);
+        assert_eq!(switches.len(), 17);
         for name in switches {
             for v in ["on", "off", "1", "0"] {
                 takes(name, v);

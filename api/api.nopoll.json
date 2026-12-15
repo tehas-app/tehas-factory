@@ -50,7 +50,8 @@
     "adapter-upstream": true,
     "work-orders": false,
     "remote-runner": false,
-    "adapter-egress": false
+    "adapter-egress": false,
+    "plugin-runs": false
   },
   "millwright": null,
   "poll": null,

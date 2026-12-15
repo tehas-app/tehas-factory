@@ -2268,6 +2268,30 @@ and says `adapter-egress` is still being built, and `off` or `0` loads.
 - No command, no label, no `--json` field of another command, no MCP tool,
   no unit, no program.
 
+### plugin-runs
+
+Building, for 2.5. A plugin's ordinary runs: on its schedule, at a person's
+press and by hand, with its last good output kept, and its views' files
+handed to a program that serves them in the factory's place. Only the shapes
+are here: nothing runs. Off by default; `TEHAS_PLUGIN_RUNS=on` stops every
+command with exit 78 and says `plugin-runs` is still being built.
+
+- `tehas api --json` has `"plugin-runs": false` in `flags`, and no word
+  `plugin-runs` in `features`. The switch's row in `api/settings-rules.json`
+  is marked `"building": true`, and is not contract.
+- `tehas plugin run`, `press`, `runs`, `output`, `view` and `resume` are rows
+  of `api/commands.txt` marked `building=plugin-runs`. Each reads its
+  arguments, 64 for a bad one, and exits 78. The caller of `press` has
+  signed the person in and names them with `--login`; the press's arguments
+  come on standard input.
+- `api/plugin-run.schema.json`, `api/plugin-runs.schema.json`,
+  `api/plugin-output.schema.json` and `api/plugin-view.schema.json`, with
+  their samples, are the objects the commands will print, and the types of
+  `console/core/src/plugin/runs.rs` read and write them. They may change
+  until the release that ships the feature.
+- No label, no `--json` field of another command, no MCP tool, no unit, no
+  program, no event.
+
 ### work-orders
 
 Building, from 2.1. The work order an industry gives a cycle, carried by

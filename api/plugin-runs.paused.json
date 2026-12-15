@@ -1,0 +1,22 @@
+{
+  "api": 1,
+  "plugin": "guard",
+  "paused": "5 runs in a row failed",
+  "schedule": {
+    "word": "clock:daily@06:00",
+    "zone": "UTC",
+    "next": []
+  },
+  "runs": [
+    {
+      "id": "40",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "trigger": "clock",
+      "started": "2026-12-15T06:00:02Z",
+      "ended": "2026-12-15T06:00:04Z",
+      "result": "timeout",
+      "why": "over its 600 seconds",
+      "tokens": 0
+    }
+  ]
+}

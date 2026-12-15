@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-output.schema.json",
+  "title": "tehas plugin output --json",
+  "description": "What tehas plugin output --json prints, version 1: the output of the plugin's last run that ended done and was no press, as the host element sends it to a view (plugin-view-output.schema.json). Part of the feature plugin-runs, still being built: no command prints it yet, and a building feature's commands stop with 78, so it may change until the release that ships it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/plugin_runs_contract.rs checks the samples beside this file against it and reads each through its type in console/core/src/plugin/runs.rs.",
+  "type": "object",
+  "required": [
+    "api",
+    "plugin",
+    "run",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "plugin": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,11}$",
+      "description": "The plugin's name in TEHAS_PLUGINS."
+    },
+    "run": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "id",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$",
+          "description": "The run's id, as a view's output message names it."
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "description": "When the run ended, in UTC."
+        }
+      },
+      "description": "The run whose output this is; null when the plugin has none yet."
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "text"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,249}$",
+            "description": "Its name in the run's out folder, folder names separated by /, with no leading / and no .. step."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Each file of the run's out folder, by name; its _tehas folder is left out. A view's output message holds the same files as an object, the text by the name."
+    }
+  }
+}

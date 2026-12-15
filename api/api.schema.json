@@ -23,7 +23,8 @@
         "adapter-upstream": {"type": "boolean"},
         "work-orders": {"type": "boolean"},
         "remote-runner": {"type": "boolean"},
-        "adapter-egress": {"type": "boolean"}
+        "adapter-egress": {"type": "boolean"},
+        "plugin-runs": {"type": "boolean"}
       }
     },
     "millwright": {"type": ["string", "null"], "minLength": 1},

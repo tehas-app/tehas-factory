@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "plugin": "hoststats",
+  "run": {
+    "id": "43",
+    "at": "2026-12-15T06:00:04Z"
+  },
+  "files": [
+    {
+      "name": "host.json",
+      "text": "{\"load\":1}"
+    }
+  ]
+}

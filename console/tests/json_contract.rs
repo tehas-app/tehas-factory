@@ -675,6 +675,7 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
 /// console/tests/remote_contract.rs the runner commands' objects;
+/// console/tests/plugin_runs_contract.rs those of a plugin's runs;
 /// console/core/src/plugin/vetted.rs the vetted list and its signers.
 const ELSEWHERE: &[&str] = &[
     "api",
@@ -683,8 +684,12 @@ const ELSEWHERE: &[&str] = &[
     "adapter-routes",
     "plugin",
     "plugin-manifest",
+    "plugin-output",
     "plugin-review",
+    "plugin-run",
+    "plugin-runs",
     "plugin-skills",
+    "plugin-view",
     "plugin-view-answer",
     "plugin-view-context",
     "plugin-view-end",

@@ -61,6 +61,10 @@ const BUILDING_FIELDS: &[(&str, &str)] = &[
 /// none of their fields is on the surface until it ships. A shipped
 /// feature's open schemas are on [`OPEN`].
 const BUILDING_SCHEMAS: &[(&str, &str)] = &[
+    ("plugin-output", "plugin-runs"),
+    ("plugin-run", "plugin-runs"),
+    ("plugin-runs", "plugin-runs"),
+    ("plugin-view", "plugin-runs"),
     ("remote-attempt", "remote-runner"),
     ("remote-check-in", "remote-runner"),
     ("remote-hold", "remote-runner"),

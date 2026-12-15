@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view.schema.json",
+  "title": "tehas plugin view --json",
+  "description": "What tehas plugin view --json prints, version 1: the files of one granted view of the plugin, as the approved commit holds them, for a program that serves the view in the factory's place. The bytes of one come from tehas plugin view --file, and the reader holds them to the sha256 here. Part of the feature plugin-runs, still being built: no command prints it yet, and a building feature's commands stop with 78, so it may change until the release that ships it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/plugin_runs_contract.rs checks the samples beside this file against it and reads each through its type in console/core/src/plugin/runs.rs.",
+  "type": "object",
+  "required": [
+    "api",
+    "plugin",
+    "commit",
+    "dist_sha256",
+    "view",
+    "entry",
+    "open",
+    "version",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "plugin": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,11}$",
+      "description": "The plugin's name in TEHAS_PLUGINS."
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "The plugin's approved commit."
+    },
+    "dist_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The sha256 of the commit's dist/, the one its approval names."
+    },
+    "view": {
+      "type": "string",
+      "pattern": "^[a-z-]{1,16}$",
+      "description": "The view's id in the manifest."
+    },
+    "entry": {
+      "type": "string",
+      "pattern": "^dist/view/.+\\.html$",
+      "description": "The page the frame loads, one of files."
+    },
+    "open": {
+      "enum": [
+        "dock",
+        "page",
+        "full"
+      ],
+      "description": "How the view opens, as the manifest says."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "The version of the view's files, which the path they are served under names: /_v/<version>/<path>."
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "sha256",
+          "bytes"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "pattern": "^dist/[A-Za-z0-9._/-]{1,250}$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The sha256 of the file's bytes."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many bytes it has."
+          }
+        }
+      },
+      "description": "Every file of dist/view/ and dist/vendor/, by path."
+    }
+  }
+}

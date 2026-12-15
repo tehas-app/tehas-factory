@@ -841,18 +841,32 @@ mod tests {
             marked.push((r.command.as_str(), name));
         }
         marked.dedup();
-        assert_eq!(marked, [("remote", "remote-runner")]);
+        assert_eq!(
+            marked,
+            [("plugin", "plugin-runs"), ("remote", "remote-runner")]
+        );
         let plugins = FEATURES.iter().find(|f| f.name == "plugins").unwrap();
         assert_eq!(plugins.stage, Stage::Shipped, "plugins has shipped");
         assert!(
             !marked.iter().any(|(_, name)| *name == "plugins"),
             "a plugin row is still marked building=plugins"
         );
+        // A command that is a building feature's whole is marked on every row.
+        // Of a shipped command only the feature's own verbs are.
         for (command, name) in marked {
-            for r in pinned.iter().filter(|r| r.command == command) {
-                assert_eq!(r.building.as_deref(), Some(name), "{r:?}");
+            let rows = || pinned.iter().filter(|r| r.command == command);
+            if rows().any(|r| r.sub.is_none() && r.building.is_some()) {
+                for r in rows() {
+                    assert_eq!(r.building.as_deref(), Some(name), "{r:?}");
+                }
             }
         }
+        let verbs: Vec<&str> = pinned
+            .iter()
+            .filter(|r| r.building.as_deref() == Some("plugin-runs"))
+            .filter_map(|r| r.sub.as_deref())
+            .collect();
+        assert_eq!(verbs, ["output", "press", "resume", "run", "runs", "view"]);
     }
 
     /// Each public `--json` row of api/commands.txt and the schemas in api/ of
@@ -920,8 +934,8 @@ mod tests {
         // output, those of plugins that no public row prints: its manifest's,
         // its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
-        // above name by its pattern; those of the runner commands, still
-        // being built; and the vetted list and its signers.
+        // above name by its pattern; those of the runner commands and of a
+        // plugin's runs, still being built; and the vetted list and its signers.
         named.extend([
             "work-order",
             "adapter-operations",
@@ -930,6 +944,10 @@ mod tests {
             "settings-rules",
             "plugin-manifest",
             "plugin-ctx",
+            "plugin-output",
+            "plugin-run",
+            "plugin-runs",
+            "plugin-view",
             "plugin-view-answer",
             "plugin-view-context",
             "plugin-view-end",

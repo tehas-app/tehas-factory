@@ -32,6 +32,7 @@ pub mod params;
 pub mod requires;
 pub mod review;
 pub mod run;
+pub mod runs;
 #[cfg(test)]
 mod schema;
 pub mod skill;
