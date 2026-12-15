@@ -130,8 +130,16 @@ impl GateStep {
 /// Every start the poll would apply, held for want of a setting the poll
 /// cannot read: an unreadable pins value or off list is no answer that
 /// nothing stands gated or kept, so each start stands held, named for the
-/// setting that could not be read, until it can be.
-fn held_all(starts: &[(usize, u64)], what: &str, plugin: &str, why: &str) -> GateStep {
+/// setting that could not be read, until it can be. The skip lines the
+/// loop has already earned ride along: a hold answers nothing of them,
+/// and a skip the poll already made keeps its line in the poll's log.
+fn held_all(
+    starts: &[(usize, u64)],
+    what: &str,
+    plugin: &str,
+    why: &str,
+    skipped: Vec<String>,
+) -> GateStep {
     GateStep {
         proceed: Vec::new(),
         held: starts
@@ -145,7 +153,7 @@ fn held_all(starts: &[(usize, u64)], what: &str, plugin: &str, why: &str) -> Gat
             .collect(),
         refused: Vec::new(),
         spent: Vec::new(),
-        skipped: Vec::new(),
+        skipped,
     }
 }
 
@@ -209,6 +217,7 @@ pub fn poll_the_gate_with(
                 &format!("the pins of {PLUGINS_VAR}"),
                 PLUGINS_VAR,
                 &why,
+                Vec::new(),
             )
         }
     };
@@ -225,6 +234,7 @@ pub fn poll_the_gate_with(
                 &format!("the off list of {PLUGINS_OFF_VAR}"),
                 PLUGINS_OFF_VAR,
                 &why,
+                Vec::new(),
             )
         }
     };
@@ -265,7 +275,13 @@ pub fn poll_the_gate_with(
                     ));
                     continue;
                 }
-                return held_all(&starts, &format!("plugin {}", pin.name), &pin.name, &why);
+                return held_all(
+                    &starts,
+                    &format!("plugin {}", pin.name),
+                    &pin.name,
+                    &why,
+                    skipped,
+                );
             }
         };
         if manifest::cycle_started_hooks(&m).is_empty() {
@@ -287,6 +303,7 @@ pub fn poll_the_gate_with(
                 &format!(
                     "{entry} is not a core module the manifest lists: the door runs no script"
                 ),
+                skipped,
             );
         }
         gated.push((pin, m, grants));

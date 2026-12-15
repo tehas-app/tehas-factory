@@ -865,6 +865,65 @@ fn readiness_that_cannot_be_read_at_an_unfetched_pin_skips_rather_than_holds() {
     );
 }
 
+/// A hold answers nothing of the skips the loop already made: when a
+/// later pin forces every start to hold, the skip lines already collected
+/// for the earlier pins ride the hold and keep their lines in the poll's
+/// log. No skip the poll made loses its line to a hold that came after.
+#[test]
+fn a_hold_after_earlier_skips_carries_their_lines_too() {
+    let door = a_door("skips-ride-the-hold", Script::Bytes(ALLOW));
+    let home = TestDir::new("skips-ride-home");
+    served(home.path(), PLUGIN);
+    let mut x = a_fake(&manifest_timed(true, 30));
+    // The kept plugin is skipped by name before any read; the served
+    // plugin's manifest then cannot be read at its fetched commit, and
+    // the whole decision holds on it.
+    x.on(
+        &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
+        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+    );
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[
+            (
+                "TEHAS_PLUGINS",
+                "alpha=https://law.example/alpha@0123456789abcdef0123456789abcdef01234567 guard=https://law.example/guard@0123456789abcdef0123456789abcdef01234567",
+            ),
+            ("TEHAS_PLUGINS_OFF", "alpha"),
+        ],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "the unreadable pin lets nothing through"
+    );
+    assert_eq!(step.held.len(), 1, "and holds the start");
+    assert_eq!(
+        step.held[0].plugin, PLUGIN,
+        "named for the unreadable plugin"
+    );
+    assert_eq!(
+        step.skipped,
+        vec!["alpha: kept off on TEHAS_PLUGINS_OFF".to_string()],
+        "the skip the poll already made keeps its line through the hold: {:?}",
+        step.skipped
+    );
+    assert!(
+        said(&step).contains(&"skipped: alpha: kept off on TEHAS_PLUGINS_OFF".to_string()),
+        "and the line rides the poll's log: {:?}",
+        said(&step)
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a holding poll asks the door nothing"
+    );
+}
+
 /// The state file of the fetch is one of the two reads every other run of
 /// the plugin's code requires: a plugin whose `state.json` is no state at
 /// all holds its starts, with the update named, and asks the door nothing.
