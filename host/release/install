@@ -148,6 +148,7 @@ base_is_root_alone() { # <dir>
   b=$1
   while :; do
     fields=$(stat -c '%u %a' -- "$b" 2>/dev/null) || return 1
+    # shellcheck disable=SC2086  # the split is the point: owner and mode apart
     set -- $fields
     [ "$#" = 2 ] || return 1
     [ "$1" = 0 ] || return 1

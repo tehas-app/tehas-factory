@@ -200,7 +200,9 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "not root's alone to write"
 t_eq "$(ls -A "$T/stage")" ""
 sed -n '/^base_is_root_alone()/,/^}/p' "$installer" >"$T/check.sh"
-check_it() { ( . "$T/check.sh"; base_is_root_alone "$1" ) && echo root || echo loose; }
+# shellcheck source=/dev/null  # the installer's own lines, cut out at run time
+. "$T/check.sh"
+check_it() { base_is_root_alone "$1" && echo root || echo loose; }
 t_eq "$(check_it /)" root
 t_eq "$(check_it /usr)" root
 mkdir -p "$T/own/under"
