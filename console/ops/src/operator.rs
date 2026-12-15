@@ -124,5 +124,70 @@ fn operator_site(
     .map_err(|down| down.why)
 }
 
+/// The project's id on record of setup's record (#3437, `store
+/// project-pin --show`), read from the state store of `home` for
+/// the pinned handles of the trio above. It tells the three states apart, so a run
+/// cannot write unpinned on a store it merely failed to read:
+/// `Ok(Some(id))` where an id stands on record, `Ok(None)` where none
+/// pins (an instance set up before the record, or one whose store is not
+/// there at all, as an unpinned read has always answered), and Err where
+/// a store that is there could not be read: busy or timed out past its
+/// three tries, refusing, or answering something that does not read. Err
+/// is told on stderr once, where the runs of the factory report, and
+/// leaves a site's write handles refused: the pin fails closed on its own
+/// read as it does on GitHub's. A store that is there can be asked and
+/// can answer no id; a run that cannot see it can do no more, which is
+/// why its absence unpins rather than refuses. The one read of the pin:
+/// a wiring that gives a site its id calls this and never a copy of it.
+pub fn project_pin(home: &std::path::Path) -> Result<Option<tehas_ports::ProjectId>, String> {
+    use tehas_core::verb::Verb;
+    let program = home.join("libexec").join("store");
+    let program = program.to_string_lossy();
+    if !tehas_core::call::store_executable(&program) {
+        return Ok(None);
+    }
+    let Some(given) = home.to_str() else {
+        return Err(told_pin_unreadable(
+            "the home names no directory the store can be asked in",
+        ));
+    };
+    let words = Verb::ProjectPinShow.args();
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    let ask = || {
+        tehas_core::call::store(
+            &program,
+            &args,
+            std::time::Duration::from_secs(20),
+            std::time::Duration::from_secs(2),
+            &[("TEHAS_HOME", given)],
+        )
+    };
+    // busy or timeout: asked again, a second apart, as every other read
+    // of the store is.
+    match tehas_core::call::store_try(3, std::time::Duration::from_secs(1), ask) {
+        Ok(answer) => match &answer["id"] {
+            serde_json::Value::Null => Ok(None),
+            serde_json::Value::String(id) => Ok(Some(tehas_ports::ProjectId::new(id))),
+            _ => Err(told_pin_unreadable("the store's answer held no id to read")),
+        },
+        Err(no) => Err(told_pin_unreadable(
+            no.get("line")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("the store did not answer"),
+        )),
+    }
+}
+
+/// The reason the record could not be read, told on stderr once a process
+/// and returned for the caller's words (#3437).
+fn told_pin_unreadable(why: &str) -> String {
+    use std::sync::Once;
+    static TOLD: Once = Once::new();
+    TOLD.call_once(|| {
+        eprintln!("tehas: the id on record could not be read ({why}); writes are refused until the store answers (#3437)")
+    });
+    why.to_string()
+}
+
 #[cfg(test)]
 mod tests;
