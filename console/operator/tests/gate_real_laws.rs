@@ -464,6 +464,7 @@ impl Drop for Units {
         }
         systemctl(&["daemon-reload"]);
         systemctl(&["reset-failed", &self.service]);
+        systemctl(&["reset-failed", &self.socket]);
     }
 }
 
