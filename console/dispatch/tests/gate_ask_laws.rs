@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -24,7 +25,9 @@ use tehas_core::plugin::door::{
     read_exact, read_head, write_frame, Answer, Ask, Cause, Grant, DOOR_SOCKET,
 };
 use tehas_core::plugin::enablement::Enablement;
-use tehas_core::plugin::exec::fake::{fails, ok, Fake};
+use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
+use tehas_core::plugin::exec::{Cmd, Exec, Git, Host};
+use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::{grants_setting, MAX_DEFAULT};
@@ -84,6 +87,12 @@ fn manifest_timed(gated: bool, timeout_secs: u64) -> String {
 fn served(home: &Path, name: &str) {
     let dir = home.join("plugins").join(name);
     fs::create_dir_all(&dir).expect("the plugin's place");
+    // A plugin served here was fetched here: its `repo.git` stands, so
+    // the gate's reading of the path finds a repository and asks the
+    // fake what the check of the pinned commit answered. A law that
+    // speaks of a never-fetched plugin leaves the path down and does not
+    // use this helper.
+    fs::create_dir_all(dir.join("repo.git")).expect("the repository place stands");
     fs::write(dir.join("enablement.json"), Enablement::on().json())
         .expect("the record of served stands");
     // The fetch's own state, ready at the pin: the gate reads the same
@@ -167,6 +176,14 @@ fn a_door(name: &str, script: Script) -> Door {
             }
             let Ok(a) = Ask::decode(&body) else { continue };
             thread_asks.lock().expect("the asks").push(a);
+            // The ask's channel rides the same stream behind the frame as
+            // an `SCM_RIGHTS` gift of one byte: the door waits for that
+            // byte before it answers. A door that answered first could
+            // end the connection while the asker's second write was still
+            // on its way, and that write meeting a closed door is the
+            // asker's crash, not the door's silence.
+            let mut gift = [0u8; 1];
+            let _ = stream.read(&mut gift);
             if silent {
                 // The door keeps the ask: no answer comes.
                 thread::sleep(Duration::from_secs(5));
@@ -217,12 +234,16 @@ fn vars(sock: &Path, on: bool) -> HashMap<String, String> {
 
 /// git answering for the pinned commit as a fetched one does: the commit
 /// itself, its manifest, its driver (the browser's JS) and the hook
-/// entry's component the gate ask must carry. The `cat-file -t` answer is
-/// what makes this pin fetched; a law of the not-yet-fetched window
-/// refuses that one line.
+/// entry's component the gate ask must carry. The checks of the commit
+/// and of the kept ref answer with the code and the silence of objects
+/// that stand; a law of the not-yet-fetched window answers both with the
+/// code and the silence of a clean absence (and leaves the fetch's own
+/// record away), a law of a damaged check with words or a code that is
+/// neither, and a law of the kept ref lets it answer where the check of
+/// the commit cannot.
 fn a_fake(manifest: &str) -> Fake {
     let mut x = Fake::new();
-    x.on(&format!("cat-file -t {COMMIT}"), ok("commit\n"));
+    x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         ok(manifest),
@@ -794,16 +815,31 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
     let door = a_door("pin-unfetched", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
     // Nothing of the pin is in the repository yet: neither the commit nor
-    // any file of it reads.
+    // any file of it reads, the fetch wrote no record, and both checks
+    // of the repository answer clean and silent that they hold no such
+    // object or ref.
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
     x.on(
-        &format!("cat-file -t {COMMIT}"),
-        fails("fatal: not a valid object name"),
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(1, "", ""),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: not a valid object name"),
     );
-    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    let home = TestDir::new("pin-unfetched");
+    served(home.path(), PLUGIN);
+    fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+        .expect("the update wrote no record yet");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
     assert_eq!(
         step.proceed,
         vec![0],
@@ -836,18 +872,25 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
 fn readiness_that_cannot_be_read_at_an_unfetched_pin_skips_rather_than_holds() {
     let door = a_door("unfetched-grants", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_timed(true, 30));
+    // Clean and silent answers of absence, as the repository itself
+    // gives them, and no record of a fetch at all.
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
     x.on(
-        &format!("cat-file -t {COMMIT}"),
-        fails("fatal: not a valid object name"),
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(1, "", ""),
     );
     let other = "0000000000000000000000000000000000000000";
     let home = TestDir::new("unfetched-grants-home");
+    served(home.path(), PLUGIN);
+    fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+        .expect("the update wrote no record yet");
     let gs = grants_setting(PLUGIN);
     let gv = format!("{other} product");
-    let step = the_gate_clocked(
+    let step = the_gate_env(
         vec![start(7)],
         home.path(),
         &door,
+        true,
         &[(gs.as_str(), gv.as_str())],
         &mut x,
         &no_elapsed,
@@ -935,16 +978,38 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
     let mut x = a_fake(&manifest_timed(true, 30));
     // Neither read lands: the manifest is unreadable, and the very check
     // of the pin fails for a reason that is not the clean absence of the
-    // object: the repository itself cannot be read.
+    // object: the repository itself cannot be read. The fetch's record
+    // only refuses at the pin, so the window stands or falls on the
+    // check of the repository alone, and a check that cannot answer
+    // opens none.
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
     );
     x.on(
-        &format!("cat-file -t {COMMIT}"),
-        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+        &format!("cat-file -e {COMMIT}"),
+        exited(
+            128,
+            "",
+            "fatal: cannot chdir to 'repo.git': No such file or directory",
+        ),
     );
-    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    let home = TestDir::new("probe-blind");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, "the fetch of the pinned commit failed").json(),
+    )
+    .expect("the refused record stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
     assert!(
         step.proceed.is_empty(),
         "a check that cannot be made opens no window"
@@ -963,7 +1028,7 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
         step.held[0].text
     );
     assert!(
-        x.ran_any(&format!("cat-file -t {COMMIT}")),
+        x.ran_any(&format!("cat-file -e {COMMIT}")),
         "and the check was indeed made once, and failed"
     );
     assert_eq!(
@@ -1846,5 +1911,595 @@ fn a_skip_of_a_plugin_without_the_hook_says_its_line() {
         "the poll's log carries the skip: {:?}",
         said(&step)
     );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The plugin's `repo.git` made by real git: a repository holding the
+/// manifest and the hook module at one commit, built by the law with the
+/// host's own git. The commit's word, as the law pins it.
+fn real_repo(home: &Path, manifest: &str) -> String {
+    let repo = home.join("plugins").join(PLUGIN).join("repo.git");
+    fs::create_dir_all(&repo).expect("the plugin's place");
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("tehas-plugin.json"), manifest).expect("the manifest stands");
+    fs::create_dir_all(repo.join("dist/wasm")).expect("the module's place");
+    fs::write(repo.join("dist/wasm/before.wasm"), COMPONENT).expect("the module stands");
+    git_in(&repo, &["add", "-A"]);
+    git_in(
+        &repo,
+        &[
+            "-c",
+            "user.name=Law",
+            "-c",
+            "user.email=law@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "A commit",
+        ],
+    );
+    git_in(&repo, &["rev-parse", "HEAD"])
+}
+
+/// One command of the law's own repository setup, run through the host's
+/// seam and the repository command builders the gate itself uses: the
+/// law builds its repository the way a fetch leaves one, and names no
+/// program of its own.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let cmd = Cmd::git(Git::Local, fetch::git(&dir.display().to_string(), args));
+    let done = Host.run(&cmd);
+    assert!(done.ok, "{args:?}: {}", done.err);
+    String::from_utf8_lossy(&done.out).trim().to_string()
+}
+
+/// The instance's record that the plugin stands served, without the
+/// fetch's state: the window laws ask nothing of readiness.
+fn enablement_stands(home: &Path) {
+    let dir = home.join("plugins").join(PLUGIN);
+    fs::create_dir_all(&dir).expect("the plugin's place");
+    fs::write(dir.join("enablement.json"), Enablement::on().json())
+        .expect("the record of served stands");
+}
+
+/// The gate step of a real git: the same reading of the host's
+/// environment, with the host's own git running the reads of the pinned
+/// commit, so the law's answers come from the program and not from a
+/// fake that could answer the words the law expects.
+fn the_gate_real(
+    home: &Path,
+    actions: Vec<Action>,
+    door: &Door,
+    extra: &[(&str, &str)],
+) -> GateStep {
+    let settings = Settings::parse(&json!({}));
+    let d = Decision {
+        actions,
+        ..Default::default()
+    };
+    let mut v = vars(&door.dir, true);
+    for (k, val) in extra {
+        v.insert((*k).to_string(), (*val).to_string());
+    }
+    let mut host = Host;
+    poll_the_gate_with(
+        home,
+        &settings,
+        &d,
+        1_700_000_000,
+        &|k| v.get(k).cloned().unwrap_or_default(),
+        &mut host,
+        &no_elapsed,
+    )
+}
+
+/// The window stands on the repository's own answer, and the laws of it
+/// drive real git on a real repository. A commit that is in the
+/// repository is read as fetched: the plugin gates its starts as any
+/// other, manifest and component read from the repository itself, and the
+/// allowed start proceeds.
+#[test]
+fn a_commit_that_is_in_a_real_repository_is_fetched_and_gated_as_any_other() {
+    let home = TestDir::new("real-git-there");
+    let door = a_door("real-git-there", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    let dir = home.path().join("plugins").join(PLUGIN);
+    fs::write(dir.join("enablement.json"), Enablement::on().json())
+        .expect("the record of served stands");
+    fs::write(
+        dir.join("state.json"),
+        State::new(Word::Ready, &commit).json(),
+    )
+    .expect("the record of ready stands");
+    let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{commit} product");
+    let step = the_gate_real(
+        home.path(),
+        vec![start(40)],
+        &door,
+        &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+    );
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the real repository answers that the commit is there: the start is asked and let"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty() && step.skipped.is_empty());
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert_eq!(
+        asks[0].component, COMPONENT,
+        "the component came out of the real repository"
+    );
+}
+
+/// A commit that is no object of a real repository is the window: git
+/// itself answers, clean, that no such object is there, and the plugin is
+/// passed over with its line. The start proceeds and the door is asked
+/// nothing, whatever else of the pin cannot be read.
+#[test]
+fn a_commit_that_is_no_object_of_a_real_repository_opens_the_window() {
+    let home = TestDir::new("real-git-absent");
+    let door = a_door("real-git-absent", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    assert_ne!(
+        commit, COMMIT,
+        "the law pins at a commit the repository has not"
+    );
+    enablement_stands(home.path());
+    let step = the_gate_real(home.path(), vec![start(7)], &door, &[]);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the clean answer that no such object is there opens the window"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: its pinned commit is not fetched here")],
+        "the pass-over says its line"
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A plugin never fetched here has no `repo.git` at all: that is the
+/// window too, read from a clean answer that the path is simply not
+/// there. The start proceeds, the plugin is passed over with its line,
+/// and the door is asked nothing.
+#[test]
+fn a_plugin_with_no_repo_git_at_all_opens_the_window() {
+    let home = TestDir::new("real-git-none");
+    let door = a_door("real-git-none", Script::Bytes(ALLOW));
+    enablement_stands(home.path());
+    let step = the_gate_real(home.path(), vec![start(7)], &door, &[]);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "a repository that is not there at all is the window, not a hold"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: its pinned commit is not fetched here")]
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A directory that is no repository answers nothing of the pin, clean
+/// or otherwise: it is no absence, opens no window, and holds every
+/// start with the reason its check gave.
+#[test]
+fn a_repo_git_directory_that_is_no_repository_holds_every_start() {
+    let home = TestDir::new("real-git-notrepo");
+    let door = a_door("real-git-notrepo", Script::Bytes(ALLOW));
+    enablement_stands(home.path());
+    fs::create_dir_all(home.path().join("plugins").join(PLUGIN).join("repo.git"))
+        .expect("a directory that is no repository");
+    let step = the_gate_real(home.path(), vec![start(7)], &door, &[]);
+    assert!(
+        step.proceed.is_empty(),
+        "a directory that is no repository is no clean answer of absence"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "a check that cannot answer opens no window: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the unreadable check holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert!(
+        step.held[0].text.contains("could not be made"),
+        "the hold carries the check's own reason: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The record a succeeded fetch leaves of its pin, standing where the
+/// law's repository does: ready at the pin's own commit, naming the
+/// manifest it read there.
+fn ready_record(home: &Path, commit: &str) {
+    let dir = home.join("plugins").join(PLUGIN);
+    let mut s = State::new(Word::Ready, commit);
+    s.manifest_sha256 = Some("a".repeat(64));
+    fs::write(dir.join("state.json"), s.json()).expect("the record of ready stands");
+}
+
+/// A plugin this host fetched can outlive the readability of its own
+/// objects: with the pack's index file gone, real git fails the check of
+/// the commit exactly as it fails a missing one, clean and silent. That
+/// is no window: the fetch's record is ready at the pin, and the kept ref
+/// of the fetch that succeeded stands. Every start holds, nothing is
+/// skipped, and the door is asked nothing.
+#[test]
+fn a_fetched_plugin_with_a_missing_pack_index_holds_every_start() {
+    let home = TestDir::new("real-git-idx-gone");
+    let door = a_door("real-git-idx-gone", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    let repo = home.path().join("plugins").join(PLUGIN).join("repo.git");
+    // The fetch's own marks: the objects packed, and the commit kept
+    // under the ref only a fetch that succeeded writes.
+    git_in(&repo, &["repack", "-a", "-d"]);
+    git_in(&repo, &["update-ref", &fetch::keep_ref(&commit), &commit]);
+    let pack_dir = repo.join(".git").join("objects").join("pack");
+    let idx = fs::read_dir(&pack_dir)
+        .expect("the pack directory stands")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "idx"))
+        .expect("a pack index stands");
+    fs::remove_file(&idx).expect("the index is gone");
+    enablement_stands(home.path());
+    ready_record(home.path(), &commit);
+    let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{commit} product");
+    let step = the_gate_real(
+        home.path(),
+        vec![start(7)],
+        &door,
+        &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "a damaged repository of a fetched plugin opens no window"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "the failure of a damaged check is no clean answer of absence: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the fetched pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The same damage read one level up: when the pack directory itself
+/// cannot be opened, git fails the check of the commit too. No window
+/// opens on it either: the plugin was fetched, its record says ready at
+/// the pin, and every start holds until the repository reads again.
+#[test]
+fn a_fetched_plugin_with_an_unreadable_pack_directory_holds_every_start() {
+    let home = TestDir::new("real-git-pack-dark");
+    let door = a_door("real-git-pack-dark", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    let repo = home.path().join("plugins").join(PLUGIN).join("repo.git");
+    git_in(&repo, &["repack", "-a", "-d"]);
+    git_in(&repo, &["update-ref", &fetch::keep_ref(&commit), &commit]);
+    let pack_dir = repo.join(".git").join("objects").join("pack");
+    fs::set_permissions(&pack_dir, fs::Permissions::from_mode(0o000))
+        .expect("the pack directory is unreadable");
+    enablement_stands(home.path());
+    ready_record(home.path(), &commit);
+    let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{commit} product");
+    let step = the_gate_real(
+        home.path(),
+        vec![start(7)],
+        &door,
+        &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+    );
+    fs::set_permissions(&pack_dir, fs::Permissions::from_mode(0o755))
+        .expect("the pack directory reads again");
+    assert!(
+        step.proceed.is_empty(),
+        "an unreadable pack directory opens no window"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "the failure of a damaged check is no clean answer of absence: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the fetched pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The record of a fetch that succeeded outlives the repository it was
+/// read from: with `repo.git` gone, its own clean absence is no answer
+/// that the pin was never fetched. The record is ready at the pin, and
+/// that alone holds every start; only the update can bring the plugin
+/// back.
+#[test]
+fn a_fetched_ready_plugin_with_no_repo_git_holds_every_start() {
+    let home = TestDir::new("real-git-repo-gone");
+    let door = a_door("real-git-repo-gone", Script::Bytes(ALLOW));
+    let commit = real_repo(home.path(), &manifest_timed(true, 30));
+    let dir = home.path().join("plugins").join(PLUGIN);
+    enablement_stands(home.path());
+    ready_record(home.path(), &commit);
+    fs::remove_dir_all(dir.join("repo.git")).expect("the repository is gone");
+    let pins = format!("{PLUGIN}=https://law.example/guard@{commit}");
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{commit} product");
+    let step = the_gate_real(
+        home.path(),
+        vec![start(7)],
+        &door,
+        &[("TEHAS_PLUGINS", pins.as_str()), (gs.as_str(), gv.as_str())],
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "a ready record of the pin is evidence of a fetch, whatever the path says"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "a fetched plugin is no window, even with its repository gone: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the plugin holds its starts");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The other face of the record: a fetch that keeps failing writes its
+/// refusal at the new commit and reads no manifest there, so its record
+/// names the pin without evidence of a fetch. That is the window, not a
+/// hold: while the update keeps failing its fetch, the unfetched pin
+/// stays passed over with its line and the start goes by.
+#[test]
+fn a_fetch_that_keeps_failing_at_the_pin_is_the_window() {
+    let home = TestDir::new("real-git-refused");
+    let door = a_door("real-git-refused", Script::Bytes(ALLOW));
+    // The law pins at a commit the repository has not: the fetch of it
+    // has been refusing since the pin moved.
+    real_repo(home.path(), &manifest_timed(true, 30));
+    enablement_stands(home.path());
+    let dir = home.path().join("plugins").join(PLUGIN);
+    fs::write(
+        dir.join("state.json"),
+        State::refused(COMMIT, "the fetch of the pinned commit failed").json(),
+    )
+    .expect("the refused record stands");
+    let step = the_gate_real(home.path(), vec![start(7)], &door, &[]);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "a refused record of the pin is no evidence of a fetch: the window stands"
+    );
+    assert!(step.held.is_empty() && step.refused.is_empty());
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: its pinned commit is not fetched here")],
+        "and the skip says its line"
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The kept ref is the second word of the repository's clean answer:
+/// when the check of the commit fails clean and silent on a damaged
+/// repository, the ref that only a succeeded fetch writes still answers.
+/// With that ref standing, the pin is fetched, and the clean silence of
+/// the damaged check opens no window.
+#[test]
+fn a_clean_absence_with_the_kept_ref_standing_is_fetched_not_the_window() {
+    let door = a_door("kept-ref-standing", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    // The objects cannot be read: the check of the commit fails the very
+    // way a missing object answers, clean and silent.
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
+    // The fetch that succeeded wrote its kept ref, and rev-parse answers
+    // it without needing the object.
+    x.on(
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(0, COMMIT, ""),
+    );
+    let home = TestDir::new("kept-ref-standing");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, "the fetch of the pinned commit failed").json(),
+    )
+    .expect("the refused record stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "the kept ref says this pin was fetched: no window on a damaged check"
+    );
+    assert!(
+        step.skipped.is_empty(),
+        "a standing kept ref is no clean answer of absence: {:?}",
+        step.skipped
+    );
+    assert_eq!(step.held.len(), 1, "the fetched pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
+    assert!(
+        x.ran_any(&format!(
+            "rev-parse --verify --quiet {}",
+            fetch::keep_ref(COMMIT)
+        )),
+        "the kept ref was indeed asked: {:?}",
+        x.ran
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A lift that stands is honoured, and spent, on every path that holds:
+/// a start held because the poll cannot read its settings goes by on the
+/// person's lift as any other does, and the lift is spent there. Starts
+/// no lift stands for keep holding; a lift no start stands under is left
+/// standing; and a path that proceeds burns no lift at all.
+#[test]
+fn a_standing_lift_is_honoured_and_spent_on_a_path_that_holds_every_start() {
+    let home = TestDir::new("lift-over-holds");
+    let (mut held, mut entries) = gate::read_book_file(home.path());
+    for issue in [7u64, 8, 11] {
+        gate::keep(
+            &mut held,
+            &mut entries,
+            issue,
+            PLUGIN,
+            "plugin guard unavailable: the plugin operator is not running",
+        );
+    }
+    assert!(gate::lift(&mut entries, 7), "one lift stands");
+    assert!(
+        gate::lift(&mut entries, 11),
+        "and one for an issue no start of this tick has"
+    );
+    gate::write_book(home.path(), &entries).expect("the book stands");
+    let door = a_door("lift-over-holds", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_env(
+        vec![start(7), start(8)],
+        home.path(),
+        &door,
+        true,
+        &[("TEHAS_PLUGINS", "guard=nonsense")],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the lifted start goes by on the lift, unreadable pins or not"
+    );
+    assert_eq!(
+        step.spent,
+        vec![7],
+        "the lift is spent where it carried the start"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the start no lift stands for keeps holding"
+    );
+    assert_eq!(step.held[0].issue, 8);
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a holding poll asks the door nothing"
+    );
+    let (_, entries) = gate::read_book_file(home.path());
+    assert!(
+        entries.iter().all(|e| !(e.issue == 7 && e.lifted)),
+        "the lift that carried its start no longer stands"
+    );
+    assert!(
+        entries.iter().any(|e| e.issue == 11 && e.lifted),
+        "the lift no start stands under is left standing"
+    );
+    // A path that proceeds burns no lift: the pins read, the one plugin
+    // stands off, nothing is gated, and the standing lift keeps standing.
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_env(
+        vec![start(11)],
+        home.path(),
+        &door,
+        true,
+        &[("TEHAS_PLUGINS_OFF", PLUGIN)],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(step.proceed, vec![0], "nothing gated: the start goes by");
+    assert!(
+        step.spent.is_empty(),
+        "a start that needed no lift spent none: {:?}",
+        step.spent
+    );
+    let (_, entries) = gate::read_book_file(home.path());
+    assert!(
+        entries.iter().any(|e| e.issue == 11 && e.lifted),
+        "the standing lift is left for the tick that needs it"
+    );
+}
+
+/// The manifest is read first: a served plugin whose readable manifest
+/// names no start hook is passed over, with its line, before its
+/// readiness is ever asked. Unbuilt at its pin and grants of another
+/// commit hold nothing of a plugin that gates nothing.
+#[test]
+fn a_readable_manifest_naming_no_start_hook_passes_the_plugin_over_before_readiness() {
+    let door = a_door("manifest-first", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(false));
+    let home = TestDir::new("manifest-first");
+    enablement_stands(home.path());
+    let other = "0000000000000000000000000000000000000000";
+    let gs = grants_setting(PLUGIN);
+    let gv = format!("{other} product");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[(gs.as_str(), gv.as_str())],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "a plugin that names no start hook gates nothing, ready or not"
+    );
+    assert!(
+        step.held.is_empty(),
+        "readiness that cannot be read holds nothing of a hookless plugin: {:?}",
+        step.held
+    );
+    assert_eq!(
+        step.skipped,
+        vec![format!("{PLUGIN}: no hook at the point")]
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The other face of reading the manifest first: a readable manifest
+/// that does name the hook still holds every start when the plugin is
+/// not ready at its pin and the check answers that the commit is there.
+#[test]
+fn a_manifest_naming_the_hook_holds_every_start_when_the_plugin_is_not_ready() {
+    let door = a_door("named-unready", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let home = TestDir::new("named-unready");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::new(Word::Unbuilt, COMMIT).json(),
+    )
+    .expect("the unbuilt state stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "a plugin that names its gate and is not ready starts nothing"
+    );
+    assert_eq!(step.held.len(), 1, "not ready at the pin holds");
+    assert_eq!(step.held[0].plugin, PLUGIN);
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }

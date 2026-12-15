@@ -273,7 +273,23 @@ fn other_groups() -> Vec<u32> {
 /// its numbers.
 fn other_groups_from(id_bin: &std::ffi::OsStr) -> Vec<u32> {
     let numbers = |args: &[&str]| -> Vec<u32> {
-        let out = Command::new(id_bin).args(args).output().expect("id runs");
+        // A sibling test writes its stub program with an open handle for
+        // the moment of the write; a child forked by this thread inside
+        // that window carries the handle to execve, and the kernel
+        // refuses to exec a file a process is still writing (the busy
+        // kind). The handle goes when the writer closes, so the run is
+        // given a bounded few tries before the same hard word.
+        let mut tries = 0;
+        let out = loop {
+            match Command::new(id_bin).args(args).output() {
+                Ok(out) => break out,
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => panic!("id runs: {e}"),
+            }
+        };
         assert!(out.status.success(), "id {args:?} failed");
         String::from_utf8(out.stdout)
             .expect("text")
