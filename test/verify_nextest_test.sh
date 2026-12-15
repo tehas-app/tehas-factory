@@ -15,7 +15,7 @@ fresh() {
   printf '%s\n' '#!/usr/bin/env bash' 'echo cargo' >"$tree/scripts/select-tests.sh"
   cat >"$tree/scripts/test.sh" <<'EOF'
 #!/usr/bin/env bash
-echo shell >>"$T/ran"; echo "$TMPDIR" >"$T/shell-tmp"; [ ! -e "$T/on.slowshell" ] || timeout 61 sleep 60; [ ! -e "$T/on.orphan" ] || (sleep 60 & echo "$!" >"$T/orphan"); [ ! -e "$T/on.kill" ] || kill -KILL 0; [ ! -e "$T/on.shell" ]
+echo shell >>"$T/ran"; echo "$TMPDIR" >"$T/shell-tmp"; [ ! -e "$T/on.skip" ] || exit 3; [ ! -e "$T/on.slowshell" ] || timeout 61 sleep 60; [ ! -e "$T/on.orphan" ] || (sleep 60 & echo "$!" >"$T/orphan"); [ ! -e "$T/on.kill" ] || kill -KILL 0; [ ! -e "$T/on.shell" ]
 EOF
   chmod +x "$tree/scripts/"*.sh
   g init -q -b main && g add -A && g commit -q -m base && g update-ref refs/remotes/origin/main HEAD
@@ -33,6 +33,7 @@ case "$1" in
   fmt) [ ! -e "$T/on.fmt" ] ;;
   nextest)
     [ ! -e "$T/on.slow" ] || sleep 60
+    [ ! -e "$T/on.lag" ] || sleep 3
     [ ! -e "$T/on.empty" ] || exit 0
     [ ! -e "$T/on.zero" ] || { echo "     Summary [   0.000s] 0 tests run: 0 passed, 0 skipped"; exit 0; }
     echo "    Starting 3 tests across 2 binaries (4 tests skipped)"
@@ -92,6 +93,13 @@ t_eq "$t_rc" 1
 t_eq "$([ "$SECONDS" -lt 45 ] && echo early)" early
 t_contains "$t_out" "FAIL  shellcheck and the shell tests of the change"
 t_contains "$t_out" "not run: the workspace's tests"
+
+t_case "a change with no shell test to run is a skip, and the tests beside it run to their end"
+fresh && touch "$T/on.skip" "$T/on.lag"
+t_run "$gate --changed"
+t_eq "$t_rc" 0
+t_contains "$t_out" "skip  shellcheck and the shell tests (no test file or shell script among the change)"
+t_contains "$t_out" "ok    the workspace's tests"
 
 t_case "a failing workspace test ends the shell tests beside it"
 fresh && touch "$T/on.bad" "$T/on.slowshell"
