@@ -757,7 +757,7 @@ mod run_tests {
         let program = s.home.join("bin/unit-reader");
         write_exe(
             &program,
-            "#!/bin/sh\nprintf 'Result=start-limit-hit\\nNRestarts=6\\nStartLimitBurst=5\\n'\n",
+            "#!/bin/sh\nprintf 'ActiveState=failed\\nResult=exit-code\\nNRestarts=5\\nStartLimitBurst=5\\n'\n",
         )
         .expect("the stub of the units reader stands");
         env::set_var("TEHAS_INSTANCE_DIR", &instance);

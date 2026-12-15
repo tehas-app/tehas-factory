@@ -41,6 +41,9 @@ const ASK_WAIT: &str = "10";
 /// file holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// Whether the unit stands failed now, `ActiveState=failed`: systemd
+    /// has given it up and starts it no more on its own.
+    pub failed: bool,
     /// Why the unit last stopped, as `Result` gives it:
     /// `start-limit-hit` once a start is refused past the start limit.
     pub result: String,
@@ -52,17 +55,18 @@ pub struct Report {
     pub burst: u64,
 }
 
-/// The report of a `systemctl show` answer: the lines `Result=`,
-/// `NRestarts=` and `StartLimitBurst=`, in any order, the rest ignored.
-/// An answer that carries none of the three, or a number that is no
+/// The report of a `systemctl show` answer: the lines `ActiveState=`,
+/// `Result=`, `NRestarts=` and `StartLimitBurst=`, in any order, the rest
+/// ignored. An answer that lacks one of them, or carries a number that is no
 /// number, is no report: the read fails closed, and nothing raises on it.
 pub fn report_of(text: &str) -> Option<Report> {
-    let (mut result, mut restarts, mut burst) = (None, None, None);
+    let (mut failed, mut result, mut restarts, mut burst) = (None, None, None, None);
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
         match key {
+            "ActiveState" if !value.is_empty() => failed = Some(value == "failed"),
             // A garbled empty `Result=` is no answer: a report read off it
             // would name no end, read healthy, and take away a standing
             // alert the unit still deserves.
@@ -78,23 +82,25 @@ pub fn report_of(text: &str) -> Option<Report> {
         }
     }
     Some(Report {
+        failed: failed?,
         result: result?,
         restarts: restarts?,
         burst: burst?,
     })
 }
 
-/// Whether the report is a crash loop: systemd named the start limit hit,
-/// or the unit's last end was a failure and it has been restarted as many
-/// times as the unit's own limit allows. The limit comes from the report,
-/// which systemd reads from the unit, so the unit file stays the source of
-/// truth for the boundary. The count of restarts stands from whenever the
-/// unit last failed by itself until a hand restarts the unit, so it is read
-/// only of a unit whose last end was a failure: the latch of a former run
-/// says nothing of a unit that runs quiet today.
+/// Whether the report is a crash loop: systemd named the start limit hit, or
+/// the unit stands failed and has been restarted as many times as its own
+/// limit allows. The second is what a loop looks like on a host: systemd
+/// keeps the reason of the last end in `Result` (`exit-code`, `signal`), and
+/// names the limit there only where no end came before it. The limit comes
+/// from the report, which systemd reads from the unit, so the unit file stays
+/// the source of truth for the boundary. The count of restarts outlives the
+/// loop, so it is read only of a unit that stands failed: the count of a
+/// former run says nothing of a unit that runs today.
 pub fn crash_loop_at(report: &Report) -> bool {
     report.result == "start-limit-hit"
-        || (report.result == "failed" && report.burst > 0 && report.restarts >= report.burst)
+        || (report.failed && report.burst > 0 && report.restarts >= report.burst)
 }
 
 /// Whether a record's name is an instance id: the eight lower case hex
@@ -152,7 +158,7 @@ fn id_of(records: &Path, instance: &Path) -> Option<String> {
 
 /// What systemd reports of `unit` now, asked of the given reader under the
 /// bound the other host reads of this kind go by. None when it answers
-/// nothing, fails, or answers no report of the three lines.
+/// nothing, fails, or answers no report.
 pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
     let out = Command::new("timeout")
         .arg(ASK_WAIT)
@@ -160,6 +166,8 @@ pub fn unit_status(program: &Path, unit: &str) -> Option<Report> {
         .args([
             "show",
             unit,
+            "-p",
+            "ActiveState",
             "-p",
             "Result",
             "-p",

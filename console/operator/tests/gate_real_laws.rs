@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -24,6 +24,7 @@ use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
 use tehas_core::plugin::exec::Done;
 use tehas_core::plugin::gate::{Gated, NoAnswer};
+use tehas_core::plugin::supervise;
 use tehas_core::testdir::TestDir;
 use tehas_dispatch::decide::{Action, CycleStart, Decision, StartExtra};
 use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
@@ -502,6 +503,60 @@ fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
 
     assert!(systemctl(&["restart", &units.service]));
     allowed("gate-unit-restarted");
+}
+
+/// A crash loop as a service manager reports it, not as a stub words it: the
+/// program dies at each start, systemd gives it up, and the detection that
+/// raises the owners' alert says so. The gate holds meanwhile, and a program
+/// that works again ends both, once the unit's start limit lets it start.
+#[test]
+fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
+    let Some(units) = Units::load(3) else {
+        eprintln!("skipped: no service manager of this user's answers here");
+        return;
+    };
+    let program = units.keep.path().join("tehas/libexec/tehas-operator");
+    let ask = units.keep.path().join("systemctl");
+    script(&ask, "exec systemctl --user \"$@\"");
+    let looping = || {
+        let report = supervise::unit_status(&ask, &units.service).expect("systemd reports");
+        supervise::crash_loop_at(&report)
+    };
+    fs::remove_file(&program).expect("the program goes");
+    script(&program, "exit 1");
+    assert!(systemctl(&["start", &units.socket]), "the socket starts");
+    assert!(!looping(), "a unit no one asked is in no loop");
+    let home = TestDir::new("gate-unit-loop");
+    let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
+    assert!(
+        step.proceed.is_empty(),
+        "a door that crashes lets nothing by"
+    );
+    let until = Instant::now() + Duration::from_secs(20);
+    while !looping() {
+        assert!(Instant::now() < until, "the loop is never detected");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    fs::remove_file(&program).expect("the broken program goes");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_tehas-operator"), &program).expect("a good one");
+    assert!(
+        !systemctl(&["restart", &units.service]),
+        "inside the unit's interval systemd starts it no more"
+    );
+    // What the end of the interval does too.
+    assert!(systemctl(&["reset-failed", &units.service, &units.socket]));
+    assert!(systemctl(&["restart", &units.service]), "a start mends it");
+    assert!(!looping(), "a unit that runs is in no loop");
+    let home = TestDir::new("gate-unit-mended");
+    let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
+    assert_eq!(step.proceed, vec![0], "held: {:?}", step.held);
+}
+
+/// A shell script at `file` that runs `body`.
+fn script(file: &Path, body: &str) {
+    fs::write(file, format!("#!/bin/sh\n{body}\n")).expect("the script stands");
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("the script runs");
 }
 
 /// Before install.sh puts the program in place the socket unit is skipped,

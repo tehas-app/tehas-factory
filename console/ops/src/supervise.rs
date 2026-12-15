@@ -107,9 +107,9 @@ mod tests {
     }
 
     /// What systemd says of a unit in the loop, at the unit's own limit.
-    const IN_LOOP: &str = "Result=start-limit-hit\nNRestarts=6\nStartLimitBurst=5\n";
+    const IN_LOOP: &str = "ActiveState=failed\nResult=exit-code\nNRestarts=5\nStartLimitBurst=5\n";
     /// What systemd says of a unit that is simply not there.
-    const NOT_LOOP: &str = "Result=success\nNRestarts=0\nStartLimitBurst=5\n";
+    const NOT_LOOP: &str = "ActiveState=active\nResult=success\nNRestarts=0\nStartLimitBurst=5\n";
 
     struct World {
         home: TestDir,
