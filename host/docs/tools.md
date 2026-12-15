@@ -356,10 +356,25 @@ first line that is not empty or a comment is the command. Run them by hand
 from the root of a clone of the product. For the example product:
 
 ```
-scripts/verify.sh --changed  # developer's: the lint, then shellcheck and the tests of what the change touched
-scripts/verify.sh            # fast: the lint, shellcheck, the shell tests, the workspace's tests, its format and lints (rustfmt, clippy), the build of tehas-core without the mask feature, and the front page's tests where node is
+scripts/verify.sh --changed  # developer's: the lint, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
+scripts/verify.sh            # fast: the lint, the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the mask feature, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
 scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
+
+The steps run by cost, the cheapest first. `--changed` stops at its first
+failed step and names on a `note` line what it left out; the other two run
+every step, so that one run names every fault. `TEHAS_VERIFY_STOP` set to 1 or
+0 decides it for any of them. The workspace's tests run under cargo-nextest,
+all test programs in one pool, where its version is the `NEXTEST_VERSION` of
+`host/versions.env`, and their documentation tests in a step of their own.
+Anywhere else `cargo test` runs them, one program after the other, and a
+`note` line says so; in CI a missing nextest is a failure. The tests that
+failed in the last run on the same build directory run first in a run that
+stops, and each nextest run names its five slowest tests. The shell tests keep
+their scratch in memory, under `/dev/shm`, where the mount, the host and the
+container's ceiling all have 24 GiB for it (`TEHAS_VERIFY_MEMORY_GB`), and
+beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
+when it is empty.
 
 `.pi/verify-cmd-fast` is `scripts/verify.sh --changed`. pi-rukas tells a
 cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
