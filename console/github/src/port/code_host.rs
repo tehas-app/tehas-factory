@@ -598,6 +598,19 @@ impl PullNode<'_> {
     /// The node and `viewer` the account asking: its lead is read and the filter decides; only a node it
     /// takes is read whole, by the board's `pull_read`, as `read_page` says.
     fn read(&self, gh: &mut GitHub, viewer: Option<&AccountId>, f: &ChangeFilter) -> Got<Read> {
+        self.read_ask(gh, viewer, f, pull_ask(f.bodies))
+    }
+
+    /// As `read`, the whole read asked as `ask` says rather than as the
+    /// list asks: the delta's question carries the list's fields and
+    /// answers what stands past one question as its own `ask.past`.
+    fn read_ask(
+        &self,
+        gh: &mut GitHub,
+        viewer: Option<&AccountId>,
+        f: &ChangeFilter,
+        ask: PullAsk,
+    ) -> Got<Read> {
         let n = self.node;
         let malformed = Outcome::Unread(Unread::Malformed);
         let time = |x: Option<&Value>| -> Got<Option<At>> {
@@ -628,7 +641,7 @@ impl PullNode<'_> {
         let at = |k: &str| time(n.get(k));
         let closes = || -> Got<Vec<Ref<BlueprintNo>>> {
             let part = PullCloses::deserialize(n).map_err(|_| malformed.clone())?;
-            gh.pull_closes(part, pull_ask(f.bodies).past)
+            gh.pull_closes(part, ask.past)
         };
 
         // The lead: the number, the state, and what the filter asks.
@@ -677,11 +690,11 @@ impl PullNode<'_> {
 
         // Taken: the rest, whole, as every reader of a pull request reads it.
         let mut pull = Pull::deserialize(n).map_err(|_| malformed.clone())?;
-        let body = match f.bodies {
+        let body = match ask.body {
             true => Some(pull.body.take().ok_or(malformed.clone())?),
             false => None,
         };
-        let mut digest = gh.pull_read(pull, ChangeStates::All, pull_ask(f.bodies))?;
+        let mut digest = gh.pull_read(pull, ChangeStates::All, ask)?;
         // The association is asked with the change, as the REST read gives
         // it: a reader of a list says whose the change is without a call
         // for each author. A missing word is none of these, as REST's.

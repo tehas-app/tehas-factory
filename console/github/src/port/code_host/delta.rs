@@ -49,14 +49,15 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::super::blueprint_writes::comment_revision;
-use super::super::board::{pull_fields_of, Pull, PullAsk};
+use super::super::board::PullAsk;
 use super::super::named::Named;
-use super::change::{author, is_node_id, parse, says_closes, time, User};
+use super::change::{author, is_node_id, parse, time, User};
+use super::{pull_fields, PullNode};
 use crate::markers;
 use crate::GitHub;
 use tehas_ports::{
-    At, BlueprintNo, Bound, ChangeDelta, ChangeDigest, ChangeNo, ChangeStates, Comment, CommentId,
-    Cursor, Got, Outcome, Refusal, Unread, WebLink,
+    At, BlueprintNo, Bound, ChangeDelta, ChangeDigest, ChangeFilter, ChangeNo, ChangeStates,
+    Comment, CommentId, Cursor, Got, Outcome, Refusal, Unread, WebLink,
 };
 
 /// What one page of a REST list asks for, the most GitHub gives.
@@ -180,6 +181,20 @@ fn delta_ask() -> PullAsk {
     }
 }
 
+/// What the wrapper's read takes of a delta node: every one, its body
+/// with it, its updated time too. The wrapper reads that time only where
+/// a filter asks for it, and the delta needs it of every node for its
+/// key: this since stands before the first instant, so the filter leaves
+/// nothing out.
+fn delta_filter() -> ChangeFilter {
+    ChangeFilter {
+        states: ChangeStates::All,
+        updated_since: Some(At::new(i64::MIN)),
+        bodies: true,
+        ..Default::default()
+    }
+}
+
 /// The question of one page of the repository's pull requests, newest
 /// updated first, every state, each with what the code host's list asks.
 fn delta_question() -> String {
@@ -196,7 +211,7 @@ fn delta_question_oldest() -> String {
 /// The question of one page of the repository's pull requests, every
 /// state, in the given updated order.
 fn delta_question_at(direction: &str) -> String {
-    let fields = pull_fields_of(delta_ask());
+    let fields = pull_fields(true);
     format!(
         "query DeltaPulls{tag}($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $cursor, states: [OPEN, MERGED, CLOSED], orderBy: {{field: UPDATED_AT, direction: {direction}}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}",
         tag = if direction == "DESC" { "" } else { "Oldest" }
@@ -377,7 +392,7 @@ impl GitHub {
             }
             let mut older = false;
             for node in &page.nodes {
-                let (key, digest) = self.delta_digest(node)?;
+                let (key, digest) = self.delta_digest(&PullNode { node })?;
                 if last.is_some_and(|l| if oldest_first { key.at < l } else { key.at > l }) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
@@ -462,36 +477,22 @@ impl GitHub {
     }
 
     /// One pull request node of the delta question: its key and its
-    /// digest, read as the board reads one, its body as `change` reads a
-    /// body and its author's relation as the code host's list reads it.
-    fn delta_digest(&mut self, node: &Value) -> Got<(Key, ChangeDigest)> {
-        let malformed = Outcome::Unread(Unread::Malformed);
-        let mut pull = Pull::deserialize(node).map_err(|_| malformed.clone())?;
-        let no = node
-            .get("number")
-            .and_then(Value::as_u64)
-            .and_then(ChangeNo::new)
-            .ok_or(Outcome::Unread(Unread::Inconsistent))?;
-        let updated = node
-            .get("updatedAt")
-            .and_then(Value::as_str)
-            .ok_or(malformed.clone())?;
-        let at = time(Some(updated))?;
-        let body = pull.body.take().ok_or(malformed.clone())?;
-        let mut digest = self.pull_read(pull, ChangeStates::All, delta_ask())?;
-        digest.author_relation = node
-            .get("authorAssociation")
-            .and_then(Value::as_str)
-            .map(super::change::relation);
-        let item = BlueprintNo::new(no.get()).ok_or(malformed.clone())?;
-        let read = markers::read(&body, Some(item));
-        digest.says_closes = says_closes(&read.text);
-        digest.body = Some(read.text);
+    /// digest, read through the code host's own `PullNode` wrapper as the
+    /// numbers reader reads a node, its body through the markers and its
+    /// author's relation as the code host's list reads it.
+    fn delta_digest(&mut self, node: &PullNode) -> Got<(Key, ChangeDigest)> {
+        let read = node.read_ask(self, None, &delta_filter(), delta_ask())?;
+        // The filter takes every node and asks its time, so neither is
+        // none of its own accord.
+        let (at, digest) = match (read.updated, read.pull) {
+            (Some(at), Some(digest)) => (at, digest),
+            _ => return Err(Outcome::Unread(Unread::Inconsistent)),
+        };
         Ok((
             Key {
                 at,
                 list: List::Change,
-                id: no.get(),
+                id: read.no.get(),
             },
             digest,
         ))
