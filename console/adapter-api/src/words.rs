@@ -1,9 +1,6 @@
 //! The words that travel on the wire, owned by the caller's half: the
-//! fault of a wire answer, the cause of an upstream failure, what core
-//! sent with the port call in flight, the keys of the factory's
-//! credential, and the checks of a host name and an unservable address.
-//! `http::wire` re-exports them, so the gate and the host keep their
-//! paths; a caller takes them without the component runtime.
+//! fault, the cause, the stamp, the keys and the checks. `http::wire`
+//! re-exports them, so the gate and the host keep their paths.
 
 use std::fmt;
 use std::net::IpAddr;

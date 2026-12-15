@@ -17,10 +17,8 @@ publish = false
 [features]
 # The component runtime half: the bindings, the crossing, the import
 # check, the shim and the request gate, with the wasmtime, the URL
-# reader and the sums they need. A program that only calls the adapter
-# host links this crate with `default-features = false` and takes the
-# caller's half alone: the typed seams, the site, the desk, the mint,
-# the stamp and the wire's words.
+# reader and the sums they need. A caller links with `default-features
+# = false` and takes the caller's half alone.
 component = ["dep:sha2", "dep:url", "dep:wasmtime"]
 default = ["component"]
 # The fuzz surface (#3352): one default-off feature opens the

@@ -33,25 +33,20 @@
 //!   network by, in `api/adapter/http.wit`.
 //! - `lend`: the tokens core lends the host with each port call (10.4),
 //!   the gate's keys while that call is in flight.
-//! - `words`: the words that travel on the wire, the fault, the cause,
-//!   the stamp, the keys and the checks, owned by the caller's half and
-//!   re-exported by `http::wire`.
+//! - `words`: the words that travel on the wire, owned by the caller's
+//!   half and re-exported by `http::wire`.
 //!
 //! The `component` feature, on by default, holds the runtime half: the
 //! bindings, blobs, the crossing, the import check, the shim and the
-//! request gate, with wasmtime and the URL reader they need. A caller
-//! links this crate with `default-features = false` and takes the typed
-//! seams, the site, the desk, the mint, the stamp and the wire's words
-//! alone.
+//! request gate. A caller links with `default-features = false`.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
 //! import check's in `tests/laws/imports.rs`; the caller's in
 //! `tests/caller_laws.rs`.
 
-// The component runtime half, gated as one feature: the adapter host
-// builds with it, a caller links with `default-features = false` and
-// takes the rest.
+// The component runtime half, gated as one feature: a caller links with
+// `default-features = false` and takes the rest.
 #[cfg(feature = "component")]
 pub mod bindings;
 #[cfg(feature = "component")]

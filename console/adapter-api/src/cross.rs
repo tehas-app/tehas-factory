@@ -1157,6 +1157,7 @@ pub mod from {
     use std::num::{NonZeroU32, NonZeroU64};
 
     use crate::bindings::tehas::adapter::outcome as w;
+    use crate::typed::caller;
     use tehas_ports as p;
 
     pub use super::blueprint_writes::from::*;
@@ -1370,11 +1371,7 @@ pub mod from {
     }
 
     pub fn meter_row(r: w::MeterRow) -> p::MeterRow {
-        let mut out = p::MeterRow::new(
-            crate::typed::caller(&r.caller),
-            port_name(r.port),
-            pool(r.pool),
-        );
+        let mut out = p::MeterRow::new(caller(&r.caller), port_name(r.port), pool(r.pool));
         out.calls = r.calls;
         out.points = r.points;
         out
