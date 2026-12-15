@@ -215,6 +215,9 @@ instance's `TEHAS_REPO` filled in. A renamed repository means running
 `plugins` again with the new name; the unit is written again and restarted
 if it runs.
 
+The path through an adapter upstream is still being built, does no work in
+this release, and a factory that has to work names no upstream.
+
 The upstream of the adapter host is given the same way, as the instance's
 `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
 `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, each
