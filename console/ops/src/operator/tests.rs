@@ -7,7 +7,7 @@
 //! evidence. The counter of the caller's maker pins the rule that the
 //! adapter branch runs no built-in handle, gh runner included.
 
-use super::super::{operator_site_in, operator_tickets};
+use super::{operator_site_in, operator_tickets};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};

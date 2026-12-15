@@ -610,7 +610,7 @@ fn start_read(
     // the direct path hands its runner, given back whatever the answer so
     // a law can read it without a gh ever running.
     let handed = std::cell::RefCell::new(None);
-    let answer = tehas_ops::github::operator_tickets(lookup, home, "start", pin, || {
+    let answer = tehas_ops::operator::operator_tickets(lookup, home, "start", pin, || {
         let runner = tehas_core::forge::Bounded::new(program, bound);
         *handed.borrow_mut() = Some((runner.program.clone(), runner.bound));
         crate::wiring::tickets_over(repo, Box::new(runner))
