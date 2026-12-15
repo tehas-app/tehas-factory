@@ -1011,7 +1011,7 @@ mod tests {
     /// environment, as a process-wide set_var in the parallel run would
     /// race any other test that reads it. The child says one `rc=` line
     /// the law reads.
-    fn tokens_in_child(home: &Path, upstream: bool) -> (i32, String, String) {
+    fn tokens_cmd(home: &Path) -> std::process::Command {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args([
             "--exact",
@@ -1023,21 +1023,47 @@ mod tests {
         .env("TEHAS_HOME", home)
         .env("TEHAS_REPO", "acme/widget")
         .env("TEHAS_GITHUB_APP_ID", "77")
+        .env("TEHAS_GITHUB_RENEW_EVERY", "3600")
         .env_remove("TEHAS_ADAPTER_UPSTREAM")
         .env_remove("TEHAS_ADAPTER_SOCK_DIR")
         .env_remove("GH_TOKEN")
         .env_remove(sandbox::CYCLE_TOKEN)
         .stdin(std::process::Stdio::null());
-        if upstream {
-            cmd.env("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")
-                .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"));
-        }
+        cmd
+    }
+
+    fn ran(cmd: &mut std::process::Command) -> (i32, String, String) {
         let ran = cmd.output().expect("the child runs");
         (
             ran.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&ran.stdout).to_string(),
             String::from_utf8_lossy(&ran.stderr).to_string(),
         )
+    }
+
+    fn tokens_in_child(home: &Path, upstream: bool) -> (i32, String, String) {
+        let mut cmd = tokens_cmd(home);
+        if upstream {
+            cmd.env("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")
+                .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"));
+        }
+        ran(&mut cmd)
+    }
+
+    /// The child on the branch that keeps the adapter host: the feature
+    /// names the adapter, its program stands in the home's libexec and
+    /// the host's socket directory is given (tehas-factory #4986). The
+    /// App's key stands unreadable on purpose: this branch asks the App
+    /// nothing.
+    fn tokens_in_child_served(home: &Path) -> (i32, String, String) {
+        fs::create_dir_all(home.join("libexec")).unwrap();
+        fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
+        fs::create_dir_all(home.join("sock")).unwrap();
+        let mut cmd = tokens_cmd(home);
+        cmd.env(tehas_core::features::TEST_VAR, "adapter")
+            .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"))
+            .env("TEHAS_GITHUB_APP_KEY", home.join("no-such-key.pem"));
+        ran(&mut cmd)
     }
 
     #[test]
@@ -1087,6 +1113,29 @@ mod tests {
             said(d.path()),
             format!("rc=ok gh=(none) cycle={LAW_SESSION}"),
             "the plan asked the App or lost the session's mint: {out}{err}"
+        );
+    }
+
+    /// On a host that keeps the adapter host the plan start holds the
+    /// session's token core minted, under the container's name alone:
+    /// the kept pair beside the mount answers, no name of the App's own
+    /// stands in the environment, and the turn starts with the App's key
+    /// nowhere readable (#4986).
+    #[test]
+    fn the_plan_on_a_host_that_keeps_the_adapter_holds_the_session_mint_alone() {
+        let d = tehas_core::testdir::TestDir::new("plan-token-served");
+        plant(
+            d.path(),
+            tehas_core::home::TokenDir::Session,
+            LAW_SESSION,
+            false,
+        );
+        let (rc, out, err) = tokens_in_child_served(d.path());
+        assert_eq!(rc, 0, "{out}{err}");
+        assert_eq!(
+            said(d.path()),
+            format!("rc=ok gh=(none) cycle={LAW_SESSION}"),
+            "the plan start on the adapter host lost the session's mint or took the App's own: {out}{err}"
         );
     }
 

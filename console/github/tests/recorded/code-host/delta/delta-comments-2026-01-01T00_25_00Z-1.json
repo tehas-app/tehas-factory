@@ -1,0 +1,42 @@
+[
+ {
+  "id": 102,
+  "html_url": "https://github.com/acme/delta/pull/12#issuecomment-102",
+  "issue_url": "https://api.github.com/repos/acme/delta/issues/12",
+  "body": "Note 102.",
+  "created_at": "2026-01-01T00:12:00Z",
+  "updated_at": "2026-01-01T00:42:00Z",
+  "user": {
+   "login": "alice",
+   "id": 101,
+   "type": "User"
+  },
+  "node_id": "Q29tbWVudDEwMg"
+ },
+ {
+  "id": 103,
+  "html_url": "https://github.com/acme/delta/pull/13#issuecomment-103",
+  "issue_url": "https://api.github.com/repos/acme/delta/issues/13",
+  "body": "Note 103.",
+  "created_at": "2026-01-01T00:25:00Z",
+  "updated_at": "2026-01-01T00:25:00Z",
+  "user": {
+   "login": "alice",
+   "id": 101,
+   "type": "User"
+  }
+ },
+ {
+  "id": 104,
+  "html_url": "https://github.com/acme/delta/issues/9#issuecomment-104",
+  "issue_url": "https://api.github.com/repos/acme/delta/issues/9",
+  "body": "Note 104.",
+  "created_at": "2026-01-01T00:30:00Z",
+  "updated_at": "2026-01-01T00:30:00Z",
+  "user": {
+   "login": "alice",
+   "id": 101,
+   "type": "User"
+  }
+ }
+]

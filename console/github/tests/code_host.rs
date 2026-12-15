@@ -21,8 +21,8 @@ use tehas_github::GitHub;
 use tehas_ports::laws;
 use tehas_ports::{
     Actor, At, Author, Bound, ChangeDigest, ChangeFilter, ChangeNo, ChangeStates, CheckStatus,
-    Checks, CodeHost, CommitId, Conclusion, Facts, Got, Mark, MarkName, Outcome, Overall, Refusal,
-    State, Unread, Whole, ALL_MAX,
+    Checks, CodeHost, CommitId, Conclusion, Cursor, Facts, Got, Mark, MarkName, Outcome, Overall,
+    Refusal, State, Unread, Whole, ALL_MAX,
 };
 
 fn here() -> PathBuf {
@@ -53,7 +53,13 @@ struct Replay {
 /// for the question of pull requests by number, the first and last of the
 /// question it was recorded for: a slot question of numbers within them
 /// is answered from it, its aliases renamed to the slots (`slots`), the
-/// narrowest such recording first. The states, the branch, the cursor and
+/// narrowest such recording first, `delta-pulls[-cursor=<cursor>]` for
+/// the delta's question of changes and `delta-pulls-oldest[-cursor=<cursor>]`
+/// for the one oldest updated first it asks when that one reaches its cap,
+/// `delta-edits-<ids>` for its question of
+/// edited comments, and `delta-comments-<since>-<page>` for the REST list
+/// of the repository's comments since a time (`none` without one).
+/// The states, the branch, the cursor and
 /// the order are the question's fields; its states are named in the order
 /// the question's text held them when it was recorded.
 /// `<read>.answer.json` beside a `.fail` is what gh printed as it failed.
@@ -61,6 +67,28 @@ fn recording(args: &[&str]) -> Option<(String, String)> {
     let field = |name: &str| slots::field(args, name).map(str::to_string);
     let (project, read) = if args.get(1) == Some(&"graphql") {
         let query = field("query")?;
+        if query.starts_with("query DeltaPullsOldest") {
+            let mut read = "delta-pulls-oldest".to_string();
+            if let Some(c) = field("cursor") {
+                read.push_str(&format!("-cursor={c}"));
+            }
+            return Some((field("name")?, read));
+        }
+        if query.starts_with("query DeltaPulls") {
+            let mut read = "delta-pulls".to_string();
+            if let Some(c) = field("cursor") {
+                read.push_str(&format!("-cursor={c}"));
+            }
+            return Some((field("name")?, read));
+        }
+        if query.starts_with("query ChangeComments") {
+            let ids: Vec<&str> = args
+                .windows(2)
+                .filter(|w| w[0] == "-f")
+                .filter_map(|w| w[1].strip_prefix("ids[]="))
+                .collect();
+            return Some((field("name")?, format!("delta-edits-{}", ids.join("."))));
+        }
         if query.starts_with("query PullsByNumber") {
             let asked = slots::asked(args);
             let me = if query.contains("viewer") { "-me" } else { "" };
@@ -100,6 +128,30 @@ fn recording(args: &[&str]) -> Option<(String, String)> {
                 (project.to_string(), "pulls".to_string())
             }
             Some((project, rest)) => {
+                if let Some(q) = rest.strip_prefix("issues/comments?") {
+                    let mut page = String::new();
+                    let mut since = "none".to_string();
+                    for pair in q.split('&') {
+                        if let Some(p) = pair.strip_prefix("page=") {
+                            page = p.to_string();
+                        } else if let Some(s) = pair.strip_prefix("since=") {
+                            since = s
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() || c == '=' || c == '-' {
+                                        c
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .collect();
+                        }
+                    }
+                    return Some((
+                        project.to_string(),
+                        format!("delta-comments-{since}-{page}"),
+                    ));
+                }
                 if let Some(q) = rest.strip_prefix("actions/runs?head_sha=") {
                     let (commit, page) = q.split_once("&per_page=100&page=")?;
                     return Some((project.to_string(), format!("runs-{commit}-{page}")));
@@ -215,6 +267,23 @@ fn adapter(project: &str) -> (GitHub, Asked) {
         asked: Arc::clone(&asked),
     };
     let gh = GitHub::new(project, Box::new(replay)).on_clock(replay_now);
+    (gh, asked)
+}
+
+/// The delta reads with the clock an hour past its fixture times: the
+/// bound is the clock taken before the first read, and no item newer
+/// than it stands in the page.
+fn delta_now() -> i64 {
+    1_767_229_200
+}
+
+/// The replay of a delta fixture, on the clock past its events.
+fn delta_adapter(project: &str) -> (GitHub, Asked) {
+    let asked = Asked::default();
+    let replay = Replay {
+        asked: Arc::clone(&asked),
+    };
+    let gh = GitHub::new(project, Box::new(replay)).on_clock(delta_now);
     (gh, asked)
 }
 
@@ -440,6 +509,665 @@ fn a_change_the_filter_leaves_out_is_not_read_whole() {
     assert_eq!(
         gh.changes(&all, Bound::new(10).unwrap()),
         Err(Outcome::Unread(Unread::Cut))
+    );
+}
+
+/// The delta's fixture `acme/delta`: five changes updated at ten, twenty,
+/// thirty, forty and fifty minutes of 2026-01-01, comments 101 and 103 on
+/// them, comment 102 written at twelve and edited at forty-two, and note
+/// 104 on a plain issue of the repository, in the real issue-comment
+/// shape (`issue_url` and a `html_url` without the pull tail), which is
+/// never a change's comment.
+#[test]
+fn the_changes_delta_pages_and_resumes() {
+    let (mut gh, _) = delta_adapter("acme/delta");
+    for page in [1, 2] {
+        assert_eq!(
+            laws::delta::changes_page_on(&mut gh, None, Bound::new(page).unwrap()),
+            Ok(()),
+            "a page of {page}"
+        );
+    }
+}
+
+#[test]
+fn the_delta_reads_both_lists_oldest_first() {
+    let (mut gh, _) = delta_adapter("acme/delta");
+    let whole = gh.delta(None, ALL_MAX).unwrap();
+    assert!(!whole.more);
+    let numbers: Vec<u64> = whole.changes.iter().map(|d| d.no.get()).collect();
+    assert_eq!(numbers, [11, 12, 13, 14, 15]);
+    let comments: Vec<(u64, &str)> = whole
+        .comments
+        .iter()
+        .map(|(n, c)| (n.get(), c.id.as_str()))
+        .collect();
+    assert_eq!(comments, [(11, "101"), (13, "103"), (12, "102")]);
+    // The ticket's note is never a change's comment.
+    assert!(whole.comments.iter().all(|(_, c)| c.id.as_str() != "104"));
+    // The edited comment holds the site's own edit time and editor; an
+    // unedited one holds neither.
+    let edited = &whole
+        .comments
+        .iter()
+        .find(|(n, _)| n.get() == 12)
+        .unwrap()
+        .1;
+    assert_eq!(edited.edited, Some(At::new(1_767_225_600 + 42 * 60)));
+    assert_eq!(
+        edited.editor.as_ref().map(|a| a.login.as_str()),
+        Some("bob")
+    );
+    let plain = &whole
+        .comments
+        .iter()
+        .find(|(n, _)| n.get() == 11)
+        .unwrap()
+        .1;
+    assert_eq!(plain.edited, None);
+    assert_eq!(plain.editor, None);
+}
+
+#[test]
+fn a_cut_page_resumes_where_it_stopped() {
+    let (mut gh, _) = delta_adapter("acme/delta");
+    let first = gh.delta(None, Bound::new(1).unwrap()).unwrap();
+    assert!(first.more);
+    assert_eq!(first.changes.len(), 1);
+    assert_eq!(first.changes[0].no.get(), 11);
+    assert!(first.comments.is_empty());
+    // The cursor is the site's own, and the read after it holds the next
+    // item: nothing repeated, nothing skipped.
+    assert_eq!(first.next, Cursor::new("1767226200-c11"));
+    let next = gh.delta(Some(&first.next), Bound::new(1).unwrap()).unwrap();
+    assert!(next.more);
+    assert!(next.changes.is_empty());
+    assert_eq!(next.comments[0].0.get(), 11);
+    assert_eq!(next.comments[0].1.id.as_str(), "101");
+}
+
+#[test]
+fn the_delta_is_never_cut_past_the_bound() {
+    // A page past a small bound answers a page with `more`, never Cut.
+    let (mut gh, _) = delta_adapter("acme/delta");
+    for bound in 1..=9 {
+        let got = gh.delta(None, Bound::new(bound).unwrap());
+        assert!(got.is_ok(), "bound {bound} answered {:?}", got.err());
+        let page = got.unwrap();
+        assert_eq!(page.more, bound < 8, "bound {bound}");
+    }
+}
+
+#[test]
+fn a_cursor_the_site_did_not_write_is_refused_by_name() {
+    // Words of another site's cursor, and words no cursor at all: refused
+    // as invalid, never read as the start, and nothing is sent.
+    for text in [
+        "",
+        "s3",
+        "yesterday",
+        "+7-c3",
+        "07-c3",
+        "7-c",
+        "7-x3",
+        "7-c-3",
+        "7-",
+    ] {
+        let (mut gh, asked) = adapter("acme/delta");
+        let cursor = Cursor::new(text);
+        assert_eq!(
+            gh.delta(Some(&cursor), Bound::new(2).unwrap()),
+            Err(Outcome::Refused(Refusal::Invalid)),
+            "{text:?}"
+        );
+        assert!(asked.lock().unwrap().is_empty(), "{text:?} sent a call");
+    }
+}
+
+/// The time of the flood note `id`: one a second, from 2026-01-01T00:11:00Z.
+fn flood_at(id: usize) -> String {
+    let secs = 660 + id as i64;
+    format!(
+        "2026-01-01T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+/// A runner that answers the delta's question of changes with none and
+/// the repository's comments of `acme/delta` with `held` real issue
+/// comments on change 11, a hundred a page, one a second: the list ends
+/// at the page that holds the last of them, and only notes last edited
+/// at or after `since` stand in the list, as the host filters them.
+struct Flood {
+    held: usize,
+    asked: Asked,
+}
+
+impl GhRunner for Flood {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            return Ok(
+                r#"{"data":{"repository":{"databaseId":7040,"pullRequests":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#
+                    .to_string(),
+            );
+        }
+        let query = args
+            .get(1)
+            .and_then(|p| p.strip_prefix("repos/acme/delta/issues/comments?"))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        let mut page = 0;
+        let mut since = String::new();
+        for pair in query.split('&') {
+            if let Some(p) = pair.strip_prefix("page=") {
+                page = p.parse().map_err(|_| "no page of the comments")?;
+            } else if let Some(s) = pair.strip_prefix("since=") {
+                since = s.to_string();
+            }
+        }
+        let first = (page - 1) * 100 + 1;
+        // The host's filter: only notes last edited at or after the
+        // time stand in the list, in order.
+        let from = match since.is_empty() {
+            true => 1,
+            false => (1..=self.held)
+                .find(|id| flood_at(*id) >= since)
+                .unwrap_or(self.held + 1),
+        };
+        let notes: Vec<String> = (from + first - 1..=(from + page * 100 - 1).min(self.held))
+            .map(|id| {
+                let at = flood_at(id);
+                format!(
+                    r#"{{"id":{id},"html_url":"https://github.com/acme/delta/pull/11#issuecomment-{id}","issue_url":"https://api.github.com/repos/acme/delta/issues/11","body":"Note {id}.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}}}}"#
+                )
+            })
+            .collect();
+        Ok(format!("[{}]", notes.join(",")))
+    }
+}
+
+#[test]
+fn a_comments_list_past_its_cap_pages_with_a_next_that_resumes() {
+    // Thirty full pages are the cap of the comments read: the first
+    // read hands back the page it holds and a cursor, never TooLarge,
+    // and no thirty-first page is asked. The read after the cursor
+    // pages past the notes it holds and takes the rest: nothing lost,
+    // nothing twice.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/delta",
+        Box::new(Flood {
+            held: 3001,
+            asked: Arc::clone(&asked),
+        }),
+    );
+    let first = gh
+        .delta(None, ALL_MAX)
+        .expect("a comments list past the cap is a page, not TooLarge");
+    assert!(first.more);
+    assert!(first.changes.is_empty());
+    assert_eq!(
+        first.comments.len(),
+        ALL_MAX.get() as usize,
+        "the page is bounded by the bound, past the cap's worth of pages"
+    );
+    assert_eq!(first.next, Cursor::new("1767227260-m1000"));
+    {
+        let asked = asked.lock().unwrap();
+        let pages = asked
+            .iter()
+            .filter(|a| a.contains("issues/comments"))
+            .count();
+        assert_eq!(pages, 30, "the read took the cap of pages and no more");
+        assert!(
+            !asked.iter().any(|a| a.contains("page=31")),
+            "a thirty-first page was asked"
+        );
+    }
+    // Read on from the cursor to the end of the list: the pages in
+    // order are the notes once each, and the last read asks the
+    // thirty-first page the capped read stopped before.
+    let mut all: Vec<String> = first
+        .comments
+        .iter()
+        .map(|(_, c)| c.id.as_str().to_string())
+        .collect();
+    let mut at = first.next;
+    for _ in 0..10 {
+        let page = gh
+            .delta(Some(&at), ALL_MAX)
+            .expect("the read after the cursor resumes");
+        all.extend(page.comments.iter().map(|(_, c)| c.id.as_str().to_string()));
+        if !page.more {
+            break;
+        }
+        at = page.next;
+    }
+    assert_eq!(
+        all,
+        (1..=3001).map(|i| i.to_string()).collect::<Vec<String>>(),
+        "nothing lost, nothing twice"
+    );
+}
+
+/// The time of the plain note `id`: one a second from
+/// 2026-01-01T00:00:01Z, so note 3000 closes the cap at 00:50:00 and
+/// note 3001 stands at 00:50:01.
+fn plain_at(id: usize) -> String {
+    let secs = id as i64;
+    format!(
+        "2026-01-01T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+/// A runner for `acme/delta` whose comments are the cap's thirty full
+/// pages of plain issue notes on issue 9 with one pull request note on
+/// change 12 at the head of the thirty-first page, and whose pull
+/// question answers change 12 alone, updated at 00:59:00: the capped
+/// comments read sees plain notes only. Only notes last edited at or
+/// after `since` stand in the list, as the host filters them.
+struct PlainFlood {
+    asked: Asked,
+}
+
+impl GhRunner for PlainFlood {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            return Ok(format!(
+                r#"{{"data":{{"repository":{{"databaseId":7040,"pullRequests":{{"totalCount":1,"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
+                delta_pull(12, "2026-01-01T00:59:00Z"),
+            ));
+        }
+        let query = args
+            .get(1)
+            .and_then(|p| p.strip_prefix("repos/acme/delta/issues/comments?"))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        let mut page = 0;
+        let mut since = String::new();
+        for pair in query.split('&') {
+            if let Some(p) = pair.strip_prefix("page=") {
+                page = p.parse().map_err(|_| "no page of the comments")?;
+            } else if let Some(s) = pair.strip_prefix("since=") {
+                since = s.to_string();
+            }
+        }
+        let from = match since.is_empty() {
+            true => 1,
+            false => (1..=3001).find(|id| plain_at(*id) >= since).unwrap_or(3002),
+        };
+        let first = (page - 1) * 100 + 1;
+        let notes: Vec<String> = (from + first - 1..=(from + page * 100 - 1).min(3001))
+            .map(|id| {
+                let at = plain_at(id);
+                let (issue_url, link) = match id {
+                    3001 => (
+                        "https://api.github.com/repos/acme/delta/issues/12".to_string(),
+                        format!("https://github.com/acme/delta/pull/12#issuecomment-{id}"),
+                    ),
+                    _ => (
+                        "https://api.github.com/repos/acme/delta/issues/9".to_string(),
+                        format!("https://github.com/acme/delta/issues/9#issuecomment-{id}"),
+                    ),
+                };
+                format!(
+                    r#"{{"id":{id},"html_url":"{link}","issue_url":"{issue_url}","body":"Note {id}.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}}}}"#
+                )
+            })
+            .collect();
+        Ok(format!("[{}]", notes.join(",")))
+    }
+}
+
+#[test]
+fn a_capped_notes_read_of_plain_issue_comments_never_loses_the_note_under_it() {
+    // The manager's decision 505 scenario, found by reading: after the
+    // cursor stand thirty full pages of plain issue notes and, on the
+    // page the cap stops before, one note of a pull request, with a
+    // change updated after them all. The ceiling comes from EVERY note
+    // read, plain or not: the capped read holds the change it cannot
+    // prove, hands a cursor past the notes it read, and the read after
+    // brings the note and the change, each once. A ceiling of standing
+    // notes only leaves the list ended at nothing, the change passes,
+    // the cursor names its time, and the note under the cap is excluded
+    // by the since filter for good.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/delta",
+        Box::new(PlainFlood {
+            asked: Arc::clone(&asked),
+        }),
+    )
+    .on_clock(delta_now);
+    let after = Cursor::new("1767225600-c0");
+    let first = gh
+        .delta(Some(&after), ALL_MAX)
+        .expect("a capped read of plain notes is a page, not a loss");
+    assert!(first.more, "the capped notes read ended the list");
+    assert!(
+        first.changes.is_empty(),
+        "a change of 00:59:00 stands under a notes ceiling of 00:50:00: the note beyond the cap would be passed over"
+    );
+    assert!(
+        first.comments.is_empty(),
+        "a plain issue note never stands on a change"
+    );
+    let second = gh
+        .delta(Some(&first.next), ALL_MAX)
+        .expect("the read after the held cursor resumes");
+    assert!(
+        second
+            .comments
+            .iter()
+            .any(|(no, c)| no.get() == 12 && c.id.as_str() == "3001"),
+        "the note on the thirty-first page was lost for good, next was {:?}",
+        first.next
+    );
+    assert!(
+        second.changes.iter().any(|d| d.no.get() == 12),
+        "the change was lost for good, next was {:?}",
+        first.next
+    );
+    assert!(
+        !second.more,
+        "the short reads after the held cursor do not end the delta"
+    );
+}
+
+/// A runner that answers the delta's questions of `acme/vast` with 5100
+/// open pull requests, number n updated minute n of 2026, in the order
+/// the question asks: newest first, or oldest first for the question the
+/// reader far behind is asked. The cursor is the offset into the order.
+/// Comments: none.
+struct Deep {
+    total: usize,
+    asked: Asked,
+}
+
+impl GhRunner for Deep {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args
+            .get(1)
+            .is_some_and(|p| p.starts_with("repos/acme/vast/issues/comments?"))
+        {
+            return Ok("[]".to_string());
+        }
+        let oldest_first = slots::field(args, "query").is_some_and(|q| q.contains("ASC"));
+        let from: usize = slots::field(args, "cursor").map_or(0, |c| c.parse().unwrap_or(0));
+        let to = (from + 100).min(self.total);
+        let nodes: Vec<String> = (from..to)
+            .map(|i| {
+                let no = if oldest_first {
+                    (i + 1) as u64
+                } else {
+                    (self.total - i) as u64
+                };
+                format!(
+                    r#"{{"number":{no},"title":"Change {no}","state":"OPEN","isDraft":false,"isCrossRepository":false,"headRepository":{{"databaseId":7020}},"headRefName":"topic-{no}","headRefOid":"{sha}","baseRefName":"main","baseRefOid":"{cd}","createdAt":"2026-01-01T00:00:00Z","updatedAt":"{updated}","mergedAt":null,"closedAt":null,"lastEditedAt":null,"additions":1,"deletions":0,"changedFiles":1,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","url":"https://github.com/acme/vast/pull/{no}","author":{{"__typename":"User","login":"alice","databaseId":101}},"authorAssociation":"MEMBER","editor":null,"mergedBy":null,"mergeCommit":null,"body":"Body of change {no}.","labels":{{"totalCount":0,"nodes":[]}},"closingIssuesReferences":{{"totalCount":0,"nodes":[]}}}}"#,
+                    sha = "ab".repeat(20),
+                    cd = "cd".repeat(20),
+                    updated = iso(no),
+                )
+            })
+            .collect();
+        Ok(format!(
+            r#"{{"data":{{"repository":{{"databaseId":7020,"pullRequests":{{"totalCount":{},"pageInfo":{{"hasNextPage":{more},"endCursor":"{to}"}},"nodes":[{}]}}}}}}}}"#,
+            self.total,
+            nodes.join(","),
+            more = to < self.total,
+        ))
+    }
+}
+
+#[test]
+fn a_pull_list_past_its_cap_is_read_from_its_oldest_side_and_moves() {
+    // 5100 changes are 51 pages of a hundred: the newest-first read
+    // reaches its cap of fifty pages short of the cursor, so the oldest
+    // side is read too. The page holds the oldest changes and a next
+    // that moves, and the read after it moves again: a far-behind
+    // reader catches up instead of meeting TooLarge forever.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/vast",
+        Box::new(Deep {
+            total: 5100,
+            asked: Arc::clone(&asked),
+        }),
+    );
+    let first = gh
+        .delta(None, Bound::new(10).unwrap())
+        .expect("a long list is a page, not TooLarge");
+    assert!(first.more);
+    let numbers: Vec<u64> = first.changes.iter().map(|d| d.no.get()).collect();
+    assert_eq!(numbers, (1..=10).collect::<Vec<u64>>());
+    assert!(first.comments.is_empty());
+    let second = gh
+        .delta(Some(&first.next), Bound::new(10).unwrap())
+        .expect("the read after the cursor moves");
+    assert!(second.more);
+    let numbers: Vec<u64> = second.changes.iter().map(|d| d.no.get()).collect();
+    assert_eq!(numbers, (11..=20).collect::<Vec<u64>>());
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.contains("query DeltaPullsOldest")),
+        "the oldest side was never asked"
+    );
+}
+
+thread_local! {
+    /// The clock the bound laws wind.
+    static DELTA_TICK: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+fn delta_tick() -> i64 {
+    DELTA_TICK.with(|t| t.get())
+}
+
+fn set_delta_tick(secs: i64) {
+    DELTA_TICK.with(|t| t.set(secs));
+}
+
+/// One pull request node of the delta's question of `acme/delta`, as
+/// the recorded `delta-pulls` answer holds it.
+fn delta_pull(no: u64, updated: &str) -> String {
+    format!(
+        r#"{{"number":{no},"title":"Change {no}","state":"OPEN","isDraft":false,"isCrossRepository":false,"headRepository":{{"databaseId":7040}},"headRefName":"topic-{no}","headRefOid":"{sha}","baseRefName":"main","baseRefOid":"{cd}","createdAt":"2026-01-01T00:00:00Z","updatedAt":"{updated}","mergedAt":null,"closedAt":null,"lastEditedAt":null,"additions":1,"deletions":0,"changedFiles":1,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","url":"https://github.com/acme/delta/pull/{no}","author":{{"__typename":"User","login":"alice","databaseId":101}},"authorAssociation":"MEMBER","editor":null,"mergedBy":null,"mergeCommit":null,"body":"Body of change {no}.","labels":{{"totalCount":0,"nodes":[]}},"closingIssuesReferences":{{"totalCount":0,"nodes":[]}}}}"#,
+        sha = "ab".repeat(20),
+        cd = "cd".repeat(20),
+    )
+}
+
+/// A runner for `acme/delta` whose change 12, updated at `late_at`,
+/// stands in the delta's pull question only from the second question on,
+/// and whose note 201 on it, written and last edited at `note_at`,
+/// stands in the comments list from the first: the comments read answers
+/// times the changes read never saw.
+struct Between {
+    asks: Arc<Mutex<usize>>,
+    late_at: &'static str,
+    note_at: &'static str,
+    asked: Asked,
+}
+
+impl GhRunner for Between {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            let asks = {
+                let mut n = self.asks.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            let nodes = match asks {
+                1 => vec![delta_pull(11, "2026-01-01T00:10:00Z")],
+                _ => vec![
+                    delta_pull(12, self.late_at),
+                    delta_pull(11, "2026-01-01T00:10:00Z"),
+                ],
+            };
+            return Ok(format!(
+                r#"{{"data":{{"repository":{{"databaseId":7040,"pullRequests":{{"totalCount":{},"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
+                nodes.len(),
+                nodes.join(","),
+            ));
+        }
+        args.get(1)
+            .filter(|p| p.starts_with("repos/acme/delta/issues/comments?"))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        Ok(format!(
+            r#"[{{"id":201,"html_url":"https://github.com/acme/delta/pull/12#issuecomment-201","issue_url":"https://api.github.com/repos/acme/delta/issues/12","body":"Note 201.","created_at":"{t}","updated_at":"{t}","user":{{"login":"alice","id":101,"type":"User"}}}}]"#,
+            t = self.note_at,
+        ))
+    }
+}
+
+#[test]
+fn a_change_written_between_the_two_reads_is_left_for_the_next_delta() {
+    // The comments read answers a note newer than the instant the
+    // changes read began: the next cursor may not pass that instant and
+    // leave a change written between the reads behind forever. The note
+    // waits, the cursor holds at the instant, and the next read reports
+    // the change and its note, once.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/delta",
+        Box::new(Between {
+            asks: Arc::default(),
+            late_at: "2026-01-01T00:45:00Z",
+            note_at: "2026-01-01T00:40:00Z",
+            asked: Arc::clone(&asked),
+        }),
+    )
+    .on_clock(delta_tick);
+    set_delta_tick(1_767_227_400); // 2026-01-01T00:30:00Z
+    let first = gh.delta(None, ALL_MAX).unwrap();
+    let numbers: Vec<u64> = first.changes.iter().map(|d| d.no.get()).collect();
+    assert_eq!(numbers, [11]);
+    assert!(
+        first.comments.is_empty(),
+        "a note newer than the bound arrived"
+    );
+    assert!(first.more, "the note waits");
+    assert_eq!(
+        first.next,
+        Cursor::new("1767226200-c11"),
+        "the next passed the instant the first read began"
+    );
+    set_delta_tick(1_767_229_140); // 2026-01-01T00:59:00Z
+    let second = gh.delta(Some(&first.next), ALL_MAX).unwrap();
+    let numbers: Vec<u64> = second.changes.iter().map(|d| d.no.get()).collect();
+    assert_eq!(
+        numbers,
+        [12],
+        "the change written between the reads was lost"
+    );
+    let ids: Vec<&str> = second.comments.iter().map(|(_, c)| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["201"],
+        "the note of the first read arrived twice or not once"
+    );
+    assert!(!second.more);
+}
+
+#[test]
+fn a_note_of_the_bound_second_never_skips_a_change_of_it() {
+    // A change and a note written in the same second as the bound
+    // instant: items of the bound second are held back with the newer
+    // ones, so the same-second order the lists keep, the change before
+    // its note, still holds when the next read delivers both.
+    let asked = Asked::default();
+    let mut gh = GitHub::new(
+        "acme/delta",
+        Box::new(Between {
+            asks: Arc::default(),
+            late_at: "2026-01-01T00:30:00Z",
+            note_at: "2026-01-01T00:30:00Z",
+            asked: Arc::clone(&asked),
+        }),
+    )
+    .on_clock(delta_tick);
+    set_delta_tick(1_767_227_400); // 2026-01-01T00:30:00Z
+    let first = gh.delta(None, ALL_MAX).unwrap();
+    assert!(
+        first.comments.is_empty(),
+        "a note of the bound second arrived"
+    );
+    assert_eq!(
+        first.next,
+        Cursor::new("1767226200-c11"),
+        "the next passed the bound second"
+    );
+    set_delta_tick(1_767_229_140); // 2026-01-01T00:59:00Z
+    let second = gh.delta(Some(&first.next), ALL_MAX).unwrap();
+    let numbers: Vec<u64> = second.changes.iter().map(|d| d.no.get()).collect();
+    assert_eq!(numbers, [12], "the same-second change was skipped");
+    let ids: Vec<&str> = second.comments.iter().map(|(_, c)| c.id.as_str()).collect();
+    assert_eq!(ids, ["201"]);
+    assert_eq!(
+        second.next,
+        Cursor::new("1767227400-m201"),
+        "the cursor of one second must name its note, after its change"
+    );
+}
+
+/// A runner that answers the delta's questions of `acme/delta` with no
+/// pull requests and the repository's comments with three notes in the
+/// shapes a real host answers: one on a pull request, one on a plain
+/// issue of the repository, and one in the review-comment shape of a
+/// `pull_request_url` and no `issue_url`, which the list never gives.
+struct Notes {
+    asked: Asked,
+}
+
+impl GhRunner for Notes {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.asked.lock().unwrap().push(args.join(" "));
+        if args.get(1) == Some(&"graphql") {
+            return Ok(
+                r#"{"data":{"repository":{"databaseId":7040,"pullRequests":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#
+                    .to_string(),
+            );
+        }
+        args.get(1)
+            .filter(|p| p.starts_with("repos/acme/delta/issues/comments?"))
+            .ok_or_else(|| format!("no answer for {}", args.join(" ")))?;
+        let here = "https://api.github.com/repos/acme/delta";
+        let at = "2026-01-01T00:11:00Z";
+        Ok(format!(
+            r#"[{{"id":301,"html_url":"https://github.com/acme/delta/pull/11#issuecomment-301","issue_url":"{here}/issues/11","body":"On the change.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}}}},{{"id":302,"html_url":"https://github.com/acme/delta/issues/9#issuecomment-302","issue_url":"{here}/issues/9","body":"On the plain issue.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}}}},{{"id":303,"html_url":"https://github.com/acme/delta/pull/11#discussion_r303","body":"A review note.","created_at":"{at}","updated_at":"{at}","user":{{"login":"alice","id":101,"type":"User"}},"pull_request_url":"{here}/pulls/11"}}]"#
+        ))
+    }
+}
+
+#[test]
+fn comments_stand_on_changes_by_the_shape_the_host_answers() {
+    // Only a note whose own `html_url` ends the issue-comment tail of
+    // the pull request its `issue_url` names stands in a change's
+    // delta. A note of a plain issue, and one in the old
+    // review-comment shape, never arrive.
+    let asked = Asked::default();
+    let mut gh = GitHub::new("acme/delta", Box::new(Notes { asked }));
+    let page = gh.delta(None, ALL_MAX).unwrap();
+    assert!(page.changes.is_empty());
+    let got: Vec<(u64, String)> = page
+        .comments
+        .iter()
+        .map(|(n, c)| (n.get(), c.id.as_str().to_string()))
+        .collect();
+    assert_eq!(
+        got,
+        [(11, "301".to_string())],
+        "only the comment on a pull request arrives, on its change"
     );
 }
 

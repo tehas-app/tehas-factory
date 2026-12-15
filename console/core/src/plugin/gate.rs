@@ -160,6 +160,138 @@ impl Held {
     }
 }
 
+/// One issue the gate holds, as the kept book writes it: the plugin whose
+/// answer is wanted and the text the report's held book carries.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HeldEntry {
+    pub issue: u64,
+    pub plugin: String,
+    pub text: String,
+    /// The person's mark: a lifted entry stands in the book but names no
+    /// hold, until the lift has carried its start and is spent.
+    #[serde(default)]
+    pub lifted: bool,
+}
+
+/// The kept book of the gate: `state/gate-held.json`, `{"held": [...]}`
+/// with the entries in the tracker's order — each held issue once, where
+/// it was first held.
+pub fn book_bytes(entries: &[HeldEntry]) -> Vec<u8> {
+    #[derive(serde::Serialize)]
+    struct Book<'a> {
+        held: &'a [HeldEntry],
+    }
+    let mut bytes = serde_json::to_vec(&Book { held: entries }).expect("entries always serialize");
+    bytes.push(b'\n');
+    bytes
+}
+
+/// The kept book's bytes back: the tracker rebuilt for the health step and
+/// the entries for the report. Anything that does not read — torn bytes, a
+/// foreign shape, an entry that is not the fields of their types (the lift
+/// mark may stand absent, as every book written before it landed does), or
+/// an entry of no real issue — reads as nothing held. A lifted entry stands
+/// in the entries but names no hold.
+pub fn read_book(bytes: &[u8]) -> (Held, Vec<HeldEntry>) {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        issue: u64,
+        plugin: String,
+        text: String,
+        #[serde(default)]
+        lifted: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Book {
+        held: Vec<Entry>,
+    }
+    let Ok(book) = serde_json::from_slice::<Book>(bytes) else {
+        return (Held::default(), Vec::new());
+    };
+    let mut held = Held::default();
+    let mut entries: Vec<HeldEntry> = Vec::new();
+    for e in book.held {
+        if e.issue == 0 || entries.iter().any(|x| x.issue == e.issue) {
+            continue;
+        }
+        if !e.lifted {
+            held.hold(e.issue);
+        }
+        entries.push(HeldEntry {
+            issue: e.issue,
+            plugin: e.plugin,
+            text: e.text,
+            lifted: e.lifted,
+        });
+    }
+    (held, entries)
+}
+
+/// Record that a gate holds an act of the issue in the kept book: the
+/// tracker and the entries together, so a re-asked hold records nothing a
+/// second time and the first plugin to name the issue keeps naming it.
+pub fn keep(held: &mut Held, entries: &mut Vec<HeldEntry>, issue: u64, plugin: &str, text: &str) {
+    if held.issues().contains(&issue) || entries.iter().any(|e| e.issue == issue) {
+        return;
+    }
+    held.hold(issue);
+    entries.push(HeldEntry {
+        issue,
+        plugin: plugin.to_string(),
+        text: text.to_string(),
+        lifted: false,
+    });
+}
+
+/// The person lifts the gate's hold of the issue: the entry stands in the
+/// book marked lifted, so it names no hold, until the start the lift
+/// carried is written and the lift is spent. True when a standing unlifted
+/// entry of the issue was marked; false when nothing stood to lift.
+pub fn lift(entries: &mut [HeldEntry], issue: u64) -> bool {
+    match entries.iter_mut().find(|e| e.issue == issue && !e.lifted) {
+        Some(e) => {
+            e.lifted = true;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Spend the lift that carried a start: the lifted entry of the issue goes,
+/// so a later no-answer may book the issue again. True when an entry stood
+/// lifted and went; false when none stood.
+pub fn spend_lifted(entries: &mut Vec<HeldEntry>, issue: u64) -> bool {
+    let before = entries.len();
+    entries.retain(|e| !(e.lifted && e.issue == issue));
+    entries.len() != before
+}
+
+/// The kept book of an instance home, read. No file, or none that reads,
+/// is nothing held.
+pub fn read_book_file(home: &std::path::Path) -> (Held, Vec<HeldEntry>) {
+    let file = crate::home::Home::new(home).state(crate::home::State::GateHeld);
+    match std::fs::read(&file) {
+        Ok(bytes) => read_book(&bytes),
+        Err(_) => (Held::default(), Vec::new()),
+    }
+}
+
+/// The kept book of an instance home, written whole: made at the file's
+/// own temp name and renamed into it, so a poll that dies mid-write leaves
+/// the book that stood, never half of the new one.
+pub fn write_book(home: &std::path::Path, entries: &[HeldEntry]) -> std::io::Result<()> {
+    let file = crate::home::Home::new(home).state(crate::home::State::GateHeld);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::file::write_atomic(
+        &file,
+        &book_bytes(entries),
+        0o644,
+        &crate::file::Temp::Unique,
+    )
+}
+
 /// The alert of the operator's crash loop, for the factory's owners: core
 /// runs on, and it names each issue a gate holds for want of an answer,
 /// once, in the order first held. The renderer keeps that order: it names
@@ -457,6 +589,140 @@ mod tests {
         let held = Held::default();
         assert!(held.issues().is_empty());
         assert!(crash_loop(held.issues()).ends_with("No gate holds an issue."));
+    }
+
+    /// The kept book of the gate: the poll keeps each held issue once, in
+    /// the order first held, with the plugin and text that named it where
+    /// it was first held; the bytes the writer leaves read back as the
+    /// same tracker and the same entries.
+    #[test]
+    fn the_gate_book_keeps_each_held_issue_once_in_order() {
+        let mut held = Held::default();
+        let mut entries: Vec<HeldEntry> = Vec::new();
+        for (issue, plugin, text) in [
+            (
+                40u64,
+                "guard",
+                "plugin guard unavailable: the plugin operator is not running",
+            ),
+            (
+                12,
+                "other",
+                "plugin other unavailable: no answer in the gate's time",
+            ),
+            (
+                40,
+                "latecomer",
+                "plugin latecomer refused: too late to name",
+            ),
+            (
+                3,
+                "guard",
+                "plugin guard unavailable: the plugin operator is not running",
+            ),
+        ] {
+            keep(&mut held, &mut entries, issue, plugin, text);
+        }
+        assert_eq!(
+            held.issues(),
+            &[40, 12, 3],
+            "each issue once, in the order first held"
+        );
+        assert_eq!(
+            entries.iter().map(|e| e.issue).collect::<Vec<_>>(),
+            vec![40, 12, 3],
+            "the book's order is the tracker's"
+        );
+        assert_eq!(
+            entries[0].plugin, "guard",
+            "the name of the first hold stands"
+        );
+        assert_eq!(entries[0].text, entries[2].text, "the first text stands");
+        let bytes = book_bytes(&entries);
+        let (again, back) = read_book(&bytes);
+        assert_eq!(again, held, "the book reads back as the same tracker");
+        assert_eq!(back, entries, "the book reads back as the same entries");
+    }
+
+    /// A book that does not read reads as nothing held: a torn file, a
+    /// foreign shape and an entry of no issue all answer the empty
+    /// tracker, so a broken book never raises an alert of issues nobody
+    /// holds and never loses one the poll will re-book.
+    #[test]
+    fn a_book_that_does_not_read_reads_as_nothing_held() {
+        let torn = "{\"held\": [{\"issue\": 40";
+        let shapes: [&[u8]; 6] = [
+            b"",
+            b"not a book",
+            b"[]",
+            b"{}",
+            br#"{"held": 42}"#,
+            torn.as_bytes(),
+        ];
+        for bytes in shapes {
+            let (held, entries) = read_book(bytes);
+            assert!(
+                held.issues().is_empty(),
+                "{bytes:?}: the tracker reads held"
+            );
+            assert!(entries.is_empty(), "{bytes:?}: entries read of no book");
+        }
+        // An entry must name a real issue: one of number 0 is no entry.
+        let (held, entries) = read_book(br#"{"held": [{"issue": 0, "plugin": "p", "text": "t"}]}"#);
+        assert!(
+            held.issues().is_empty() && entries.is_empty(),
+            "issue 0 is no hold"
+        );
+    }
+
+    /// The person's lift marks the book: the tracker reads no hold of a
+    /// lifted issue, the entry still stands in the book, a re-asked hold
+    /// books nothing over it, and once the lift is spent the issue can be
+    /// held again.
+    #[test]
+    fn the_persons_lift_marks_the_entry_and_silences_the_hold() {
+        let mut held = Held::default();
+        let mut entries = Vec::new();
+        keep(
+            &mut held,
+            &mut entries,
+            7,
+            "guard",
+            "plugin guard unavailable: the plugin operator is not running",
+        );
+        assert!(lift(&mut entries, 7), "the lift marks the standing entry");
+        assert!(!lift(&mut entries, 7), "a second lift marks nothing");
+        let bytes = book_bytes(&entries);
+        let (again, back) = read_book(&bytes);
+        assert!(
+            !again.issues().contains(&7),
+            "the lifted entry names no hold for the alert to quote"
+        );
+        assert_eq!(back.len(), 1, "the lifted entry still stands in the book");
+        assert!(back[0].lifted, "the book keeps the lift's mark");
+        // A re-asked hold of a lifted issue books nothing new.
+        let mut reasked = Held::default();
+        let mut back = back;
+        keep(
+            &mut reasked,
+            &mut back,
+            7,
+            "guard",
+            "plugin guard unavailable: the plugin operator is not running",
+        );
+        assert_eq!(back.len(), 1, "the lift is not booked over");
+        assert!(back[0].lifted, "its mark stands");
+        // Once spent, the issue can be held again.
+        assert!(spend_lifted(&mut back, 7), "the carried lift is spent");
+        assert!(back.is_empty(), "the spent lift leaves nothing");
+        keep(
+            &mut reasked,
+            &mut back,
+            7,
+            "guard",
+            "plugin guard unavailable: the plugin operator is not running",
+        );
+        assert_eq!(reasked.issues(), &[7], "a fresh hold books after the spend");
     }
 
     #[test]

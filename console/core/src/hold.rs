@@ -59,6 +59,10 @@ pub const KEY_HELD: &str = "held";
 /// has not changed since.
 pub const HELD_PARKED: &str = "parked";
 
+/// `held[].why` of an issue a plugin's gate holds for want of an answer
+/// from the door (`plugin::gate`).
+pub const HELD_GATE: &str = "gate";
+
 /// What a person does to release a park's hold: the `clear` of a hold of
 /// [`HELD_PARKED`].
 pub const HELD_PARKED_CLEAR: &str =

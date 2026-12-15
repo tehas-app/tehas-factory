@@ -27,10 +27,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, ChatAnswer, Frame, Reply, Request};
+use tehas_core::plugin::door::{Ended, Grant};
 use tehas_operator::ask::ask;
 use tehas_operator::service::{Ask, Peer, Service, Stopped};
-use tehas_operator::{Ended, Operator, Roots, LINE_MAX};
-use tehas_plugin_api::grant::Grant;
+use tehas_operator::{Operator, LINE_MAX};
 
 /// The probe: it calls `model.chat` once through the canonical ABI and
 /// answers the run with the model's own text.
@@ -97,14 +97,14 @@ fn open_door(cap: usize) -> (Arc<Service>, PathBuf, PathBuf, tempfile::TempDir) 
 }
 
 /// One ask of the door: the probe's bytes, this plugin, the model
-/// grant. The asker's roots carry nothing the door does not overwrite.
+/// grant. The run's out, work and state are the door's own and are not
+/// sent on the ask: the door builds them for the run.
 fn law_ask(plugin: &str, key: u64) -> Ask {
     let mut a = Ask::new(
         plugin.to_string(),
         vec![Grant::Model { tokens: 100 }],
         30_000,
         CTX.to_string(),
-        Roots::new(""),
         PROBE.as_bytes().to_vec(),
     );
     a.key = key;

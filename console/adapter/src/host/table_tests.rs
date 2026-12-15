@@ -1494,6 +1494,54 @@ fn the_located_rule_still_refuses_writes_and_depths() {
     }
 }
 
+/// The located rule admits the read of the account of an id only as a
+/// number or a big id (tehas-app/tehas-factory#4889): every admitted case
+/// of the id group loads and the gate begins its read, and a variable the
+/// table declares of any other type the table can declare is refused when
+/// the table is loaded, with the reason of the rule that holds it.
+#[test]
+fn the_located_rule_admits_the_read_of_the_account_of_an_id_only_as_a_number_or_an_id() {
+    admitted_reads("id");
+    let all = super::replay_tests::json(ACCOUNT_READS, tehas_core::call::store_failed);
+    let message = all["message"].as_str().expect("a refusal");
+    let cases = all["refused_types"].as_array().expect("a list of cases");
+    let mut held = 0;
+    for c in cases {
+        assert_eq!(c["group"].as_str(), Some("id"), "a case of the id group");
+        held += 1;
+        let what = c["case"].as_str().expect("a case");
+        let table = table_file(&[c["route"].to_string()], &[]);
+        match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+            Ok(_) => panic!("{what}: loads"),
+            Err(why) => assert!(why.contains(message), "{what}: {why}"),
+        }
+    }
+    assert!(held > 0, "the law names refused cases of the id group");
+}
+
+/// A path variable the table never declares has no declared type, so the
+/// located rule refuses it on the read of the account of an id: the
+/// segment stands alone in the path and the table's variables name it
+/// none, and the load answers with the reason of the rule that holds it.
+#[test]
+fn the_located_rule_refuses_an_undeclared_variable_on_the_account_read_by_id() {
+    let all = super::replay_tests::json(ACCOUNT_READS, tehas_core::call::store_failed);
+    let message = all["message"].as_str().expect("a refusal");
+    let cases = all["refused_undeclared"]
+        .as_array()
+        .expect("a list of cases");
+    assert_eq!(cases.len(), 1, "the law names one undeclared case");
+    for c in cases {
+        assert_eq!(c["group"].as_str(), Some("id"), "a case of the id group");
+        let what = c["case"].as_str().expect("a case");
+        let table = table_file(&[c["route"].to_string()], &[]);
+        match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+            Ok(_) => panic!("{what}: loads"),
+            Err(why) => assert!(why.contains(message), "{what}: {why}"),
+        }
+    }
+}
+
 /// The table of the credential law: one origin of `credential`, its host
 /// the data's own, and the three reads of the repository and the two
 /// accounts, each method of `credential` too and of no writes.

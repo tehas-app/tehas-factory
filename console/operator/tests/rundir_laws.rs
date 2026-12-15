@@ -17,9 +17,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, Frame, Reply};
+use tehas_core::plugin::door::{Ended as DoorEnded, Grant as DoorGrant};
 use tehas_operator::rundirs::RunDirs;
 use tehas_operator::service::{self, Ask, Peer, Service, Stopped};
-use tehas_operator::{Cause, Ended, Files, Imports, Limits, Operator, Roots};
+use tehas_operator::{Cause, Ended, Files, Imports, Limits, Operator};
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::grant::{Grant, Grants, Name, RunPath};
@@ -560,10 +561,9 @@ fn open_door(op: &Path) -> (PathBuf, tempfile::TempDir) {
 fn door_ask(plugin: &str, key: u64, wasm: &[u8], timeout_ms: u64) -> Ask {
     let mut a = Ask::new(
         plugin.to_string(),
-        vec![Grant::Product, Grant::History, Grant::Keep],
+        vec![DoorGrant::Product, DoorGrant::History, DoorGrant::Keep],
         timeout_ms,
         CTX.to_string(),
-        Roots::new(""),
         wasm.to_vec(),
     );
     a.key = key;
@@ -754,7 +754,7 @@ fn the_run_dirs_are_gone_when_the_door_invocation_returns() {
         Duration::from_secs(30),
     );
     assert!(
-        matches!(answer, Err(Stopped::Ended(Ended::Failed(_)))),
+        matches!(answer, Err(Stopped::Ended(DoorEnded::Failed(_)))),
         "a probe that fails in its code did not fail its run: {answer:?}"
     );
     assert!(
@@ -787,7 +787,7 @@ fn the_run_dirs_are_gone_when_the_door_invocation_returns() {
     });
     let answer = join.join().expect("the asker ends");
     assert!(
-        matches!(answer, Err(Stopped::Ended(Ended::Trapped(Cause::Time)))),
+        matches!(answer, Err(Stopped::Ended(DoorEnded::Trapped(Cause::Time)))),
         "a run held past its deadline did not trap: {answer:?}"
     );
     // The run's data waits on the host call that was still in flight
@@ -842,7 +842,7 @@ fn a_full_refusal_from_the_door_makes_no_run_directories() {
         Duration::from_secs(30),
     );
     assert!(
-        matches!(refused, Err(Stopped::Ended(Ended::Full))),
+        matches!(refused, Err(Stopped::Ended(DoorEnded::Full))),
         "the ask past the cap was not refused Full: {refused:?}"
     );
     assert_eq!(
@@ -903,7 +903,7 @@ fn a_second_ask_of_a_running_plugin_makes_no_run_directories() {
         Duration::from_secs(30),
     );
     assert!(
-        matches!(refused, Err(Stopped::Ended(Ended::Full))),
+        matches!(refused, Err(Stopped::Ended(DoorEnded::Full))),
         "the second run of the plugin was not refused Full: {refused:?}"
     );
     assert_eq!(

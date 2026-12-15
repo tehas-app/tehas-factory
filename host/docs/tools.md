@@ -443,6 +443,32 @@ When the shellcheck step refuses a file, the severity floor it runs at and the
 one suppression it accepts are under
 [`scripts/test.sh`](#scriptstestsh) below.
 
+## tehas phase
+
+The phases a person can move by hand. Today, the lift of a gate hold.
+
+A plugin whose manifest holds the point before a cycle starts is asked, at
+the plugin operator's door, whether its cycle may start. When no answer
+comes (the operator is down, stopped, silent, or answered nonsense) the
+poll starts nothing and keeps the issue in the gate's held book,
+`$TEHAS_HOME/state/gate-held.json`, beside the gate code. The held issue is
+named in `tehas status` and in the crash loop alert, and the poll re-asks
+the door each tick.
+
+```
+tehas phase lift 1234
+```
+
+`tehas phase lift <issue>` takes that issue out of the kept book. It
+touches that book and nothing else: it never opens the door's socket, so a
+lift works whether the operator is up or down, and it leaves every other
+file of the home where it stands. Lifting an issue nothing holds changes
+nothing and says so. A later poll that again gets no answer books the issue
+again; the lift lifts the hold, not the rule that no answer is never an
+allow. The text of the command is `console/src/usage/phase.txt`, and the
+exits are: 0 lifted, or nothing held the issue; 1 the kept book could not be
+written; 64 a bad argument.
+
 ## scripts/test.sh
 
 The checks of the platform itself. Run from the platform checkout; it is not
@@ -685,7 +711,7 @@ the list is missing.
 
 The text of each command is on the page named for it. The list above,
 `## Instance settings`, `## The gates (run by the cycle, usable by
-hand)` and `## scripts/test.sh` stay here.
+hand)`, `## tehas phase` and `## scripts/test.sh` stay here.
 
 | Page | What is on it |
 | --- | --- |

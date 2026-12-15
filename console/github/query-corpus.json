@@ -104,6 +104,18 @@
       "type": "query"
     },
     {
+      "name": "DeltaPulls",
+      "sha256": "e84cd01f349881450ad9d228eb1b53fb013bfb8cb9ae0fcc7469691ff681d591",
+      "text": "query DeltaPulls($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { databaseId pullRequests(first: 100, after: $cursor, states: [OPEN, MERGED, CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } body labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }",
+      "type": "query"
+    },
+    {
+      "name": "DeltaPullsOldest",
+      "sha256": "bce2c97b7466aca7cb9a10600131c25b241bb4977f590817a0168e9e332f433a",
+      "text": "query DeltaPullsOldest($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { databaseId pullRequests(first: 100, after: $cursor, states: [OPEN, MERGED, CLOSED], orderBy: {field: UPDATED_AT, direction: ASC}) { totalCount pageInfo { hasNextPage endCursor } nodes { number title url state isDraft isCrossRepository headRefName headRefOid baseRefName baseRefOid mergeable mergeStateStatus createdAt updatedAt lastEditedAt mergedAt closedAt additions deletions changedFiles author { __typename login ...on User { databaseId } ...on Bot { databaseId } } authorAssociation editor { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergedBy { __typename login ...on User { databaseId } ...on Bot { databaseId } } mergeCommit { oid } headRepository { databaseId } body labels(first: 100) { totalCount nodes { name } } closingIssuesReferences(first: 50) { totalCount nodes { number repository { databaseId nameWithOwner } } } } } } }",
+      "type": "query"
+    },
+    {
       "name": "ForgeIssueTypes",
       "sha256": "cc3504c80a39cf5a6fff0707de089ed0dc509e7cb82ced82e3bffe1d1eafcdf3",
       "text": "query ForgeIssueTypes($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 50) { nodes { name } } } }",

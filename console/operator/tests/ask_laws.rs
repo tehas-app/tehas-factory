@@ -8,10 +8,11 @@
 //! no answer of this api hold too. Nothing else may read an ask of the
 //! operator as permission.
 
+use tehas_core::plugin::door::Ended;
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_operator::ask::gate_of;
 use tehas_operator::service::{Stopped, DOOR_REFUSALS, REFUSALS};
-use tehas_operator::{Cause, Ended};
+use tehas_operator::Cause;
 
 fn read(answer: Result<&[u8], &Stopped>) -> Gated {
     gate_of(answer)
@@ -76,7 +77,7 @@ fn every_end_of_the_operator_holds_the_gate() {
             NoAnswer::Trapped,
         ),
         (
-            Stopped::Ended(Ended::Failed(wasmtime::Error::msg("the run failed"))),
+            Stopped::Ended(Ended::Failed("the run failed".into())),
             NoAnswer::Failed,
         ),
         (Stopped::Down, NoAnswer::Down),
