@@ -105,6 +105,12 @@ const MIN_ASK: Duration = Duration::from_secs(1);
 /// The most bytes of one component read for a gate ask.
 const COMPONENT_MAX: usize = 16 << 20;
 
+/// The seconds one git read of the pinned commit waits before it is
+/// killed. The reads are of a local repository and finish in moments;
+/// the wait is the bound against a wedged one, in the fetch's own
+/// shape — `timeout` with the wait before the command (msg 5382).
+const READ_WAIT: &str = "30";
+
 /// A start the gate holds: the action it stood on, the issue, the plugin
 /// whose answer is wanted, and the text the held book carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -704,16 +710,39 @@ fn ready_at_pin(home: &Path, get: &dyn Fn(&str) -> String, pin: &Pin) -> Result<
     Ok(grants)
 }
 
-/// One file of the pinned commit, at most `max` bytes. None: the commit
-/// holds no such file, or git could not read it.
+/// One git command of the local repository, under `timeout`: the words
+/// are the fetch's own shape — the wait, then `git`, the repository and
+/// its config, then the command — and the command is given git's
+/// environment, as the updater's reads are.
+fn git_read(repo: &str, args: &[&str]) -> Cmd {
+    let mut words = vec![READ_WAIT.to_string(), "git".to_string()];
+    words.extend(fetch::git(repo, args));
+    Cmd {
+        git: Git::Local,
+        ..Cmd::new("timeout", words)
+    }
+}
+
+/// One file of the pinned commit, at most `max` bytes, each git read
+/// under `READ_WAIT`. None: the commit holds no such file, its object
+/// is empty or bigger than its place, or git could not read it. The
+/// size is asked before the bytes, as the updater reads a file: an
+/// object bigger than its place is refused before it is buffered, so
+/// an author's oversized blob never fills the poll's memory on its way
+/// to the cap.
 fn blob(home: &Path, x: &mut dyn Exec, pin: &Pin, path: &str, max: usize) -> Option<Vec<u8>> {
     let repo = home.join("plugins").join(&pin.name).join("repo.git");
+    let repo = repo.display().to_string();
     let spec = format!("{}:{}", pin.commit, path);
-    let cmd = Cmd::git(
-        Git::Local,
-        fetch::git(&repo.display().to_string(), &["cat-file", "blob", &spec]),
-    );
-    let Done { ok, out, .. } = x.run(&cmd);
+    let Done { ok, out, .. } = x.run(&git_read(&repo, &["cat-file", "-s", &spec]));
+    if !ok {
+        return None;
+    }
+    let size = String::from_utf8(out).ok()?.trim().parse::<usize>().ok()?;
+    if size == 0 || size > max {
+        return None;
+    }
+    let Done { ok, out, .. } = x.run(&git_read(&repo, &["cat-file", "blob", &spec]));
     if !ok || out.is_empty() || out.len() > max {
         return None;
     }
@@ -773,13 +802,22 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     // entry travels as its bytes. A file the pinned commit does not
     // answer for is no component: the plugin cannot answer the gate.
     let code = if entry.ends_with(".js") {
+        // What the ask can carry is bounded whole, not file by file:
+        // every read draws from one budget of `COMPONENT_MAX`, so a
+        // set of files that fits each on its own but not together
+        // fails as no answer before any of it is carried to the door.
         let reads: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+        let bytes_left = RefCell::new(COMPONENT_MAX);
         let runner = RefCell::new(&mut *x);
         let read = |path: &str| -> Option<String> {
             if let Some(seen) = reads.borrow().get(path) {
                 return seen.clone();
             }
-            let text = blob(home, *runner.borrow_mut(), pin, path, COMPONENT_MAX)
+            let left = *bytes_left.borrow();
+            let text = blob(home, *runner.borrow_mut(), pin, path, left)
+                .inspect(|bytes| {
+                    *bytes_left.borrow_mut() -= bytes.len();
+                })
                 .and_then(|bytes| String::from_utf8(bytes).ok());
             reads.borrow_mut().insert(path.to_string(), text.clone());
             text

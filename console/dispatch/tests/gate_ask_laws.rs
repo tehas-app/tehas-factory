@@ -27,7 +27,7 @@ use tehas_core::plugin::door::{
 };
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
-use tehas_core::plugin::exec::{Cmd, Exec, Git, Host};
+use tehas_core::plugin::exec::{Cmd, Done, Exec, Git, Host};
 use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::state::{State, Word};
@@ -238,21 +238,40 @@ fn vars(on: bool) -> HashMap<String, String> {
 /// the commit cannot.
 fn a_fake(manifest: &str) -> Fake {
     let mut x = Fake::new();
+    let driver = "export function run(ctx) { return ctx; }";
+    let component = "(component)";
     x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
+    x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        ok(&manifest.len().to_string()),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         ok(manifest),
     );
     x.on(
-        &format!("cat-file blob {COMMIT}:{DRIVER}"),
-        ok("export function run(ctx) { return ctx; }"),
+        &format!("cat-file -s {COMMIT}:{DRIVER}"),
+        ok(&driver.len().to_string()),
     );
+    x.on(&format!("cat-file blob {COMMIT}:{DRIVER}"), ok(driver));
     x.on(
-        &format!("cat-file blob {COMMIT}:{ENTRY}"),
-        ok("(component)"),
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        ok(&component.len().to_string()),
     );
+    x.on(&format!("cat-file blob {COMMIT}:{ENTRY}"), ok(component));
     x
 }
+
+/// What `cat-file -s` answers for a blob: the count of its bytes. The
+/// poll asks the size before it reads, so a law that lets a file be
+/// read names both answers, and a law that holds the file as absent
+/// refuses both.
+fn size(text: &str) -> Done {
+    ok(&text.len().to_string())
+}
+
+/// One more than the sixteen MiB a gate ask may carry of code.
+const OVER: usize = (16 << 20) + 1;
 
 fn start(issue: u64) -> Action {
     Action::Start(Box::new(CycleStart {
@@ -735,6 +754,10 @@ fn an_unreadable_manifest_at_a_fetched_pin_holds_the_start_and_never_reads_as_al
     let mut x = a_fake(&manifest_timed(true, 30));
     // The commit stands fetched: its manifest alone cannot be read.
     x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: not a valid object name"),
+    );
+    x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: not a valid object name"),
     );
@@ -816,6 +839,10 @@ fn a_pin_the_host_has_not_fetched_yet_is_skipped_with_a_line_and_holds_nothing()
     x.on(
         &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
         exited(1, "", ""),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: not a valid object name"),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
@@ -916,6 +943,10 @@ fn a_hold_after_earlier_skips_carries_their_lines_too() {
     // plugin's manifest then cannot be read at its fetched commit, and
     // the whole decision holds on it.
     x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+    );
+    x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
     );
@@ -976,6 +1007,10 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
     // only refuses at the pin, so the window stands or falls on the
     // check of the repository alone, and a check that cannot answer
     // opens none.
+    x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
         fails("fatal: cannot chdir to 'repo.git': No such file or directory"),
@@ -1321,6 +1356,10 @@ fn the_gate_ask_carries_the_hooks_entry_and_never_the_drivers_js() {
 fn a_gate_plugin_whose_entry_is_unreadable_is_held_and_nothing_else_is_sent() {
     let door = a_door("gate-entry-missing", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_of(true));
+    x.on(
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        fails("fatal: not a valid object name"),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:{ENTRY}"),
         fails("fatal: not a valid object name"),
@@ -1740,13 +1779,24 @@ fn manifest_hooking(entry: &str, modules: Option<&[(&str, &str)]>) -> String {
 fn a_gated_hook_whose_entry_is_javascript_is_asked_with_its_own_script() {
     let door = a_door("hook-js-asked", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    let words = "export const hello = (ctx) => JSON.stringify(ctx);\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
-        ok("import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
-        ok("export const hello = (ctx) => JSON.stringify(ctx);\n"),
+        ok(words),
     );
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert_eq!(
@@ -1761,14 +1811,8 @@ fn a_gated_hook_whose_entry_is_javascript_is_asked_with_its_own_script() {
         Code::Script {
             entry: "dist/hook/before.js".to_string(),
             files: vec![
-                (
-                    "dist/hook/before.js".to_string(),
-                    "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n".to_string(),
-                ),
-                (
-                    "dist/hook/words.js".to_string(),
-                    "export const hello = (ctx) => JSON.stringify(ctx);\n".to_string(),
-                ),
+                ("dist/hook/before.js".to_string(), before.to_string()),
+                ("dist/hook/words.js".to_string(), words.to_string()),
             ],
         },
         "the ask carries the entry and the file it reaches, each text as the pin holds it"
@@ -1783,9 +1827,19 @@ fn a_gated_hook_whose_entry_is_javascript_is_asked_with_its_own_script() {
 fn a_gated_hook_that_imports_a_file_the_pin_does_not_answer_for_is_held() {
     let door = a_door("hook-js-missing", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
-        ok("import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        fails("fatal: not a valid object name"),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
@@ -1814,6 +1868,11 @@ fn a_gated_hook_that_imports_a_file_the_pin_does_not_answer_for_is_held() {
         0,
         "a script that cannot be completed asks the door nothing"
     );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/words.js")),
+        "the missing file is refused at its size, its bytes are never read: {:?}",
+        x.ran
+    );
 }
 
 /// Files that import each other in a ring reach no end and join to
@@ -1823,13 +1882,24 @@ fn a_gated_hook_that_imports_a_file_the_pin_does_not_answer_for_is_held() {
 fn a_gated_hook_whose_files_import_each_other_in_a_ring_is_held() {
     let door = a_door("hook-js-ring", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { other } from \"./around.js\";\nexport function run(ctx) { return other(ctx); }\n";
+    let around = "import { run } from \"./before.js\";\nexport const other = (ctx) => run(ctx);\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
-        ok("import { other } from \"./around.js\";\nexport function run(ctx) { return other(ctx); }\n"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/around.js"),
+        size(around),
     );
     x.on(
         &format!("cat-file blob {COMMIT}:dist/hook/around.js"),
-        ok("import { run } from \"./before.js\";\nexport const other = (ctx) => run(ctx);\n"),
+        ok(around),
     );
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert!(step.proceed.is_empty(), "a ring of imports starts nothing");
@@ -1838,6 +1908,101 @@ fn a_gated_hook_whose_files_import_each_other_in_a_ring_is_held() {
         door.connects.load(Ordering::SeqCst),
         0,
         "a script that reaches no end asks the door nothing"
+    );
+}
+
+/// An object bigger than the sixteen MiB a gate ask may carry is refused
+/// at its size, as the updater refuses it: the size is asked before the
+/// bytes, and the oversized file is never read at all. The start holds
+/// as the failed no answer and the door is connected no once.
+#[test]
+fn a_gated_hook_with_a_file_beyond_the_component_size_is_refused_at_its_size() {
+    let door = a_door("hook-js-oversize", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        ok(&OVER.to_string()),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "an oversized file lets no start through"
+    );
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the oversized file holds as the failed no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a file beyond the bound asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/words.js")),
+        "the oversized file is refused at its size, its bytes are never read: {:?}",
+        x.ran
+    );
+}
+
+/// What a script ask can carry is bounded whole, not file by file: two
+/// files that each fit under the bound but do not fit together fail as
+/// no answer, the second refused at its size against what the first
+/// left of the bound, its bytes never read. The poll never allocates
+/// past what the door could ever carry.
+#[test]
+fn a_gated_hook_whose_files_fit_each_alone_but_not_together_is_held() {
+    let door = a_door("hook-js-total", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    // The entry stands at nine MiB, the file it reaches at eight: each
+    // fits the sixteen the ask carries, and together they do not.
+    let before = format!(
+        "import {{ hello }} from \"./words.js\";\n{}",
+        "a".repeat(9 << 20)
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(&before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(&before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        ok(&(8 << 20).to_string()),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "files that do not fit together let no start through"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a script beyond the total bound asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/words.js")),
+        "the file that does not fit what remains is refused at its size: {:?}",
+        x.ran
     );
 }
 
