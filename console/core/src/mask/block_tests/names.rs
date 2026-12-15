@@ -26,7 +26,7 @@ fn a_private_name_that_holds_a_character_of_the_mask_forms_is_refused() {
 }
 
 #[test]
-fn a_private_name_that_is_a_piece_of_a_key_marker_is_refused() {
+fn a_private_name_that_is_a_piece_of_a_key_marker_is_left_out() {
     for name in [
         "begin",
         "BEGIN",
@@ -43,9 +43,17 @@ fn a_private_name_that_is_a_piece_of_a_key_marker_is_refused() {
         "be\u{200b}gin",
         "  begin  ",
     ] {
-        let why = super::super::private_names(&[name.to_string(), "build-host".to_string()])
-            .expect_err(name);
-        assert!(why.contains("--private"), "{why}");
+        let re =
+            super::super::private_names(&[name.to_string(), "build-host".to_string()]).expect(name);
+        let re = re.expect("the host name stands, so the mask stands");
+        assert!(
+            re.is_match("go to build-host tonight"),
+            "the host stopped being masked beside {name}"
+        );
+        assert!(
+            !re.is_match(&format!("the word is {name} now")),
+            "{name} was masked, though it is a piece of a marker"
+        );
     }
     for name in ["build-host", "backend.local", "secure-host", "zc2gtcn"] {
         assert!(

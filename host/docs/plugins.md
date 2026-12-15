@@ -459,11 +459,12 @@ release ships the feature.
 
 **The GitHub App.**
 
-- Give the App "Commit statuses: Read and write" (its settings, Permissions
-  and events, Repository permissions), then accept the new permission on the
-  installation. A hook's status is written with it; tehas runs no hook now,
-  as the 1.x run path is gone. An App made with `tehas setup --new-app` from
-  this release asks for it.
+- An App made with `tehas setup --new-app` from this release asks for
+  "Commit statuses: Read-only", which is what reading a pull request's
+  statuses needs. A hook that posts a commit status would need "Read and
+  write" added on the App (its settings, Permissions and events, Repository
+  permissions), then the new permission accepted on the installation; tehas
+  runs no hook now, as the 1.x run path is gone.
 - The sign-in needs the App's callback URL and a client secret. `tehas setup
   --new-app` sets both when `instance.env` has `TEHAS_DOMAIN`. For an App
   made before, add the callback URL `https://plugins.<domain>/_auth/callback`,
