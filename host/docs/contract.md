@@ -2759,7 +2759,7 @@ The update's plugins step asks each signing repository the release names for the
 | Status | When |
 | --- | --- |
 | 0 | The check passed, or the writes were printed |
-| 1 | No token could be had, it does not reach `TEHAS_REPO`, no home is set, or the adapter cannot run now |
+| 1 | No token could be had, it does not reach `TEHAS_REPO`, no home is set, or the adapter cannot run now; and `tehas github writes` from the release that takes the built in GitHub code out of the core |
 | 64 | An argument it does not know |
 | 78 | Settings that are missing, malformed or name no app |
 

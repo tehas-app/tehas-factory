@@ -480,9 +480,9 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - `tehas github check` and `tehas github writes` keep their names and exit
   statuses; status 1 also says the adapter cannot run now. `tehas github
   writes` prints its report in 2.1 as in 2.0: the core still carries the
-  built in GitHub code. It refuses with 1 and a reason in plain words, and
-  its name goes, from the release that takes that code out of the core
-  (`api/frozen-2.x.txt`) (#3327).
+  built in GitHub code. It refuses with 1 and a reason in plain words from
+  the release that takes that code out of the core, and its name goes in
+  3.0 (`api/frozen-2.x.txt`) (#3327).
 - The release builds the static programs, the MCP server and the front, with
   musl's C compiler: the MCP server reaches wasmtime, whose build compiles C,
   and the release of v2.1.0-alpha.4 stopped there. The release gate now builds
