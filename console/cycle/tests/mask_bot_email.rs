@@ -8,7 +8,7 @@ use tehas_core::testdir::TestDir;
 
 #[test]
 fn the_cycle_mask_takes_the_setup_bot_email_and_still_masks_the_host() {
-    let d = TestDir::new();
+    let d = TestDir::new("mask-bot-email");
     let models = d.path().join("models.json");
     env::set_var("PI_ENSEMBLE_HOST_ALIASES", "models.lan");
     let bot = "42+dana[bot]@users.noreply.github.com";

@@ -11,7 +11,7 @@ const K1: &str = "abcdefghijklmnopqrstuvwxyz012345";
 
 #[test]
 fn a_bot_email_and_marker_pieces_of_names_stop_no_server_start() {
-    let d = TestDir::new();
+    let d = TestDir::new("mask-bot-email");
     let mut dirs: Vec<String> = Vec::new();
     for name in ["live", "sessions", "logs"] {
         let p = d.path().join(name);
