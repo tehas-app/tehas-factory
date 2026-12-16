@@ -394,12 +394,27 @@ struct Remote {
 }
 
 /// The code host of a fixture: the ports' fake answering every question.
+/// It keeps the urls its repository view was asked for, so a law can say
+/// the tool never reached it; `view` is what the view names, and a `None`
+/// view names no project of the code host.
 struct Asks {
     code: World,
     up: World,
+    views: std::cell::RefCell<Vec<String>>,
+    view: Option<String>,
 }
 
 impl Asks {
+    /// The fake over the fixture's two worlds, its view naming `PROJECT`.
+    fn plain(code: World, up: World) -> Asks {
+        Asks {
+            code,
+            up,
+            views: std::cell::RefCell::new(Vec::new()),
+            view: Some(PROJECT.to_string()),
+        }
+    }
+
     fn site(&self, project: &str) -> FakeSite {
         FakeSite::new(if project == UP { &self.up } else { &self.code })
     }
@@ -409,8 +424,9 @@ const BY: Actor = Actor::Operator;
 const CALLER: Caller = Caller::new("tag-release");
 
 impl CodeHost for Asks {
-    fn project_of(&self, _url: &str) -> Option<String> {
-        Some(PROJECT.to_string())
+    fn project_of(&self, url: &str) -> Option<String> {
+        self.views.borrow_mut().push(url.to_string());
+        self.view.clone()
     }
 
     fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
@@ -515,19 +531,7 @@ impl Remote {
     }
 
     fn git(&self, a: &[&str]) -> String {
-        let o = Command::new("git")
-            .current_dir(&*self.dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(a)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "git {a:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
+        git_in(&self.dir, a)
     }
 
     /// A new commit on the remote's main with this CHANGELOG.md.
@@ -551,8 +555,7 @@ impl Remote {
     }
 
     fn asks(&self) -> Asks {
-        let (code, up) = (self.code.clone(), self.up_world.borrow().clone());
-        Asks { code, up }
+        Asks::plain(self.code.clone(), self.up_world.borrow().clone())
     }
 
     /// What the task runs, as the operator's environment would name it: no
@@ -2092,4 +2095,110 @@ fn a_prerelease_whose_tag_before_has_no_unreleased_section_is_not_tagged() {
         "the release notes of v0.1.1-beta.1 cannot be made: CHANGELOG.md at v0.1.0, the tag before it, has no Unreleased section",
     );
     assert_eq!(r.tags(), "v0.1.0");
+}
+
+/// git as the fixtures run it: in `dir`, with no global identity.
+fn git_in(dir: &Path, a: &[&str]) -> String {
+    let o = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(a)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {a:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// A checkout of its own, its remote origin at `url`.
+fn checkout_with_remote(dir: &TestDir, url: &str) -> PathBuf {
+    let repo = dir.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet"]);
+    git_in(&repo, &["remote", "add", "origin", url]);
+    repo
+}
+
+/// The release tool over the checkout at `root`, its code host `asks`.
+fn tool_over<'a>(root: &'a Path, asks: &'a Asks, programs: &'a Programs) -> Ctx<'a> {
+    Ctx {
+        root,
+        tree: root,
+        remote: "origin",
+        branch: "main",
+        verify: false,
+        code_host: asks,
+        programs,
+    }
+}
+
+#[test]
+fn a_plain_remote_line_names_the_project_with_no_call_to_the_code_host() {
+    for url in [
+        "https://github.com/acme/widget",
+        "https://github.com/acme/widget.git",
+        "https://github.com/acme/widget/",
+        "HTTPS://GitHub.com/acme/widget.git",
+        "git@github.com:acme/widget",
+        "git@github.com:acme/widget.git",
+        "github.com:acme/widget.git",
+    ] {
+        let d = TestDir::new("xtask-tag-line");
+        let repo = checkout_with_remote(&d, url);
+        // The view would answer even if reached: the empty `views` below is
+        // the proof that it was not.
+        let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
+        let programs = Programs::default();
+        assert_eq!(
+            tool_over(&repo, &asks, &programs).project(),
+            Ok(PROJECT.to_string()),
+            "{url}"
+        );
+        assert!(
+            asks.views.borrow().is_empty(),
+            "{url} reached the code host"
+        );
+    }
+}
+
+#[test]
+fn a_line_the_parse_cannot_read_still_asks_the_code_host_view() {
+    for url in [
+        "ssh://git@github.com/acme/widget.git",
+        "file:///srv/acme/widget",
+        "plain-string",
+    ] {
+        let d = TestDir::new("xtask-tag-view");
+        let repo = checkout_with_remote(&d, url);
+        let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
+        let programs = Programs::default();
+        assert_eq!(
+            tool_over(&repo, &asks, &programs).project(),
+            Ok(PROJECT.to_string()),
+            "{url}"
+        );
+        assert_eq!(*asks.views.borrow(), vec![url.to_string()], "{url}");
+    }
+}
+
+#[test]
+fn a_view_that_names_no_project_still_refuses_with_78() {
+    listen();
+    let d = TestDir::new("xtask-tag-refuse");
+    let repo = checkout_with_remote(&d, "ssh://git@github.com/acme/widget.git");
+    let asks = Asks {
+        view: None,
+        ..Asks::plain(World::new(), World::new())
+    };
+    let programs = Programs::default();
+    assert_eq!(tool_over(&repo, &asks, &programs).project(), Err(78));
+    assert_eq!(
+        heard(),
+        "tag-release: the remote origin names no project of the code host; nothing was tagged\n"
+    );
+    assert_eq!(asks.views.borrow().len(), 1);
 }

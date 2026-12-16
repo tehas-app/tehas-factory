@@ -120,15 +120,40 @@ impl Operator {
 fn read_project(out: &str) -> Option<String> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
     let path = v.get("url")?.as_str()?;
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let path = strip_folded(path, "https://")?;
+    project_from_url(path)
+}
+
+/// The project `owner/name` a remote line names on its own: host, owner and
+/// repository standing in the line, the https form and the scp-like ssh form
+/// `[user@]host:owner/name`, each with or without a trailing `.git` or slash.
+/// None when the line's shape is not one of these; the caller asks the code
+/// host's view then.
+fn project_from_url(url: &str) -> Option<String> {
+    let line = url.trim();
+    let line = line.strip_suffix('/').unwrap_or(line);
+    if let Some(path) = strip_folded(line, "https://") {
+        let (_, path) = path.split_once('/')?;
+        return named(path);
+    }
+    // The scp-like ssh form: the colon that separates host from path comes
+    // before any slash. A form with a scheme of its own, ssh:// or the like,
+    // keeps a slashed path after its colon and is left to the code host's
+    // view.
+    let (host, path) = line.split_once(':')?;
+    if host.is_empty() || host.contains('/') || path.is_empty() || path.starts_with('/') {
+        return None;
+    }
+    named(path)
+}
+
+/// `owner/name` of a repository, `.git` off the back.
+fn named(path: &str) -> Option<String> {
     let path = match path.len().checked_sub(4) {
         Some(at) if path.is_char_boundary(at) && path[at..].eq_ignore_ascii_case(".git") => {
             &path[..at]
         }
         _ => path,
     };
-    let (_, path) = path.split_once('/')?;
     let (owner, name) = parts(path)?;
     Some(format!("{owner}/{name}"))
 }
@@ -1349,11 +1374,15 @@ impl Ctx<'_> {
         }
     }
 
-    /// The checkout's own project, as its remote names it. A remote that
-    /// names no project of the code host stops the task, 78.
+    /// The checkout's own project, as its remote names it: the line alone
+    /// when it names the project plainly, the code host's view otherwise. A
+    /// remote that names no project of the code host stops the task, 78.
     fn project(&self) -> Result<String, u8> {
         let url =
             ok_out(self.cmd("git").args(["remote", "get-url", self.remote])).unwrap_or_default();
+        if let Some(project) = project_from_url(&url) {
+            return Ok(project);
+        }
         self.code_host.project_of(&url).ok_or_else(|| {
             say!(
                 "tag-release: the remote {} names no project of the code host; nothing was tagged",
