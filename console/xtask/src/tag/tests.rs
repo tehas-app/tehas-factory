@@ -12,7 +12,7 @@ use super::*;
 use std::fs;
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::Write;
+use tehas_ports::{Actor, Caller, ChangeFilter, ChangeStates, Item, Site, Write};
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|a| a.to_string()).collect()
@@ -104,6 +104,52 @@ fn rukas_caps_needs_a_file_and_is_made_absolute() {
         assert_eq!(parsed(v), Err("--rukas-caps needs a file".into()), "{v}");
     }
     assert!(parse(&s(&["--rukas-caps"]), &d).is_err());
+}
+
+#[test]
+fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
+    let a = args(&["--pre", "alpha", "--branch", "v22_riphub"]);
+    assert_eq!(a.branch.as_deref(), Some("v22_riphub"));
+    assert_eq!(
+        args(&["--pre", "beta", "--branch", "v22_riphub"])
+            .branch
+            .as_deref(),
+        Some("v22_riphub")
+    );
+    assert_eq!(args(&[]).branch, None);
+    let refused = Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    assert_eq!(
+        parse(
+            &s(&["--pre", "rc", "--branch", "v22_riphub"]),
+            Path::new("/")
+        ),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--pre", "alpha", "--branch", "feature"]), Path::new("/")),
+        Err("--branch takes v22_riphub alone, the branch the release workflow takes an alpha or a beta from".into())
+    );
+    for bad in [
+        &["--branch"][..],
+        &["--pre", "alpha", "--branch", "--dry-run"][..],
+    ] {
+        assert_eq!(
+            parse(&s(bad), Path::new("/")),
+            Err("--branch needs a branch name".into())
+        );
+    }
+}
+
+#[test]
+fn the_head_of_a_named_branch_is_its_own_line() {
+    let text = "aaa1\trefs/heads/v22_riphub\nbbb2\trefs/heads/v22_riphub-old\n";
+    assert_eq!(branch_head(text, "v22_riphub"), Some("aaa1".into()));
+    assert_eq!(branch_head(text, "v22"), None);
+    assert_eq!(branch_head("", "v22_riphub"), None);
 }
 
 #[test]
@@ -347,6 +393,80 @@ struct Remote {
     up_world: std::cell::RefCell<World>,
 }
 
+/// The code host of a fixture: the ports' fake answering every question.
+struct Asks {
+    code: World,
+    up: World,
+}
+
+impl Asks {
+    fn site(&self, project: &str) -> FakeSite {
+        FakeSite::new(if project == UP { &self.up } else { &self.code })
+    }
+}
+
+const BY: Actor = Actor::Operator;
+const CALLER: Caller = Caller::new("tag-release");
+
+impl CodeHost for Asks {
+    fn project_of(&self, _url: &str) -> Option<String> {
+        Some(PROJECT.to_string())
+    }
+
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
+        let filter = ChangeFilter {
+            states: ChangeStates::Open,
+            ..Default::default()
+        };
+        self.site(project)
+            .code_host(&BY, CALLER)
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
+            .map(|whole| {
+                whole
+                    .items()
+                    .iter()
+                    .map(|d| (d.head.clone(), d.link.clone()))
+                    .collect()
+            })
+            .map_err(|o| o.line().to_string())
+    }
+
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState> {
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            numbers: vec![no],
+            ..Default::default()
+        };
+        let found = self
+            .site(project)
+            .code_host(&BY, CALLER)
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
+            .ok()?;
+        found
+            .items()
+            .iter()
+            .find(|d| d.no == no)
+            .map(|d| d.state.clone())
+    }
+
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool {
+        matches!(
+            self.site(project)
+                .tickets(&BY, CALLER)
+                .and_then(|mut t| t.what_is(number)),
+            Ok(Item::Ticket(_))
+        )
+    }
+
+    fn open_pull(&self, project: &str, change: &NewChange) -> Result<WebLink, String> {
+        self.site(project)
+            .code_host_writes(&BY, CALLER)
+            .and_then(|mut w| w.open_change(change))
+            .map(|posted| posted.link)
+            .map_err(|o| o.line().to_string())
+    }
+}
+
 /// The project a fixture's remote names.
 const PROJECT: &str = "acme/widget";
 /// The upstream of the polyfills.
@@ -388,7 +508,7 @@ impl Remote {
         r.exe(
             "bin/gh",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
             ),
         );
         r
@@ -422,15 +542,17 @@ impl Remote {
     /// in bin/ answers a green run with the proofs on the head, so a case
     /// reaches its decisions without naming the gate.
     fn run(&self, v: &[&str]) -> u8 {
+        run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+        )
+    }
+
+    fn asks(&self) -> Asks {
         let (code, up) = (self.code.clone(), self.up_world.borrow().clone());
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
-        run(&args(v), &self.dir.join("work"), &hosts, &self.programs())
+        Asks { code, up }
     }
 
     /// What the task runs, as the operator's environment would name it: no
@@ -1061,7 +1183,7 @@ impl Remote {
         );
         self.write(
             "up/host/versions.env",
-            "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
+            "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
         );
         self.write(
             "up/lib/polyfill-someFeature.sh",
@@ -1081,7 +1203,7 @@ impl Remote {
         self.exe(
             "bin/console",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"ghcr.io/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"registry.example.test/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
             ),
         );
         self.upstream(Some(ChangeState::Open));
@@ -1102,17 +1224,13 @@ impl Remote {
     /// stub in bin/ answers a green run with the proofs on the commit. The
     /// gate before a pull request the task opens runs here, as it did.
     fn tag(&self, v: &[&str]) -> (u8, String) {
-        let code = self.code.clone();
-        let up = self.up_world.borrow().clone();
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
         listen();
-        let status = run(&args(v), &self.dir.join("work"), &hosts, &self.programs());
+        let status = run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+        );
         (status, heard())
     }
 
@@ -1303,7 +1421,10 @@ fn pi_rukas_is_asked_through_the_image_of_the_commit_versions_env_follows() {
     );
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 0, "{heard}");
-    let image = format!("ghcr.io/up-owner/pi-rukas:sha-{}", &RUKAS[..12]);
+    let image = format!(
+        "registry.example.test/up-owner/pi-rukas:sha-{}",
+        &RUKAS[..12]
+    );
     assert_eq!(
         r.calls("docker"),
         format!(
@@ -1318,7 +1439,7 @@ fn a_pi_rukas_that_cannot_be_asked_tags_nothing() {
     r.polyfilled();
     r.write(
         "up/host/versions.env",
-        "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
+        "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
     );
     r.commit("follow nowhere");
     let (status, heard) = r.tag(&[]);
@@ -1349,7 +1470,7 @@ fn without_tehas_console_the_heads_own_console_is_run_with_cargo() {
     );
     assert!(
         cargo.contains(
-            "/console/Cargo.toml -p console -- rukas target release https://github.com/up-owner/pi-rukas.git"
+            "/console/Cargo.toml -p console -- rukas target release https://code.example.test/up-owner/pi-rukas.git"
         ),
         "{cargo}"
     );
