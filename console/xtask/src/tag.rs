@@ -1,5 +1,6 @@
 //! tag-release: tag the head of the remote's default branch as the next
-//! release. scripts/tag-release.sh execs it; its header is the usage, the
+//! release, or with `--branch` an alpha or a beta on the head of the one
+//! prerelease branch the release workflow takes (`PRERELEASE_BRANCH`). scripts/tag-release.sh execs it; its header is the usage, the
 //! order of the steps and the exit statuses, and `--help` prints it.
 //!
 //! The steps run in the order the script has always run them, with the same

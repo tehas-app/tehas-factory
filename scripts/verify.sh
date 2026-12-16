@@ -76,6 +76,9 @@
 # a step, and a failing run of the workspace's tests its per-test blocks and
 # failures list as well, capped at 200 lines.
 #
+# It needs bash 5.1 or newer: the side by side steps are waited for with
+# wait -n -p. The runners and the hosts have 5.2 or 5.3.
+#
 # Exit: 0 everything passed, 1 a step failed.
 set -uo pipefail
 
@@ -415,13 +418,15 @@ else
 fi
 # The pinned nextest, or cargo test. Only CI refuses the second: a host's
 # product check runs this gate too, and no host installs nextest.
-nextest=0 pinned=$(sed -n 's/^NEXTEST_VERSION=//p' host/versions.env 2>/dev/null)
+nextest=0 no_runner=0 pinned=$(sed -n 's/^NEXTEST_VERSION=//p' host/versions.env 2>/dev/null)
 if [ -n "$pinned" ] && [ "$cargo_wanted" = 1 ] && has cargo; then
   if [ "$(cargo nextest --version 2>/dev/null | awk 'NR == 1 {print $2}')" = "$pinned" ]; then
     nextest=1
   elif [ -n "${CI:-}" ]; then
+    # Red already: the fallback's whole run would only make it red later.
     echo "FAIL  the test runner (cargo-nextest $pinned is not installed)"
     failed=1
+    no_runner=1
   else
     echo "note  cargo-nextest $pinned is not installed: cargo test runs the test programs one after the other"
   fi
@@ -483,6 +488,10 @@ tests_job() {
 # TEHAS_VERIFY_MEMORY names another mount, or none when it is empty.
 memory_scratch() {
   local dir=${TEHAS_VERIFY_MEMORY-/dev/shm} need=${TEHAS_VERIFY_MEMORY_GB:-24} max group
+  [[ $need =~ ^[0-9]+$ ]] || {
+    echo "note  TEHAS_VERIFY_MEMORY_GB is not a number ($need): the shell tests keep their scratch on disk" >&2
+    return 1
+  }
   [ -n "$dir" ] && [ -w "$dir" ] && [ "$(stat -f -c %T "$dir" 2>/dev/null)" = tmpfs ] || return 1
   # What a run killed outright left there holds memory until it is removed.
   find "$dir" -maxdepth 1 -name '.tv.*' -user "$(id -un)" -mmin +180 -exec rm -rf {} + 2>/dev/null
@@ -554,7 +563,7 @@ watch_gate() { # a job's first step
 cargo_pid="" shell_pid="" cargo_tmp=$work/cargo-tmp
 # A process group for each job: bash's job control gives it one.
 set -m
-if has cargo && [ "$cargo_wanted" = 1 ] && runs "$cargo_step"; then
+if has cargo && [ "$cargo_wanted" = 1 ] && [ "$no_runner" = 0 ] && runs "$cargo_step"; then
   mkdir -p "$cargo_tmp"
   tests_job </dev/null &
   cargo_pid=$!
@@ -606,6 +615,8 @@ elif [ "$changed" = 1 ] && [ "${#tests[@]}" = 0 ] && [ "${#paths[@]}" = 0 ]; the
 fi
 if [ "$cargo_wanted" = 0 ]; then
   echo "skip  the workspace's tests (the change touches nothing under console/)"
+elif [ "$no_runner" = 1 ]; then
+  echo "skip  $cargo_step (no pinned test runner, failed above)"
 elif [ -n "$cargo_pid" ]; then
   ended=0
   wait "$cargo_pid" || ended=$?
@@ -712,14 +723,22 @@ else
   echo "skip  a plugin's view in a browser (node is not installed)"
 fi
 if [ "${#left[@]}" -gt 0 ]; then
+  # The documentation tests run after the Rust tests, in the same job: left
+  # out with them, they did not run either.
+  if [ "$nextest" = 1 ] && printf '%s\n' "${left[@]}" | grep -qxF -- "$cargo_step" &&
+    ! printf '%s\n' "${left[@]}" | grep -qxF "the documentation tests"; then
+    left+=("the documentation tests")
+  fi
   # Nothing is left out but after a failure. Without one, a step was ended
   # from outside, and what did not run never reads as a pass.
+  stopped="stopped at the first failure"
   if [ "$failed" = 0 ]; then
     echo "FAIL  a step was ended from outside before it was done"
     failed=1
+    stopped="ended from outside"
   fi
   printf -v why '%s; ' "${left[@]}"
-  echo "note  stopped at the first failure, not run: ${why%; }"
+  echo "note  $stopped, not run: ${why%; }"
 fi
 logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
 log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log

@@ -88,7 +88,7 @@ jobs:
           if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
             [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)\.[0-9]+$ ]] &&
               git merge-base --is-ancestor HEAD refs/remotes/origin/v22_riphub || {
-              echo "$TAG is not on main: $(git rev-parse HEAD)" >&2
+              echo "$TAG is not on main, nor an alpha or a beta on v22_riphub: $(git rev-parse HEAD)" >&2
               exit 1
             }
           fi
