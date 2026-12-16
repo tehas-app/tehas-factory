@@ -707,14 +707,55 @@ mod tests {
         assert_eq!(got.len(), BASE.len() + 1, "{got:?}");
         assert!(got.contains(&"pypi.org:443".to_string()));
         // An entry that reads but names no field stands for the same list
-        // as no words at all.
-        let read =
-            crate::plugin::vetted::parse_defaults(DEFAULTS).expect("the shipped entries read");
+        // as no words at all: the shipped table with its container_hosts
+        // taken out again.
+        let mut table: serde_json::Value =
+            serde_json::from_slice(DEFAULTS).expect("the shipped entries are json");
+        for d in table["entries"]
+            .as_array_mut()
+            .expect("an array of entries")
+        {
+            d["entry"]
+                .as_object_mut()
+                .expect("an entry object")
+                .remove("container_hosts");
+        }
+        let bytes = serde_json::to_vec(&table).expect("the table goes back to json");
+        let read = crate::plugin::vetted::parse_defaults(&bytes).expect("the entries read");
         assert!(read
             .entries
             .iter()
-            .any(|d| d.entry.container_hosts.is_none()));
-        assert_eq!(listed("", &shipped_hosts()), base);
+            .all(|d| d.entry.container_hosts.is_none()));
+        let hosts: Vec<String> = read
+            .entries
+            .iter()
+            .flat_map(|d| d.entry.container_hosts.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(listed("", &hosts), base);
+    }
+
+    #[test]
+    fn the_shipped_default_entry_names_the_code_host_the_2_1_base_carried() {
+        let hosts = shipped_hosts();
+        for want in [
+            "github.com",
+            "api.github.com",
+            "codeload.github.com",
+            "objects.githubusercontent.com",
+        ] {
+            assert!(hosts.iter().any(|h| h == want), "{want} missing: {hosts:?}");
+        }
+        assert_eq!(hosts.len(), 4, "{hosts:?}");
+        let pairs = listed("", &hosts);
+        for want in [
+            "github.com:443",
+            "api.github.com:443",
+            "codeload.github.com:443",
+            "objects.githubusercontent.com:443",
+        ] {
+            assert!(pairs.contains(&want.to_string()), "{want} in {pairs:?}");
+        }
+        assert_eq!(pairs.len(), BASE.len() + 4, "{pairs:?}");
     }
 
     #[test]

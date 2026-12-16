@@ -6,13 +6,20 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use super::spec::{BlueprintSpec, ChangeSpec, TicketSpec};
 use super::state::{lock, nz, split_key, AccountRec, ChangeRec, Layout, ReleaseRec, State};
 
+/// The rows the credential port reads, and the port over them. Beside
+/// this file, named for the port it answers.
+#[path = "credential.rs"]
+mod credential;
+pub use credential::{FAKE_APP, FAKE_CLIENT, FAKE_KEY};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind, Links,
     Mark, MarkId, Mergeable, PersonKey, ProjectId, ProjectName, Realm, Release, RepoPath, Scope,
-    Secret, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
+    Secret, SetupCode, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey, Token,
+    Write,
 };
 
 /// A status tehas posts on a commit, as a plugin's hook does. The fake's
@@ -98,6 +105,9 @@ pub struct Wrote {
 #[derive(Debug, Clone)]
 pub struct World {
     pub(crate) state: Arc<Mutex<State>>,
+    /// The rows of the credential port: the App, its installations,
+    /// its codes and its minted tokens, made with the world and empty.
+    pub(crate) credential: Arc<Mutex<credential::CredRows>>,
     clock: Clock,
 }
 
@@ -129,6 +139,7 @@ impl World {
     fn of(layout: Layout) -> Self {
         Self {
             state: Arc::new(Mutex::new(State::new(layout))),
+            credential: Arc::new(Mutex::new(credential::CredRows::default())),
             clock: Clock::new(At::new(1_000_000)),
         }
     }
@@ -915,6 +926,108 @@ impl World {
     pub fn clear_broken_comments(&self) {
         self.lock().broken_comments.clear();
     }
+
+    /// The App installed on `project`, the site recording its id as `id`:
+    /// a mint of that project answers its `id`, and `Credentials::app`
+    /// counts it among the installed.
+    pub fn install(self, project: &str, id: &str) -> Self {
+        let name = ProjectName::new(project);
+        {
+            let mut rows = lock(&self.credential);
+            rows.installs.retain(|(p, _)| *p != name);
+            rows.installs.push((name, ProjectId::new(id)));
+        }
+        self
+    }
+
+    /// The App of the world: its account, and each permission it holds
+    /// with its level, in the site's words. Without it the site knows
+    /// no App.
+    pub fn with_app(self, login: &str, grants: &[(&str, &str)]) -> Self {
+        self.lock()
+            .add_account(login, AccountKind::Bot, Standing::None);
+        {
+            let mut rows = lock(&self.credential);
+            rows.app = Some((
+                login.to_string(),
+                grants
+                    .iter()
+                    .map(|(permission, level)| (permission.to_string(), level.to_string()))
+                    .collect(),
+            ));
+        }
+        self
+    }
+
+    /// A finished sign-in that hands back `account` for `code`, good
+    /// once: the credential port's exchange, `Credentials::signed_in`.
+    pub fn with_code(self, code: &str, account: &str) -> Self {
+        {
+            let mut s = self.lock();
+            if !s.accounts.iter().any(|a| a.login == account) {
+                s.add_account(account, AccountKind::Person, Standing::Read);
+            }
+        }
+        {
+            let mut rows = lock(&self.credential);
+            rows.codes
+                .push((SignInCode::new(code), account.to_string(), false));
+        }
+        self
+    }
+
+    /// A setup code the page handed out, good once: what
+    /// `Credentials::app_made` is asked for.
+    pub fn with_setup_code(self, code: &str) -> Self {
+        {
+            let mut rows = lock(&self.credential);
+            rows.setup.push((SetupCode::new(code), false));
+        }
+        self
+    }
+
+    /// Spend `code`, an exchange's or a setup's, away from the port:
+    /// the next exchange answers as one that may already be spent.
+    pub fn spend_code(&self, code: &str) {
+        let sign_in = SignInCode::new(code);
+        let setup = SetupCode::new(code);
+        let mut rows = lock(&self.credential);
+        for (c, _, spent) in &mut rows.codes {
+            if *c == sign_in {
+                *spent = true;
+            }
+        }
+        for (c, spent) in &mut rows.setup {
+            if *c == setup {
+                *spent = true;
+            }
+        }
+    }
+
+    /// Take the App's grant for `scope` away: its mint answers
+    /// `Forbidden`, every other scope whole.
+    pub fn lose_grant(&self, scope: Scope) {
+        let mut rows = lock(&self.credential);
+        if !rows.lost_grants.contains(&scope) {
+            rows.lost_grants.push(scope);
+        }
+    }
+
+    /// Take the permission `name` away from the App: its facts no longer
+    /// hold it. A `full` mint still answers: a full token may lack what
+    /// the caller's need does not name.
+    pub fn lose_permission(&self, name: &str) {
+        let mut rows = lock(&self.credential);
+        if !rows.lost_permissions.contains(&name.to_string()) {
+            rows.lost_permissions.push(name.to_string());
+        }
+    }
+
+    /// Every token the world's sites minted, by scope and project,
+    /// oldest first.
+    pub fn minted(&self) -> Vec<(Scope, ProjectName)> {
+        lock(&self.credential).minted.clone()
+    }
 }
 
 impl Links for World {
@@ -947,12 +1060,15 @@ impl Links for World {
 /// The world is its own keyring: the persons, deploy credentials and given
 /// tokens its builders added, and the keys it was told were signed out.
 impl Keyring for World {
-    fn secret(&self, key: &PersonKey) -> Option<Secret> {
+    fn secret(&self, key: &PersonKey) -> Option<Token> {
         let s = self.lock();
-        s.persons
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, login)| Secret::new(format!("secret-{login}")))
+        let login = s.persons.iter().find(|(k, _)| k == key)?.1.clone();
+        drop(s);
+        let now = self.now();
+        Some(Token::new(
+            Secret::new(format!("secret-{login}")),
+            At::new(now.secs() + super::site::TOKEN_LIFE),
+        ))
     }
 
     fn deploy(&self, key: &PersonKey) -> Option<DeployCredential> {

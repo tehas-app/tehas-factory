@@ -210,8 +210,10 @@ new!(Token {
 /// adapter asks it per handle and keeps the answer no longer than the
 /// handle.
 pub trait Keyring: Send + Sync {
-    /// A person's credential.
-    fn secret(&self, key: &PersonKey) -> Option<Secret>;
+    /// A person's credential, with its end. The caller mints nothing on
+    /// a person's behalf: a token it holds is what it holds, and one
+    /// past its end is none.
+    fn secret(&self, key: &PersonKey) -> Option<Token>;
     /// A deploy credential, and which kind it is.
     fn deploy(&self, key: &PersonKey) -> Option<DeployCredential>;
     /// A token handed in for `Actor::Given`, with its `until`.
