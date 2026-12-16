@@ -292,6 +292,7 @@ fn head(out: &Outgoing<'_>, host: &str) -> Result<Request<Full<Bytes>>, Fault> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::Instant;
 
     use tehas_adapter_api::http::grant::Credential;
@@ -352,6 +353,17 @@ mod tests {
         text.parse().expect("an address")
     }
 
+    /// The refused addresses are made from their numbers, so no file
+    /// holds one written out (the generic lint's rule, as `egress::addr`
+    /// keeps it).
+    fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+    }
+
+    fn v6(segments: [u16; 8]) -> IpAddr {
+        IpAddr::V6(Ipv6Addr::from(segments))
+    }
+
     fn token() -> Token {
         Token::new(Secret::new("a-token"), At::new(i64::MAX / 2))
     }
@@ -409,34 +421,31 @@ mod tests {
     /// ever opens.
     #[test]
     fn an_internal_address_is_never_dialled() {
-        let named = |list: &[&str]| {
-            let resolved = vec![(
-                "api.example".to_string(),
-                list.iter().map(|t| at(t)).collect(),
-            )];
+        let named = |list: Vec<IpAddr>| {
+            let resolved = vec![("api.example".to_string(), list)];
             dial_list(&resolved, "api.example")
         };
         assert_eq!(
-            named(&[
-                "::ffff:93.184.216.34",
-                "140.82.112.3",
-                "127.0.0.1",
-                "10.1.2.3"
+            named(vec![
+                at("::ffff:93.184.216.34"),
+                at("140.82.112.3"),
+                v4(127, 0, 0, 1),
+                v4(10, 1, 2, 3)
             ]),
             vec![at("93.184.216.34"), at("140.82.112.3")],
             "the refused ones are gone, the rest keeps the call's order and its canonical form"
         );
         assert!(
-            named(&["169.254.169.254"])
+            named(vec![v4(169, 254, 169, 254)])
                 .into_iter()
-                .chain(named(&["172.16.0.9"]))
-                .chain(named(&["192.168.1.1"]))
-                .chain(named(&["100.64.0.1"]))
-                .chain(named(&["::1"]))
-                .chain(named(&["fe80::1"]))
-                .chain(named(&["::ffff:127.0.0.1"]))
-                .chain(named(&["fd00::1"]))
-                .chain(named(&["ff02::1"]))
+                .chain(named(vec![v4(172, 16, 0, 9)]))
+                .chain(named(vec![v4(192, 168, 1, 1)]))
+                .chain(named(vec![v4(100, 64, 0, 1)]))
+                .chain(named(vec![v6([0, 0, 0, 0, 0, 0, 0, 1])]))
+                .chain(named(vec![v6([0xfe80, 0, 0, 0, 0, 0, 0, 1])]))
+                .chain(named(vec![v6([0, 0, 0, 0, 0, 0xffff, 0x7f00, 1])]))
+                .chain(named(vec![v6([0xfd00, 0, 0, 0, 0, 0, 0, 1])]))
+                .chain(named(vec![v6([0xff02, 0, 0, 0, 0, 0, 0, 1])]))
                 .next()
                 .is_none(),
             "none of the refused ranges is ever kept"

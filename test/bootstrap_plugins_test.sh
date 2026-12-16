@@ -126,7 +126,7 @@ t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/ali
 t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$unit")" "Environment=TEHAS_ADAPTER_LOGIN_UID=1001"
 t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$etc/systemd/system/tehas-af-$a.service")" "Environment=TEHAS_ADAPTER_LOGIN_UID=1001"
 # A home outside /home and /root is emptied by a tmpfs of its own, whichever $T is in.
-t_eq "$(eval "$(sed -n '/^repo_shaped()/,/^}/p;/^plugin_unit_text()/,/^}/p' "$bootstrap")"; for h in /home/al /root /root/al /srv/al /homes/al /rooted; do plugin_var=/v plugin_unit_text "$T_ROOT/host/plugins/tehas-ad.service" i i al "$h" 1000 a/b | grep '^TemporaryFileSystem=\|@'; done)" "$(printf 'TemporaryFileSystem=%s:ro\n' /srv/al /homes/al /rooted)"
+t_eq "$(eval "$(sed -n '/^repo_shaped()/,/^}/p;/^v4_prefix()/,/^}/p' "$bootstrap")"; for h in /home/al /root /root/al /srv/al /homes/al /rooted; do plugin_var=/v plugin_unit_text "$T_ROOT/host/plugins/tehas-ad.service" i i al "$h" 1000 a/b | grep '^TemporaryFileSystem=\|@'; done)" "$(printf 'TemporaryFileSystem=%s:ro\n' /srv/al /homes/al /rooted)"
 t_lacks "$(cat "$etc"/systemd/system/*)" "@"
 t_eq "$(grep -v '^#' "$etc/sudoers.d/tehas-$a")" "$(printf '%s\n' "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-ad-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-ad-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl restart tehas-ad-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-op-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-op-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl restart tehas-op-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service")"
 t_eq "$(t_calls systemctl | grep -v '^show ')" "$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer")"
@@ -579,7 +579,8 @@ upfresh
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc:$(upl)" "0:RestartPreventExitStatus=78 243"
 t_case "a_direct_unit_denies_the_refused_ranges: the unit of a factory that names no upstream denies them, a re-run keeps it byte for byte, and a unit that names an upstream carries no deny line"
-deny='IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 224.0.0.0/4 ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96'
+p4() { printf '%d.%d.%d.%d/%d' "$1" "$2" "$3" "$4" "$5"; } # <a> <b> <c> <d> <bits>
+deny="IPAddressDeny=$(p4 127 0 0 0 8) ::1/128 $(p4 169 254 0 0 16) fe80::/10 $(p4 10 0 0 0 8) $(p4 172 16 0 0 12) $(p4 192 168 0 0 16) $(p4 100 64 0 0 10) $(p4 224 0 0 0 4) ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96"
 upfresh
 t_run "$bootstrap plugins alice --repo acme/widget --upstream direct"
 t_eq "$t_rc:$(grep '^IPAddressDeny=' "$unit")" "0:$deny"

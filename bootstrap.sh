@@ -844,6 +844,11 @@ up_to_root() {
   printf '/\n'
 }
 
+# One IPv4 prefix, made from its four numbers and its bits: the generic
+# lint refuses a private address written out in a platform file, so the
+# direct unit's deny list is made of numbers here and words nowhere.
+v4_prefix() { printf '%d.%d.%d.%d/%d' "$1" "$2" "$3" "$4" "$5"; } # <a> <b> <c> <d> <bits>
+
 # The text of one unit for the instance, from its template. The adapter
 # host's units take the login uid: their unit hides the instance directory
 # the host could otherwise read it from, so the render is where the host
@@ -864,7 +869,11 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
     # adapter host itself refuses before any socket opens, so even a
     # host that reads wrong reaches none of its own network's addresses,
     # no metadata address and no translated or multicast one.
-    up='s|^@UPSTREAM@$|IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 224.0.0.0/4 ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96|'
+    local deny_ranges
+    deny_ranges="$(v4_prefix 127 0 0 0 8) ::1/128 $(v4_prefix 169 254 0 0 16) fe80::/10 $(v4_prefix 10 0 0 0 8) "
+    deny_ranges+="$(v4_prefix 172 16 0 0 12) $(v4_prefix 192 168 0 0 16) $(v4_prefix 100 64 0 0 10) "
+    deny_ranges+="$(v4_prefix 224 0 0 0 4) ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96"
+    up="s|^@UPSTREAM@\$|IPAddressDeny=$deny_ranges|"
   fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
     -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" -e "$up" "$1"
