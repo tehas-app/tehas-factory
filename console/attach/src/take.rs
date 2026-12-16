@@ -28,10 +28,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use tehas_ports::{
-    Actor, Attachment, BlueprintNo, Blueprints, Caller, Depth, Outcome, Relation, Scope, Site,
-    TicketKey, Tickets, Whole,
-};
+use tehas_ports::{Actor, Caller, Depth, Outcome, Relation, Scope, Site, TicketKey, Tickets};
 use tehas_ports::{Cite, Ref};
 
 const LIMIT: i64 = 10 * 1024 * 1024;
@@ -125,16 +122,9 @@ pub fn link_ext(link: &str) -> Option<String> {
         return None;
     }
     let name = link.rsplit('/').next().unwrap_or(link);
-    Some(ext_of_name(name))
-}
-
-/// The extension a name says: what stands after its last dot, lower-cased,
-/// empty for a name that holds no dot. A query after it is no part of it.
-fn ext_of_name(name: &str) -> String {
     let name = name.split('?').next().unwrap_or(name);
-    name.rsplit_once('.')
-        .map_or("", |(_, ext)| ext)
-        .to_ascii_lowercase()
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    Some(ext.to_ascii_lowercase())
 }
 
 fn last_part(link: &str) -> &str {
@@ -530,10 +520,6 @@ pub struct Take<'a> {
     pub images: Vec<Ordered>,
     pub files: Vec<Ordered>,
     pub left: Vec<Ordered>,
-    /// What the site named each link it holds: its name, None for a file
-    /// pasted into the text that the site stores only as an image. Empty
-    /// where no site named the links: the address then says what each
-    /// file is, as ever.
     pub names: HashMap<String, Option<String>>,
 }
 
@@ -574,14 +560,11 @@ impl Take<'_> {
             return Ok(());
         }
         let other = self.wants.other();
-        // What a file is: the name the site gave the link says, where the
-        // site named it (a file with no name is a pasted image), and the
-        // address says where none named it.
-        let ext = match self.names.get(&l.link) {
-            Some(name) => name.as_deref().map(ext_of_name),
-            None => link_ext(&l.link),
-        }
-        .filter(|ext| !is_image_ext(ext));
+        let ext = self
+            .names
+            .get(&l.link)
+            .map_or_else(|| link_ext(&l.link), |n| n.as_deref().and_then(link_ext))
+            .filter(|ext| !is_image_ext(ext));
         match ext {
             None if !self.wants.images => self.leave(l, other, None),
             None => return self.image(l),
@@ -706,15 +689,11 @@ impl Take<'_> {
         self.n.fused += s.bytes;
         let name = format!("file-{}.{ext}", self.n.fcount);
         self.place(&self.part(), &name)?;
+        let named = self.names.get(&l.link).and_then(|n| n.as_deref());
         self.files.push(manifest::given(&Given {
             file: &name,
             link: &l.link,
-            // The name the site gave the file; the link's own where the
-            // site named none.
-            name: Some(match self.names.get(&l.link) {
-                Some(Some(n)) => n.as_str(),
-                _ => last_part(&l.link),
-            }),
+            name: Some(named.unwrap_or(&last_part(&l.link))),
             kind,
             bytes: s.bytes,
             sha256: &s.sha256,
@@ -1028,24 +1007,20 @@ fn ticket(n: u64) -> Cite {
 /// Remake the directory from the issue's text, with a manifest.json. Err, with
 /// the reason, when the issue's images cannot be given and nothing may start.
 pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
-    issue_read(run, net, None, None)
+    issue_read(run, net, None, &mut None)
 }
 
 /// `issue` with the operator's site kept: where the caller read no answer
 /// for the issue, the read is the tickets port's `ticket` of `tickets`, not
-/// a run of the command line tool, and the files the text links are the
-/// blueprints port's `attachments`: the site's rule says which links are
-/// its store and its names say what each file is. A refusal of the site and
-/// its word that the issue is not there answer the read as nothing at once;
-/// a site fault is tried `SITE_TRIES` times. Each leaves the empty directory
-/// and the same reason the failed read always gave. A site that names no
-/// files leaves the run none, with the manifest saying the issue links
-/// nothing.
+/// a run of the command line tool. A refusal of the site and its word that
+/// the issue is not there answer the read as nothing at once; a site fault
+/// is tried `SITE_TRIES` times. Each leaves the empty directory and the
+/// same reason the failed read always gave. Its files are the `attachments` answer.
 pub fn issue_served(
     run: &IssueRun,
     net: &dyn Net,
     tickets: &mut dyn Tickets,
-    blues: Option<&mut (dyn Blueprints + Send)>,
+    blues: &mut Option<Box<dyn tehas_ports::Blueprints + Send>>,
 ) -> Result<(), String> {
     issue_read(run, net, Some(tickets), blues)
 }
@@ -1077,26 +1052,19 @@ pub fn issue_entry(
     connect: &SiteOpener,
 ) -> Result<(), String> {
     if !tehas_core::features::adapter_installed_in(lookup, home) {
-        return issue_read(run, net, None, None);
+        return issue_read(run, net, None, &mut None);
     }
     match tehas_core::features::adapter_sock_dir(lookup)? {
-        None => issue_read(run, net, None, None),
+        None => issue_read(run, net, None, &mut None),
         // The instance has an operator: its site answers, or its refusal
         // does. No reader of ours stands behind either answer.
         Some(dir) => {
             let site = connect(lookup, home, &dir)?;
-            // The handle for the issue's files, opened beside the read's.
-            // A site that opens no blueprints port names its files no way.
             let mut blues = site
                 .blueprints(&Actor::Ours(Scope::Full), Caller::new("attach"))
                 .ok();
             match site.tickets(&Actor::Ours(Scope::Full), Caller::new("attach")) {
-                Ok(mut tickets) => match blues.take() {
-                    Some(mut handle) => {
-                        issue_served(run, net, tickets.as_mut(), Some(handle.as_mut()))
-                    }
-                    None => issue_served(run, net, tickets.as_mut(), None),
-                },
+                Ok(mut tickets) => issue_served(run, net, tickets.as_mut(), &mut blues),
                 Err(_) => Err("no site serves the tickets port".to_string()),
             }
         }
@@ -1107,7 +1075,7 @@ pub(crate) fn issue_read(
     run: &IssueRun,
     net: &dyn Net,
     site: Option<&mut dyn Tickets>,
-    blues: Option<&mut (dyn Blueprints + Send)>,
+    blues: &mut Option<Box<dyn tehas_ports::Blueprints + Send>>,
 ) -> Result<(), String> {
     // The reason of a read that gave no answer: the same words as ever.
     let not_read = || NOT_READ.to_string();
@@ -1136,19 +1104,13 @@ pub(crate) fn issue_read(
         return Err(not_read());
     }
 
-    // The files the site holds of the issue, by its own rule: which links
-    // are its store, and the name it gives each. Where no site stands, no
-    // file is named here and the rule and the address say what each is,
-    // as ever. A site that will not answer names no files.
-    let named = blues.is_some();
-    let held: Vec<Attachment> = match (no, blues) {
-        (Some(no), Some(blueprints)) => blueprints
-            .attachments(BlueprintNo::from(no))
-            .map_or_else(|_| Vec::new(), Whole::into_items),
-        _ => Vec::new(),
-    };
-    let names: HashMap<String, Option<String>> = held
+    let files = blues
+        .as_mut()
+        .zip(no)
+        .and_then(|(bp, no)| bp.attachments(no.into()).ok().map(|w| w.into_items()));
+    let names = files
         .iter()
+        .flatten()
         .map(|a| (a.link.as_str().to_string(), a.name.clone()))
         .collect();
 
@@ -1160,14 +1122,12 @@ pub(crate) fn issue_read(
             link,
         };
         let body = answer["body"].as_str().unwrap_or_default();
-        // The links of the answered text, as the site names them; the one
-        // rule of the links reads the text where no site stands.
-        let links = if named {
-            held.into_iter()
-                .map(|a| source(a.link.as_str().to_string()))
-                .collect()
-        } else {
-            link::links(body).into_iter().map(source).collect()
+        let links = match files {
+            Some(held) => held
+                .into_iter()
+                .map(|a| source(a.link.as_str().into()))
+                .collect(),
+            None => link::links(body).into_iter().map(source).collect(),
         };
         (Ordered::Null, links)
     } else {
