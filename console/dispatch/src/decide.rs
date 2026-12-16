@@ -2490,14 +2490,18 @@ impl<'a> Poll<'a> {
     /// is what holds its issue. The lowest number decides, so the line is the
     /// same on every poll while two of them name the issue.
     pub(super) fn named_pr(&self, n: u64) -> Option<String> {
-        // The address comes from the repository the page answered, the way
-        // `open_pr` reads GitHub's own url: no repository, no address, no hold.
+        let pr = *self.s.pulls_name.get(&n)?.iter().min()?;
+        // The site's own link for the pull request, carried onto the snapshot
+        // by the read that named it: the same answer `open_pr` reads of
+        // GitHub. Where a handle stood at the read, it answers here.
+        if let Some(said) = self.s.pulls_cite.get(&pr) {
+            return Some(said.link.clone());
+        }
+        // Where no handle stood (no site, unserved) the address comes from
+        // the repository the page answered, the way `open_pr` reads GitHub's
+        // own url: no repository, no address, no hold.
         let repo = self.s.repo.as_deref().filter(|r| !r.is_empty())?;
-        self.s
-            .pulls_name
-            .get(&n)
-            .and_then(|hits| hits.iter().min())
-            .map(|pr| format!("https://github.com/{repo}/pull/{pr}"))
+        Some(format!("https://github.com/{repo}/pull/{pr}"))
     }
 
     /// The hold of an open pull request: `tehas:ready` (or whatever asked)
