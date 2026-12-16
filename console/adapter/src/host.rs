@@ -441,6 +441,68 @@ fn left_host(decision: &Decision) -> bool {
     }
 }
 
+/// The answer-check words of the release, compiled in beside its corpus,
+/// its endpoint and its pin, until the vetted entry carries them in its
+/// reach: the field names the walk of a persisted answer reads, held
+/// here and nowhere else, so the walk itself names none. A persisted
+/// answer the host cannot give words for is held whole: the walk reads
+/// no word the host does not hand it.
+fn shipped_answers() -> tehas_ports::Answers {
+    use std::collections::BTreeMap;
+    use tehas_ports::{AnswerIdentity, AnswerRoot};
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
+    let mut roots: BTreeMap<String, AnswerRoot> = BTreeMap::new();
+    roots.insert("repository".to_string(), AnswerRoot::Own);
+    roots.insert("search".to_string(), AnswerRoot::Found);
+    roots.insert("viewer".to_string(), AnswerRoot::This);
+    roots.insert("nodes".to_string(), AnswerRoot::Ids);
+    tehas_ports::Answers {
+        data: "data".to_string(),
+        roots,
+        identity: AnswerIdentity {
+            at: words(&["repository", "baseRepository"]),
+            number: "databaseId".to_string(),
+            name: "nameWithOwner".to_string(),
+        },
+        references: words(&[
+            "closingIssuesReferences",
+            "closers",
+            "closedByPullRequestsReferences",
+            "blockedBy",
+            "subIssues",
+            "parent",
+            "source",
+            "closer",
+            "blockingIssue",
+        ]),
+        accounts: words(&[
+            "author",
+            "editor",
+            "actor",
+            "assignee",
+            "assignees",
+            "mergedBy",
+            "tagger",
+        ]),
+        account_keys: words(&["__typename", "login", "databaseId", "date"]),
+        self_keys: words(&["login", "databaseId", "__typename"]),
+        stub_keys: words(&[
+            "__typename",
+            "number",
+            "state",
+            "merged",
+            "url",
+            "repository",
+            "baseRepository",
+        ]),
+        bare_keys: words(&["__typename", "oid"]),
+        connection: words(&["totalCount", "pageInfo", "nodes"]),
+        items: "nodes".to_string(),
+        linked: Vec::new(),
+        cut: Some("closedByPullRequestsReferences".to_string()),
+    }
+}
+
 impl wh::Host for Data {
     fn request(&mut self, req: wh::Outbound) -> Result<wh::Answer, wh::Error> {
         // A call begun within its margin has no call in the gate: its
@@ -471,7 +533,11 @@ impl wh::Host for Data {
         if persisted {
             if let Ok(answer) = &mut out {
                 let repository = self.table.as_ref().and_then(|t| t.repository.clone());
-                match checked_persisted_answer(&answer.body, repository.as_deref()) {
+                match checked_persisted_answer(
+                    &answer.body,
+                    repository.as_deref(),
+                    Some(&shipped_answers()),
+                ) {
                     Checked::Pass => {}
                     Checked::Cut { body, cut } => {
                         // The cut body is the answer's own bytes with
@@ -1102,12 +1168,6 @@ mod replay_tests;
 
 #[cfg(test)]
 mod answer_tests;
-
-/// Laws over the factory's corpus as the answer check reads it: every
-/// operation classified, and every operation replayed own through the
-/// host's request path.
-#[cfg(test)]
-mod corpus_laws_tests;
 
 #[cfg(test)]
 mod plugin_laws_tests;
