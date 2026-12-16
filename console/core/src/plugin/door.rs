@@ -75,6 +75,13 @@ pub fn component_max_of(text: &str) -> Option<usize> {
     if text.is_empty() {
         return Some(COMPONENT_MAX);
     }
+    // Digits alone, no sign and no leading zero: the grammar of "a
+    // whole number". The parse below would take "+33554432" and
+    // "033554432" as the same number written otherwise; the setting
+    // names one grammar, and anything else names no cap.
+    if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let bytes = text.parse::<usize>().ok()?;
     ((COMPONENT_MAX_MIN..=COMPONENT_MAX_MAX).contains(&bytes)
         && bytes.is_multiple_of(COMPONENT_MAX_MIN))
@@ -1642,6 +1649,10 @@ mod tests {
             ("70254592", None),
             ("12mib", None),
             ("-1", None),
+            ("+33554432", None),
+            ("033554432", None),
+            (" 33554432", None),
+            ("33554432 ", None),
         ] {
             assert_eq!(
                 component_max_of(text),
