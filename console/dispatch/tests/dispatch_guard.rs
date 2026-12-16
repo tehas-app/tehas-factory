@@ -1187,8 +1187,47 @@ fn a_poll_whose_update_still_owes_the_sandbox_image_starts_no_cycle() {
     assert_eq!(w.started(), "");
     has(
         &r.out,
-        "wait: an update still owes the sandbox image: the starts wait for the next poll",
+        "wait: an update still owes the sandbox image: no cycle starts until tehas update --pending has ended well",
     );
+}
+
+/// A sandbox build that failed leaves the step owed until `tehas update
+/// --pending` ends well. The poll holds its starts, its line names that
+/// command, and state/starts.json gives the held issue the reason; once the
+/// command has ended well, which takes the record away, the next poll starts
+/// the issue (#5125).
+#[test]
+fn starts_held_by_a_failed_sandbox_build_name_the_command_and_go_on_after_it() {
+    let w = World::new("guard");
+    let owed = Home::new(&w.home).state(home::State::UpdatePending);
+    w.home_file(&owed, "sandbox\n");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    has(&r.out, "until tehas update --pending has ended well");
+    let starts = w.json_home(Home::new(&w.home).state(home::State::Starts));
+    let seven = starts["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["issue"] == 7)
+        .unwrap_or_else(|| panic!("{starts}"));
+    assert_eq!(seven["start"], false, "{starts}");
+    assert_eq!(seven["reason"]["code"], "update-pending", "{starts}");
+    assert!(
+        seven["reason"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("tehas update --pending")),
+        "{starts}"
+    );
+    // What a pending run that ended well leaves: no record.
+    fs::remove_file(&owed).unwrap();
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    lacks(&r.out, "owes the sandbox image");
+    let starts = w.json_home(Home::new(&w.home).state(home::State::Starts));
+    lacks(&starts.to_string(), "update-pending");
 }
 
 /// The other way: a step list that does not name sandbox holds nothing. The
