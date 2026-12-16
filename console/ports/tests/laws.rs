@@ -5,10 +5,11 @@
 
 use std::io::Read;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tehas_ports::fake::{
-    self, Asked, BlueprintsOp, BoardOp, CodeHostOp, FakeSite, Fault, Faulty, IdentityOp,
+    self, Asked, BlueprintsOp, BoardOp, CodeHostOp, FakeSite, Fault, Faulty, Gate, IdentityOp,
     MemoryLedger, MemoryTokens, Op, Status, StatusState, TicketsOp, Watch, World, Wrote, FACTORY,
     OPERATOR,
 };
@@ -6146,4 +6147,220 @@ fn an_unpinned_site_asks_no_id_before_a_write() {
     let mut h = site.ticket_writes(&full(), C).unwrap();
     assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), Ok(()));
     assert_eq!(ticket_calls(&site, Pool::Calls), 0);
+}
+
+// The `Faulty`'s own laws: the log of calls it was handed, the faults it
+// answers for one item or one mark, the world it changes at the nth call,
+// and the calls it holds at a gate.
+
+#[test]
+fn faulty_the_log_holds_each_call_once_in_order() {
+    let w = World::new()
+        .named("acme/widget")
+        .ticket(7, |t| t.title("a ticket"));
+    let faulty = Faulty::new(FakeSite::new(&w));
+    // Two connections to one fake, and a view made of it: every call is
+    // kept once, in the order they came.
+    let mut one = faulty.tickets(&full(), C).unwrap();
+    let mut two = faulty.tickets(&full(), C).unwrap();
+    let mut writer = faulty.ticket_writes(&full(), C).unwrap();
+    let later = faulty.until(At::new(2_000_000));
+    one.ticket(&w.key(7), Depth::All, None).unwrap();
+    two.marks(b(10)).unwrap();
+    writer.note(&w.key(7), "a note", &[]).unwrap();
+    later.tickets(&full(), C).unwrap().several(&[w.key(7)]);
+
+    let asked = faulty.asked();
+    assert_eq!(
+        asked.iter().map(|a| a.op).collect::<Vec<_>>(),
+        [
+            Op::Tickets(TicketsOp::Ticket),
+            Op::Tickets(TicketsOp::Marks),
+            Op::Tickets(TicketsOp::Note),
+            Op::Tickets(TicketsOp::Several),
+        ],
+        "one entry per call, in the order they came"
+    );
+    assert!(asked.iter().all(|a| a.sent), "every call reached the world");
+    assert_eq!(asked[0].by, full());
+    assert_eq!(asked[0].item, Some(Item::Ticket(w.key(7))));
+    assert_eq!(asked[1].item, None, "a list names no item");
+    assert_eq!(
+        asked[2].write,
+        Some(Write::TicketNote {
+            ticket: w.key(7),
+            body: Body::Text("a note".into()),
+            markers: vec![],
+        }),
+        "the note is kept as the write it would have made"
+    );
+    assert_eq!(faulty.asked().len(), 4, "no call is kept twice");
+}
+
+#[test]
+fn faulty_a_fault_for_one_item_spares_every_other_item() {
+    let w = World::new()
+        .ticket(7, |t| t.title("one"))
+        .ticket(8, |t| t.title("two"));
+    let faulty = Faulty::new(FakeSite::new(&w))
+        .on(Op::Tickets(TicketsOp::Unmark), Fault::Forbidden)
+        .only(Item::Ticket(w.key(7)));
+    let mut h = faulty.ticket_writes(&full(), C).unwrap();
+    assert_eq!(h.unmark(&w.key(7), &Mark::Epic), Err(Outcome::Forbidden));
+    assert_eq!(
+        h.unmark(&w.key(8), &Mark::Epic),
+        Ok(()),
+        "the other item is spared"
+    );
+    let asked = faulty.asked();
+    assert_eq!(asked.len(), 2);
+    assert!(asked[0].sent, "a fault stands for an answer sent");
+    assert_eq!(
+        asked[1].write,
+        Some(Write::Unmark {
+            ticket: w.key(8),
+            mark: Mark::Epic,
+        })
+    );
+    assert_eq!(
+        w.wrote()[0].what,
+        Write::Unmark {
+            ticket: w.key(8),
+            mark: Mark::Epic,
+        },
+        "the spared item really was written to"
+    );
+}
+
+#[test]
+fn faulty_a_fault_for_one_mark_spares_every_other_mark() {
+    let w = World::new();
+    let no = first_change(&w);
+    let w = w.change(no, "a-branch", |c| c.title("open"));
+    let faulty = Faulty::new(FakeSite::new(&w))
+        .on(Op::CodeHost(CodeHostOp::MarkChange), Fault::Forbidden)
+        .mark(Mark::Epic);
+    let mut h = faulty.code_host_writes(&full(), C).unwrap();
+    assert_eq!(h.mark_change(cn(no), &Mark::Epic), Err(Outcome::Forbidden));
+    assert_eq!(
+        h.mark_change(cn(no), &Mark::State(State::Shipped)),
+        Ok(()),
+        "the other mark is spared"
+    );
+    let asked = faulty.asked();
+    assert_eq!(asked[0].item, Some(Item::Change(cn(no))));
+    assert_eq!(
+        asked[0].write,
+        Some(Write::MarkChange {
+            no: cn(no),
+            mark: Mark::Epic,
+        }),
+        "the refused write is kept as what it would have said"
+    );
+    assert!(asked[1].sent);
+    assert_eq!(
+        w.wrote().len(),
+        1,
+        "only the spared write reached the world"
+    );
+}
+
+#[test]
+fn faulty_a_change_of_the_world_at_the_nth_call_runs_before_the_answer() {
+    let w = World::new();
+    let no = first_change(&w);
+    let w = w.change(no, "a-branch", |c| c.title("open"));
+    let fired = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&fired);
+    let faulty =
+        Faulty::new(FakeSite::new(&w)).when(Op::CodeHost(CodeHostOp::Change), 1, move |world| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            world.close_change(no);
+        });
+    let mut h = faulty.code_host(&full(), C).unwrap();
+    // The change runs before the site answers, so even the first read of
+    // the change sees it closed.
+    let c = h.change(cn(no), b(10)).unwrap();
+    assert!(
+        matches!(c.digest.state, ChangeState::Closed { .. }),
+        "the read answers after the change: {:?}",
+        c.digest.state
+    );
+    h.change(cn(no), b(10)).unwrap();
+    h.change(cn(no), b(10)).unwrap();
+    assert_eq!(
+        fired.load(Ordering::SeqCst),
+        1,
+        "the change ran once, at the first call"
+    );
+}
+
+#[test]
+fn faulty_a_change_of_the_world_arms_exactly_at_the_nth_call() {
+    let w = World::new();
+    let no = first_change(&w);
+    let w = w.change(no, "a-branch", |c| c.title("open"));
+    let base_head = w.head("main").unwrap();
+    let faulty =
+        Faulty::new(FakeSite::new(&w)).when(Op::CodeHost(CodeHostOp::Change), 2, move |world| {
+            world.merge_change(no, "a-person");
+        });
+    let mut h = faulty.code_host(&full(), C).unwrap();
+    let first = h.change(cn(no), b(10)).unwrap();
+    assert!(
+        matches!(first.digest.state, ChangeState::Open),
+        "the first call answers before the change"
+    );
+    let second = h.change(cn(no), b(10)).unwrap();
+    assert!(
+        matches!(second.digest.state, ChangeState::Merged { .. }),
+        "the second answers after the change merged it: {:?}",
+        second.digest.state
+    );
+    assert_ne!(
+        w.head("main").unwrap(),
+        base_head,
+        "the base branch moved to the merge commit"
+    );
+}
+
+#[test]
+fn faulty_a_held_call_answers_after_the_test_lets_go() {
+    let w = World::new()
+        .same_item_notes()
+        .ticket(7, |t| t.title("a ticket"));
+    let gate = Gate::new();
+    let faulty = Arc::new(
+        Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Note), Fault::Held(gate)),
+    );
+    let posting = {
+        let faulty = Arc::clone(&faulty);
+        let key = w.key(7);
+        std::thread::spawn(move || {
+            let mut h = faulty.ticket_writes(&full(), C).unwrap();
+            h.note(&key, "a note, late", &[])
+        })
+    };
+    gate.arrived();
+    assert!(
+        w.wrote().is_empty(),
+        "the call waits before the site sees it"
+    );
+    assert!(!faulty.asked()[0].sent, "the log holds it as not yet sent");
+    gate.open();
+    posting.join().unwrap().unwrap();
+    let wrote = w.wrote();
+    assert_eq!(wrote.len(), 1, "it answered as it would have");
+    assert_eq!(
+        wrote[0].what,
+        Write::TicketNote {
+            ticket: w.key(7),
+            body: Body::Text("a note, late".into()),
+            markers: vec![],
+        }
+    );
+    let mut r = faulty.tickets(&full(), C).unwrap();
+    let notes = r.notes(&w.key(7), Window::Whole(b(10))).unwrap();
+    assert_eq!(notes.items.len(), 1, "the note is on the ticket");
+    assert!(faulty.asked()[0].sent, "after the open it went out");
 }

@@ -15,11 +15,11 @@ pub use credential::{FAKE_APP, FAKE_CLIENT, FAKE_KEY};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeNo,
-    ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind, Links,
-    Mark, MarkId, Mergeable, PersonKey, ProjectId, ProjectName, Realm, Release, RepoPath, Scope,
-    Secret, SetupCode, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey, Token,
-    Write,
+    Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeHappened,
+    ChangeNo, ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind,
+    Links, Mark, MarkId, Mergeable, PersonKey, ProjectId, ProjectName, Realm, Release, RepoPath,
+    Scope, Secret, SetupCode, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey,
+    Token, Write,
 };
 
 /// A status tehas posts on a commit, as a plugin's hook does. The fake's
@@ -661,6 +661,75 @@ impl World {
         let c = s.new_commit(parents, message, by, Vec::new());
         s.set_branch(&name, c.clone());
         c
+    }
+
+    /// End change `no` as a person does on the site, between two reads:
+    /// an open change becomes closed now and its events say so. It writes
+    /// nothing to the record of writes. No such change, or one already
+    /// ended: nothing changes.
+    pub fn close_change(&self, no: u64) {
+        let no = ChangeNo::from(nz(no));
+        let mut s = self.lock();
+        let Some(at) = s.change_at(no) else {
+            return;
+        };
+        if s.changes[at].state != ChangeState::Open {
+            return;
+        }
+        let now = self.now();
+        let seq = s.bump();
+        let by = Some(s.account(OPERATOR, Realm::CodeHost));
+        s.changes[at].state = ChangeState::Closed { at: now };
+        s.changes[at].seq = seq;
+        s.changes[at].events.push(ChangeEvent {
+            what: ChangeHappened::Closed,
+            by,
+            at: now,
+            committed: None,
+        });
+    }
+
+    /// Merge change `no` as a person does on the site, between two reads:
+    /// its base branch gains a merge commit of its head made by `by`, and
+    /// the change becomes merged. It closes nothing it closes and writes
+    /// nothing to the record of writes: the law it serves is the change's
+    /// state between reads. No such change, or one not open: nothing
+    /// changes.
+    pub fn merge_change(&self, no: u64, by: &str) {
+        let no = ChangeNo::from(nz(no));
+        let mut s = self.lock();
+        let Some(at) = s.change_at(no) else {
+            return;
+        };
+        if s.changes[at].state != ChangeState::Open {
+            return;
+        }
+        let (head, base, title) = (
+            s.changes[at].head_commit.clone(),
+            s.changes[at].base.clone(),
+            s.changes[at].title.clone(),
+        );
+        let Some(base_tip) = s.branch_at(&base) else {
+            return;
+        };
+        let files = s.commit(&head).map(|k| k.files.clone()).unwrap_or_default();
+        let commit = s.new_commit(vec![base_tip, head], &title, by, files);
+        s.set_branch(&base, commit.clone());
+        let now = self.now();
+        let seq = s.bump();
+        let account = Some(s.account(by, Realm::CodeHost));
+        s.changes[at].state = ChangeState::Merged {
+            at: now,
+            by: account.clone(),
+            commit: Some(commit),
+        };
+        s.changes[at].seq = seq;
+        s.changes[at].events.push(ChangeEvent {
+            what: ChangeHappened::Merged,
+            by: account,
+            at: now,
+            committed: None,
+        });
     }
 
     /// Write a file at a new commit on `branch`.

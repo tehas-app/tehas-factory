@@ -505,6 +505,10 @@ impl Remote {
             "up/api/plugins-blessed",
             "# one immutable repository id per line\n",
         );
+        // And the adapter pin the rc-or-final gate reads at the head, a
+        // release tag: a case that wants a refusal moves it to an alpha or
+        // takes it away.
+        r.write("up/api/adapter/component.pin", &pin_at("v1.0.0"));
         // And the RipHub gate files the tag gate reads, complete: a case
         // that wants a refusal takes one away or spoils one.
         r.write("up/.tehas/riphub-neutral.proof", PROOF_OK);
@@ -678,6 +682,79 @@ fn a_head_without_either_plugin_list_is_not_tagged_even_dry() {
         assert!(!heard.contains("would tag"), "{heard}");
         assert_eq!(r.tags(), "v0.1.0");
     }
+}
+
+#[test]
+fn a_final_refuses_a_head_without_the_adapter_pin() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file("api/adapter/component.pin");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head has no api/adapter/component.pin; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_final_refuses_a_pin_naming_a_plugin_alpha_even_dry() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("up/api/adapter/component.pin", &pin_at("v2.0.0-alpha.4"));
+    r.commit("an alpha pin");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head's adapter pin names the plugin alpha v2.0.0-alpha.4; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+    // A dry run refuses the same head.
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head's adapter pin names the plugin alpha v2.0.0-alpha.4; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_final_refuses_a_default_entry_naming_a_plugin_alpha() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("up/api/plugins-default", &defaults_at("2.0.0-alpha.4"));
+    r.commit("an alpha entry");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head's default entry of \"review\" names the plugin alpha 2.0.0-alpha.4; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_final_tags_a_pin_and_entry_naming_a_plugin_beta() {
+    let r = Remote::new();
+    r.write("up/api/adapter/component.pin", &pin_at("v2.0.0-beta.3"));
+    r.write("up/api/plugins-default", &defaults_at("2.0.0-beta.3"));
+    r.commit("the plugin's beta");
+    r.changelog("## Unreleased\n\n## v0.2.0 (2026-11-19)\n\n### Changes\n\n- x\n\n### Adopter action\n\nSet X.\n");
+    assert_eq!(r.tag(&["--minor", "--message", "by hand"]).0, 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.2.0");
+}
+
+#[test]
+fn a_core_alpha_tags_a_head_whose_pin_names_a_plugin_alpha() {
+    let r = Remote::new();
+    r.write("up/api/adapter/component.pin", &pin_at("v2.0.0-alpha.4"));
+    r.commit("an alpha pin");
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    assert_eq!(r.run(&["--major", "--pre", "alpha"]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v1.0.0-alpha.1");
 }
 
 #[test]
@@ -1291,6 +1368,33 @@ impl Remote {
 #[track_caller]
 fn says(heard: &str, want: &str) {
     assert!(heard.contains(want), "{want:?} not in:\n{heard}");
+}
+
+/// The commit and hashes a fixture pin carries: the shapes the pin reader
+/// takes, one writing for every case that moves the pin.
+const PIN_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const PIN_ASSET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PIN_COMPONENT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The pin text a head carries under this tag, the other three lines the
+/// fixture's own shapes.
+fn pin_at(tag: &str) -> String {
+    format!(
+        "tag={tag}\ncommit={PIN_COMMIT}\nasset-sha256={PIN_ASSET}\ncomponent-sha256={PIN_COMPONENT}\n"
+    )
+}
+
+/// The release's default entries as one ordinary plugin entry at this
+/// version, built the way the vetted module's own fixtures build theirs.
+fn defaults_at(version: &str) -> String {
+    format!(
+        "{{\"api\":1,\"entries\":[{{\"plugin\":\"review\",\"list_serial\":1,\"entry\":{{\
+         \"repo\":\"tehas-app/tehas-plugin-review\",\"commit\":\"{PIN_COMMIT}\",\"version\":\"{version}\",\
+         \"dist_sha256\":\"{PIN_ASSET}\",\"manifest_sha256\":\"{PIN_ASSET}\",\
+         \"vendor\":{{}},\"wasm\":{{}},\"grants\":[],\"policy\":\"tehas:plugin@2.0.0\",\
+         \"tests\":\"passed\",\"blessed\":false,\"state\":\"vetted\",\
+         \"at\":\"2026-12-02T00:00:00Z\",\"by\":\"vet.yml\"}}}}]}}\n"
+    )
 }
 
 #[test]
