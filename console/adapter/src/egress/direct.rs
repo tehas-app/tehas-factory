@@ -98,11 +98,7 @@ impl Direct {
     /// adapter's policy world: the take takes the newest entry of the
     /// name, so a second legitimate entry of the plugin elsewhere is
     /// refused here rather than steered onto the wire.
-    pub fn from_release(
-        plugin: &str,
-        pin_commit: &str,
-        defaults: &[u8],
-    ) -> Result<Direct, String> {
+    pub fn from_release(plugin: &str, pin_commit: &str, defaults: &[u8]) -> Result<Direct, String> {
         let read = vetted::parse_defaults(defaults)
             .map_err(|why| format!("the release's default entries do not read: {why}"))?;
         let port = vetted::ReleaseDefaultVerifier::new(&read, plugin);
@@ -393,8 +389,7 @@ mod tests {
     /// real object stands in this file.
     const PIN: &str = "00000000000000000000000000000000000000aa";
     const OTHER: &str = "00000000000000000000000000000000000000bb";
-    const HASH: &str =
-        "00000000000000000000000000000000000000000000000000000000000000ab";
+    const HASH: &str = "00000000000000000000000000000000000000000000000000000000000000ab";
 
     /// The release's default entries as bytes, of the given entries.
     fn defaults_bytes(entries: &[String]) -> Vec<u8> {
@@ -469,7 +464,10 @@ mod tests {
         let why = Direct::from_release("github", PIN, &bytes)
             .err()
             .expect("an entry of another world is not the adapter's entry");
-        assert!(why.contains("does not carry the adapter's policy world"), "{why}");
+        assert!(
+            why.contains("does not carry the adapter's policy world"),
+            "{why}"
+        );
     }
 
     /// Every refusal of the entry names itself: no entry at all, the
@@ -479,7 +477,10 @@ mod tests {
         let why = Direct::from_release("github", PIN, &defaults_bytes(&[]))
             .err()
             .expect("no entry to take");
-        assert!(why.contains("name no entry of the adapter's plugin"), "{why}");
+        assert!(
+            why.contains("name no entry of the adapter's plugin"),
+            "{why}"
+        );
         let why = Direct::from_release(
             "github",
             PIN,
@@ -491,7 +492,10 @@ mod tests {
         let why = Direct::from_release("github", PIN, b"{")
             .err()
             .expect("no list at all");
-        assert!(why.contains("the release's default entries do not read"), "{why}");
+        assert!(
+            why.contains("the release's default entries do not read"),
+            "{why}"
+        );
     }
 
     /// The entry's hosts alone may be dialled: another host of the same

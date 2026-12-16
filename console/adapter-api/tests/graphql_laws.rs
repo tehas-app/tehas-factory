@@ -1237,7 +1237,8 @@ fn an_operation_is_held_to_the_vetted_hash_never_the_files_own() {
 /// adapter's release are those texts.
 #[test]
 fn every_document_of_the_github_corpus_is_an_operation_the_host_makes() {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapter/query-corpus.json");
+    let file =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapter/query-corpus.json");
     let held: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(file).expect("the corpus file")).unwrap();
     let ops = held["operations"].as_array().unwrap();
