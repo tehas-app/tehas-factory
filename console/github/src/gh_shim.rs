@@ -17,9 +17,11 @@
 //! is no text the rule can read, and the ask is a write. The ask is
 //! the bare word `graphql` wherever it stands among the call's words: a
 //! method word before or after it hides nothing, and only a word the call
-//! carries as a flag's value says nothing. A long flag this does not
-//! know, an abbreviation of a known one included, is a write too: what it
-//! carries cannot be told, so the call decides as a write.
+//! carries as a flag's value says nothing. The header flags (`-H`,
+//! `--header`) and the host flag (`--hostname`) cannot turn a read into a
+//! write: each is a read flag, with the value it takes. A long flag this
+//! does not know, an abbreviation of a known one included, is a write too:
+//! what it carries cannot be told, so the call decides as a write.
 //!
 //! On a read-only instance (TEHAS_READ_ONLY=1, #608) only the calls [`reads`]
 //! knows run; every other one, a write or a command it does not know, is
@@ -83,7 +85,9 @@ pub(crate) fn classify(args: &[String]) -> Option<Write> {
 // document is the value of the field named query that stands last, as -f
 // gives it: -F gives a variable, which is no document, so an assignment
 // through the variable flag marks the ask a write on either side of the
-// flag. A long flag the rule does
+// flag. The header flags (-H, --header) and the host flag (--hostname)
+// carry a value and cannot make a read write: each is inert, its value
+// saying nothing of its own. A long flag the rule does
 // not know, an abbreviation of a known one included, decides as a write:
 // what it carries cannot be told.
 fn api(args: &[String]) -> Option<(String, String, String)> {
@@ -117,6 +121,9 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
                 | "--jq"
                 | "--template"
                 | "--cache"
+                | "-H"
+                | "--header"
+                | "--hostname"
         ) || short_takes_value(prev);
         match prev {
             "-R" | "--repo" => repo = a.to_string(),
@@ -179,6 +186,7 @@ fn api(args: &[String]) -> Option<(String, String, String)> {
             }
         } else if a.starts_with(|c: char| c.is_ascii_alphabetic())
             && a.contains('/')
+            && !as_value
             && path.is_empty()
         {
             path = a;
@@ -229,8 +237,9 @@ const BOOL_WORDS: [&str; 12] = [
 // shape only the answer and never the request: the filter, the template and
 // the age, whose value cannot change the request, joined or not, and paging,
 // the answer headers and silence, which gh takes only with a word of the
-// list above. An abbreviation of any of them is not on the list, and so is
-// no long flag the rule reads.
+// list above. The header and the host carry a value that cannot make a read
+// write, so they are read flags too, joined or not. An abbreviation of any
+// of them is not on the list, and so is no long flag the rule reads.
 fn known_long(a: &str) -> bool {
     matches!(
         a,
@@ -245,6 +254,8 @@ fn known_long(a: &str) -> bool {
             | "--paginate"
             | "--include"
             | "--silent"
+            | "--header"
+            | "--hostname"
     ) || [
         "--field=",
         "--raw-field=",
@@ -254,6 +265,8 @@ fn known_long(a: &str) -> bool {
         "--jq=",
         "--template=",
         "--cache=",
+        "--header=",
+        "--hostname=",
     ]
     .iter()
     .any(|p| a.starts_with(p))
@@ -389,8 +402,9 @@ pub(crate) fn line(at: i64, w: &Write, rc: i32, marker: &str) -> String {
 /// Whether a call only reads, as a read-only instance (#608) lets it run: a
 /// short list, the same as host/sandbox/gh-shim, and anything else counts as
 /// a write, so a command gh adds later is refused too. `gh api` reads with
-/// `-X GET`, with no method, no field and no long flag this cannot read, or
-/// as a graphql query given plain that names no mutation: a document
+/// `-X GET`, with no method, no field and no long flag this cannot read,
+/// whatever headers (`-H`, `--header`) or host (`--hostname`) it carries,
+/// or as a graphql query given plain that names no mutation: a document
 /// carried by an input flag or asked for from a file or standard input is
 /// no text the rule reads, so the ask is a write.
 pub(crate) fn reads(args: &[String]) -> bool {
@@ -1224,9 +1238,9 @@ mod tests {
     #[test]
     fn a_flag_shape_the_list_cannot_answer_stays_a_write() {
         // What the list holds only as a shape: an attached value that is no
-        // word gh reads as a boolean, an abbreviation of a listed flag, the
-        // header flag, and the earlier unknown word. None is a flag gh would
-        // take, so what it carries cannot be told and the call is a write.
+        // word gh reads as a boolean, an abbreviation of a listed flag, and
+        // the earlier unknown word. None is a flag gh would take, so what
+        // it carries cannot be told and the call is a write.
         let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         for (words, repo, number) in [
             (&["api", "repos/o/r", "--paginate=@-"][..], "o/r", ""),
@@ -1239,15 +1253,148 @@ mod tests {
             (&["api", "repos/o/r", "--pag=1"], "o/r", ""),
             (&["api", "repos/o/r", "--cach", "30"], "o/r", ""),
             (&["api", "repos/o/r", "--silen"], "o/r", ""),
-            (&["api", "repos/o/r", "--header=Accept:x"], "o/r", ""),
+            // Abbreviations of the header and host flags stay unknown.
+            (&["api", "repos/o/r", "--heade", "Accept:x"], "o/r", ""),
+            (&["api", "repos/o/r", "--hostnam", "example.com"], "o/r", ""),
             (&["api", "repos/o/r", "--frobnicate=x"], "o/r", ""),
         ] {
             assert_eq!(c(words), w("api POST", repo, number), "{words:?}");
             assert!(!r(words), "{words:?}");
         }
-        // The short form of the header flag carries no letter the short
-        // reader takes, so the call reads as any inert short word does.
-        assert_eq!(c(&["api", "repos/o/r", "-H", "Accept:x"]), None);
+    }
+
+    #[test]
+    fn the_header_and_host_flags_read_with_their_values() {
+        // A read that carries a header or names a host is still a read:
+        // the value is the flag's and says nothing of its own, so a header
+        // whose value holds a slash is no path (tehas-app/tehas-factory#5110).
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for words in [
+            &["api", "repos/o/r", "-H", "Accept:x"][..],
+            &[
+                "api",
+                "repos/o/r",
+                "-H",
+                "Accept:application/vnd.github+json",
+            ],
+            &["api", "repos/o/r", "-HAccept:application/vnd.github+json"],
+            &[
+                "api",
+                "repos/o/r",
+                "--header",
+                "Accept:application/vnd.github+json",
+            ],
+            &[
+                "api",
+                "repos/o/r",
+                "--header=Accept:application/vnd.github+json",
+            ],
+            &["api", "repos/o/r", "--hostname", "ghe.example.com"],
+            &["api", "repos/o/r", "--hostname=ghe.example.com"],
+            &[
+                "api",
+                "--hostname",
+                "ghe.example.com",
+                "-X",
+                "GET",
+                "repos/o/r",
+            ],
+            &["api", "repos/o/r", "-X", "GET", "--header", "Accept:x"],
+        ] {
+            assert!(r(words), "{words:?}");
+        }
+        // The values say nothing of their own: a word after a read flag is
+        // carried by it, and a header with a slash names no repository.
+        assert_eq!(c(&["api", "repos/o/r", "-H", "Accept:a/b"]), None);
+        assert_eq!(c(&["api", "repos/o/r", "--header", "Accept:a/b"]), None);
+        assert_eq!(c(&["api", "-H", "Accept:a/b", "repos/o/r"]), None);
+        assert_eq!(
+            c(&["api", "repos/o/r", "--hostname", "ghe.example.com"]),
+            None
+        );
+        assert_eq!(
+            c(&[
+                "api",
+                "--hostname",
+                "ghe.example.com",
+                "-X",
+                "GET",
+                "repos/o/r"
+            ]),
+            w("api GET", "o/r", "")
+        );
+    }
+
+    #[test]
+    fn a_write_behind_the_header_and_host_flags_is_still_a_write() {
+        // A genuine write stays a write with its headers and host: a method
+        // or a field decides the call wherever a read flag stands beside it.
+        let r = |words: &[&str]| reads(&words.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for (words, kind, repo, number) in [
+            (
+                &["api", "-H", "Accept:x", "-f", "body=hi", "repos/o/r"][..],
+                "api POST",
+                "o/r",
+                "",
+            ),
+            (
+                &["api", "--header", "Accept:x", "-X", "POST", "repos/o/r"],
+                "api POST",
+                "o/r",
+                "",
+            ),
+            (
+                &[
+                    "api",
+                    "--hostname",
+                    "ghe.example.com",
+                    "-X",
+                    "POST",
+                    "repos/o/r",
+                ],
+                "api POST",
+                "o/r",
+                "",
+            ),
+            (
+                &[
+                    "api",
+                    "--hostname",
+                    "ghe.example.com",
+                    "repos/o/r/issues/7/comments",
+                    "-f",
+                    "body=x",
+                ],
+                "api POST",
+                "o/r",
+                "7",
+            ),
+            (
+                &["api", "--header=Accept:x", "repos/o/r", "-X", "DELETE"],
+                "api DELETE",
+                "o/r",
+                "",
+            ),
+        ] {
+            assert_eq!(c(words), w(kind, repo, number), "{words:?}");
+            assert!(!r(words), "{words:?}");
+        }
+        // The method words keep naming their kind beside a header or a host.
+        assert_eq!(
+            c(&["api", "--header", "Accept:x", "-X", "PATCH", "repos/o/r"]),
+            w("api PATCH", "o/r", "")
+        );
+        assert_eq!(
+            c(&[
+                "api",
+                "--hostname",
+                "ghe.example.com",
+                "-X",
+                "DELETE",
+                "repos/o/r/labels/x"
+            ]),
+            w("api DELETE", "o/r", "")
+        );
     }
 
     #[test]
