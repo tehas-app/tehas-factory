@@ -19,7 +19,7 @@ sweep() {
   [ "${#left[@]}" -gt 0 ] || return 0
   kill -KILL "${left[@]}" 2>/dev/null
   for _ in $(seq 50); do
-    ps -o stat= -p "$(IFS=,; echo "${left[*]}")" 2>/dev/null | grep -qv '^Z' || return 0
+    [ "$(ps -o stat= -p "$(IFS=,; echo "${left[*]}")" 2>/dev/null | grep -cv '^Z')" != 0 ] || return 0
     sleep 0.1
   done
 }
