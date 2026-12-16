@@ -50,15 +50,10 @@ pub trait Identity: Reports {
     /// What an account of this realm may do on this project. The rule that
     /// reads it is the caller's; the port never says whether an act counts.
     fn standing(&mut self, who: &AccountId) -> Got<Standing>;
-    /// The account behind an id, as the site names it now.
-    fn account(&mut self, who: &AccountId) -> Got<Account>;
     /// The account a login names now, with its stable id: how a setting
     /// that gives logins becomes the ids authorisation reads. `not-found`
     /// when no account has that login.
     fn account_by_login(&mut self, login: &Login) -> Got<Account>;
-    /// Whether a name is an organisation (a group, on another site), not a
-    /// person: setup and an anonymous gate ask it.
-    fn is_organisation(&mut self, name: &Login) -> Got<bool>;
     /// Whether an account can be assigned tickets on this project.
     fn assignable(&mut self, who: &AccountId) -> Got<bool>;
     /// A token of the factory's account, narrowed. Minted and renewed by

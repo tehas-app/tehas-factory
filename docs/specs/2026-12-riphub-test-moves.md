@@ -445,3 +445,33 @@ Order inside a harness: kinds 1 to 3 first (most files are only these), files wi
    tell the 2.1 programme of any `FOUND` row whose law is "nothing is written", the day it is found. Ruled so.
 2. `docs/audits/riphub-tests/` holds about 168 small files. Recommendation: delete them at rc.1, after the totals
    are in the plan issue; history keeps them. Ruled so.
+
+## 11. The cut ledger
+
+Interface pass A (F-IF-A) drops the eighteen methods DS6 lists from the
+ports, the shim, the fake and the built-in crate, and takes
+`tehas:adapter@3.0.0` with the socket's PROTOCOL_V 2 here, once for the
+passes of 2.2. No unit of the plan brings any of them back: each row is
+retired. A row names the tests that left with the feature; a rename says
+what shrank out of a kept test.
+
+| Feature | Returns | Tests that left |
+|---|---|---|
+| identity account | retired | the `account` cross asserts in adapter-api `tests/laws/identity.rs`; the `account` line of `what_no_caller_asks_yet_is_unsupported_before_any_request` in `github/tests/identity.rs`; the slow-answer carrier in `caller_laws.rs` moved to `board assignable`; the gate's doubles and forwarding wrappers in `plugin` and `plugin-gate` |
+| identity is-organisation | retired | the four `is_organisation` asserts in `github/tests/identity.rs`'s bot test; the cross asserts in adapter-api `tests/laws/identity.rs`; the frame-method carrier in `caller_laws.rs` moved to `assignable` |
+| tickets recently-closed | retired | the law `recently_closed_is_newest_updated_first` and its ports test; `tickets_recent_and_recently_closed_are_newest_updated_first` renamed to `tickets_recent_is_newest_updated_first` in `ports/tests/laws.rs` and adapter-api `tests/laws/tickets.rs`, losing its closed-page and `both_ways` parts; the probe's registration |
+| tickets members | retired | the `members` and `both_ways` asserts in adapter-api `tests/laws/tickets.rs`; the probe's registration |
+| tickets changed | retired | the probe's registration and the counted entry; the stand-ins in `cycle/src/relay.rs`, `src/start.rs` and the ops update doubles |
+| code-host compare | retired | the `compare` asserts in adapter-api `tests/laws/code_host.rs`; the counted entry; the ops update doubles |
+| code-host changed | retired | the `changed` asserts in adapter-api `tests/laws/code_host.rs` and the `changed` line of `what_no_caller_asks_yet_is_unsupported_before_any_request` in `github/tests/blueprints.rs`; the counted entry; the stand-ins in `src/start.rs` and the ops update doubles |
+| blueprints comment-edits | retired | `a_comment_history_reads_its_markers_apart` in `github/tests/edits.rs`; the marker fixture and edits asserts in adapter-api `tests/laws/blueprints.rs`; the comment half of the notes law's comparison there |
+| blueprints comment-edits-of | retired | `a_read_of_comments_keeps_the_edited_ones_node_ids`, `a_comment_that_is_not_on_an_issue_here_is_not_found_or_untrusted` and `an_untrusted_comment_history_fails_that_item_alone` in `github/tests/edits.rs`; the comment half of `a_deleted_issue_is_not_found_and_a_comments_404_names_no_comment`, renamed to `a_deleted_issue_is_not_found` |
+| blueprints changed | retired | the probe's registration and the counted entry; the stand-ins in `cycle/src/relay.rs` |
+| ticket-writes reopen | retired | the store word and journal arms for it; the `Write` variant in `served_laws.rs`; the probe's registration; the wit signature list |
+| ticket-writes set-priority | retired | the same set as reopen's row |
+| ticket-writes remove-part | retired | the same set as reopen's row |
+| blueprint-writes close | retired | `a_blueprint_is_closed_done_or_not_as_asked` in adapter-api `tests/laws/blueprints.rs`; `the_unbuilt_writes_are_refused_before_any_request` in `github/tests/blueprint_writes.rs`; the standing carrier in `triage_is_below_write_and_maintain_is_not` moved to a ticket mark; the probe's registration and the wit signature list |
+| code-host-writes set-status | retired | the ten status tests of `github/tests/code_host_writes.rs` (`a_status_is_one_post_to_the_commit...` through `a_status_whose_repository_id_is_not_the_one_the_handle_read_is_refused`, with `a_runner_that_takes_no_input_sends_no_status`); the status halves of the adapter-api code-host-write laws and the trap asserts; the scope laws renamed away from `tags_and_releases` |
+| code-host-writes new-release | retired | the release halves of the same laws, with `release()` and the `NewRelease` parts of `scope_world` and `merge_world` gone; `each_merge_way_status_state_and_release_flag_is_written_as_asked` renamed to `each_merge_way_is_written_as_asked` |
+| code-host-writes upload | retired | `the_writer_answers_an_upload_whose_bytes_are_gone_refused` in `ports/tests/laws.rs`; the upload halves of `a_write_call_given_files...`, `bytes_that_do_not_match...`, `refused_before_the_adapter...`, the past-deadline case and the pin tests; the past-deadline `Counted` |
+| code-host-writes publish-release | retired | the publish asserts of the adapter-api code-host-write laws and their trap counts |
