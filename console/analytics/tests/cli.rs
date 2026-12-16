@@ -86,7 +86,11 @@ fn an_event_makes_the_database_and_a_run_without_history_is_65() {
 /// Openers each in a process of its own, the case the threads of
 /// `tests.rs` cannot make: each exits, closing its connection while the
 /// others work, and none loses its write. The database's turn, its lock
-/// file, is what serialises them.
+/// file, is what serialises the opens; the writes queue on the database's
+/// own lock, and an opener that waits for it and then writes passes this
+/// the same as one that never met it. What is asserted after the last
+/// opener exits is that every event stands exactly once: none lost, none
+/// written twice.
 #[test]
 fn programs_that_open_the_database_at_once_all_write_their_event() {
     let home = scratch("events-at-once");
@@ -116,4 +120,15 @@ fn programs_that_open_the_database_at_once_all_write_their_event() {
         .query_row("SELECT count(*) FROM issue_events", [], |r| r.get(0))
         .unwrap();
     assert_eq!(events, 8, "an opener lost its write");
+    // Not merely eight rows: each issue's one event stands exactly once.
+    let mut stmt = conn
+        .prepare("SELECT issue, count(*) FROM issue_events WHERE event = 'ready' GROUP BY issue")
+        .unwrap();
+    let each: Vec<(i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let once: Vec<(i64, i64)> = (1..=8i64).map(|i| (i, 1)).collect();
+    assert_eq!(each, once, "an event is not there exactly once");
 }
