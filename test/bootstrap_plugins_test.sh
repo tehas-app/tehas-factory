@@ -49,7 +49,7 @@ esac'
 
 # A host with alice and bob, no records and nothing of the plugin part.
 fresh() {
-  chmod -R u+w "$T/lk" 2>/dev/null; rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails" "$T/lk" "$T"/stdin-* "$T/at-hang" "$T/proc"
+  chmod -R u+w "$T/lk" 2>/dev/null; rm -rf "$etc" "$var" "$db" "$T"/calls/* "${T:?}/srv" "$T/alice" "$T/bob" "$T/enable-fails" "$T/lk" "$T"/stdin-* "$T/at-hang" "${T:?}/proc"
   mkdir -p "$db/own" "$etc" "$var" "$T/proc" "$T/srv/a" "$T/srv/a-3p" "$T/alice/.config/tehas" "$T/bob/.config/tehas"
   echo 0 >"$db/uid"
   printf '%s\n' "root:x:0:0:root:/root:/bin/bash" "alice:x:1001:1001::$T/alice:/bin/bash" "bob:x:1002:1002::$T/bob:/bin/bash" >"$db/passwd"
