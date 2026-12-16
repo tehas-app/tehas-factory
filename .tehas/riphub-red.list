@@ -6,3 +6,5 @@ console/dispatch dispatch_checkout
 console cycle_front
 # F-M6: the console wiring takes its answers from the operator site; the two named tidy laws stand red until the wiring tests follow the new store read (cure owner l5-fac-prog).
 console tidy
+# F-L7: the relay makes every write through its handle and runs no gh; the work test of the tokened relayed gh run stands red until the work wiring loses the gh and token of its Via (cure owner l5-fac-prog).
+console/cycle tehas_cycle
