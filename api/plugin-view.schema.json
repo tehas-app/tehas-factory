@@ -42,7 +42,7 @@
     },
     "entry": {
       "type": "string",
-      "pattern": "^dist/view/.+\\.html$",
+      "pattern": "^(?!(?:.*/)?\\.\\.(?:/|$))dist/view/.+\\.html$",
       "description": "The page the frame loads, one of files."
     },
     "open": {
@@ -71,7 +71,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "pattern": "^dist/[A-Za-z0-9._/-]{1,250}$"
+            "pattern": "^(?!(?:.*/)?\\.\\.(?:/|$))dist/[A-Za-z0-9._/-]{1,250}$"
           },
           "sha256": {
             "type": "string",
