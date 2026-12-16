@@ -408,11 +408,11 @@ mod tests {
 
     /// The factory's handle of the ports' fake, as the wiring hands one to
     /// the command: the same reason an opener gives when its site serves no
-    /// tickets port.
+    /// tickets port, the site's own line beside the fixed sentence.
     fn tickets_of(site: &dyn tehas_ports::Site) -> Result<Box<dyn Tickets>, String> {
         site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
             .map(|h| h as Box<dyn Tickets>)
-            .map_err(|_| "no site serves the tickets port".to_string())
+            .map_err(|outcome| format!("no site serves the tickets port: {}", outcome.line()))
     }
 
     /// The fake's read handle with the site's raw text taken away: a site
@@ -934,7 +934,8 @@ mod tests {
     }
 
     /// A site that serves no tickets port stops the start by name: the
-    /// command says what has no site and keeps its hands off everything.
+    /// command says what has no site, keeps the site's own line beside the
+    /// sentence it says, and keeps its hands off everything.
     #[test]
     fn no_site_serving_the_tickets_port_refuses_by_name() {
         let world = World::new().ticket(12, |t| t.title("A title").text("Why."));
@@ -945,6 +946,10 @@ mod tests {
             .expect("a site with no tickets port answers no handle");
         assert_eq!(rc, exit::FAILED);
         assert!(line.contains("no site serves the tickets port"), "{line}");
+        assert!(
+            line.contains("refused: not supported here"),
+            "the site's own line stands beside the sentence: {line}"
+        );
     }
 
     /// No repository named is refused before the site is asked at all.

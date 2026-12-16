@@ -1993,7 +1993,8 @@ pub fn operator_site_in(
 /// instance holds: the operator's site where `operator_site_in` settles
 /// one, asked as the factory by `caller`; `Err` with the reason when there
 /// is no handle, the refusal in the words `operator_site_in` gives, or the
-/// answer of a site that serves no tickets port. The caller refuses on an
+/// answer of a site that serves no tickets port, whose own line the
+/// refusal carries beside the fixed sentence. The caller refuses on an
 /// `Err` and asks GitHub no other way. Where `operator_site_in` answers no
 /// site, `direct` is the handle, as on a host before the plugin part and
 /// as the poll reads; on the adapter branch it never runs, so no runner of
@@ -2012,7 +2013,7 @@ pub fn operator_tickets(
             use tehas_ports::{Actor, Caller, Scope};
             site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
-                .map_err(|_| "no site serves the tickets port".to_string())
+                .map_err(|outcome| format!("no site serves the tickets port: {}", outcome.line()))
         }
         None => Ok(direct()),
     }
