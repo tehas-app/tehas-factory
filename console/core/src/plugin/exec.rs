@@ -58,6 +58,9 @@ impl Cmd {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Done {
     pub ok: bool,
+    /// The program's exit code: None when it could not be started or a
+    /// signal took it, which no answer of its own ever is.
+    pub exit: Option<i32>,
     pub out: Vec<u8>,
     /// What it said on standard error, cut to its last lines.
     pub err: String,
@@ -169,11 +172,13 @@ impl Exec for Host {
         match command(cmd).output() {
             Ok(o) => Done {
                 ok: o.status.success(),
+                exit: o.status.code(),
                 out: o.stdout,
                 err: last_of(&o.stderr),
             },
             Err(e) => Done {
                 ok: false,
+                exit: None,
                 out: Vec::new(),
                 err: format!("{}: {e}", cmd.program),
             },
@@ -295,6 +300,7 @@ pub mod fake {
     pub fn ok(out: &str) -> Done {
         Done {
             ok: true,
+            exit: Some(0),
             out: out.as_bytes().to_vec(),
             err: String::new(),
         }
@@ -303,7 +309,20 @@ pub mod fake {
     pub fn fails(err: &str) -> Done {
         Done {
             ok: false,
+            exit: None,
             out: Vec::new(),
+            err: err.to_string(),
+        }
+    }
+
+    /// A command that answered this exit code, with these words: 0 is ok
+    /// and every other code is not. Where a rule's answer is read from
+    /// the code alone, a law gives it here.
+    pub fn exited(exit: i32, out: &str, err: &str) -> Done {
+        Done {
+            ok: exit == 0,
+            exit: Some(exit),
+            out: out.as_bytes().to_vec(),
             err: err.to_string(),
         }
     }
@@ -581,5 +600,17 @@ mod tests {
     #[test]
     fn the_host_says_when_a_program_cannot_be_run() {
         assert!(!Host.run(&Cmd::new("/nonexistent/x", vec![])).ok);
+    }
+
+    #[test]
+    fn the_host_carries_the_exit_code_and_none_for_a_program_that_never_started() {
+        let started = Host.run(&Cmd::new("/bin/true", vec![]));
+        assert!(started.ok);
+        assert_eq!(started.exit, Some(0), "the code the program answered with");
+        let failed = Host.run(&Cmd::new("/bin/false", vec![]));
+        assert!(!failed.ok);
+        assert_eq!(failed.exit, Some(1), "its own refusal is its code");
+        let gone = Host.run(&Cmd::new("/nonexistent/x", vec![]));
+        assert_eq!(gone.exit, None, "a program that never started has no code");
     }
 }
