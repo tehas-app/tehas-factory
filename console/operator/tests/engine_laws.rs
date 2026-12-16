@@ -4,7 +4,10 @@
 //!
 //! The engine's bytes are a release's, 14 MB that no checkout holds. The
 //! laws run where `TEHAS_ENGINE` names the file, and say that they were
-//! skipped where it is unset.
+//! skipped where it is unset — said loudly, and where
+//! `TEHAS_ENGINE_REQUIRED` is set the run stops instead: a green suite
+//! whose engine laws never ran is an oracle that answered nothing, and
+//! a host that must run them says so.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -25,7 +28,16 @@ fn door_with_engine() -> Option<&'static (Service, PathBuf)> {
     static DOOR: OnceLock<Option<(Service, PathBuf)>> = OnceLock::new();
     DOOR.get_or_init(|| {
         let Some(engine) = std::env::var_os("TEHAS_ENGINE") else {
-            eprintln!("skipped: TEHAS_ENGINE names no engine");
+            if std::env::var_os("TEHAS_ENGINE_REQUIRED").is_some_and(|v| v != "0") {
+                panic!(
+                    "TEHAS_ENGINE names no engine while TEHAS_ENGINE_REQUIRED demands one: \
+                     the JavaScript laws would answer nothing and be read as green"
+                );
+            }
+            eprintln!(
+                "SKIPPED: TEHAS_ENGINE names no engine: the JavaScript laws of part 1 \
+                 ran NOT, this suite says nothing of the engine"
+            );
             return None;
         };
         // Kept until the tests end: a static is never dropped.
