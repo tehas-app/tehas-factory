@@ -475,22 +475,32 @@ fn row_equal(
     None
 }
 
-/// The table's word for the reach's source.
+/// The table's word for the reach's source. The two credential sources
+/// of the credential ports, `holder` and `taken`, name no table word: a
+/// row variable the component may never hold keeps no word here, so the
+/// law below finds the route and the row apart and refuses the table.
 fn source_word(s: tehas_ports::Source) -> &'static str {
     match s {
         tehas_ports::Source::Instance => "instance",
         tehas_ports::Source::Argument => "argument",
         tehas_ports::Source::Intent => "intent",
         tehas_ports::Source::Adapter => "adapter",
+        tehas_ports::Source::Holder => "holder",
+        tehas_ports::Source::Taken => "taken",
     }
 }
 
-/// The table's credential of the reach's class.
+/// The table's credential of the reach's class. The two credential ports
+/// keep their own rows: the loader holds a method that asks one outside
+/// the table, so these arms name the words and the load path answers them
+/// there, never on a route.
 fn credential_of(c: tehas_ports::Class) -> routes::Credential {
     match c {
         tehas_ports::Class::Factory => routes::Credential::Factory,
         tehas_ports::Class::Person => routes::Credential::Person,
         tehas_ports::Class::None => routes::Credential::None,
+        tehas_ports::Class::App => routes::Credential::App,
+        tehas_ports::Class::Taken => routes::Credential::Taken,
     }
 }
 
