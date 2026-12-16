@@ -341,6 +341,54 @@ fn instance_dir() -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
+/// The oldest pi-rukas release a 2.1 sandbox image can run: 2.1 runs the
+/// classic driver as the verb `work-classic`, which pi-rukas has from
+/// v0.17.0 (host/docs/contract.md, the pi-rukas row of the update contract).
+const FOLLOW_FLOOR: (u32, u32) = (0, 17);
+
+/// What the sandbox image of `version` requires of `PI_RUKAS_FOLLOW`, when
+/// it requires anything: the floor of the line it may follow. A version
+/// before 2.1 runs no `work-classic` and asks nothing; a version this cannot
+/// read asks nothing either.
+fn needs_follow(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let (Ok(major), Ok(minor)) = (
+        parts.next().unwrap_or_default().parse::<u32>(),
+        parts.next().unwrap_or_default().parse::<u32>(),
+    ) else {
+        return None;
+    };
+    (major > 2 || (major == 2 && minor >= 1)).then_some(FOLLOW_FLOOR)
+}
+
+/// Whether `follow` is a `release:<major>.<minor>` line whose newest release
+/// cannot reach `floor`. `release` alone, a one-number line, `branch:` and
+/// `commit:` can reach it or are the sandbox build's to judge, which asks
+/// the base image what it supports before it builds (host/sandbox/build.sh),
+/// so they stand here.
+fn follow_below(follow: &str, floor: (u32, u32)) -> bool {
+    let Some(line) = follow.strip_prefix("release:") else {
+        return false;
+    };
+    let mut parts = line.split('.');
+    let (Ok(major), Ok(minor)) = (
+        parts.next().unwrap_or_default().parse::<u32>(),
+        parts.next().unwrap_or_default().parse::<u32>(),
+    ) else {
+        return false;
+    };
+    parts.next().is_none() && (major, minor) < floor
+}
+
+/// The instance's own `PI_RUKAS_FOLLOW` line, when `instance.env` sets one:
+/// the instance is authoritative over the line of versions.env and over the
+/// pin a release carries (src/settings/load.rs).
+fn instance_follow() -> Option<String> {
+    let file = PathBuf::from(instance_dir()).join("instance.env");
+    let text = fs::read_to_string(file).ok()?;
+    tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")
+}
+
 /// TEHAS_RELEASE_REPO, else the repository built into tehas. A versions.env on
 /// the host is never read for it: a release writes that file.
 fn repo() -> Result<String, u8> {
@@ -1153,6 +1201,28 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
         plan.tree = current.display().to_string();
         return 0;
     }
+    // An instance that follows a pi-rukas line of its own outranks the pin
+    // the release carries: when that line's newest release is older than
+    // what the target's sandbox image runs, the host would take the target's
+    // programs with no image that can run them, and every issue started
+    // would be parked. Refused before the target is fetched: nothing of this
+    // host has been touched.
+    if let Some(follow) = instance_follow() {
+        if let Some(floor) = needs_follow(&target) {
+            if follow_below(&follow, floor) {
+                tell(&format!(
+                    "rukas: {}/instance.env sets PI_RUKAS_FOLLOW={follow}, whose newest release is older than the v{}.{} a sandbox image of {target} needs; set PI_RUKAS_FOLLOW=release:{}.{} in {}/instance.env, or drop the line to follow the pin {target} carries; nothing was switched",
+                    instance_dir(),
+                    floor.0,
+                    floor.1,
+                    floor.0,
+                    floor.1,
+                    instance_dir()
+                ));
+                return 78;
+            }
+        }
+    }
     let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
@@ -1929,6 +1999,48 @@ mod tests {
         assert_eq!(settings_hold(&d.0, 30), Held::Yes);
         config(&d, "echo 'tehas: TEHAS_NEW_KNOB is not set' >&2; return 78");
         assert_eq!(settings_hold(&d.0, 30), Held::Missing);
+    }
+
+    #[test]
+    fn only_a_version_that_needs_work_classic_asks_for_a_follow_floor() {
+        assert_eq!(needs_follow("v2.1.0"), Some(FOLLOW_FLOOR));
+        assert_eq!(needs_follow("v2.1.0-beta.3"), Some(FOLLOW_FLOOR));
+        assert_eq!(needs_follow("v3.0.0"), Some(FOLLOW_FLOOR));
+        assert_eq!(needs_follow("v2.0.9"), None);
+        assert_eq!(needs_follow("v1.2.0"), None);
+        assert_eq!(needs_follow("nonsense"), None);
+    }
+
+    #[test]
+    fn only_a_release_line_whose_newest_cannot_reach_the_floor_is_too_low() {
+        assert!(follow_below("release:0.16", FOLLOW_FLOOR));
+        assert!(follow_below("release:0.0", FOLLOW_FLOOR));
+        assert!(follow_below("release:0.9", FOLLOW_FLOOR));
+        assert!(!follow_below("release:0.17", FOLLOW_FLOOR));
+        assert!(!follow_below("release:1.0", FOLLOW_FLOOR));
+        // `release:0` takes the newest v0.*, which may well be 0.17 or later.
+        assert!(!follow_below("release:0", FOLLOW_FLOOR));
+        // A shape the settings rule refuses, or one only the sandbox build
+        // can judge: not refused here.
+        assert!(!follow_below("release:0.16.11", FOLLOW_FLOOR));
+        assert!(!follow_below("release", FOLLOW_FLOOR));
+        assert!(!follow_below("release:", FOLLOW_FLOOR));
+        assert!(!follow_below("branch:old-line", FOLLOW_FLOOR));
+        assert!(!follow_below("commit:abc", FOLLOW_FLOOR));
+    }
+
+    #[test]
+    fn the_instance_line_is_read_from_its_file_and_nothing_else_takes_part() {
+        let d = dir("instance-follow");
+        env::set_var("TEHAS_INSTANCE_DIR", d.0.join("nope"));
+        assert_eq!(instance_follow(), None);
+        d.file("instance.env", "PI_RUKAS_FOLLOW=release:0.16\nTEHAS_X=1\n");
+        env::set_var("TEHAS_INSTANCE_DIR", d.0.as_ref());
+        assert_eq!(instance_follow().as_deref(), Some("release:0.16"));
+        // A key set to nothing is a key the file did not name.
+        d.file("instance.env", "PI_RUKAS_FOLLOW=\n");
+        assert_eq!(instance_follow(), None);
+        env::remove_var("TEHAS_INSTANCE_DIR");
     }
 
     #[test]

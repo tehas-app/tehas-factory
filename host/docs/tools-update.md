@@ -219,20 +219,31 @@ version to move to.
 
 `tehas update` and `tehas update --to vX.Y.Z` then:
 
-1. download `tehas-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
+1. refuse an instance that follows a pi-rukas line its own `instance.env`
+   sets when that line's newest release is older than the pi-rukas the
+   target's sandbox image runs. From 2.1 the image runs the classic driver as
+   the verb `work-classic`, which pi-rukas has from v0.17.0 (the pi-rukas row
+   of the [update contract](/contract)): such a line gives the host the
+   target's programs with no image that can run them, and every issue started
+   is parked. The refusal names the line to set, `release:0.17`, or you can
+   drop the line and follow the pin the target ships with. It stops with 78
+   with nothing fetched and nothing switched. A bare `release`, a line of one
+   number, `branch:` and `commit:` stand: whether their pi-rukas runs is what
+   the sandbox build asks the base image itself;
+2. download `tehas-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
    `.minisig`, unless that version is still on the host. `<arch>` is the
    architecture `uname -m` answers. Releases are built for `x86_64` only,
    with `amd64` read as that. A machine whose `uname -m` says anything else,
    `aarch64` among them, has no release to download and stops with the words
    it answered, before anything is fetched;
-2. check the tarball against the `.sha256` and the signature against the key
+3. check the tarball against the `.sha256` and the signature against the key
    built into tehas, `host/release/minisign.pub` when the release was built,
    never `~/tehas/release/minisign.pub` or a key in the download. An instance
    that names another repository still checks with this key. A download that fails either check is not unpacked. With
    no `minisign` on the host it stops (`sudo apt-get install minisign`);
-3. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
+4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
    anything but files and directories under `tehas-<version>/`;
-4. check the instance against that version's own console. A setting it
+5. check the instance against that version's own console. A setting it
    requires and the instance lacks is named with the value of the release's
    `instances/example/instance.env`, and the update stops with 78 with nothing
    switched. The check runs under a limit of 120 seconds and reads at most
@@ -240,7 +251,7 @@ version to move to.
    update with 1, nothing switched. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
-5. point `~/tehas/current` at the version, and run `install.sh` and its
+6. point `~/tehas/current` at the version, and run `install.sh` and its
    follow-ups from there, as an update from the checkout does. The commands and
    units are the copies `install.sh` makes from that tree. When `install.sh`
    stops before it installs anything and says `nothing was installed`, for
