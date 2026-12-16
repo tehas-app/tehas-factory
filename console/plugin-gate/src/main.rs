@@ -190,14 +190,8 @@ impl Identity for Completed {
     fn standing(&mut self, who: &AccountId) -> Got<Standing> {
         self.remote.standing(who)
     }
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        self.remote.account(who)
-    }
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         self.remote.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.remote.is_organisation(name)
     }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.remote.assignable(who)
