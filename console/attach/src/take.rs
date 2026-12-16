@@ -693,7 +693,7 @@ impl Take<'_> {
         self.files.push(manifest::given(&Given {
             file: &name,
             link: &l.link,
-            name: Some(named.unwrap_or(&last_part(&l.link))),
+            name: Some(named.unwrap_or(last_part(&l.link))),
             kind,
             bytes: s.bytes,
             sha256: &s.sha256,

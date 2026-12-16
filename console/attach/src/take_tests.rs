@@ -1463,11 +1463,11 @@ fn served_files(site: &dyn Site) -> Box<dyn tehas_ports::Blueprints + Send> {
 }
 
 /// The one file came from the link the site named, not an address of ours.
-fn took_the_named_file(net: &Fake, m: &Value) {
+fn took_the_named_file(net: &Fake, given_link: &str) {
     let fetched = net.fetched.borrow();
     assert_eq!(fetched.len(), 1, "the one file of the issue was fetched");
     assert!(fetched[0].0.starts_with("https://fake.test/files/"));
-    assert_eq!(m["images"][0]["link"], fetched[0].0);
+    assert_eq!(given_link, fetched[0].0);
 }
 
 #[test]
@@ -1484,7 +1484,7 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
     issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut files).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
-    took_the_named_file(&net, &m);
+    took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
     assert_eq!(
         faulty.calls(Op::Tickets(TicketsOp::Ticket)),
         1,
@@ -1593,7 +1593,7 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
             assert_eq!(m["images"], json!([]), "{standing:?}");
             assert!(net.fetched.borrow().is_empty(), "{standing:?}");
         } else {
-            took_the_named_file(&net, &m);
+            took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
             assert_eq!(m["leftOut"], json!([]), "{standing:?}");
         }
         assert_eq!(faulty.calls(Op::Tickets(TicketsOp::Ticket)), 1);
@@ -1687,7 +1687,7 @@ fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
     got.expect("the served site answers the read");
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
-    took_the_named_file(&net, &m);
+    took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
     assert!(
         !marker.exists(),
         "a served checker starts no process of the tool"
