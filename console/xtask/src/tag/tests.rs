@@ -107,6 +107,52 @@ fn rukas_caps_needs_a_file_and_is_made_absolute() {
 }
 
 #[test]
+fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
+    let a = args(&["--pre", "alpha", "--branch", "v22_riphub"]);
+    assert_eq!(a.branch.as_deref(), Some("v22_riphub"));
+    assert_eq!(
+        args(&["--pre", "beta", "--branch", "v22_riphub"])
+            .branch
+            .as_deref(),
+        Some("v22_riphub")
+    );
+    assert_eq!(args(&[]).branch, None);
+    let refused = Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    assert_eq!(
+        parse(
+            &s(&["--pre", "rc", "--branch", "v22_riphub"]),
+            Path::new("/")
+        ),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--pre", "alpha", "--branch", "feature"]), Path::new("/")),
+        Err("--branch takes v22_riphub alone, the branch the release workflow takes an alpha or a beta from".into())
+    );
+    for bad in [
+        &["--branch"][..],
+        &["--pre", "alpha", "--branch", "--dry-run"][..],
+    ] {
+        assert_eq!(
+            parse(&s(bad), Path::new("/")),
+            Err("--branch needs a branch name".into())
+        );
+    }
+}
+
+#[test]
+fn the_head_of_a_named_branch_is_its_own_line() {
+    let text = "aaa1\trefs/heads/v22_riphub\nbbb2\trefs/heads/v22_riphub-old\n";
+    assert_eq!(branch_head(text, "v22_riphub"), Some("aaa1".into()));
+    assert_eq!(branch_head(text, "v22"), None);
+    assert_eq!(branch_head("", "v22_riphub"), None);
+}
+
+#[test]
 fn the_remote_head_names_the_branch_and_its_commit() {
     let text = "ref: refs/heads/main\tHEAD\n0123abc\tHEAD\n";
     assert_eq!(remote_head(text), Some(("main".into(), "0123abc".into())));
@@ -708,6 +754,142 @@ fn a_release_without_an_adopter_action_or_a_changelog_is_not_tagged() {
     r.git(&["-C", "up", "push", "--quiet", "origin", "main"]);
     assert_eq!(r.run(&[]), 1);
     assert_eq!(r.tags(), "v0.1.0");
+}
+
+/// A section of exactly `len` bytes as release-notes prints it: the one the
+/// release workflow hands to jq as an argument, with the two headings the
+/// section checks ask for.
+fn page_section(len: usize) -> String {
+    let head = "### Changes\n\n- ";
+    let tail = "\n\n### Adopter action\n\nNone.";
+    assert!(len > head.len() + tail.len(), "the section does not fit");
+    format!("{head}{}{tail}", "a".repeat(len - head.len() - tail.len()))
+}
+
+/// A changelog whose only section, named `name`, is `section`.
+fn changelog_with(name: &str, section: &str) -> String {
+    format!("# Changelog\n\n## {name}\n\n{section}\n")
+}
+
+#[test]
+fn a_section_too_large_to_publish_is_refused_before_it_tags() {
+    let r = Remote::new();
+    // One byte over the limit: the release workflow hands the notes to jq
+    // as one argument, which Linux refuses above 131071 bytes, and GitHub
+    // takes at most 125000 characters.
+    r.changelog(&changelog_with(
+        "Unreleased",
+        &page_section(NOTES_MAX_BYTES + 1),
+    ));
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        &format!(
+            "the Unreleased section of CHANGELOG.md is {} bytes, at or over the {NOTES_MAX_BYTES} byte limit",
+            NOTES_MAX_BYTES + 1
+        ),
+    );
+    says(&heard, "131071");
+    says(&heard, "125000");
+    // The dry run refuses the same section, and tags nothing either way.
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, &format!("is {} bytes", NOTES_MAX_BYTES + 1));
+    assert!(!heard.contains("would tag"), "{heard}");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_section_exactly_at_the_limit_is_refused_and_one_byte_under_is_tagged() {
+    let r = Remote::new();
+    r.changelog(&changelog_with(
+        "Unreleased",
+        &page_section(NOTES_MAX_BYTES),
+    ));
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        &format!(
+            "the Unreleased section of CHANGELOG.md is {NOTES_MAX_BYTES} bytes, at or over the {NOTES_MAX_BYTES} byte limit"
+        ),
+    );
+    let (status, _) = r.tag(&[]);
+    assert_eq!(status, 1);
+    assert_eq!(r.tags(), "v0.1.0");
+    // One byte under, a release of its own publishes.
+    r.changelog(&changelog_with(
+        "v0.1.1 (2026-11-19)",
+        &page_section(NOTES_MAX_BYTES - 1),
+    ));
+    assert_eq!(r.run(&["--dry-run"]), 0);
+    assert_eq!(r.run(&[]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+#[test]
+fn a_missing_section_is_still_refused_before_the_size_is_said() {
+    let r = Remote::new();
+    r.changelog("# Changelog\n\n## v0.9.9 (2026-01-01)\n\n### Changes\n\n- a\n\n### Adopter action\n\nNone.\n");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "no section for v0.1.1 or Unreleased");
+    assert!(!heard.contains("bytes"), "{heard}");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_prerelease_is_not_refused_for_a_large_unreleased_it_does_not_publish() {
+    let r = Remote::new();
+    // Its page is what is new since the tag before it, not Unreleased: the
+    // size of Unreleased says nothing about the notes handed over.
+    r.changelog(&changelog_with(
+        "Unreleased",
+        &page_section(NOTES_MAX_BYTES + 5000),
+    ));
+    assert_eq!(r.run(&["--pre", "beta", "--dry-run"]), 0);
+    assert_eq!(r.run(&["--pre", "beta"]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1-beta.1");
+    // Its own section, when it has one, is its page and is measured.
+    r.changelog(&changelog_with(
+        "v0.1.1-beta.2 (2026-11-19)",
+        &page_section(NOTES_MAX_BYTES + 1),
+    ));
+    let (status, heard) = r.tag(&["--pre", "beta", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        &format!(
+            "the v0.1.1-beta.2 section of CHANGELOG.md is {} bytes",
+            NOTES_MAX_BYTES + 1
+        ),
+    );
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1-beta.1");
+}
+
+#[test]
+fn the_dry_run_says_which_steps_it_left_unchecked() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.exe("up/scripts/polyfills.sh", "#!/usr/bin/env bash\nexit 0\n");
+    r.exe("up/scripts/pins.sh", "#!/usr/bin/env bash\nexit 0\n");
+    r.commit("the release scripts");
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 0, "{heard}");
+    says(&heard, "the dry run does not check the polyfills");
+    says(&heard, "the dry run does not check the pinned tools");
+    // --no-pins skips the pinned tools step, so it is not named as unchecked.
+    let (status, heard) = r.tag(&["--dry-run", "--no-pins"]);
+    assert_eq!(status, 0, "{heard}");
+    says(&heard, "the dry run does not check the polyfills");
+    assert!(!heard.contains("pinned tools"), "{heard}");
+    // A head that carries neither script says nothing of them.
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(!heard.contains("does not check"), "{heard}");
 }
 
 #[test]

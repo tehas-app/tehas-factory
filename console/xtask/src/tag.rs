@@ -349,6 +349,9 @@ pub struct Args {
     pub local_gate: bool,
     /// The minutes tag-release waits for the release gate.
     pub gate_wait: u64,
+    /// The branch whose head is tagged, named by --branch, instead of the
+    /// remote's default branch: an alpha and a beta only.
+    pub branch: Option<String>,
 }
 
 impl Default for Args {
@@ -365,6 +368,7 @@ impl Default for Args {
             pins: true,
             local_gate: false,
             gate_wait: 90,
+            branch: None,
         }
     }
 }
@@ -374,6 +378,16 @@ pub enum Parsed {
     Help,
     Run(Args),
 }
+
+/// The one branch besides the default the release workflow takes a
+/// prerelease from (.github/workflows/release.yml, its first step).
+pub const PRERELEASE_BRANCH: &str = "v22_riphub";
+
+/// The release workflow hands a release's notes to jq as one argument, which
+/// Linux refuses above 131071 bytes, and GitHub takes at most 125000
+/// characters: a section at or over this number of bytes cannot be
+/// published, so tag-release refuses it before it tags.
+pub const NOTES_MAX_BYTES: usize = 120_000;
 
 /// std4 §7's reason, as both refusals say it.
 const PROOFS_WHY: &str = "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included";
@@ -422,6 +436,19 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             }
             "--message" => a.message = it.next().ok_or("--message needs a text")?.clone(),
             "--remote" => a.remote = it.next().ok_or("--remote needs a name")?.clone(),
+            "--branch" => {
+                a.branch = Some(
+                    it.next()
+                        .filter(|v| Branch::new(v.as_str()).is_ok() && !v.starts_with('-'))
+                        .ok_or("--branch needs a branch name")?
+                        .clone(),
+                );
+                // The release workflow takes a prerelease from this branch
+                // alone: a tag on any other would be pushed and then refused.
+                if a.branch.as_deref() != Some(PRERELEASE_BRANCH) {
+                    return Err(format!("--branch takes {PRERELEASE_BRANCH} alone, the branch the release workflow takes an alpha or a beta from"));
+                }
+            }
             "--rukas-caps" => match it.next() {
                 Some(v) if pwd.join(v).is_file() => a.rukas_caps = Some(caps_path(pwd, v)),
                 _ => return Err("--rukas-caps needs a file".into()),
@@ -441,6 +468,12 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             return Err(skip_refused("--local-gate"));
         }
     }
+    // An rc and a final are cut from the default branch, the one the release
+    // workflow holds them to; an alpha and a beta may come from the branch
+    // where the next minor is made.
+    if a.branch.is_some() && !matches!(a.pre, Some(Pre::Alpha | Pre::Beta)) {
+        return Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    }
     Ok(Parsed::Run(a))
 }
 
@@ -453,6 +486,19 @@ fn caps_path(pwd: &Path, v: &str) -> PathBuf {
         Some(name) => dir.join(name),
         None => dir,
     }
+}
+
+/// The commit of `branch`, from `git ls-remote <remote> refs/heads/<branch>`:
+/// the line that names exactly that ref.
+pub fn branch_head(text: &str, branch: &str) -> Option<String> {
+    let want = format!("refs/heads/{branch}");
+    text.lines().find_map(|line| {
+        let mut f = line.split_whitespace();
+        match (f.next(), f.next(), f.next()) {
+            (Some(sha), Some(r), None) if r == want && !sha.is_empty() => Some(sha.to_string()),
+            _ => None,
+        }
+    })
 }
 
 /// The default branch and its commit, from `git ls-remote --symref <remote>
@@ -884,13 +930,27 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
         say!("tag-release: git fetch --tags --force from {remote} failed");
         return 1;
     }
-    let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
-        say!("tag-release: cannot read HEAD of {remote}");
-        return 1;
-    };
-    let Some((branch, head)) = remote_head(&listing) else {
-        say!("tag-release: {remote} did not name its default branch");
-        return 1;
+    let (branch, head) = if let Some(named) = &a.branch {
+        let want = format!("refs/heads/{named}");
+        let Some(listing) = ok_out(git().args(["ls-remote", remote, &want])) else {
+            say!("tag-release: cannot read {named} of {remote}");
+            return 1;
+        };
+        let Some(head) = branch_head(&listing, named) else {
+            say!("tag-release: {remote} has no branch {named}");
+            return 1;
+        };
+        (named.clone(), head)
+    } else {
+        let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
+            say!("tag-release: cannot read HEAD of {remote}");
+            return 1;
+        };
+        let Some(pair) = remote_head(&listing) else {
+            say!("tag-release: {remote} did not name its default branch");
+            return 1;
+        };
+        pair
     };
 
     let (tags, _) = capture(git().args(["tag", "--list", "v*", "--sort=-v:refname"]));
@@ -915,7 +975,13 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
             git().args(["merge-base", "--is-ancestor", &latest_commit, &head]),
             false,
         ) {
-            say!("tag-release: {latest} is not on {branch}; tag by hand");
+            if a.branch.is_some() {
+                // A hand-made tag carries no pi-rukas line, which the release
+                // refuses: the way through is the merge, not a hand tag.
+                say!("tag-release: {latest} is not on {branch}: merge the release line that holds it into {branch} first");
+            } else {
+                say!("tag-release: {latest} is not on {branch}; tag by hand");
+            }
             return 1;
         }
     }
@@ -1006,6 +1072,18 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
         say!("tag-release: the {name} section of CHANGELOG.md lists no changes: it needs a \"### Changes\" heading with a line under it; nothing was tagged");
         return 1;
     }
+    // The release workflow hands the notes to jq as one argument, which
+    // Linux refuses above 131071 bytes, and GitHub takes at most 125000
+    // characters: the section the task has just measured, read by the same
+    // `section` the release-notes task runs for the tag, cannot be
+    // published once it reaches NOTES_MAX_BYTES, so it is refused before
+    // the tag and in the dry run as well. A prerelease whose page is what
+    // is new since the tag before it takes its notes another way, so a
+    // large Unreleased does not refuse it here.
+    if (a.pre.is_none() || name == next) && text.len() >= NOTES_MAX_BYTES {
+        say!("tag-release: the {name} section of CHANGELOG.md is {} bytes, at or over the {NOTES_MAX_BYTES} byte limit for a release's notes: the release workflow hands them to jq as one argument, which Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters; nothing was tagged", text.len());
+        return 1;
+    }
     // The release carries its plugin lists inside its tarball, and a chain
     // run of another repository reads the adapter's default entries and the
     // blessed list from a release alone, so a head that cannot carry both is
@@ -1059,6 +1137,14 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
         }
         if rename {
             say!("tag-release: would name the Unreleased section of CHANGELOG.md {next} ({date}) in a pull request, with a new empty Unreleased above it");
+        }
+        // The polyfills and the pinned tools can still stop a real run; a
+        // dry run asks neither script, so it says that plainly.
+        if head_exec(root, &head, "scripts/polyfills.sh") {
+            say!("tag-release: the dry run does not check the polyfills: a real run may stop there; nothing was tagged");
+        }
+        if a.pins && head_exec(root, &head, "scripts/pins.sh") {
+            say!("tag-release: the dry run does not check the pinned tools: a real run may stop there; nothing was tagged");
         }
         say!(
             "tag-release: would tag {branch} at {} as {next} ({count} commits since {since})",
@@ -1484,6 +1570,18 @@ fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(o.stdout)
+}
+
+/// Whether the commit carries an executable regular file at `path`: what
+/// makes the polyfills and the pinned tools a step of a real run.
+fn head_exec(root: &Path, commit: &str, path: &str) -> bool {
+    let o = match git_quiet(root).args(["ls-tree", commit, path]).output() {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+    String::from_utf8_lossy(&o.stdout).lines().any(|entry| {
+        entry.starts_with("100755 blob ") && entry.split('\t').next_back() == Some(path)
+    })
 }
 
 /// The changelog fragments of a commit, (path, text) in the order they are

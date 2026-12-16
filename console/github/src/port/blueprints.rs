@@ -795,14 +795,22 @@ fn may_name_approval(raw: &str, no: BlueprintNo) -> bool {
 /// approval: where it stands in the page, and its node id.
 type Touched = (usize, String);
 
-/// A node id GitHub gives: letters, digits, `_` and `-`, so it goes in a
-/// question as it is.
+/// A node id GitHub gives: letters, digits, `_` and `-`, and the base64
+/// characters `+ / =` its older ids carry, so it goes in a question as it
+/// is. The id is only ever a variable of the question, where it is read
+/// as one word: only a quote or a backslash could end a quoted word, and
+/// a control character could split it, and base64 gives none of those.
 fn is_node_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && id.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b == b'_'
+                || b == b'-'
+                || b == b'+'
+                || b == b'/'
+                || b == b'='
+        })
 }
 
 /// The search's question: this project's issues, each word quoted, and
