@@ -589,9 +589,33 @@ pub struct VettedList {
 }
 
 /// The two policy worlds 4.1 admits. Written from `concat` so the host's
-/// state labels keep their one owner in `host/labels.tsv`.
-const WORLD_PLUGIN: &str = concat!("tehas", ":plugin");
-const WORLD_ADAPTER: &str = concat!("tehas", ":adapter");
+/// state labels keep their one owner in `host/labels.tsv`. Published so a
+/// test that must shape an entry of a world asks this module for the word
+/// instead of spelling it beside its owner.
+pub const WORLD_PLUGIN: &str = concat!("tehas", ":plugin");
+pub const WORLD_ADAPTER: &str = concat!("tehas", ":adapter");
+
+/// True when an entry's policy words name the adapter's world. The word
+/// keeps its one owner above: a reader asks, it does not spell.
+pub fn policy_is_adapter(policy: &str) -> bool {
+    Policy::parse(policy).is_some_and(|p| p.world == WORLD_ADAPTER)
+}
+
+/// Where a default entry names its reach, the reach keeps its own laws
+/// and a persisted document names its operations: what taking the
+/// adapter's entry always asked, kept whole for the reader that filters
+/// by world and pin itself. An entry may name no reach while the table
+/// still holds none: then there is nothing here to keep.
+pub fn default_reach_is_kept(entry: &Entry) -> Result<(), String> {
+    let Some(reach) = entry.reach.as_ref() else {
+        return Ok(());
+    };
+    reach.check().map_err(|why| format!("its reach is refused, {why}"))?;
+    if reach.persisted.is_some() && !entry.operations.as_ref().is_some_and(|o| !o.is_empty()) {
+        return Err("it persists a document with no operations named".to_string());
+    }
+    Ok(())
+}
 
 /// The policy world and version of an entry, one world at one version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1262,10 +1286,7 @@ pub fn default_adapter<'a>(
     let found: Vec<&DefaultEntry> = defaults
         .entries
         .iter()
-        .filter(|d| {
-            Policy::parse(&d.entry.policy).is_some_and(|p| p.world == WORLD_ADAPTER)
-                && d.entry.commit == pin.commit
-        })
+        .filter(|d| policy_is_adapter(&d.entry.policy) && d.entry.commit == pin.commit)
         .collect();
     let of = match found.len() {
         1 => found[0],

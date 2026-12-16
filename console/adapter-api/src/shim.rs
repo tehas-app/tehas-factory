@@ -396,7 +396,12 @@ fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) 
             data.stranger(e.bare);
             data.bounded(end, Some((e.method, &|name: &str| e.value(name))));
         }
-        _ => {
+        Some(e) => {
+            data.owner(None);
+            data.stranger(e.bare);
+            data.bounded(end, None);
+        }
+        None => {
             data.owner(None);
             data.stranger(false);
             data.bounded(end, None);
@@ -4361,6 +4366,30 @@ mod laws {
                 ("bounded", "<none>")
             ],
             "no entry resets the mark, so none outlives its handle"
+        );
+    }
+
+    /// A stranger's calls are bare, whatever the port method named: a
+    /// held call entering on a stranger's handle carries the stranger's
+    /// mark too, though it names no method.
+    #[test]
+    fn a_strangers_held_call_keeps_the_strangers_mark() {
+        let mut d = Told::default();
+        let entry = Entry {
+            held: true,
+            bare: true,
+            ..Entry::of("tickets.read", Vec::new())
+        };
+        bound_data(&mut d, None, Some(&entry));
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(
+            told,
+            [
+                ("owner", "None"),
+                ("stranger", "true"),
+                ("bounded", "<none>")
+            ],
+            "a stranger's held call is bare, whatever the method named"
         );
     }
 }
