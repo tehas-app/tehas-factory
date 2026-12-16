@@ -1108,10 +1108,9 @@ pub(crate) fn issue_read(
         bp.attachments(no.into())
             .ok()
             .map(|w| w.into_items())
-            // An answer naming no files says nothing about the links: it
-            // stands as no answer stood, and today's rule reads the body.
-            // The issue is never left saying it links nothing when the
-            // words in it say otherwise.
+            // An answer naming no files says nothing: today's rule
+            // reads the body, never a manifest saying the issue links
+            // nothing when its words say otherwise.
             .filter(|held| !held.is_empty())
     });
     let names = files

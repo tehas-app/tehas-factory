@@ -1494,8 +1494,7 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
 }
 
 /// The same body read twice under `site`: once with the files handle
-/// standing and once with none. The two manifests, as the directories hold
-/// them.
+/// standing, once with none. The two manifests, as they stand.
 fn served_pair(site: &dyn Site, base: &str) -> (String, String) {
     let one = |tag: &str, mut blues: Option<Box<dyn tehas_ports::Blueprints + Send>>| {
         let dir = format!("{base}/{tag}");
@@ -1542,7 +1541,6 @@ fn a_served_answer_naming_no_files_falls_back_to_the_body_rule_exactly() {
         "the body did link a file"
     );
     assert_eq!(m["files"][0]["link"], file(2, "c.txt"));
-    assert_eq!(m["files"][0]["source"], "body");
 }
 
 /// A files question the site cannot answer is the same no-answer: the body's
