@@ -7,7 +7,24 @@
 
 tree=$T/tree
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
+# A case leaves nothing running for the next one to count: what still runs in
+# the tree is ended before a new tree is made, and before the file ends.
+sweep() {
+  local p pids=() left=()
+  mapfile -t pids < <(pgrep -u "$(id -u)")
+  for p in "${pids[@]}"; do
+    [ "$p" != "$$" ] && [ "$p" != "$BASHPID" ] || continue
+    case "$(readlink "/proc/$p/cwd" 2>/dev/null)" in "$tree" | "$tree"/*) left+=("$p") ;; esac
+  done
+  [ "${#left[@]}" -gt 0 ] || return 0
+  kill -KILL "${left[@]}" 2>/dev/null
+  for _ in $(seq 50); do
+    ps -o stat= -p "$(IFS=,; echo "${left[*]}")" 2>/dev/null | grep -qv '^Z' || return 0
+    sleep 0.1
+  done
+}
 fresh() {
+  sweep
   rm -rf "$tree" "$T/built"; rm -f "$T"/on.* "$T/ran"
   mkdir -p "$tree/scripts" "$tree/host" && cp "$T_ROOT/scripts/verify.sh" "$tree/scripts/"
   echo 'NEXTEST_VERSION=1.2.3' >"$tree/host/versions.env"
@@ -15,7 +32,7 @@ fresh() {
   printf '%s\n' '#!/usr/bin/env bash' 'echo cargo' >"$tree/scripts/select-tests.sh"
   cat >"$tree/scripts/test.sh" <<'EOF'
 #!/usr/bin/env bash
-echo shell >>"$T/ran"; echo "$TMPDIR" >"$T/shell-tmp"; [ ! -e "$T/on.skip" ] || exit 3; [ ! -e "$T/on.slowshell" ] || timeout 61 sleep 60; [ ! -e "$T/on.orphan" ] || (sleep 60 & echo "$!" >"$T/orphan"); [ ! -e "$T/on.kill" ] || kill -KILL 0; [ ! -e "$T/on.shell" ]
+echo shell >>"$T/ran"; echo "$TMPDIR" >"$T/shell-tmp"; [ ! -e "$T/on.late" ] || sleep 3; [ ! -e "$T/on.skip" ] || exit 3; [ ! -e "$T/on.slowshell" ] || timeout 61 sleep 60; [ ! -e "$T/on.orphan" ] || (sleep 60 & echo "$!" >"$T/orphan"); [ ! -e "$T/on.kill" ] || kill -KILL 0; [ ! -e "$T/on.shell" ]
 EOF
   chmod +x "$tree/scripts/"*.sh
   g init -q -b main && g add -A && g commit -q -m base && g update-ref refs/remotes/origin/main HEAD
@@ -115,6 +132,14 @@ t_case "a child of a failed step that lost its parent is ended too"
 fresh && touch "$T/on.shell" "$T/on.orphan"
 t_run "$gate --changed"
 t_eq "$t_rc" 1
+t_eq "$(ps -o stat= -p "$(cat "$T/orphan")" | grep -v '^Z' | sed 's/.*/alive/')" "" # a zombie is dead
+
+t_case "a failed shell step takes its orphan with it when the workspace's tests passed first"
+fresh && touch "$T/on.late" "$T/on.shell" "$T/on.orphan"
+t_run "$gate --changed"
+t_eq "$t_rc" 1
+t_contains "$t_out" "ok    the workspace's tests"
+t_contains "$t_out" "FAIL  shellcheck and the shell tests of the change"
 t_eq "$(ps -o stat= -p "$(cat "$T/orphan")" | grep -v '^Z' | sed 's/.*/alive/')" "" # a zombie is dead
 
 t_case "a gate killed with its whole process group takes its jobs with it"
@@ -219,4 +244,5 @@ t_eq "$(in_memory)" ""
 t_run "export TEHAS_VERIFY_MEMORY=; $gate"
 t_eq "$(in_memory)" ""
 
+sweep
 t_done
