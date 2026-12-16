@@ -929,6 +929,51 @@ fn an_edited_comment_by_another_account_carries_that_editor() {
 }
 
 #[test]
+fn a_read_takes_the_older_base64_node_ids_and_asks_them_as_they_came() {
+    // GitHub's older node ids are base64 words: letters, digits and
+    // `+ / =`, often a `==` at the end, of any shape the node's name
+    // asks. Such a comment is kept as its own under that id, and the
+    // question of its edits carries the id byte for byte: the id travels
+    // as a variable of the question, read there as one word, where only
+    // a quote, a backslash or a control character could cut it, and
+    // base64 gives none of those.
+    let mut site = Site::default()
+        .with("comments", 2)
+        .edited(
+            "MDEyOklzc3VlQ29tbWVudDI4NTU1MQ==",
+            Some(("User", "ada", 200003)),
+            "2026-11-20T10:05:00Z",
+        )
+        .edited(
+            "MDExOlB1bGxSZXF1ZXN0NzYyNA==",
+            Some(("User", "octo-person", 200002)),
+            "2026-11-20T10:06:00Z",
+        );
+    comments!(site)[0]["node_id"] = "MDEyOklzc3VlQ29tbWVudDI4NTU1MQ==".into();
+    comments!(site)[0]["updated_at"] = "2026-11-20T10:05:00Z".into();
+    comments!(site)[1]["node_id"] = "MDExOlB1bGxSZXF1ZXN0NzYyNA==".into();
+    comments!(site)[1]["updated_at"] = "2026-11-20T10:06:00Z".into();
+    let (mut gh, _, calls) = adapter(site);
+    let c = gh
+        .change(nine(), bound(100))
+        .expect("an older node id is a node id, not a refusal");
+    assert_eq!(c.comments[0].editor.as_ref().unwrap().login.as_str(), "ada");
+    assert_eq!(c.comments[0].edited, Some(at("2026-11-20T10:05:00Z")));
+    assert_eq!(
+        c.comments[1].editor.as_ref().unwrap().login.as_str(),
+        "octo-person"
+    );
+    assert_eq!(c.comments[1].edited, Some(at("2026-11-20T10:06:00Z")));
+    let q = calls.lock().unwrap().last().unwrap().clone();
+    assert!(
+        q.contains(
+            " -f ids[]=MDEyOklzc3VlQ29tbWVudDI4NTU1MQ== -f ids[]=MDExOlB1bGxSZXF1ZXN0NzYyNA== "
+        ),
+        "{q}"
+    );
+}
+
+#[test]
 fn a_failed_editor_read_fails_the_answer() {
     let mut site = Site::default().with("comments", 1);
     site.graphql = Some(failed("read-server-error.stderr"));

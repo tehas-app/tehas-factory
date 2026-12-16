@@ -1979,9 +1979,9 @@ above.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
   feature and are frozen with it in `api/surface-2.1.txt`.
 - `tehasbot github-token --access`, the gate's token, belongs to the
-  feature and is not contract until a release turns the feature on. Like every token the host
-  makes from the app, it names one repository and only what its caller
-  needs: `TEHAS_REPO` with Metadata read, kept in `state/github-access`.
+  feature and is not contract until a release turns the feature on. It names one
+  repository and only what its caller needs: `TEHAS_REPO` with Metadata read,
+  kept in `state/github-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 
@@ -2086,10 +2086,11 @@ and no `building` mark.
   is `{on, installed}`, with `reason` when it is not installed. The
   dispatcher, the cycle supervisor, the MCP server and the plugins' gate
   take their ports from the adapter host only where it is installed and
-  the host's own units give them its socket directory. The units give it
-  where the plugin part is installed (`bootstrap.sh plugins <user>` writes
-  each caller's drop in); elsewhere they give none and the callers read
-  GitHub directly, as in 2.0. Once given,
+  the host's own units give them its socket directory. The GitHub plugin
+  serves a factory only where an upstream is named: the units give it only
+  where the instance's adapter host unit names one (`bootstrap.sh plugins
+  <user>` writes each caller's drop in then); elsewhere they give none and
+  every other factory reads GitHub directly, as in 2.0. Once given,
   a socket directory that is empty, or an adapter host that cannot be
   reached there, stops them with exit 78 and says why. No command,
   no label, no `--json` field of another command, no MCP tool, no unit.
@@ -2103,6 +2104,9 @@ and no `building` mark.
   to the world.
 
 ### adapter-upstream
+
+The path through an adapter upstream is still being built, does no work in
+this release, and a factory that has to work names no upstream.
 
 Shipped in 2.1. The upstream the adapter speaks to, its pinning and the
 client certificate the adapter host presents to it, reserved under
@@ -2758,7 +2762,7 @@ The update's plugins step asks each signing repository the release names for the
 | Status | When |
 | --- | --- |
 | 0 | The check passed, or the writes were printed |
-| 1 | No token could be had, it does not reach `TEHAS_REPO`, no home is set, or the adapter cannot run now; and from 2.1 `tehas github writes` always, with a reason in plain words |
+| 1 | No token could be had, it does not reach `TEHAS_REPO`, no home is set, or the adapter cannot run now; and `tehas github writes` from the release that takes the built in GitHub code out of the core |
 | 64 | An argument it does not know |
 | 78 | Settings that are missing, malformed or name no app |
 

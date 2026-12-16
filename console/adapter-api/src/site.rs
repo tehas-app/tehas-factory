@@ -41,6 +41,11 @@ use crate::lend::{handle_item, links_item, Book};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
+/// What `Tickets::new_ticket_link` answers where the adapter's call traps
+/// or its link does not keep `WebLink`'s rule: the method has no failure,
+/// so it answers a link that opens nothing (`.invalid`, RFC 6761).
+pub const NO_LINK: &str = "https://adapter.invalid/";
+
 /// The shared half of one site: the connection the calls ride, the socket
 /// whose table this caller is held to and the directory it is found in,
 /// and the realms the host gave at the start. The site keeps no meter of
@@ -501,7 +506,7 @@ pub(crate) fn meter_rows(rows: &[p::MeterRow]) -> Wire {
 pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     let mut rows = Vec::new();
     for row in item.list()? {
-        let caller = crate::cross::from::caller(row.get("caller")?.text()?);
+        let caller = crate::typed::caller(row.get("caller")?.text()?);
         let port = meter_port_of(row.get("port")?.text()?)?;
         let pool = meter_pool_of(row.get("pool")?.text()?)?;
         let calls = u32::try_from(row.get("calls")?.int()?).ok()?;
@@ -1285,9 +1290,7 @@ impl p::Tickets for Remote {
     }
     fn new_ticket_link(&self, title: &str, text: &str) -> p::WebLink {
         self.ask("new-ticket-link", &(title, text))
-            .unwrap_or_else(|_| {
-                p::WebLink::new(crate::shim::NO_LINK).expect("NO_LINK keeps the rule")
-            })
+            .unwrap_or_else(|_| p::WebLink::new(NO_LINK).expect("NO_LINK keeps the rule"))
     }
 }
 

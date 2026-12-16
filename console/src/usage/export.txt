@@ -18,7 +18,8 @@ with the cycle's result, its logs and its agents' transcripts:
 
 The copying is the console's (console/src/export.rs).
 Every file goes through its mask, with the same names of the host it is given
-when a cycle runs (the host aliases, the model hosts, the bot's email): a
+when a cycle runs (the host aliases, the model hosts and every git email but
+the bot's noreply address, which is a public address): a
 token, a key, a password or a private address that reached a log does not
 reach the copy. A file is masked whatever bytes it holds. The mask catches accidents; it
 cannot stop what no pattern knows, so an export is still a copy of what a
