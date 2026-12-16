@@ -46,7 +46,6 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
@@ -401,6 +400,7 @@ fn refuse_once(why: &str) {
 mod tests {
     use super::*;
     use crate::run::Operator;
+    use std::os::unix::fs::PermissionsExt;
 
     /// The bytes of a small component, made from its text.
     fn component(text: &str) -> Vec<u8> {
