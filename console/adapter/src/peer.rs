@@ -11,9 +11,17 @@
 //! socket file itself is 0660 with the instance's group, so `connect`
 //! already refused an account outside it; this check says so in code and
 //! catches the peer that reached the file another way.
+//!
+//! Root is admitted as a peer beside the login user, without the group
+//! rule: the host's own setup commands reach the sockets as root, and
+//! root can already become the caller's user, so nothing new is
+//! reachable. The admissible uids are those two and no others.
 
 use std::io;
 use std::os::unix::net::UnixStream;
+
+/// The uid of root, admitted as a peer (module doc).
+const ROOT: u32 = 0;
 
 /// What the kernel reports of the peer of a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,10 +73,16 @@ pub fn holds(group_text: &str, group: &str, gid: u32, user: &str) -> bool {
     want == gid && cells.len() >= 4 && cells[3..].join(":").split(',').any(|member| member == user)
 }
 
-/// Whether `cred` is the peer `want` names: the login user, with the
-/// instance's group as its gid or as one the login user holds in
-/// `group_text`. The words are for the host's log, never an answer.
+/// Whether `cred` is the peer `want` names: root, or the login user with
+/// the instance's group as its gid or as one the login user holds in
+/// `group_text`. No other uid is a peer at all. The words are for the
+/// host's log, never an answer.
 pub fn accepts(cred: &Cred, want: &Peer, group_text: &str) -> Result<(), String> {
+    // Root needs no group: it can already become the login user, so
+    // admitting it reaches nothing the check could not reach before.
+    if cred.uid == ROOT {
+        return Ok(());
+    }
     if cred.uid != want.login_uid {
         return Err(format!(
             "the peer is uid {}, not the instance's login user {}",
@@ -93,4 +107,56 @@ pub fn check(stream: &UnixStream, want: &Peer, group_text: &str) -> Result<(), S
     let cred =
         cred_of(stream).map_err(|why| format!("the peer's credentials do not read: {why}"))?;
     accepts(&cred, want, group_text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer() -> Peer {
+        Peer {
+            login_uid: 2002,
+            login_name: "tehas-i".to_string(),
+            group: "tehas-ad-i".to_string(),
+            group_gid: 2102,
+        }
+    }
+
+    /// The group text of the bootstrap's own rendering: the login user
+    /// holds the instance's group.
+    const GROUPS: &str = "tehas-ad-i:x:2102:tehas-i";
+
+    /// Root is admitted as a peer, the login user with the group is, and
+    /// no other uid is: not one holding the group's id, not one holding
+    /// it by the group file.
+    #[test]
+    fn root_is_admitted_and_no_other_uid() {
+        let want = peer();
+        assert_eq!(accepts(&Cred { uid: 0, gid: 0 }, &want, GROUPS), Ok(()));
+        assert_eq!(accepts(&Cred { uid: 0, gid: 999 }, &want, ""), Ok(()));
+        assert_eq!(
+            accepts(&Cred { uid: 2002, gid: 2102 }, &want, ""),
+            Ok(()),
+            "the login user with the group's id"
+        );
+        assert_eq!(
+            accepts(&Cred { uid: 2002, gid: 2002 }, &want, GROUPS),
+            Ok(()),
+            "the login user holding the group by the group file"
+        );
+        for other in [1u32, 999, 2001, 2003, 65534] {
+            assert!(
+                accepts(&Cred { uid: other, gid: 2102 }, &want, GROUPS).is_err(),
+                "uid {other} is no peer, its group notwithstanding"
+            );
+            assert!(
+                accepts(&Cred { uid: other, gid: other }, &want, GROUPS).is_err(),
+                "uid {other} is no peer at all"
+            );
+        }
+        assert!(
+            accepts(&Cred { uid: 2002, gid: 2002 }, &want, "").is_err(),
+            "the login user without the group is refused, as before"
+        );
+    }
 }
