@@ -13,10 +13,10 @@
 //! which no check of the list matches. A login of no list is left as it is.
 //! While the file cannot be read with certainty no listed login counts.
 //!
-//! The key of a pair is the account's whole login, as `key` gives it: a
-//! GitHub App's bot `<slug>[bot]`, a person or an organisation its login. An
-//! organisation and the bot of an app with its name are two accounts with two
-//! keys. GitHub logins are ASCII and one account in any case, so within a kind
+//! A bot is looked up by its whole login, `<slug>[bot]`, and known by its
+//! id: the bare slug is another account's login, an organisation's (the
+//! App `tehas-app` and the organisation `tehas-app` are two accounts) or a
+//! person's. One account is one login in any case, so within a kind
 //! the vouch compares them as `folded` gives them: every case variant of a
 //! listed login carries its recorded id or does not count.
 //!
@@ -43,10 +43,8 @@ const BOUND: u64 = 64 * 1024;
 /// The bot's login file, named in what a fault of it says.
 const LOGIN_FILE: &str = crate::home::State::BotLogin.relative();
 
-/// A login as GraphQL gives it: one account is gh's `app/<slug>`, REST's
-/// `<slug>[bot]` and GraphQL's `<slug>`. A login that is only one of the two
-/// marks - `""`, `"[bot]"` or `"app/"` - names nobody and is kept whole, so it
-/// matches no account of any list.
+/// The bare name of `login`: `app/<slug>`, `<slug>[bot]` and `<slug>`.
+/// A login that is only one of the two marks is kept whole and names nobody.
 pub fn account(login: &str) -> &str {
     match login {
         "" | "[bot]" | "app/" => login,
@@ -64,8 +62,11 @@ pub fn folded(login: &str) -> String {
 }
 
 /// The key of `login` in the file: a bot's whole login `<slug>[bot]`, for
-/// REST's `<slug>[bot]` and gh's `app/<slug>`, and any other login as it is.
-/// A login that is only one of the two marks is kept whole and names nobody.
+/// `app/<slug>` is the same bot, and any other login as it is. A pair counts by its
+/// id. The login is trimmed, so a line read from a file names it; a
+/// login that is then empty, holds whitespace, or is only the App's
+/// marks - `""`, `"[bot]"` or `"app/"` - names nobody and is kept whole, so it
+/// matches no account of any list.
 pub fn key(login: &str) -> String {
     match login {
         "" | "[bot]" | "app/" => login.to_string(),
@@ -353,8 +354,9 @@ pub fn carried(ids: &BTreeMap<String, u64>, old: &str, new: &str) -> Option<BTre
     Some(out)
 }
 
-/// The factory's account as the adapter knows it: the bot's login and the
-/// user id `state/account-ids` records for it, the bot account's and not the
+/// The factory's account is its App's bot account: `bot_login` as the
+/// factory keeps it (`<slug>[bot]`, a trailing newline trimmed) and
+/// the id is what `state/account-ids` records for it, the bot account's and not the
 /// App's, keyed by the bot's whole login. An ids file that cannot be read,
 /// or that is not `settled`, or no id for the login, gives no id: then no
 /// account is the factory's own, and a write the site may have taken is

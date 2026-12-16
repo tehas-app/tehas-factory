@@ -31,7 +31,7 @@ fn the_instance_names_the_served_repository_once_before_the_first_handle() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Names)).expect("the component is written");
-    let rt = Runtime::open_for(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    let rt = Runtime::open_for(&wasm, "p", "i", &[], Some(REPO), None).expect("the engine starts");
     assert_eq!(rt.held(), None);
     let adapter = instance(&rt, &Desk::new(limits().renew), None).expect("the instance opens");
     let _first = adapter.tickets(&full(), C).expect("the first handle opens");
@@ -58,7 +58,7 @@ fn a_component_built_before_the_naming_still_loads_and_serves() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component_built_before(Kind::Freed)).expect("the component is written");
-    let rt = Runtime::open_for(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    let rt = Runtime::open_for(&wasm, "p", "i", &[], Some(REPO), None).expect("the engine starts");
     assert_eq!(rt.held(), None);
     let adapter = instance(&rt, &Desk::new(limits().renew), None)
         .expect("a component without the naming instantiates, and none is held for that");
@@ -78,7 +78,7 @@ fn a_host_with_no_repository_names_none_and_loads() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Names)).expect("the component is written");
-    let rt = Runtime::open_for(&wasm, "p", "i", &[], None).expect("the engine starts");
+    let rt = Runtime::open_for(&wasm, "p", "i", &[], None, None).expect("the engine starts");
     assert_eq!(rt.held(), None);
     let adapter = instance(&rt, &Desk::new(limits().renew), None).expect("the instance opens");
     let _first = adapter.tickets(&full(), C).expect("a handle opens");
