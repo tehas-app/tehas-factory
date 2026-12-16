@@ -271,7 +271,11 @@ fn method_word(m: Option<routes::Method>) -> Option<&'static str> {
 ///   barred words, or an escape, and each place the root binds the
 ///   instance fills with its own word (H1, H2, H8);
 /// - only a route of a persisted operation ends on the persisted path's
-///   last word, in any case or escape (H7);
+///   last word, in any case or escape (H7), and the route of the
+///   persisted document ends on it plain: the last segment carries no
+///   percent escape, no trailing slash and no dot word, so the fit's
+///   decoded reading and the load's raw reading of one request cannot
+///   be told apart;
 /// - on a write under a root every variable the path binds is the
 ///   instance's or the call's intent, and the component gives none unless
 ///   the reach's `chosen` names the route (H14a);
@@ -323,6 +327,27 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
             {
                 return Some(format!(
                     "{}: a persisted route ends on the entry's document word, in any case or escape",
+                    at(r)
+                ));
+            }
+            // The word above is read decoded; the load answers persistence
+            // and the gate binds requests by the path's RAW spelling, so a
+            // last segment that reads one way decoded and another raw
+            // would fit the table under one answer and take the wire under
+            // the other, and the identity walk of a persisted answer naming
+            // another repository would find no persisted request at all.
+            // Hold the last segment plain: the raw segment must be the
+            // decoded word itself, no percent escape, no trailing empty,
+            // no dot word.
+            let raw_last = r.path.as_deref().and_then(|p| p.rsplit('/').next());
+            if raw_last
+                != decoded
+                    .as_deref()
+                    .and_then(|d| d.last())
+                    .map(String::as_str)
+            {
+                return Some(format!(
+                    "{}: a persisted route ends on the document word plain, with no escape, trailing slash, empty or dot segment",
                     at(r)
                 ));
             }

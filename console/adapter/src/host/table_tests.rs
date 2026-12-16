@@ -590,6 +590,59 @@ fn a_persisted_route_sends_the_entrys_operation_under_the_persisted_cap() {
         !loaded().persists("api", "GET", ENDPOINT),
         "the document is asked by POST alone"
     );
+    // The reader the load answers persistence by is raw: an escaped
+    // spelling of the word is no spelling of it, whatever a decoded
+    // reading of the same table made of it at load.
+    assert!(
+        !loaded().persists("api", "POST", "/%67raphql"),
+        "the raw reader knows the document word by its plain spelling alone"
+    );
+}
+
+/// The load answers persistence and the gate binds the request by the
+/// path's RAW spelling (`Table::persists` reads its last segment with no
+/// decoding), while the fit read it as a server would, decoded whole: a
+/// table that spelled the document word escaped, or with a trailing
+/// slash, or on a dot word, fitted under the decoded reading and went
+/// out under the raw one, and the identity walk that cuts or holds a
+/// persisted answer naming another repository found no persisted request
+/// at all (tehas-app/tehas-factory#5173, the desk's finding). The fit
+/// therefore holds the persisted route's last segment plain, and these
+/// spellings never load; the plain word stands in any case.
+#[test]
+fn a_persisted_route_of_no_plain_final_segment_is_refused_at_load() {
+    let (table, ops) = sample();
+    let from = format!("\"path\": \"{ENDPOINT}\"");
+    assert_eq!(
+        table.matches(&from).count(),
+        4,
+        "the laws' table spells the document path on its four persisted routes"
+    );
+    let at = |spelling: &str| table.replace(&from, &format!("\"path\": \"{spelling}\""));
+    for spelling in [
+        "/%67raphql",
+        "/%47RAPHQL",
+        "/graphql/",
+        "/graphql//",
+        "/graphql/.",
+        "/graphql/%2E",
+    ] {
+        let t = at(spelling);
+        let why = load(&t, Some(&ops), &corpus_reach(), Some(REPO))
+            .err()
+            .unwrap_or_else(|| panic!("{spelling}: the table loaded"));
+        assert!(
+            why.contains("ends on the document word plain"),
+            "{spelling}: {why}"
+        );
+    }
+    // The plain word stands in any case: only an escape, an empty or a
+    // dot in the last segment asks the refusal.
+    for spelling in [ENDPOINT, "/GraphQL", "/GRAPHQL"] {
+        let t = at(spelling);
+        load(&t, Some(&ops), &corpus_reach(), Some(REPO))
+            .unwrap_or_else(|why| panic!("{spelling}: the plain table refused: {why}"));
+    }
 }
 
 /// The plugin's own sha256 is never taken: its file may write any, and
