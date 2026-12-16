@@ -331,9 +331,10 @@ impl Exact {
             Some(shape) => {
                 let word = self.fill_body(shape, v, t)?;
                 let bytes = json::write(&word);
-                // The repository is always named: a token row whose
-                // body would go out without one is not rendered.
-                if self.takes_token() && !names_a_repository(&word) {
+                // The repository is always named on a mint: a row of
+                // grants that takes a token without naming one would
+                // mint it over every repository the installation holds.
+                if self.grants.is_some() && self.takes_token() && !names_a_repository(&word) {
                     return Err("a mint would name no repository");
                 }
                 Some(bytes)
@@ -823,13 +824,525 @@ fn is_shown_scalar(value: &Word) -> bool {
     }
 }
 
-/// Whether a rendered body names a repository: some text of it is not
-/// empty. The mint is never sent on an empty body.
+/// Whether a rendered mint body names a repository: a `repository` of
+/// text not empty, or a `repository_ids` list with a member. The mint
+/// is never sent on a body that names none: a token of every
+/// repository the installation holds is wider than any call asked.
 fn names_a_repository(word: &Word) -> bool {
     match word {
-        Word::Text(t) => !t.is_empty(),
-        Word::Array(list) => list.iter().any(names_a_repository),
-        Word::Object(entries) => entries.iter().any(|(_, v)| names_a_repository(v)),
+        Word::Object(entries) => entries.iter().any(|(k, v)| {
+            match (k.as_str(), v) {
+                ("repository", Word::Text(t)) => !t.is_empty(),
+                ("repository_ids", Word::Array(list)) => !list.is_empty(),
+                _ => false,
+            }
+        }),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The edge on the DS1 3.2 provider table: the mint pair, the
+    //! conversion row, the person's row and the sign-in's exchange.
+    //! The proofs are the point: a token against the list that was
+    //! sent, a project against the call's own, and nothing the
+    //! component says taken until the hop has read it.
+
+    use super::super::laws::{
+        conversion_row, exchange_row, installation_row, mint_grants, person_row, reach, shape_map,
+        takes, token_row, word_member,
+    };
+    use super::*;
+
+    /// The hour of a call, and the token's end beside it: half a day.
+    const NOW: &str = "2027-01-01T00:00:00Z";
+    const UNTIL: &str = "2027-01-01T12:00:00Z";
+
+    fn now() -> i64 {
+        expiry(NOW).expect("the fixture hour")
+    }
+
+    fn values() -> Values {
+        Values {
+            project: "acme/widgets".to_string(),
+            scope: Some(Scope::Full),
+            code: Some(Secret::new("CODE-9_x".to_string())),
+            back: Some("https://host.test/cb".to_string()),
+            name: None,
+            client: Some(Client {
+                id: "Iv1.abc".to_string(),
+                secret: Secret::new("secRET123".to_string()),
+            }),
+        }
+    }
+
+    fn full_grant() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("packages", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ]
+    }
+
+    fn obj(entries: Vec<(&str, Word)>) -> Word {
+        Word::Object(
+            entries
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    }
+
+    fn perms(pairs: &[(&str, &str)]) -> Word {
+        obj(
+            pairs
+                .iter()
+                .map(|(n, l)| (*n, Word::Text(l.to_string())))
+                .collect(),
+        )
+    }
+
+    fn installation_body(granted: &[(&str, &str)]) -> Vec<u8> {
+        json::write(&obj(vec![
+            ("repository_selection", Word::Text("selected".to_string())),
+            ("permissions", perms(granted)),
+            ("id", Word::Number(Number::Pos(12345))),
+            (
+                "account",
+                obj(vec![
+                    ("id", Word::Number(Number::Pos(7))),
+                    ("login", Word::Text("acme".to_string())),
+                ]),
+            ),
+        ]))
+    }
+
+    fn token_body(sent: &[(&str, &str)]) -> Vec<u8> {
+        json::write(&obj(vec![
+            ("token", Word::Text("ghs_ABCdef123".to_string())),
+            (
+                "repository",
+                obj(vec![
+                    ("full_name", Word::Text("acme/widgets".to_string())),
+                    ("id", Word::Number(Number::Pos(99))),
+                ]),
+            ),
+            ("permissions", perms(sent)),
+            ("expires_at", Word::Text(UNTIL.to_string())),
+        ]))
+    }
+
+    /// Read the grant with the installation row, as the call must.
+    fn read_grant(v: &Values, t: &mut Taken) {
+        let r = reach();
+        installation_row()
+            .take(&r, v, t, now(), 200, &installation_body(&full_grant()))
+            .expect("the grant is read");
+    }
+
+    /// A call that has read its grant, ready for one token answer. A
+    /// row is taken once, so each proof of the token row rides a call
+    /// of its own (H18).
+    fn minted() -> (Values, Taken) {
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        (v, t)
+    }
+
+    #[test]
+    fn the_mint_pair_reads_the_grant_then_mints() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        assert_eq!(t.number("grant"), Some(12345));
+        assert_eq!(t.text("account-login"), Some("acme"));
+        assert!(t.map("granted").unwrap().contains_key("contents"));
+        let tok = token_row();
+        let rendered = tok.render(&r, &v, &t).expect("the mint renders");
+        assert_eq!(rendered.path, "/v9/installations/12345/access_tokens");
+        let body = String::from_utf8(rendered.body.clone().unwrap()).unwrap();
+        assert!(body.contains("acme/widgets"), "the mint names the repository");
+        assert!(body.contains("\"contents\":\"write\""));
+        // The record is the template, never the filled path.
+        assert_eq!(tok.record(), "POST /v9/installations/{grant}/access_tokens");
+        let shown = tok
+            .take(&r, &v, &mut t, now(), 200, &token_body(&full_grant()))
+            .expect("the token is proved");
+        assert!(t.secret("token").is_some(), "the call holds the token");
+        assert_eq!(t.number("project-id"), Some(99));
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(shown.contains("expires_at"), "the component sees its end: {shown}");
+        assert!(
+            !shown.contains("ghs_ABCdef123"),
+            "the component never sees the token"
+        );
+        assert!(
+            !shown.contains("contents"),
+            "the permissions object is no shown scalar: {shown}"
+        );
+    }
+
+    #[test]
+    fn an_app_with_less_still_mints() {
+        // The App was given packages at read, one below full's word.
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        let mut granted = full_grant();
+        granted[3] = ("packages", "read");
+        installation_row()
+            .take(&r, &v, &mut t, now(), 200, &installation_body(&granted))
+            .expect("the lesser grant is read");
+        let rendered = token_row().render(&r, &v, &t).expect("the lesser mints");
+        let body = String::from_utf8(rendered.body.unwrap()).unwrap();
+        assert!(
+            body.contains("\"packages\":\"read\""),
+            "the lower of full and granted is sent: {body}"
+        );
+        assert!(body.contains("\"contents\":\"write\""), "the rest goes at full's word");
+    }
+
+    #[test]
+    fn a_missing_write_is_refused_by_name() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        // A needs-word the grant does not hold: the token row is not sent.
+        let granted: Vec<(&str, &str)> = full_grant()
+            .into_iter()
+            .filter(|(n, _)| *n != "contents")
+            .collect();
+        installation_row()
+            .take(&r, &v, &mut t, now(), 200, &installation_body(&granted))
+            .expect("the grant is read");
+        let err = token_row().render(&r, &v, &t).unwrap_err();
+        assert!(err.contains("needs"), "{err}");
+        // And a needs-word below its level is the same refusal.
+        let mut t = Taken::default();
+        let mut granted = full_grant();
+        granted[0] = ("contents", "read");
+        installation_row()
+            .take(&r, &v, &mut t, now(), 200, &installation_body(&granted))
+            .expect("the grant is read");
+        assert!(token_row().render(&r, &v, &t).is_err(), "no body is rendered for a token that could not write");
+    }
+
+    #[test]
+    fn a_lowered_scope_is_never_wider() {
+        // Every level of every name of full: the provider answers one
+        // step wider than the list that was sent, and the whole answer
+        // is refused.
+        let r = reach();
+        let v = values();
+        let full = mint_grants();
+        let table = full.get("full").expect("full").clone();
+        let levels = ["read", "write", "admin"];
+        for (name, level) in &table {
+            let at = levels.iter().position(|l| l == level).expect("level");
+            if at + 1 >= levels.len() {
+                continue; // No wider than the top word.
+            }
+            let mut t = Taken::default();
+            read_grant(&v, &mut t);
+            let mut answer: Vec<(&str, &str)> =
+                table.iter().map(|(n, l)| (n.as_str(), l.as_str())).collect();
+            let wider = (name.as_str(), levels[at + 1]);
+            let entry = answer.iter_mut().find(|(n, _)| *n == name).expect("name");
+            *entry = wider;
+            let err = token_row()
+                .take(&r, &v, &mut t, now(), 200, &token_body(&answer))
+                .expect_err("a wider answer is refused");
+            assert_eq!(err, Unproved::Wider, "{name} at {} answered wide", wider.1);
+            assert!(!t.has("token"), "nothing is taken from a refused answer");
+        }
+    }
+
+    #[test]
+    fn the_grant_is_never_the_components_word() {
+        // The fit is against the grant this call read, alone: no taken,
+        // no fit, and the row is not sent. The row here names no taken
+        // path member, so the body's scope is what asks for the grant.
+        let r = reach();
+        let v = values();
+        let t = Taken::default();
+        let mut tok = token_row();
+        tok.path = "/v9/installation_token".to_string();
+        tok.vars.remove("grant");
+        let err = tok.render(&r, &v, &t).unwrap_err();
+        assert!(err.contains("grant"), "{err}");
+        assert!(err.contains("never read"), "{err}");
+    }
+
+    #[test]
+    fn no_mint_is_without_a_repository() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let mut tok = token_row();
+        tok.body = Some(shape_map(&[("permissions", "{scope}")]));
+        let err = tok.render(&r, &v, &t).unwrap_err();
+        assert!(err.contains("repository"), "{err}");
+        assert!(err.contains("no repository"), "the mint body must name one");
+    }
+
+    #[test]
+    fn only_a_2xx_answer_takes_anything() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        let shown = installation_row()
+            .take(&r, &v, &mut t, now(), 404, b"{\"message\":\"gone\"}")
+            .expect("an error answer is shown, not taken");
+        assert!(!t.has("granted"), "an error takes nothing");
+        assert!(String::from_utf8_lossy(&shown).contains("gone"));
+        // The row was sent once, whatever its answer was: a second
+        // sending is refused even with a good answer behind it.
+        let again =
+            installation_row().take(&r, &v, &mut t, now(), 200, &installation_body(&full_grant()));
+        assert_eq!(again.unwrap_err(), Unproved::Shape, "no row is sent twice");
+    }
+
+    #[test]
+    fn a_row_is_sent_at_most_once() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        installation_row()
+            .take(&r, &v, &mut t, now(), 200, &installation_body(&full_grant()))
+            .expect("once");
+        let again = installation_row()
+            .take(&r, &v, &mut t, now(), 200, &installation_body(&full_grant()));
+        assert_eq!(again.unwrap_err(), Unproved::Shape, "a row sent is never taken again");
+    }
+
+    #[test]
+    fn a_key_twice_refuses_the_answer() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let err = token_row()
+            .take(&r, &v, &mut t, now(), 200, b"{\"token\":\"a\",\"token\":\"b\"}")
+            .expect_err("a name twice is no answer");
+        assert_eq!(err, Unproved::Shape);
+    }
+
+    #[test]
+    fn a_granted_of_no_names_with_text_is_shape() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        let body = json::write(&obj(vec![
+            ("repository_selection", Word::Text("selected".to_string())),
+            ("permissions", Word::Number(Number::Pos(3))),
+            ("id", Word::Number(Number::Pos(1))),
+        ]));
+        let err = installation_row()
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect_err("granted is an object of names with text");
+        assert_eq!(err, Unproved::Shape);
+        // And a level no word of the app's counts as not granted.
+        let mut t = Taken::default();
+        let mut granted = full_grant();
+        granted[4] = ("metadata", "root");
+        installation_row()
+            .take(&r, &v, &mut t, now(), 200, &installation_body(&granted))
+            .expect("an unknown level is left out, not refused");
+        assert!(!t.map("granted").unwrap().contains_key("metadata"));
+    }
+
+    /// A token answer whole, save the end it names.
+    fn token_body_with(end: (&str, Word)) -> Vec<u8> {
+        json::write(&obj(vec![
+            ("token", Word::Text("ghs_ABCdef123".to_string())),
+            (
+                "repository",
+                obj(vec![
+                    ("full_name", Word::Text("acme/widgets".to_string())),
+                    ("id", Word::Number(Number::Pos(99))),
+                ]),
+            ),
+            ("permissions", perms(&full_grant())),
+            (end.0, end.1),
+        ]))
+    }
+
+    #[test]
+    fn an_end_past_a_day_ahead_is_expired() {
+        let r = reach();
+        // Past the hour.
+        let (v, mut t) = minted();
+        let body = token_body_with(("expires_at", Word::Text("2026-12-31T23:59:59Z".to_string())));
+        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("past is expired");
+        assert_eq!(err, Unproved::Expired);
+        // More than a day ahead.
+        let (v, mut t) = minted();
+        let body = token_body_with(("expires_at", Word::Text("2027-01-03T00:00:00Z".to_string())));
+        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("a week is no hour");
+        assert_eq!(err, Unproved::Expired);
+        // A number of seconds, the same rule.
+        let mut tok = token_row();
+        tok.answer.as_mut().unwrap().take.remove("until");
+        tok.answer
+            .as_mut()
+            .unwrap()
+            .take
+            .insert("lasts".to_string(), word_member(&["expires_in"]));
+        let (v, mut t) = minted();
+        let body = token_body_with(("expires_in", Word::Number(Number::Pos(90_000))));
+        let err = tok.take(&r, &v, &mut t, now(), 200, &body).expect_err("above a day is expired");
+        assert_eq!(err, Unproved::Expired);
+        let (v, mut t) = minted();
+        let body = token_body_with(("expires_in", Word::Number(Number::Pos(3_600))));
+        tok.take(&r, &v, &mut t, now(), 200, &body).expect("an hour is held");
+        assert_eq!(t.number("lasts"), Some(3_600));
+    }
+
+    #[test]
+    fn a_secret_of_the_wrong_shape_is_unproved() {
+        let r = reach();
+        // A space is no token.
+        let (v, mut t) = minted();
+        let body = json::write(&obj(vec![
+            ("token", Word::Text("ghs ABC def".to_string())),
+            (
+                "repository",
+                obj(vec![
+                    ("full_name", Word::Text("acme/widgets".to_string())),
+                    ("id", Word::Number(Number::Pos(99))),
+                ]),
+            ),
+            ("permissions", perms(&full_grant())),
+            ("expires_at", Word::Text(UNTIL.to_string())),
+        ]));
+        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("a space is no token");
+        assert_eq!(err, Unproved::Secret);
+        // A key that is no key.
+        let mut tok = token_row();
+        tok.answer.as_mut().unwrap().take = takes(&[("key", &["pem"])]);
+        tok.answer.as_mut().unwrap().show = Some(vec![]);
+        let (v, mut t) = minted();
+        let body = json::write(&obj(vec![("pem", Word::Text("not-a-key".to_string()))]));
+        let err = tok.take(&r, &v, &mut t, now(), 200, &body).expect_err("no BEGIN is no key");
+        assert_eq!(err, Unproved::Secret);
+    }
+
+    #[test]
+    fn a_project_of_another_repository_is_unproved() {
+        let r = reach();
+        let (v, mut t) = minted();
+        let body = json::write(&obj(vec![
+            ("token", Word::Text("ghs_ABCdef123".to_string())),
+            (
+                "repository",
+                obj(vec![
+                    ("full_name", Word::Text("other/thing".to_string())),
+                    ("id", Word::Number(Number::Pos(99))),
+                ]),
+            ),
+            ("permissions", perms(&full_grant())),
+            ("expires_at", Word::Text(UNTIL.to_string())),
+        ]));
+        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("another repository");
+        assert_eq!(err, Unproved::Project);
+        // In any case it is the call's own.
+        let (v, mut t) = minted();
+        let body = json::write(&obj(vec![
+            ("token", Word::Text("ghs_ABCdef123".to_string())),
+            (
+                "repository",
+                obj(vec![
+                    ("full_name", Word::Text("ACME/WIDGETS".to_string())),
+                    ("id", Word::Number(Number::Pos(99))),
+                ]),
+            ),
+            ("permissions", perms(&full_grant())),
+            ("expires_at", Word::Text(UNTIL.to_string())),
+        ]));
+        token_row().take(&r, &v, &mut t, now(), 200, &body).expect("the case is none of the proof");
+    }
+
+    #[test]
+    fn the_conversion_row_records_the_template_not_the_code() {
+        let r = reach();
+        let v = values();
+        let row = conversion_row();
+        let rendered = row.render(&r, &v, &Taken::default()).expect("the code fills its path");
+        assert!(rendered.path.contains("CODE-9_x"), "the path holds the code");
+        assert_eq!(row.record(), "POST /v9/setups/{code}/conversion");
+        assert!(!row.record().contains("CODE"), "the record is the template (3.6)");
+        let mut t = Taken::default();
+        let body = json::write(&obj(vec![
+            ("token", Word::Text("ghp_person123".to_string())),
+            ("account", obj(vec![("id", Word::Number(Number::Pos(4))), ("login", Word::Text("janit".to_string()))])),
+        ]));
+        row.take(&r, &v, &mut t, now(), 200, &body).expect("the person's token is taken");
+        assert!(t.secret("token").is_some());
+        assert_eq!(t.text("account-login"), Some("janit"));
+    }
+
+    #[test]
+    fn the_person_row_takes_the_account_whole() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        let body = b"{\"login\":\"janit\",\"id\":7,\"site_admin\":false}";
+        let shown = person_row()
+            .take(&r, &v, &mut t, now(), 200, body)
+            .expect("the account is read");
+        assert_eq!(t.text("login"), Some("janit"));
+        assert_eq!(t.number("account-id"), Some(7));
+        assert_eq!(t.text("account-login"), Some("janit"));
+        // No show named: the answer goes to the component whole.
+        assert!(String::from_utf8_lossy(&shown).contains("site_admin"));
+    }
+
+    #[test]
+    fn the_exchange_fills_the_holder_values_alone() {
+        let r = reach();
+        let v = values();
+        let row = exchange_row();
+        let rendered = row.render(&r, &v, &Taken::default()).expect("the exchange renders");
+        let body = String::from_utf8(rendered.body.unwrap()).unwrap();
+        assert!(body.contains("\"client_id\":\"Iv1.abc\""));
+        assert!(body.contains("\"client_secret\":\"secRET123\""), "the holder fills the secret, not the component");
+        assert!(body.contains("CODE-9_x"));
+        assert!(!row.record().contains("CODE"), "no code in the record");
+        assert_eq!(row.record(), "POST /v9/login/oauth/access_token");
+        // Without the holder's client the row is not sent at all.
+        let mut bare = values();
+        bare.client = None;
+        assert!(row.render(&r, &bare, &Taken::default()).is_err(), "no client, no exchange");
+        // A code of no code's shape refuses the render whole.
+        let mut wild = values();
+        wild.code = Some(Secret::new("has space".to_string()));
+        assert!(row.render(&r, &wild, &Taken::default()).is_err(), "a code with a space is no code");
+    }
+
+    #[test]
+    fn no_debug_shows_a_secret() {
+        let v = values();
+        let said = format!("{v:?}");
+        assert!(!said.contains("secRET123"), "the client secret is no debug word");
+        assert!(!said.contains("CODE-9_x"), "the code is no debug word");
+        assert!(said.contains("project"), "the debug names the members");
+        let r = reach();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        token_row()
+            .take(&r, &v, &mut t, now(), 200, &token_body(&full_grant()))
+            .expect("the token is taken");
+        let said = format!("{t:?}");
+        assert!(!said.contains("ghs_ABCdef123"), "a token is no debug word");
+        assert!(said.contains("token"), "the debug names what was taken");
     }
 }

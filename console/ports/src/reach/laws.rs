@@ -13,14 +13,14 @@ use std::collections::BTreeMap;
 
 const REPO: &str = "acme/widgets";
 
-fn text(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(super) fn text(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()
 }
 
-fn words(list: &[&str]) -> Vec<String> {
+pub(super) fn words(list: &[&str]) -> Vec<String> {
     list.iter().map(|w| w.to_string()).collect()
 }
 
@@ -144,7 +144,7 @@ fn answers() -> Answers {
     }
 }
 
-fn reach() -> Reach {
+pub(super) fn reach() -> Reach {
     Reach {
         roots: vec![root()],
         locators: vec![],
@@ -183,18 +183,18 @@ fn the_fixture_reach_keeps_every_law() {
 // The credential fixture: the mint pair of DS1 3.2, the person's row,
 // the sign-in's exchange, and the wizard's pages beside them.
 
-fn word_member(list: &[&str]) -> Vec<Member> {
+pub(super) fn word_member(list: &[&str]) -> Vec<Member> {
     list.iter().map(|w| Member::Word(w.to_string())).collect()
 }
 
-fn takes(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<Member>> {
+pub(super) fn takes(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<Member>> {
     pairs
         .iter()
         .map(|(w, p)| (w.to_string(), word_member(p)))
         .collect()
 }
 
-fn shape_map(pairs: &[(&str, &str)]) -> Shape {
+pub(super) fn shape_map(pairs: &[(&str, &str)]) -> Shape {
     Shape::Map(
         pairs
             .iter()
@@ -203,7 +203,7 @@ fn shape_map(pairs: &[(&str, &str)]) -> Shape {
     )
 }
 
-fn app_spec() -> AppSpec {
+pub(super) fn app_spec() -> AppSpec {
     AppSpec {
         assertion: "jwt-rs256".to_string(),
         levels: words(&["read", "write", "admin"]),
@@ -211,7 +211,7 @@ fn app_spec() -> AppSpec {
     }
 }
 
-fn mint_grants() -> BTreeMap<String, BTreeMap<String, String>> {
+pub(super) fn mint_grants() -> BTreeMap<String, BTreeMap<String, String>> {
     let mut g = BTreeMap::new();
     g.insert(
         "full".to_string(),
@@ -243,7 +243,7 @@ fn mint_grants() -> BTreeMap<String, BTreeMap<String, String>> {
     g
 }
 
-fn mint_needs() -> BTreeMap<String, String> {
+pub(super) fn mint_needs() -> BTreeMap<String, String> {
     text(&[
         ("contents", "write"),
         ("issues", "write"),
@@ -251,7 +251,7 @@ fn mint_needs() -> BTreeMap<String, String> {
     ])
 }
 
-fn var(ty: &str, source: Source) -> Var {
+pub(super) fn var(ty: &str, source: Source) -> Var {
     Var {
         ty: ty.to_string(),
         source,
@@ -268,7 +268,7 @@ fn inst_vars() -> BTreeMap<String, Var> {
 
 /// The row that reads the grant: the repository's installation, of
 /// credential app, its path naming the instance.
-fn installation_row() -> Exact {
+pub(super) fn installation_row() -> Exact {
     Exact {
         origin: "depot".to_string(),
         method: "GET".to_string(),
@@ -301,7 +301,7 @@ fn installation_row() -> Exact {
 
 /// The row that mints: it takes the token and proves it against the
 /// list that was sent.
-fn token_row() -> Exact {
+pub(super) fn token_row() -> Exact {
     let mut vars = BTreeMap::new();
     vars.insert("grant".to_string(), var("number", Source::Taken));
     vars.insert("repo".to_string(), var("text(100)", Source::Instance));
@@ -329,7 +329,7 @@ fn token_row() -> Exact {
             ]),
             equal: text(&[]),
             standings: BTreeMap::new(),
-            show: Some(words(&["permissions"])),
+            show: Some(words(&["expires_at"])),
         }),
         app: Some(app_spec()),
         grants: Some(mint_grants()),
@@ -341,7 +341,7 @@ fn token_row() -> Exact {
 
 /// The person's own row: it reads the account, and takes no secret, so
 /// it names no show.
-fn person_row() -> Exact {
+pub(super) fn person_row() -> Exact {
     Exact {
         origin: "depot".to_string(),
         method: "GET".to_string(),
@@ -373,7 +373,7 @@ fn person_row() -> Exact {
 
 /// The sign-in's exchange: the holder's client goes into the body of
 /// this write alone (H19).
-fn exchange_row() -> Exact {
+pub(super) fn exchange_row() -> Exact {
     let mut vars = BTreeMap::new();
     vars.insert("client-id".to_string(), var("client", Source::Holder));
     vars.insert("client-secret".to_string(), var("client", Source::Holder));
@@ -415,7 +415,7 @@ fn exchange_row() -> Exact {
 
 /// The row that turns a setup code into a person's credential: its
 /// path holds the code, so the record is the template alone (3.6).
-fn conversion_row() -> Exact {
+pub(super) fn conversion_row() -> Exact {
     let mut vars = BTreeMap::new();
     vars.insert("code".to_string(), var("code", Source::Argument));
     Exact {
