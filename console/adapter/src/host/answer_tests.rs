@@ -393,13 +393,13 @@ fn a_reference_the_reach_does_not_name_walks_as_content() {
 fn a_connection_of_subissues_with_its_page_window_walks() {
     let node = r#"{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
     let window = r#"{"totalCount":1,"pageInfo":{"hasNextPage":true,"endCursor":"abc"},"nodes":}"#;
-    let answer = anchored(
-        "subIssues",
-        &format!(r#"{window}[{node}]"#),
-    );
+    let answer = anchored("subIssues", &format!(r#"{window}[{node}]"#));
     match checked_persisted_answer(answer.as_bytes(), Some(REPO), Some(&answers())) {
         Checked::Pass => {}
-        other => panic!("the page window held a list read of the corpus: {}", checked_kind(&other)),
+        other => panic!(
+            "the page window held a list read of the corpus: {}",
+            checked_kind(&other)
+        ),
     }
     let mut a = answers();
     a.connection.retain(|k| k != "pageInfo");
