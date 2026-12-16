@@ -288,7 +288,6 @@ fn is_repository(list: &[Word], repository: Option<&str>) -> bool {
         && full.eq_ignore_ascii_case(repository)
 }
 
-
 /// The strict JSON reader, shared with the credential edge: it moved to
 /// the ports whole, so the mint and [`tehas_ports::reach::edge`] read an
 /// answer by one hand. A key twice, a lone surrogate or a trailing byte

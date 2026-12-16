@@ -10,7 +10,7 @@
 //! secret is in no page and no form (H21). A value put into a page is
 //! percent-escaped as it goes, so a name never leaves its string.
 
-use super::{Form, Pages, Reach, is_client_value, is_link};
+use super::{is_client_value, is_link, Form, Pages, Reach};
 
 /// The five variables a page may hold (H21).
 const OWNER: &str = "{owner}";
@@ -38,11 +38,7 @@ pub struct PageVars<'a> {
 /// The named page of the entry, rendered: `https://{origin}{path}` with
 /// each `{word}` of path and query filled from `vars`, each value
 /// percent-escaped. A page the entry does not hold is refused.
-pub fn page_link(
-    reach: &Reach,
-    name: &str,
-    vars: &PageVars<'_>,
-) -> Result<String, &'static str> {
+pub fn page_link(reach: &Reach, name: &str, vars: &PageVars<'_>) -> Result<String, &'static str> {
     let pages = reach
         .exact
         .iter()

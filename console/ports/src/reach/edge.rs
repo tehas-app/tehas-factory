@@ -19,7 +19,7 @@
 //! the component it is `refused-after-send(secret)`. The mapping is the
 //! gate's, not this module's.
 
-use super::{Exact, Reach, Member, is_client_value, is_code, is_link, level_rank};
+use super::{is_client_value, is_code, is_link, level_rank, Exact, Member, Reach};
 use crate::json::{self, Number, Word};
 use crate::{Scope, Secret};
 use std::collections::BTreeMap;
@@ -311,12 +311,7 @@ impl Exact {
     /// still mints; every other scope is asked whole. A body of a token
     /// row always names the repository: there is no empty mint body.
     /// A refusal is one of the host's words, never a value's.
-    pub fn render(
-        &self,
-        reach: &Reach,
-        v: &Values,
-        t: &Taken,
-    ) -> Result<Rendered, &'static str> {
+    pub fn render(&self, reach: &Reach, v: &Values, t: &Taken) -> Result<Rendered, &'static str> {
         let _ = reach;
         let mut path = String::new();
         for seg in super::segments(&self.path) {
@@ -425,7 +420,13 @@ impl Exact {
     /// One variable's value for this row, from the call alone. The
     /// kind is taken at its word: a `code` is a code, a `link` an
     /// https address, a `client` a client value (3.2's defs).
-    fn fill(&self, name: &str, v: &Values, t: &Taken, in_path: bool) -> Result<String, &'static str> {
+    fn fill(
+        &self,
+        name: &str,
+        v: &Values,
+        t: &Taken,
+        in_path: bool,
+    ) -> Result<String, &'static str> {
         let var = self.vars.get(name).ok_or("no variable names this part")?;
         if in_path && var.ty.strip_suffix('?').unwrap_or(&var.ty) == "scope" {
             return Err("a scope becomes the object of permissions, never a path part");
@@ -501,12 +502,7 @@ impl Exact {
     /// Fill the body template: text that is one whole `{word}` becomes
     /// that variable's value, and one of kind `scope` the object of the
     /// scope's permissions; every other value goes as it came.
-    fn fill_body(
-        &self,
-        shape: &super::Shape,
-        v: &Values,
-        t: &Taken,
-    ) -> Result<Word, &'static str> {
+    fn fill_body(&self, shape: &super::Shape, v: &Values, t: &Taken) -> Result<Word, &'static str> {
         use super::Shape;
         match shape {
             Shape::Bool(b) => {
@@ -562,8 +558,14 @@ impl Exact {
     /// The object of the asked scope's permissions: for `full` alone
     /// fitted to the grant this call read, for every other scope whole.
     fn scope_object(&self, v: &Values, t: &Taken) -> Result<Word, &'static str> {
-        let grants = self.grants.as_ref().ok_or("a mint is unsupported without grants")?;
-        let app = self.app.as_ref().ok_or("a mint is unsupported without the app")?;
+        let grants = self
+            .grants
+            .as_ref()
+            .ok_or("a mint is unsupported without grants")?;
+        let app = self
+            .app
+            .as_ref()
+            .ok_or("a mint is unsupported without the app")?;
         let word = scope_word(v.scope.ok_or("no scope was asked")?)
             .ok_or("this copy has no word for the scope")?;
         let perms = grants
@@ -596,18 +598,16 @@ impl Exact {
                     Some(r) => r,
                     None => return Err("needs names no level of the app"),
                 };
-                let below = !sent
-                    .iter()
-                    .any(|(n, l)| n == name && level_rank(&app.levels, l).is_some_and(|r| r >= want));
+                let below = !sent.iter().any(|(n, l)| {
+                    n == name && level_rank(&app.levels, l).is_some_and(|r| r >= want)
+                });
                 if below {
                     return Err("a write that needs holds is not granted");
                 }
             }
         }
         Ok(Word::Object(
-            sent.into_iter()
-                .map(|(n, l)| (n, Word::Text(l)))
-                .collect(),
+            sent.into_iter().map(|(n, l)| (n, Word::Text(l))).collect(),
         ))
     }
 
@@ -669,9 +669,7 @@ impl Exact {
             "until" => match value {
                 // Of the calendar form, and between now and a day ahead.
                 Word::Text(text) => match expiry(text) {
-                    Some(secs) if secs > now && secs <= now + 86_400 => {
-                        Ok(Val::Text(text.clone()))
-                    }
+                    Some(secs) if secs > now && secs <= now + 86_400 => Ok(Val::Text(text.clone())),
                     Some(_) => Err(Unproved::Expired),
                     None => Err(Unproved::Shape),
                 },
@@ -713,7 +711,8 @@ impl Exact {
                                 return Err(Unproved::Wider);
                             }
                         }
-                        None if app.beside.get(name).map(String::as_str) == Some(level.as_str()) => {}
+                        None if app.beside.get(name).map(String::as_str)
+                            == Some(level.as_str()) => {}
                         None => return Err(Unproved::Wider),
                     }
                 }
@@ -755,11 +754,17 @@ fn walk<'a>(entries: &'a [(String, Word)], path: &[Member]) -> Result<&'a Word, 
     for step in path {
         match (step, current) {
             (Member::Word(w), None) => {
-                let (_, value) = entries.iter().find(|(k, _)| k == w).ok_or(Unproved::Shape)?;
+                let (_, value) = entries
+                    .iter()
+                    .find(|(k, _)| k == w)
+                    .ok_or(Unproved::Shape)?;
                 current = Some(value);
             }
             (Member::Word(w), Some(Word::Object(members))) => {
-                let (_, value) = members.iter().find(|(k, _)| k == w).ok_or(Unproved::Shape)?;
+                let (_, value) = members
+                    .iter()
+                    .find(|(k, _)| k == w)
+                    .ok_or(Unproved::Shape)?;
                 current = Some(value);
             }
             (Member::Zero(0), Some(Word::Array(list))) if list.len() == 1 => {
@@ -830,12 +835,10 @@ fn is_shown_scalar(value: &Word) -> bool {
 /// repository the installation holds is wider than any call asked.
 fn names_a_repository(word: &Word) -> bool {
     match word {
-        Word::Object(entries) => entries.iter().any(|(k, v)| {
-            match (k.as_str(), v) {
-                ("repository", Word::Text(t)) => !t.is_empty(),
-                ("repository_ids", Word::Array(list)) => !list.is_empty(),
-                _ => false,
-            }
+        Word::Object(entries) => entries.iter().any(|(k, v)| match (k.as_str(), v) {
+            ("repository", Word::Text(t)) => !t.is_empty(),
+            ("repository_ids", Word::Array(list)) => !list.is_empty(),
+            _ => false,
         }),
         _ => false,
     }
@@ -900,12 +903,10 @@ mod tests {
     }
 
     fn perms(pairs: &[(&str, &str)]) -> Word {
-        obj(
-            pairs
-                .iter()
-                .map(|(n, l)| (*n, Word::Text(l.to_string())))
-                .collect(),
-        )
+        obj(pairs
+            .iter()
+            .map(|(n, l)| (*n, Word::Text(l.to_string())))
+            .collect())
     }
 
     fn installation_body(granted: &[(&str, &str)]) -> Vec<u8> {
@@ -969,7 +970,10 @@ mod tests {
         let rendered = tok.render(&r, &v, &t).expect("the mint renders");
         assert_eq!(rendered.path, "/v9/installations/12345/access_tokens");
         let body = String::from_utf8(rendered.body.clone().unwrap()).unwrap();
-        assert!(body.contains("acme/widgets"), "the mint names the repository");
+        assert!(
+            body.contains("acme/widgets"),
+            "the mint names the repository"
+        );
         assert!(body.contains("\"contents\":\"write\""));
         // The record is the template, never the filled path.
         assert_eq!(tok.record(), "POST /v9/installations/{grant}/access_tokens");
@@ -979,7 +983,10 @@ mod tests {
         assert!(t.secret("token").is_some(), "the call holds the token");
         assert_eq!(t.number("project-id"), Some(99));
         let shown = String::from_utf8(shown).unwrap();
-        assert!(shown.contains("expires_at"), "the component sees its end: {shown}");
+        assert!(
+            shown.contains("expires_at"),
+            "the component sees its end: {shown}"
+        );
         assert!(
             !shown.contains("ghs_ABCdef123"),
             "the component never sees the token"
@@ -1007,7 +1014,10 @@ mod tests {
             body.contains("\"packages\":\"read\""),
             "the lower of full and granted is sent: {body}"
         );
-        assert!(body.contains("\"contents\":\"write\""), "the rest goes at full's word");
+        assert!(
+            body.contains("\"contents\":\"write\""),
+            "the rest goes at full's word"
+        );
     }
 
     #[test]
@@ -1032,7 +1042,10 @@ mod tests {
         installation_row()
             .take(&r, &v, &mut t, now(), 200, &installation_body(&granted))
             .expect("the grant is read");
-        assert!(token_row().render(&r, &v, &t).is_err(), "no body is rendered for a token that could not write");
+        assert!(
+            token_row().render(&r, &v, &t).is_err(),
+            "no body is rendered for a token that could not write"
+        );
     }
 
     #[test]
@@ -1052,8 +1065,10 @@ mod tests {
             }
             let mut t = Taken::default();
             read_grant(&v, &mut t);
-            let mut answer: Vec<(&str, &str)> =
-                table.iter().map(|(n, l)| (n.as_str(), l.as_str())).collect();
+            let mut answer: Vec<(&str, &str)> = table
+                .iter()
+                .map(|(n, l)| (n.as_str(), l.as_str()))
+                .collect();
             let wider = (name.as_str(), levels[at + 1]);
             let entry = answer.iter_mut().find(|(n, _)| *n == name).expect("name");
             *entry = wider;
@@ -1106,8 +1121,14 @@ mod tests {
         assert!(String::from_utf8_lossy(&shown).contains("gone"));
         // The row was sent once, whatever its answer was: a second
         // sending is refused even with a good answer behind it.
-        let again =
-            installation_row().take(&r, &v, &mut t, now(), 200, &installation_body(&full_grant()));
+        let again = installation_row().take(
+            &r,
+            &v,
+            &mut t,
+            now(),
+            200,
+            &installation_body(&full_grant()),
+        );
         assert_eq!(again.unwrap_err(), Unproved::Shape, "no row is sent twice");
     }
 
@@ -1117,11 +1138,28 @@ mod tests {
         let v = values();
         let mut t = Taken::default();
         installation_row()
-            .take(&r, &v, &mut t, now(), 200, &installation_body(&full_grant()))
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                200,
+                &installation_body(&full_grant()),
+            )
             .expect("once");
-        let again = installation_row()
-            .take(&r, &v, &mut t, now(), 200, &installation_body(&full_grant()));
-        assert_eq!(again.unwrap_err(), Unproved::Shape, "a row sent is never taken again");
+        let again = installation_row().take(
+            &r,
+            &v,
+            &mut t,
+            now(),
+            200,
+            &installation_body(&full_grant()),
+        );
+        assert_eq!(
+            again.unwrap_err(),
+            Unproved::Shape,
+            "a row sent is never taken again"
+        );
     }
 
     #[test]
@@ -1131,7 +1169,14 @@ mod tests {
         let mut t = Taken::default();
         read_grant(&v, &mut t);
         let err = token_row()
-            .take(&r, &v, &mut t, now(), 200, b"{\"token\":\"a\",\"token\":\"b\"}")
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                200,
+                b"{\"token\":\"a\",\"token\":\"b\"}",
+            )
             .expect_err("a name twice is no answer");
         assert_eq!(err, Unproved::Shape);
     }
@@ -1182,12 +1227,16 @@ mod tests {
         // Past the hour.
         let (v, mut t) = minted();
         let body = token_body_with(("expires_at", Word::Text("2026-12-31T23:59:59Z".to_string())));
-        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("past is expired");
+        let err = token_row()
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect_err("past is expired");
         assert_eq!(err, Unproved::Expired);
         // More than a day ahead.
         let (v, mut t) = minted();
         let body = token_body_with(("expires_at", Word::Text("2027-01-03T00:00:00Z".to_string())));
-        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("a week is no hour");
+        let err = token_row()
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect_err("a week is no hour");
         assert_eq!(err, Unproved::Expired);
         // A number of seconds, the same rule.
         let mut tok = token_row();
@@ -1199,11 +1248,14 @@ mod tests {
             .insert("lasts".to_string(), word_member(&["expires_in"]));
         let (v, mut t) = minted();
         let body = token_body_with(("expires_in", Word::Number(Number::Pos(90_000))));
-        let err = tok.take(&r, &v, &mut t, now(), 200, &body).expect_err("above a day is expired");
+        let err = tok
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect_err("above a day is expired");
         assert_eq!(err, Unproved::Expired);
         let (v, mut t) = minted();
         let body = token_body_with(("expires_in", Word::Number(Number::Pos(3_600))));
-        tok.take(&r, &v, &mut t, now(), 200, &body).expect("an hour is held");
+        tok.take(&r, &v, &mut t, now(), 200, &body)
+            .expect("an hour is held");
         assert_eq!(t.number("lasts"), Some(3_600));
     }
 
@@ -1224,7 +1276,9 @@ mod tests {
             ("permissions", perms(&full_grant())),
             ("expires_at", Word::Text(UNTIL.to_string())),
         ]));
-        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("a space is no token");
+        let err = token_row()
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect_err("a space is no token");
         assert_eq!(err, Unproved::Secret);
         // A key that is no key.
         let mut tok = token_row();
@@ -1232,7 +1286,9 @@ mod tests {
         tok.answer.as_mut().unwrap().show = Some(vec![]);
         let (v, mut t) = minted();
         let body = json::write(&obj(vec![("pem", Word::Text("not-a-key".to_string()))]));
-        let err = tok.take(&r, &v, &mut t, now(), 200, &body).expect_err("no BEGIN is no key");
+        let err = tok
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect_err("no BEGIN is no key");
         assert_eq!(err, Unproved::Secret);
     }
 
@@ -1252,7 +1308,9 @@ mod tests {
             ("permissions", perms(&full_grant())),
             ("expires_at", Word::Text(UNTIL.to_string())),
         ]));
-        let err = token_row().take(&r, &v, &mut t, now(), 200, &body).expect_err("another repository");
+        let err = token_row()
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect_err("another repository");
         assert_eq!(err, Unproved::Project);
         // In any case it is the call's own.
         let (v, mut t) = minted();
@@ -1268,7 +1326,9 @@ mod tests {
             ("permissions", perms(&full_grant())),
             ("expires_at", Word::Text(UNTIL.to_string())),
         ]));
-        token_row().take(&r, &v, &mut t, now(), 200, &body).expect("the case is none of the proof");
+        token_row()
+            .take(&r, &v, &mut t, now(), 200, &body)
+            .expect("the case is none of the proof");
     }
 
     #[test]
@@ -1276,16 +1336,31 @@ mod tests {
         let r = reach();
         let v = values();
         let row = conversion_row();
-        let rendered = row.render(&r, &v, &Taken::default()).expect("the code fills its path");
-        assert!(rendered.path.contains("CODE-9_x"), "the path holds the code");
+        let rendered = row
+            .render(&r, &v, &Taken::default())
+            .expect("the code fills its path");
+        assert!(
+            rendered.path.contains("CODE-9_x"),
+            "the path holds the code"
+        );
         assert_eq!(row.record(), "POST /v9/setups/{code}/conversion");
-        assert!(!row.record().contains("CODE"), "the record is the template (3.6)");
+        assert!(
+            !row.record().contains("CODE"),
+            "the record is the template (3.6)"
+        );
         let mut t = Taken::default();
         let body = json::write(&obj(vec![
             ("token", Word::Text("ghp_person123".to_string())),
-            ("account", obj(vec![("id", Word::Number(Number::Pos(4))), ("login", Word::Text("janit".to_string()))])),
+            (
+                "account",
+                obj(vec![
+                    ("id", Word::Number(Number::Pos(4))),
+                    ("login", Word::Text("janit".to_string())),
+                ]),
+            ),
         ]));
-        row.take(&r, &v, &mut t, now(), 200, &body).expect("the person's token is taken");
+        row.take(&r, &v, &mut t, now(), 200, &body)
+            .expect("the person's token is taken");
         assert!(t.secret("token").is_some());
         assert_eq!(t.text("account-login"), Some("janit"));
     }
@@ -1311,28 +1386,42 @@ mod tests {
         let r = reach();
         let v = values();
         let row = exchange_row();
-        let rendered = row.render(&r, &v, &Taken::default()).expect("the exchange renders");
+        let rendered = row
+            .render(&r, &v, &Taken::default())
+            .expect("the exchange renders");
         let body = String::from_utf8(rendered.body.unwrap()).unwrap();
         assert!(body.contains("\"client_id\":\"Iv1.abc\""));
-        assert!(body.contains("\"client_secret\":\"secRET123\""), "the holder fills the secret, not the component");
+        assert!(
+            body.contains("\"client_secret\":\"secRET123\""),
+            "the holder fills the secret, not the component"
+        );
         assert!(body.contains("CODE-9_x"));
         assert!(!row.record().contains("CODE"), "no code in the record");
         assert_eq!(row.record(), "POST /v9/login/oauth/access_token");
         // Without the holder's client the row is not sent at all.
         let mut bare = values();
         bare.client = None;
-        assert!(row.render(&r, &bare, &Taken::default()).is_err(), "no client, no exchange");
+        assert!(
+            row.render(&r, &bare, &Taken::default()).is_err(),
+            "no client, no exchange"
+        );
         // A code of no code's shape refuses the render whole.
         let mut wild = values();
         wild.code = Some(Secret::new("has space".to_string()));
-        assert!(row.render(&r, &wild, &Taken::default()).is_err(), "a code with a space is no code");
+        assert!(
+            row.render(&r, &wild, &Taken::default()).is_err(),
+            "a code with a space is no code"
+        );
     }
 
     #[test]
     fn no_debug_shows_a_secret() {
         let v = values();
         let said = format!("{v:?}");
-        assert!(!said.contains("secRET123"), "the client secret is no debug word");
+        assert!(
+            !said.contains("secRET123"),
+            "the client secret is no debug word"
+        );
         assert!(!said.contains("CODE-9_x"), "the code is no debug word");
         assert!(said.contains("project"), "the debug names the members");
         let r = reach();

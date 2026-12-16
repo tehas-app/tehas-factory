@@ -23,9 +23,9 @@
 //! The links and the form of the entry are the entry's, never the
 //! plugin's: [`pages`] renders them.
 
+pub mod edge;
 #[cfg(test)]
 mod laws;
-pub mod edge;
 pub mod pages;
 mod search;
 
@@ -640,7 +640,15 @@ const SECRET_WORDS: [&str; 3] = ["token", "key", "client-secret"];
 /// The scope words a row may name in `grants`. `cycle` and
 /// `cycle-merge` stay listed because the port names them; a scope with
 /// no row is refused.
-const SCOPES: [&str; 7] = ["full", "cycle", "cycle-merge", "session", "read", "files", "agent"];
+const SCOPES: [&str; 7] = [
+    "full",
+    "cycle",
+    "cycle-merge",
+    "session",
+    "read",
+    "files",
+    "agent",
+];
 
 /// The variables a page may hold, and no other (H21).
 const PAGE_VARS: [&str; 5] = ["owner", "login", "client-id", "back", "state"];
@@ -1119,7 +1127,9 @@ impl Reach {
                     continue;
                 }
                 if !WRITES.contains(&row.method.as_str()) {
-                    return Err(format!("{at} puts the holder secret {name} in no write (H19)"));
+                    return Err(format!(
+                        "{at} puts the holder secret {name} in no write (H19)"
+                    ));
                 }
                 let holder = row
                     .body
@@ -1134,10 +1144,10 @@ impl Reach {
                 // H15's one exception: the rows of identity.standing are
                 // of credential factory, answer that method alone, and
                 // take login, level and account-id.
-                if row.credential != Class::Factory
-                    || !row.methods.iter().all(|m| m == STANDING)
-                {
-                    return Err(format!("{at} answers {STANDING} as no factory row of it alone"));
+                if row.credential != Class::Factory || !row.methods.iter().all(|m| m == STANDING) {
+                    return Err(format!(
+                        "{at} answers {STANDING} as no factory row of it alone"
+                    ));
                 }
                 let Some(a) = &row.answer else {
                     return Err(format!("{at} answers {STANDING} with no answer to read"));
@@ -1241,7 +1251,9 @@ impl Reach {
             return Err("the mint has no row that takes a token (H17)".to_string());
         };
         if granted[0] >= first_token {
-            return Err("the row that takes granted is not sent before the token row (H17)".to_string());
+            return Err(
+                "the row that takes granted is not sent before the token row (H17)".to_string(),
+            );
         }
         Ok(())
     }
@@ -1313,7 +1325,9 @@ impl Reach {
         let has_id = a.take.contains_key("account-id");
         let has_login = a.take.contains_key("account-login");
         if has_id != has_login {
-            return Err(format!("{at} takes half an account: an account has an id and a login"));
+            return Err(format!(
+                "{at} takes half an account: an account has an id and a login"
+            ));
         }
         Ok(())
     }
@@ -1321,14 +1335,19 @@ impl Reach {
     /// The laws of the App's credential shape (H22's first word).
     fn check_app(&self, at: &str, a: &AppSpec) -> Result<(), String> {
         if a.assertion != "jwt-rs256" {
-            return Err(format!("{at} asserts with no assertion the holder signs: {}", a.assertion));
+            return Err(format!(
+                "{at} asserts with no assertion the holder signs: {}",
+                a.assertion
+            ));
         }
         if a.levels.is_empty() || a.levels.len() > WORDS_MAX || a.levels.iter().any(|l| !is_word(l))
         {
             return Err(format!("{at} names no levels of its own"));
         }
         if a.levels[0] != "read" {
-            return Err(format!("{at} has no read as the first word of levels (H22)"));
+            return Err(format!(
+                "{at} has no read as the first word of levels (H22)"
+            ));
         }
         for (name, level) in &a.beside {
             if !is_word(name) || !is_word(level) {
@@ -1346,14 +1365,18 @@ impl Reach {
         g: &BTreeMap<String, BTreeMap<String, String>>,
     ) -> Result<(), String> {
         let Some(app) = &row.app else {
-            return Err(format!("{at} holds grants with no app to rank their levels"));
+            return Err(format!(
+                "{at} holds grants with no app to rank their levels"
+            ));
         };
         for (scope, perms) in g {
             if !SCOPES.contains(&scope.as_str()) {
                 return Err(format!("{at} grants no named scope: {scope}"));
             }
             if perms.is_empty() || perms.len() > 16 {
-                return Err(format!("{at} scope {scope} holds no permissions of one to sixteen"));
+                return Err(format!(
+                    "{at} scope {scope} holds no permissions of one to sixteen"
+                ));
             }
             for (name, level) in perms {
                 if !is_word(name) || !is_word(level) {
@@ -1469,11 +1492,13 @@ impl Reach {
                 if s.contains(NO_PAGE_SECRET) {
                     return Err(format!("{at} page {name} names the client secret (H21)"));
                 }
-                for v in page_braces(s)
-                    .ok_or_else(|| format!("{at} page {name} holds braces it does not close: {s}"))?
-                {
+                for v in page_braces(s).ok_or_else(|| {
+                    format!("{at} page {name} holds braces it does not close: {s}")
+                })? {
                     if !PAGE_VARS.contains(&v) {
-                        return Err(format!("{at} page {name} holds no page variable: {v} (H21)"));
+                        return Err(format!(
+                            "{at} page {name} holds no page variable: {v} (H21)"
+                        ));
                     }
                 }
             }
@@ -1773,16 +1798,14 @@ fn is_page_host(s: &str) -> bool {
         && !s.starts_with('.')
         && !s.ends_with('.')
         && matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit())
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
 }
 
 /// A scope marker (3.2's `scope`): a string that is exactly `{word}`,
 /// body only; it becomes the object of the scope's permissions.
 pub fn is_scope(s: &str) -> bool {
-    s.starts_with('{')
-        && s.ends_with('}')
-        && s.len() > 2
-        && is_word(&s[1..s.len() - 1])
+    s.starts_with('{') && s.ends_with('}') && s.len() > 2 && is_word(&s[1..s.len() - 1])
 }
 
 /// Whether a body's text holds `needle` whole: the whole value, not a

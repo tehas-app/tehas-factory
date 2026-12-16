@@ -5,7 +5,7 @@
 //! the gateway must judge alike.
 
 use super::{
-    Answer, AnswerIdentity, Answers, Asked, AppSpec, Authored, Chosen, Class, Exact, Fit, Form,
+    Answer, AnswerIdentity, Answers, AppSpec, Asked, Authored, Chosen, Class, Exact, Fit, Form,
     Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source, StandingLevel,
     Var,
 };
@@ -79,8 +79,13 @@ fn exact_search() -> Exact {
         credential: Class::Person,
         search: Some(true),
         methods: words(&["depot.seek"]),
-at: None,        answer: None,        app: None,        grants: None,        needs: None,        pages: None,        form: None,
-
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
     }
 }
 
@@ -112,8 +117,13 @@ fn exact_marks() -> Exact {
         credential: Class::Factory,
         search: None,
         methods: words(&["depot.marks"]),
-at: None,        answer: None,        app: None,        grants: None,        needs: None,        pages: None,        form: None,
-
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
     }
 }
 
@@ -560,7 +570,10 @@ fn a_h15_row_of_taken_credential_is_in_credentials_methods_alone() {
     let mut r = credential_rows();
     r.exact[3].credential = Class::Taken;
     r.exact[3].methods = words(&["depot.seek"]);
-    assert!(r.check().is_err(), "a row of taken credential answers no depot port (H15)");
+    assert!(
+        r.check().is_err(),
+        "a row of taken credential answers no depot port (H15)"
+    );
     let mut r = credential_rows();
     r.exact[3].methods = words(&["credentials.mint", "depot.seek"]);
     assert!(
@@ -569,7 +582,9 @@ fn a_h15_row_of_taken_credential_is_in_credentials_methods_alone() {
     );
     // A variable taken from an earlier answer makes the row one too.
     let mut r = credential_rows();
-    r.exact[1].vars.insert("token_of".to_string(), var("word", Source::Taken));
+    r.exact[1]
+        .vars
+        .insert("token_of".to_string(), var("word", Source::Taken));
     assert!(
         r.check().is_err(),
         "a depot row holds no taken variable (H15)"
@@ -583,7 +598,9 @@ fn a_h15_row_of_taken_credential_is_in_credentials_methods_alone() {
     );
     // A credential row holds no adapter variable.
     let mut r = credential_rows();
-    r.exact[2].vars.insert("flavour".to_string(), var("word", Source::Adapter));
+    r.exact[2]
+        .vars
+        .insert("flavour".to_string(), var("word", Source::Adapter));
     assert!(
         r.check().is_err(),
         "the adapter names no part of a credential row (H15)"
@@ -616,7 +633,10 @@ fn a_h16_row_that_takes_a_secret_names_what_is_shown() {
     // The token is a secret: without a show the row is refused.
     let mut r = credential_rows();
     r.exact[3].answer.as_mut().unwrap().show = None;
-    assert!(r.check().is_err(), "a row that takes a token names no show (H16)");
+    assert!(
+        r.check().is_err(),
+        "a row that takes a token names no show (H16)"
+    );
     // No shown word is the first member of a taken secret.
     let mut r = credential_rows();
     r.exact[3].answer.as_mut().unwrap().show = Some(words(&["token"]));
@@ -643,7 +663,10 @@ fn a_h17_token_row_takes_the_project_the_permissions_and_an_end() {
     }
     let mut r = credential_rows();
     r.exact[3].answer.as_mut().unwrap().take.remove("until");
-    assert!(r.check().is_err(), "a token with no end is kept forever (H17)");
+    assert!(
+        r.check().is_err(),
+        "a token with no end is kept forever (H17)"
+    );
 }
 
 #[test]
@@ -662,13 +685,19 @@ fn a_h17_granted_row_is_app_names_the_instance_and_precedes() {
     // It is sent before the token row: rows keep their order.
     let mut r = credential_rows();
     r.exact.swap(2, 3);
-    assert!(r.check().is_err(), "the grant is read after the token (H17)");
+    assert!(
+        r.check().is_err(),
+        "the grant is read after the token (H17)"
+    );
     // And there is one.
     let mut r = credential_rows();
     let mut again = installation_row();
     again.path = "/v9/yards/{owner}/sheds/{name}/installations".to_string();
     r.exact.push(again);
-    assert!(r.check().is_err(), "the mint has two rows that take granted (H17)");
+    assert!(
+        r.check().is_err(),
+        "the mint has two rows that take granted (H17)"
+    );
     // A mint with no grants, no app or no needs is unsupported.
     let mut r = credential_rows();
     r.exact[3].grants = None;
@@ -676,7 +705,10 @@ fn a_h17_granted_row_is_app_names_the_instance_and_precedes() {
     assert!(r.check().is_err(), "a mint without grants is refused (H17)");
     let mut r = credential_rows();
     r.exact[3].app = None;
-    assert!(r.check().is_err(), "a mint without the app is refused (H17)");
+    assert!(
+        r.check().is_err(),
+        "a mint without the app is refused (H17)"
+    );
 }
 
 #[test]
@@ -684,10 +716,7 @@ fn a_h19_holder_secret_goes_into_the_body_of_a_write_alone() {
     // A holder secret on a read is refused.
     let mut r = credential_rows();
     r.exact[5].method = "GET".to_string();
-    assert!(
-        r.check().is_err(),
-        "a holder secret rides no read (H19)"
-    );
+    assert!(r.check().is_err(), "a holder secret rides no read (H19)");
     // On a write it must sit in the body the host fills, whole.
     let mut r = credential_rows();
     r.exact[5].body = Some(shape_map(&[("note", "x")]));
@@ -758,10 +787,7 @@ fn a_h21_page_holds_the_five_variables_and_names_no_secret() {
         .as_mut()
         .unwrap()
         .path = "/{repo}".to_string();
-    assert!(
-        r.check().is_err(),
-        "no repository walks a page (H21)"
-    );
+    assert!(r.check().is_err(), "no repository walks a page (H21)");
     // The client secret is in no page.
     let mut r = credential_rows();
     r.exact[2]
@@ -773,10 +799,7 @@ fn a_h21_page_holds_the_five_variables_and_names_no_secret() {
         .unwrap()
         .query
         .insert("secret".to_string(), "{client-secret}".to_string());
-    assert!(
-        r.check().is_err(),
-        "a page names the client secret (H21)"
-    );
+    assert!(r.check().is_err(), "a page names the client secret (H21)");
     // A query key binds no variable.
     let mut r = credential_rows();
     r.exact[2]
@@ -788,10 +811,7 @@ fn a_h21_page_holds_the_five_variables_and_names_no_secret() {
         .unwrap()
         .query
         .insert("{state}".to_string(), "x".to_string());
-    assert!(
-        r.check().is_err(),
-        "a variable binds no query key (H21)"
-    );
+    assert!(r.check().is_err(), "a variable binds no query key (H21)");
     // And in no form.
     let mut r = credential_rows();
     r.exact[2].form.as_mut().unwrap().body = shape_map(&[("secret", "{client-secret}")]);
@@ -842,10 +862,7 @@ fn a_h22_first_word_of_levels_is_read_and_soft_scopes_do_not_write() {
             ("statuses", "read"),
         ]),
     );
-    assert!(
-        r.check().is_err(),
-        "a session holds no third word (H22)"
-    );
+    assert!(r.check().is_err(), "a session holds no third word (H22)");
 }
 
 #[test]
@@ -862,7 +879,9 @@ fn a_h23_needs_is_within_full_and_holds_the_rest() {
     let mut r = credential_rows();
     {
         let g = r.exact[2].grants.as_mut().unwrap();
-        g.get_mut("full").unwrap().insert("reactions".to_string(), "read".to_string());
+        g.get_mut("full")
+            .unwrap()
+            .insert("reactions".to_string(), "read".to_string());
         g.insert("agent".to_string(), text(&[("reactions", "read")]));
     }
     assert!(
@@ -906,11 +925,13 @@ fn an_answer_takes_no_undesignated_word() {
 #[test]
 fn an_answer_takes_half_an_account_as_no_account() {
     let mut r = credential_rows();
-    r.exact[4].answer.as_mut().unwrap().take.remove("account-login");
-    assert!(
-        r.check().is_err(),
-        "an account has an id and a login"
-    );
+    r.exact[4]
+        .answer
+        .as_mut()
+        .unwrap()
+        .take
+        .remove("account-login");
+    assert!(r.check().is_err(), "an account has an id and a login");
 }
 
 #[test]
@@ -931,7 +952,10 @@ fn an_at_is_one_to_four_members_and_a_lone_zero() {
     r.exact[2].at = Some(vec![]);
     assert!(r.check().is_err(), "no at of none");
     let mut r = credential_rows();
-    r.exact[2].at = Some(vec![Member::Word("installation".to_string()), Member::Zero(0)]);
+    r.exact[2].at = Some(vec![
+        Member::Word("installation".to_string()),
+        Member::Zero(0),
+    ]);
     assert!(r.check().is_err(), "a zero is no member beside others");
     let mut r = credential_rows();
     r.exact[2].at = Some(vec![Member::Zero(0)]);
@@ -963,7 +987,10 @@ fn the_sign_in_link_is_built_from_the_rows_pages() {
         "the callback is escaped as it goes: {link}"
     );
     assert!(link.contains("state=STATE123"), "{link}");
-    assert!(link.contains("allow_signup=false"), "no sign-up is offered: {link}");
+    assert!(
+        link.contains("allow_signup=false"),
+        "no sign-up is offered: {link}"
+    );
     assert!(
         super::pages::sign_in(&r, "bad id", "https://host.test/cb", "S1").is_err(),
         "a space is no client value"
@@ -976,9 +1003,18 @@ fn the_sign_in_link_is_built_from_the_rows_pages() {
         super::pages::sign_in(&r, "Iv1.abc", "https://host.test/cb", "").is_err(),
         "no empty state"
     );
-    assert!(super::pages::install(&r, "tehas").is_ok(), "the install link by slug");
-    assert!(super::pages::new_app(&r, "acme", true).is_ok(), "the group's form");
-    assert!(super::pages::app_page(&r, "acme", "tehas", true).is_ok(), "the app's own page");
+    assert!(
+        super::pages::install(&r, "tehas").is_ok(),
+        "the install link by slug"
+    );
+    assert!(
+        super::pages::new_app(&r, "acme", true).is_ok(),
+        "the group's form"
+    );
+    assert!(
+        super::pages::app_page(&r, "acme", "tehas", true).is_ok(),
+        "the app's own page"
+    );
     assert!(super::pages::home(&r, "acme").is_ok(), "the home page");
     assert!(super::pages::form(&r).is_some(), "the wizard has a form");
 }
