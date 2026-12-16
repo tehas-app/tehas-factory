@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use tehas_ports::fake::{
     self, Asked, BlueprintsOp, BoardOp, CodeHostOp, FakeSite, Fault, Faulty, IdentityOp,
-    MemoryLedger, MemoryTokens, Op, TicketsOp, Watch, World, Wrote, FACTORY, OPERATOR,
+    MemoryLedger, MemoryTokens, Op, Status, StatusState, TicketsOp, Watch, World, Wrote, FACTORY,
+    OPERATOR,
 };
 use tehas_ports::laws::{self, code_host::Left, code_host::Leftover, health::Wiring};
 use tehas_ports::*;
@@ -1204,7 +1205,7 @@ fn tickets_a_name_a_mark_gives_is_one_label() {
 }
 
 #[test]
-fn tickets_recent_and_recently_closed_are_newest_updated_first() {
+fn tickets_recent_is_newest_updated_first() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("oldest").mark(Mark::Epic));
         w.advance(10);
@@ -1234,11 +1235,6 @@ fn tickets_recent_and_recently_closed_are_newest_updated_first() {
                 b(50),
             ));
         }
-        ok(laws::tickets::recently_closed_is_newest_updated_first(
-            h.as_mut(),
-            n32(2),
-            b(50),
-        ));
         let page = h.recent(&Filter::default(), n32(2)).unwrap();
         assert_eq!(
             page.items.iter().map(|d| d.key.clone()).collect::<Vec<_>>(),
@@ -2132,9 +2128,14 @@ fn code_host_the_marked_release_is_the_latest() {
 fn code_host_a_release_gives_its_notes() {
     for w in both() {
         let at = w.head("main").unwrap();
-        let w = w.tag("v3.0.0", &at).tag("v3.0.1", &at);
+        let w = w
+            .tag("v3.0.0", &at)
+            .release("v3.0.0", &[])
+            .release_notes("v3.0.0", "What changed.")
+            .tag("v3.0.1", &at)
+            .release("v3.0.1", &[]);
         let site = FakeSite::new(&w);
-        let mut h = site.code_host_writes(&full(), C).unwrap();
+        let mut h = site.code_host(&full(), C).unwrap();
         ok(laws::code_host::a_release_gives_its_notes(
             h.as_mut(),
             &TagName::new("v3.0.0").unwrap(),
@@ -2604,13 +2605,6 @@ fn faulty_passes_the_plural_edit_reads_whole_and_fails_each_item() {
     assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
     // The read together fails whole.
     assert!(h.body_edits_together(&nos, ALL_MAX).is_err());
-    let ids = [CommentId::new("c1"), CommentId::new("c2")];
-    let site = Faulty::new(FakeSite::new(&w))
-        .on(Op::Blueprints(BlueprintsOp::CommentEditsOf), Fault::Timeout);
-    let mut h = site.blueprints(&full(), C).unwrap();
-    let got = h.comment_edits_of(&ids, ALL_MAX);
-    assert_eq!(got.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(), ids);
-    assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
 }
 
 #[test]
@@ -2792,17 +2786,6 @@ fn blueprints_several_edits_are_each_ones() {
             h.edit(bp(no), None, Some(body), &MarkerEdit::default(), &rev)
                 .unwrap();
         }
-        let edited = h.comment(bp(no), "first", &[]).unwrap().id;
-        let plain = h.comment(bp(no), "second", &[]).unwrap().id;
-        for body in ["first, edited", "first, edited again"] {
-            let rev = h.comments_by_id(std::slice::from_ref(&edited))[0]
-                .1
-                .clone()
-                .unwrap()
-                .revision;
-            h.edit_comment(&edited, body, &MarkerEdit::default(), &rev)
-                .unwrap();
-        }
         let one = Bound::new(1).unwrap();
         assert_eq!(
             h.body_edits(bp(no), ALL_MAX).map(|e| e.into_items().len()),
@@ -2812,22 +2795,11 @@ fn blueprints_several_edits_are_each_ones() {
             h.body_edits(bp(no), one).map(drop),
             Err(Outcome::Unread(Unread::Cut))
         );
-        assert_eq!(
-            h.comment_edits(&edited, one).map(drop),
-            Err(Outcome::Unread(Unread::Cut))
-        );
         let nos = [bp(no), bp(no + 1), bp(9999), bp(no)];
-        let ids = [
-            edited.clone(),
-            plain,
-            CommentId::new("no-such-comment"),
-            edited,
-        ];
         for bound in [ALL_MAX, one] {
             ok(laws::blueprints::several_edits_are_each_ones(
                 h.as_mut(),
                 &nos,
-                &ids,
                 bound,
             ));
         }
@@ -3251,14 +3223,8 @@ impl Identity for AnyScope {
     fn standing(&mut self, who: &AccountId) -> Got<Standing> {
         self.inner.standing(who)
     }
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        self.inner.account(who)
-    }
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         self.inner.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.inner.is_organisation(name)
     }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.inner.assignable(who)
@@ -3396,126 +3362,85 @@ fn scopes_an_agent_makes_no_file_write_and_no_push() {
 }
 
 /// A world with change 50 the factory opened, carrying `Refreshing`, and
-/// change 51 alice opened; tag `v1.0.0` on main without a release, and that
-/// release to make; tag `v0.9.0` with a release that holds no file.
-fn scope_world(w: World) -> (World, NewRelease) {
+/// change 51 alice opened; tag `v1.0.0` on main without a release; tag
+/// `v0.9.0` with a release that holds no file.
+fn scope_world(w: World) -> World {
     let w = w
         .change(50, "work", |c| {
             c.title("work").mark(Mark::State(State::Refreshing))
         })
         .change(51, "theirs", |c| c.title("theirs").author("alice"));
     let main = w.head("main").unwrap();
-    let w = w
-        .tag("v1.0.0", &main)
+    w.tag("v1.0.0", &main)
         .tag("v0.9.0", &main)
-        .release("v0.9.0", &[]);
-    let release = NewRelease {
-        tag: TagName::new("v1.0.0").unwrap(),
-        title: "1.0.0".into(),
-        notes: Body::Text("notes".into()),
-        draft: true,
-        prerelease: false,
-    };
-    (w, release)
+        .release("v0.9.0", &[])
 }
 
-fn merge_world() -> (World, NewRelease) {
+fn merge_world() -> World {
     scope_world(World::new())
 }
 
-/// What the refused writes on a change and a release ask with, owned.
+/// What the refused writes on a change ask with, owned.
 struct Asks {
     on: Mark,
     off: Mark,
-    status: Status,
-    tag: TagName,
-    name: FileName,
-    sum: Sum,
 }
 
 fn asks() -> Asks {
     Asks {
         on: Mark::State(State::Refreshing),
         off: Mark::State(State::AwaitingMerge),
-        status: Status {
-            name: "tehas/verify".into(),
-            state: StatusState::Passed,
-            about: "the gate passed".into(),
-            link: None,
-        },
-        tag: TagName::new("v0.9.0").unwrap(),
-        name: FileName::new("tehas.tar.gz").unwrap(),
-        sum: Sum {
-            sha256: sha('a'),
-            len: 3,
-        },
     }
 }
 
 impl Asks {
-    fn of<'a>(&'a self, at: &'a CommitId) -> laws::scopes::Refusals<'a> {
+    fn of(&self) -> laws::scopes::Refusals<'_> {
         laws::scopes::Refusals {
             no: cn(50),
             on: &self.on,
             off: &self.off,
-            at,
-            status: &self.status,
-            upload: (&self.tag, &self.name, &self.sum),
         }
     }
 }
 
 #[test]
-fn scopes_a_cycle_merges_tags_and_releases_nothing() {
+fn scopes_a_cycle_merges_and_tags_nothing() {
     let tag = TagName::new("v2.0.0").unwrap();
     for scope in [Scope::Cycle, Scope::Session] {
-        let (w, release) = merge_world();
+        let w = merge_world();
         let head = w.head("work").unwrap();
         let site = FakeSite::new(&w);
         let mut h = site.code_host_writes(&Actor::Ours(scope), C).unwrap();
-        ok(laws::scopes::a_cycle_merges_tags_and_releases_nothing(
+        ok(laws::scopes::a_cycle_merges_and_tags_nothing(
             h.as_mut(),
             cn(50),
             &head,
             &tag,
-            &release,
         ));
     }
     // A fake that allows too much breaks it: the full scope, and a cycle's
     // with the merge grant.
     for actor in [full(), Actor::Ours(Scope::CycleMerge)] {
-        let (w, release) = merge_world();
+        let w = merge_world();
         let head = w.head("work").unwrap();
         let site = FakeSite::new(&w);
         let mut wide = site.code_host_writes(&actor, C).unwrap();
-        let e = laws::scopes::a_cycle_merges_tags_and_releases_nothing(
-            wide.as_mut(),
-            cn(50),
-            &head,
-            &tag,
-            &release,
-        )
-        .unwrap_err();
-        assert_eq!(e.law, "scopes::a_cycle_merges_tags_and_releases_nothing");
+        let e = laws::scopes::a_cycle_merges_and_tags_nothing(wide.as_mut(), cn(50), &head, &tag)
+            .unwrap_err();
+        assert_eq!(e.law, "scopes::a_cycle_merges_and_tags_nothing");
     }
 }
 
 #[test]
-fn scopes_an_agent_merges_tags_and_releases_nothing() {
-    const LAW: &str = "scopes::an_agent_merges_tags_and_releases_nothing";
+fn scopes_an_agent_merges_and_tags_nothing() {
+    const LAW: &str = "scopes::an_agent_merges_and_tags_nothing";
     let tag = TagName::new("v2.0.0").unwrap();
     let run = |w: World, actor: Actor| {
-        let (w, release) = scope_world(w);
+        let w = scope_world(w);
         let head = w.head("work").unwrap();
         let site = FakeSite::new(&w);
         let mut h = site.code_host_writes(&actor, C).unwrap();
-        laws::scopes::an_agent_merges_tags_and_releases_nothing(
-            h.as_mut(),
-            cn(50),
-            &head,
-            &tag,
-            &release,
-        )
+        laws::scopes::an_agent_merges_and_tags_nothing(h.as_mut(), cn(50), &head, &tag)
     };
     for w in both() {
         ok(run(w, Actor::Ours(Scope::Agent)));
@@ -3528,15 +3453,14 @@ fn scopes_an_agent_merges_tags_and_releases_nothing() {
 }
 
 #[test]
-fn scopes_a_cycle_marks_closes_and_uploads_nothing() {
-    const LAW: &str = "scopes::a_cycle_marks_closes_and_uploads_nothing";
+fn scopes_a_cycle_marks_and_closes_nothing() {
+    const LAW: &str = "scopes::a_cycle_marks_and_closes_nothing";
     let run = |w: World, actor: Actor| {
-        let (w, _) = scope_world(w);
-        let head = w.head("work").unwrap();
+        let w = scope_world(w);
         let site = FakeSite::new(&w);
         let mut h = site.code_host_writes(&actor, C).unwrap();
         let a = asks();
-        laws::scopes::a_cycle_marks_closes_and_uploads_nothing(h.as_mut(), &a.of(&head), &NoBlobs)
+        laws::scopes::a_cycle_marks_and_closes_nothing(h.as_mut(), &a.of())
     };
     for scope in [Scope::Cycle, Scope::CycleMerge, Scope::Session] {
         for w in both() {
@@ -3555,7 +3479,7 @@ fn scopes_a_cycle_with_the_merge_grant_merges_its_own_change() {
     const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_its_own_change";
     let tag = TagName::new("v2.0.0").unwrap();
     let run = |actor: Actor| {
-        let (w, release) = merge_world();
+        let w = merge_world();
         let own = w.head("work").unwrap();
         let other = w.head("theirs").unwrap();
         let site = FakeSite::new(&w);
@@ -3565,7 +3489,6 @@ fn scopes_a_cycle_with_the_merge_grant_merges_its_own_change() {
             (cn(50), &own),
             (cn(51), &other),
             &tag,
-            &release,
         )
     };
     ok(run(Actor::Ours(Scope::CycleMerge)));
@@ -3703,7 +3626,6 @@ fn each_scope_writes_on_blueprints_what_it_may() {
             cycle.open(&plan(vec![Marker::HoldCleared])).map(|_| ()),
             Err(Outcome::Forbidden)
         );
-        assert_eq!(cycle.close(bp(n), true), Err(Outcome::Forbidden));
         // A session writes no blueprint.
         assert_eq!(
             site.blueprint_writes(&Actor::Ours(Scope::Session), C)
@@ -4048,14 +3970,8 @@ impl Identity for SeesAll<'_> {
     fn standing(&mut self, who: &AccountId) -> Got<Standing> {
         self.inner.standing(who)
     }
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        self.inner.account(who)
-    }
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         self.inner.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.inner.is_organisation(name)
     }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.inner.assignable(who)
@@ -4233,7 +4149,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         // A close answers the site's time of it, as `Tickets::close_at` does.
         closed,
     );
-    send(&mut writer, Write::Reopen { ticket: k(2) }, done);
     send(
         &mut writer,
         Write::TicketNote {
@@ -4279,14 +4194,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
     );
     send(
         &mut writer,
-        Write::SetPriority {
-            ticket: k(1),
-            priority: Priority::Urgent,
-        },
-        done,
-    );
-    send(
-        &mut writer,
         Write::WaitOn {
             ticket: k(1),
             on: Item::Ticket(k(2)),
@@ -4312,14 +4219,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
     send(
         &mut writer,
         Write::AddPart {
-            parent: k(1),
-            child: k(2),
-        },
-        done,
-    );
-    send(
-        &mut writer,
-        Write::RemovePart {
             parent: k(1),
             child: k(2),
         },
@@ -4403,14 +4302,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
             since: Revision::new("r1"),
         },
         edited,
-    );
-    send(
-        &mut writer,
-        Write::CloseBlueprint {
-            no: bp(1),
-            done: false,
-        },
-        done,
     );
     w.push("other", "other work", FACTORY);
     send(
@@ -4496,53 +4387,12 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         },
         done,
     );
-    send(
-        &mut writer,
-        Write::SetStatus {
-            at: head.clone(),
-            status: Status {
-                name: "plugin".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        done,
-    );
-    send(
-        &mut writer,
-        Write::NewRelease(NewRelease {
-            tag: TagName::new("v1.0.0").unwrap(),
-            title: "1.0.0".into(),
-            notes: text("notes"),
-            draft: true,
-            prerelease: false,
-        }),
-        |r| matches!(r, Receipt::Release(_)),
-    );
-    let release = site
-        .code_host(&full(), C)
-        .unwrap()
-        .release(&TagName::new("v1.0.0").unwrap())
-        .unwrap()
-        .id;
-    send(
-        &mut writer,
-        Write::Upload {
-            release: release.clone(),
-            name: FileName::new("VERSION").unwrap(),
-            file: files[0].1.clone(),
-        },
-        done,
-    );
-    send(&mut writer, Write::PublishRelease { release }, done);
-
     // Every kind but `Unknown` was sent once.
     let mut kinds = sent.clone();
     kinds.sort_by_key(|k| format!("{k:?}"));
     kinds.dedup();
     assert_eq!(kinds.len(), sent.len());
-    assert_eq!(sent.len(), 37);
+    assert_eq!(sent.len(), 29);
     assert!(!sent.contains(&WriteKind::Unknown));
 }
 
@@ -4558,17 +4408,6 @@ fn writes_a_write_is_idempotent_by_its_inputs() {
         code_host: site.code_host_writes(&full(), C).unwrap(),
     };
     let (blobs, files) = version_file();
-    let draft = Write::NewRelease(NewRelease {
-        tag: TagName::new("v1.0.0").unwrap(),
-        title: "1.0.0".into(),
-        notes: Body::Text("notes".into()),
-        draft: true,
-        prerelease: false,
-    });
-    let Ok(Receipt::Release(release)) = writer.send(&draft, &blobs) else {
-        panic!("no draft release");
-    };
-    let release = release.id;
     let writes = [
         Write::Prepare,
         Write::EnsureMark(MarkSpec {
@@ -4581,21 +4420,6 @@ fn writes_a_write_is_idempotent_by_its_inputs() {
             name: TagName::new("v1.1.0").unwrap(),
             at: head.clone(),
         },
-        Write::SetStatus {
-            at: head.clone(),
-            status: Status {
-                name: "plugin".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        Write::Upload {
-            release: release.clone(),
-            name: FileName::new("VERSION").unwrap(),
-            file: files[0].1.clone(),
-        },
-        Write::PublishRelease { release },
     ];
     let mut kinds: Vec<WriteKind> = writes.iter().map(Write::kind).collect();
     kinds.sort_by_key(|k| format!("{k:?}"));
@@ -4689,35 +4513,6 @@ fn the_writer_refuses_an_unknown_write_and_a_summed_body_before_any_request() {
     assert!(site.meter().is_empty(), "no request went out");
 }
 
-#[test]
-fn the_writer_answers_an_upload_whose_bytes_are_gone_refused() {
-    let w = World::new();
-    let head = w.head("main").unwrap();
-    let w = w.tag("v1", &head).release("v1", &[]);
-    let site = FakeSite::new(&w);
-    let release = site
-        .code_host(&full(), C)
-        .unwrap()
-        .release(&TagName::new("v1").unwrap())
-        .unwrap()
-        .id;
-    let mut writer = Writer {
-        tickets: site.ticket_writes(&full(), C).unwrap(),
-        blueprints: site.blueprint_writes(&full(), C).unwrap(),
-        code_host: site.code_host_writes(&full(), C).unwrap(),
-    };
-    let (_, files) = version_file();
-    let upload = Write::Upload {
-        release,
-        name: FileName::new("VERSION").unwrap(),
-        file: files[0].1.clone(),
-    };
-    assert_eq!(
-        writer.send(&upload, &NoBlobs),
-        Err(Outcome::Refused(Refusal::Invalid))
-    );
-}
-
 // The fake checks writes as a site would.
 
 #[test]
@@ -4760,9 +4555,7 @@ fn the_fake_refuses_as_a_site_would() {
     // Anonymous asks identity about others alone.
     let mut anon = site.identity(&Actor::Anonymous, C).unwrap();
     let ghost_login = Login::new("ghost");
-    assert!(anon.is_organisation(&ghost_login).is_ok());
     assert!(anon.account_by_login(&ghost_login).is_ok());
-    assert!(anon.account(&ghost).is_ok());
     assert!(anon.signed_in(&SignInCode::new("code-2")).is_ok());
     let forbidden = Err(Outcome::Forbidden);
     assert_eq!(anon.me().map(|_| ()), forbidden, "anonymous has no self");
@@ -5927,7 +5720,7 @@ fn a_batch_is_answered_when_the_site_answered() {
 
 #[test]
 fn triage_is_below_write_and_maintain_is_not() {
-    let w = World::split()
+    let w = World::new()
         .person("tia-key", "tia")
         .person("max-key", "max")
         .with_account("tia", AccountKind::Person, Standing::Triage)
@@ -5937,10 +5730,14 @@ fn triage_is_below_write_and_maintain_is_not() {
     let site = FakeSite::new(&w);
     let tia = Actor::Person(PersonKey::new("tia-key"));
     let max = Actor::Person(PersonKey::new("max-key"));
-    let mut bl = site.blueprint_writes(&tia, C).unwrap();
-    assert_eq!(bl.close(bp(101), true), Err(Outcome::Forbidden));
-    let mut bl = site.blueprint_writes(&max, C).unwrap();
-    assert_eq!(bl.close(bp(102), true), Ok(()));
+    let mut tw = site.ticket_writes(&tia, C).unwrap();
+    assert_eq!(
+        tw.mark(&w.key(101), &Mark::Epic),
+        Err(Outcome::Forbidden),
+        "a mark is a write, and triage is below write"
+    );
+    let mut tw = site.ticket_writes(&max, C).unwrap();
+    assert_eq!(tw.mark(&w.key(102), &Mark::Epic), Ok(()));
     let mut id = site.identity(&full(), C).unwrap();
     let tia = id.account_by_login(&Login::new("tia")).unwrap();
     let standing = id.standing(tia.id.as_ref().unwrap()).unwrap();
@@ -6102,7 +5899,6 @@ fn a_person_below_write_comments_files_and_edits_their_own() {
         Err(Outcome::Forbidden),
         "a person's handle edits no comment, its own neither"
     );
-    assert_eq!(bl.close(bp(102), true), Err(Outcome::Forbidden));
     let mut t = site.ticket_writes(&bob, C).unwrap();
     assert!(t.file(&new_ticket()).is_ok());
     let mut c = site.code_host_writes(&bob, C).unwrap();

@@ -1,5 +1,5 @@
 //! adapter-wit: `api/adapter/adapter.wit`, the adapter's world
-//! `tehas:adapter@2.0.0`, written from the traits and types of
+//! `tehas:adapter@3.0.0`, written from the traits and types of
 //! `console/ports` (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2).
 //! No type is written twice by hand: the ports own each one, and the gate
 //! fails when the committed WIT is not what this writes.
@@ -49,7 +49,7 @@ use syn::{Attribute, Fields, FnArg, Item, ReturnType, TraitItem, Type, TypeParam
 pub const OUT: &str = "api/adapter/adapter.wit";
 
 /// The world's version: a minor adds, a major breaks an adapter (10.2).
-pub const VERSION: &str = "2.0.0";
+pub const VERSION: &str = "3.0.0";
 
 /// The package the WIT declares, named as the manifest reader names it.
 pub fn package() -> String {
