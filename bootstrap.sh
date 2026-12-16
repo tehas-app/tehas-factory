@@ -1368,17 +1368,21 @@ plugin_apply() { # <user>
     changed=1
   done
   # The adapter host's drop in, beside its unit. It changed with the unit
-  # when an upstream came or went: the unit is restarted once either did.
-  want=$(plugin_ad_dropin_path "$id")
-  plugin_ad_dropin_text "$id" "$plug_path" >"$tmp"
-  if ! cmp -s "$tmp" "$want"; then
-    # A drop in that was there with other text is one reason to restart the
-    # adapter host: the unit's own name goes in once, from either change.
-    if [ -e "$want" ]; then
-      case " ${restart[*]-} " in *" tehas-ad-$id.service "*) ;; *) restart+=("tehas-ad-$id.service") ;; esac
+  # when an upstream came or went: the unit is restarted once either did. A
+  # run that leaves the adapter host out writes no unit, so it writes no
+  # drop in for one either.
+  if [ "$plug_no_ad" = 0 ]; then
+    want=$(plugin_ad_dropin_path "$id")
+    plugin_ad_dropin_text "$id" "$plug_path" >"$tmp"
+    if ! cmp -s "$tmp" "$want"; then
+      # A drop in that was there with other text is one reason to restart the
+      # adapter host: the unit's own name goes in once, from either change.
+      if [ -e "$want" ]; then
+        case " ${restart[*]-} " in *" tehas-ad-$id.service "*) ;; *) restart+=("tehas-ad-$id.service") ;; esac
+      fi
+      install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+      changed=1
     fi
-    install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
-    changed=1
   fi
   plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
   want=$plugin_sudoers/tehas-$id
