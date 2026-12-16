@@ -175,12 +175,14 @@ in `docs/architecture-review.md`, and answer them in the pull request.
 ## Verify
 
 ```
-scripts/verify.sh --changed  # what your change can affect: the lint, shellcheck and tests of the changed files
-scripts/verify.sh            # the whole gate: lint, shellcheck, every shell test, the workspace's tests, the front page's tests where node is
-scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy); a missing node fails
+scripts/verify.sh --changed  # what your change can affect, cheapest step first; stops at the first failure
+scripts/verify.sh            # the whole gate: name lint, ceilings, format, lints, then the shell tests and the workspace's tests side by side (cargo-nextest), the front page's tests where node is
+scripts/verify.sh --full     # the same, and a missing node, rustfmt or clippy fails rather than skips
 ```
 
-Each prints one line per step and exits non-zero on failure. In a work cycle,
+Each prints one line per step and exits non-zero on failure. The workspace's
+tests run under the cargo-nextest of `host/versions.env`; without it they run
+under cargo test, more slowly, and in CI its absence fails the gate. In a work cycle,
 run `scripts/verify.sh --changed` before you say a change is done, and quote
 its output. Do not run the whole gate yourself: the driver runs it on your
 work when you finish, and in a cycle's container it takes many minutes.

@@ -62,7 +62,7 @@ t_case "a commit that is not on main stops the release before the API is asked"
 t_stub curl 'echo "{\"permission\":\"admin\"}"'
 guard "$side" alice
 t_eq "$t_rc" 1
-t_contains "$t_out" "v1.2.3 is not on main: $side"
+t_contains "$t_out" "v1.2.3 is not on main, nor an alpha or a beta on v22_riphub: $side"
 t_eq "$(t_calls curl)" ""
 
 t_case "an alpha or a beta on v22_riphub passes; a final, an rc or another branch does not"
@@ -74,7 +74,7 @@ done
 for tag in v2.2.0 v2.2.0-rc.1 v2.2.0-alpha.1x; do
   guard "$v22" alice "$tag"
   t_eq "$t_rc" 1
-  t_contains "$t_out" "$tag is not on main: $v22"
+  t_contains "$t_out" "$tag is not on main, nor an alpha or a beta on v22_riphub: $v22"
 done
 guard "$side" alice v2.2.0-alpha.1
 t_eq "$t_rc" 1

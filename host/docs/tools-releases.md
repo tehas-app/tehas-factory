@@ -351,6 +351,7 @@ beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
 | `libexec/engine/engine.wasm`, `libexec/engine/engine.wasm.wit` | the plugin engine and its WIT listing, as `api/engine/pin` names them |
 | `libexec/tools/vipune`, `libexec/tools/oo` | vipune and oo, built once by the sandbox base's stage `cargo-tools-out`: the base image and `bootstrap.sh` take them instead of compiling them on each host, and compile them when they are missing or do not start |
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
+| `libexec/adapter/dist/routes.json`, `libexec/adapter/dist/operations.json` | the adapter's route table and its persisted operations, which the host reads beside the component; the pack carries all three from the one checked plugin package and refuses a table whose hash is not the `routes_sha256` of the default entry of the pinned component |
 
 The one signature covers every file of the tarball. The tarball holds files
 and directories only, under one top directory, so `tehas update` and the
