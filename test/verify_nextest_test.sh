@@ -137,6 +137,7 @@ fresh
 t_run "$gate"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests (3 passed, 4 ignored, 2 test binaries)"
+t_lacks "$t_out" "unbound variable"
 t_contains "$t_out" "note  slow test: 7.250 s crate-a tests::slowest"
 t_contains "$t_out" "ok    the documentation tests"
 t_contains "$(cat "$T/ran")" "--no-fail-fast"
