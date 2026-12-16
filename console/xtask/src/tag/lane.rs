@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_are_read_from_gh_json() {
+    fn the_runs_are_read_from_their_json() {
         let json = format!(
             r#"[{{"databaseId":7,"displayTitle":"{}","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#,
             title(C, true)
@@ -988,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bound_and_gh_failures_end_it() {
+    fn the_bound_and_a_failed_answer_end_it() {
         let (out, calls) = lane(vec![Some(vec![])], true, 2);
         assert_eq!(out, Outcome::TimedOut(None));
         assert_eq!(
