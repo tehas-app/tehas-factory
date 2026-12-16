@@ -36,7 +36,8 @@ fresh() {
       printf '\n## %s (2026-01-01)\n\n### Changes\n\n- first\n\n### Adopter action\n\nNone.\n' "$v"
     done
   } >"$T/up/CHANGELOG.md"
-  mkdir -p "$T/up/api" && printf '{"api":1,"entries":[]}\n' >"$T/up/api/plugins-default" && printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed" && g -C "$T/up" add scripts/verify.sh CHANGELOG.md api/plugins-default api/plugins-blessed
+  # And the RipHub gate files complete: the tag gate reads them at the head.
+  mkdir -p "$T/up/api" "$T/up/.tehas" "$T/up/console" && printf '{"api":1,"entries":[]}\n' >"$T/up/api/plugins-default" && printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed" && printf 'fixture=plain-component\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nhost=gate-host\nday=2026-01-01\n' >"$T/up/.tehas/riphub-neutral.proof" && printf 'method\tfirst_served_day\nsite.open\t2026-01-02\n' >"$T/up/.tehas/riphub-live-ledger.tsv" && printf '0\n' >"$T/up/.tehas/riphub-count.max" && printf '# nothing red\n' >"$T/up/.tehas/riphub-red.list" && printf '[workspace]\nmembers = ["core", "xtask"]\n' >"$T/up/console/Cargo.toml" && g -C "$T/up" add scripts/verify.sh CHANGELOG.md api/plugins-default api/plugins-blessed .tehas/riphub-neutral.proof .tehas/riphub-live-ledger.tsv .tehas/riphub-count.max .tehas/riphub-red.list console/Cargo.toml
   commit first
   g -C "$T/up" tag v0.1.0
   g -C "$T/up" push --quiet origin v0.1.0
