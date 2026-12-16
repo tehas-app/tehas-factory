@@ -652,8 +652,13 @@ fn setting(name: &str) -> String {
 }
 
 /// `tickets` makes the handle of the repository it is given, each call in
-/// the bound it is given; it is asked once the settings are known good.
-pub fn main(given: &[String], tickets: impl FnOnce(&str, Duration) -> Box<dyn TicketWrites>) -> u8 {
+/// the bound it is given; it is asked once the settings are known good. Its
+/// refusal is the operator's site refusing: the reason is said and the stop
+/// asks GitHub no other way.
+pub fn main(
+    given: &[String],
+    tickets: impl FnOnce(&str, Duration) -> Result<Box<dyn TicketWrites>, String>,
+) -> u8 {
     let asked = match parse(given) {
         Ok(Some(asked)) => asked,
         Ok(None) => return 0,
@@ -681,7 +686,13 @@ pub fn main(given: &[String], tickets: impl FnOnce(&str, Duration) -> Box<dyn Ti
         return 78;
     }
     let events = wiring(Path::new(&names.home));
-    let mut tickets = tickets(&names.repo, BOUND);
+    let mut tickets = match tickets(&names.repo, BOUND) {
+        Ok(handle) => handle,
+        Err(why) => {
+            eprintln!("tehas stop: {why}");
+            return 78;
+        }
+    };
     names
         .run(asked.keep, &events, &mut *tickets)
         .unwrap_or_else(|rc| rc)
