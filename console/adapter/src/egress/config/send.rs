@@ -117,7 +117,13 @@ impl Wire for Upstream {
         }
         let request = head(inner, out, (inner.clock)())?;
         let addresses = resolved_addresses(inner, out.resolved)?;
-        answered(&Dial::from(inner), request, out.deadline, out.answer, addresses)
+        answered(
+            &Dial::from(inner),
+            request,
+            out.deadline,
+            out.answer,
+            addresses,
+        )
     }
 
     fn upstream(&self) -> bool {
@@ -619,7 +625,13 @@ fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>
 pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fault> {
     let request = mint_head(inner, ask, (inner.clock)())?;
     let addresses = resolved_addresses(inner, ask.resolved)?;
-    answered(&Dial::from(inner), request, ask.deadline, ask.answer, addresses)
+    answered(
+        &Dial::from(inner),
+        request,
+        ask.deadline,
+        ask.answer,
+        addresses,
+    )
 }
 
 /// The mint's request: the same name, authority, deadline header and

@@ -135,27 +135,65 @@ mod tests {
         assert_eq!(accepts(&Cred { uid: 0, gid: 0 }, &want, GROUPS), Ok(()));
         assert_eq!(accepts(&Cred { uid: 0, gid: 999 }, &want, ""), Ok(()));
         assert_eq!(
-            accepts(&Cred { uid: 2002, gid: 2102 }, &want, ""),
+            accepts(
+                &Cred {
+                    uid: 2002,
+                    gid: 2102
+                },
+                &want,
+                ""
+            ),
             Ok(()),
             "the login user with the group's id"
         );
         assert_eq!(
-            accepts(&Cred { uid: 2002, gid: 2002 }, &want, GROUPS),
+            accepts(
+                &Cred {
+                    uid: 2002,
+                    gid: 2002
+                },
+                &want,
+                GROUPS
+            ),
             Ok(()),
             "the login user holding the group by the group file"
         );
         for other in [1u32, 999, 2001, 2003, 65534] {
             assert!(
-                accepts(&Cred { uid: other, gid: 2102 }, &want, GROUPS).is_err(),
+                accepts(
+                    &Cred {
+                        uid: other,
+                        gid: 2102
+                    },
+                    &want,
+                    GROUPS
+                )
+                .is_err(),
                 "uid {other} is no peer, its group notwithstanding"
             );
             assert!(
-                accepts(&Cred { uid: other, gid: other }, &want, GROUPS).is_err(),
+                accepts(
+                    &Cred {
+                        uid: other,
+                        gid: other
+                    },
+                    &want,
+                    GROUPS
+                )
+                .is_err(),
                 "uid {other} is no peer at all"
             );
         }
         assert!(
-            accepts(&Cred { uid: 2002, gid: 2002 }, &want, "").is_err(),
+            accepts(
+                &Cred {
+                    uid: 2002,
+                    gid: 2002
+                },
+                &want,
+                ""
+            )
+            .is_err(),
             "the login user without the group is refused, as before"
         );
     }

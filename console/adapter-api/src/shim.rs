@@ -4619,8 +4619,10 @@ mod laws {
             _end: p::At,
             call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>,
         ) {
-            self.record
-                .push(("bounded", call.map(|(m, _)| m).unwrap_or("<none>").to_string()));
+            self.record.push((
+                "bounded",
+                call.map(|(m, _)| m).unwrap_or("<none>").to_string(),
+            ));
         }
         fn owner(&mut self, bot: Option<NonZeroU64>) {
             self.record.push(("owner", format!("{bot:?}")));
@@ -4642,38 +4644,38 @@ mod laws {
             ..Entry::of("tickets.read", Vec::new())
         };
         bound_data(&mut d, None, Some(&entry));
-        let told: Vec<(&str, &str)> = d
-            .record
-            .iter()
-            .map(|(n, v)| (*n, v.as_str()))
-            .collect();
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
         assert_eq!(
             told,
-            [("owner", "None"), ("stranger", "true"), ("bounded", "tickets.read")],
+            [
+                ("owner", "None"),
+                ("stranger", "true"),
+                ("bounded", "tickets.read")
+            ],
             "a stranger's entry is told before the call is named"
         );
         let mut d = Told::default();
         bound_data(&mut d, None, Some(&Entry::of("tickets.read", Vec::new())));
-        let told: Vec<(&str, &str)> = d
-            .record
-            .iter()
-            .map(|(n, v)| (*n, v.as_str()))
-            .collect();
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
         assert_eq!(
             told,
-            [("owner", "None"), ("stranger", "false"), ("bounded", "tickets.read")],
+            [
+                ("owner", "None"),
+                ("stranger", "false"),
+                ("bounded", "tickets.read")
+            ],
             "a known handle's entry says false"
         );
         let mut d = Told::default();
         bound_data(&mut d, None, None);
-        let told: Vec<(&str, &str)> = d
-            .record
-            .iter()
-            .map(|(n, v)| (*n, v.as_str()))
-            .collect();
+        let told: Vec<(&str, &str)> = d.record.iter().map(|(n, v)| (*n, v.as_str())).collect();
         assert_eq!(
             told,
-            [("owner", "None"), ("stranger", "false"), ("bounded", "<none>")],
+            [
+                ("owner", "None"),
+                ("stranger", "false"),
+                ("bounded", "<none>")
+            ],
             "no entry resets the mark, so none outlives its handle"
         );
     }

@@ -938,11 +938,7 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 
 /// One pass's instance of the adapter: its store, its imports linked, the
 /// host's links for the board the adapter leaves to the host.
-pub fn instance(
-    rt: &Runtime,
-    desk: &Desk,
-    way: Option<Way>,
-) -> Result<Adapter<Data>, String> {
+pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
         .as_ref()
@@ -1450,7 +1446,7 @@ mod tests {
             Desk::new(limits().renew),
             Way::Direct(direct::Direct::empty()),
         )
-            .expect("the data starts");
+        .expect("the data starts");
         // One second to its end: the margin each hop keeps, so a call
         // this short of its deadline sends nothing. The count is written
         // here, not from the constant, so the law moves when the margin
@@ -1486,7 +1482,7 @@ mod tests {
             Desk::new(limits().renew),
             Way::Direct(direct::Direct::empty()),
         )
-            .expect("the data starts");
+        .expect("the data starts");
         let page = 64 << 10;
         assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
         assert_eq!(d.mem_bytes, 10 * page);
@@ -1521,7 +1517,7 @@ mod tests {
             Desk::new(limits().renew),
             Way::Direct(direct::Direct::empty()),
         )
-            .expect("the data starts");
+        .expect("the data starts");
         d.bounded(At::new(now_secs() + 30), None);
         assert!(wh::Host::request(&mut d, outbound()).is_err());
         assert!(!d.made_request(), "the gate refused; the host sent nothing");

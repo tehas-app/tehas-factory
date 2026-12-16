@@ -77,7 +77,10 @@ impl Direct {
                     origin.id
                 ));
             }
-            if hosts.insert(origin.host.clone(), origin.credential).is_some() {
+            if hosts
+                .insert(origin.host.clone(), origin.credential)
+                .is_some()
+            {
                 return Err(format!("the entry names its host {} twice", origin.host));
             }
         }
@@ -173,11 +176,10 @@ impl Wire for Direct {
         };
         // One connection, one exchange, the connection dropped with it;
         // redirects come back for the gate to follow or refuse.
-        send::answered(&dial, request, out.deadline, out.answer, addresses).map_err(|why| {
-            match why {
-                Fault::Upstream(sent, _) => Fault::Unavailable(sent),
-                why => why,
-            }
+        send::answered(&dial, request, out.deadline, out.answer, addresses).map_err(|why| match why
+        {
+            Fault::Upstream(sent, _) => Fault::Unavailable(sent),
+            why => why,
         })
     }
 
@@ -265,7 +267,10 @@ fn head(out: &Outgoing<'_>, host: &str) -> Result<Request<Full<Bytes>>, Fault> {
         headers.append(name, value(text)?);
     }
     headers.append(hyper::header::HOST, value(host)?);
-    headers.append(hyper::header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    headers.append(
+        hyper::header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip"),
+    );
     if !agent {
         headers.append(
             hyper::header::USER_AGENT,
@@ -333,8 +338,7 @@ mod tests {
                 Credential::None
             },
             call: "adapter.test",
-            until: std::time::SystemTime::UNIX_EPOCH
-                + std::time::Duration::from_secs(4 << 30),
+            until: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4 << 30),
             request: None,
             bound: None,
             resolved: &resolved,
@@ -370,8 +374,13 @@ mod tests {
             "a host the entry does not name is refused"
         );
         assert_eq!(
-            call(&wire, "http://api.example/x", None, &[("api.example", &[at("93.184.216.34")])])
-                .err(),
+            call(
+                &wire,
+                "http://api.example/x",
+                None,
+                &[("api.example", &[at("93.184.216.34")])]
+            )
+            .err(),
             Some(Fault::Unavailable(Sent::No)),
             "plain http is refused"
         );
@@ -408,7 +417,12 @@ mod tests {
             dial_list(&resolved, "api.example")
         };
         assert_eq!(
-            named(&["::ffff:93.184.216.34", "140.82.112.3", "127.0.0.1", "10.1.2.3"]),
+            named(&[
+                "::ffff:93.184.216.34",
+                "140.82.112.3",
+                "127.0.0.1",
+                "10.1.2.3"
+            ]),
             vec![at("93.184.216.34"), at("140.82.112.3")],
             "the refused ones are gone, the rest keeps the call's order and its canonical form"
         );
