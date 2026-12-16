@@ -15,16 +15,15 @@
 //! over the gate's own socket (console/adapter-api, 10.6): through the
 //! ports' `Site` (tehas_plugin::gate::ports), the identity handle of the
 //! factory's own account at read scope answers the access questions and
-//! the link, and runs no gh. The gate keeps no token.
-//! The adapter host must be installed and the host's own units must give
-//! the gate its socket directory (the adapter is on and the home's libexec
-//! directory holds `tehas-adapter`, where install.sh puts it; the units
-//! give the directory where the plugin part is installed, and
-//! `bootstrap.sh plugins <user>` writes the drop in): its realm preflight
-//! is asked before the gate listens, and a host that is down, silent or
-//! unreadable, and a home that holds no adapter host or is given no socket
-//! directory, stop the command there. The sign-in's code exchange
-//! stays the gate's own (10.1): the App's client and the
+//! the link, and runs no gh. The gate keeps no token. The host's own
+//! units give the gate its socket directory (the adapter is on, the
+//! home's libexec directory holds `tehas-adapter`, where install.sh puts
+//! it, and `bootstrap.sh plugins <user>` writes the drop in): its realm
+//! preflight is asked before the gate listens, and a host that is down,
+//! silent or unreadable stops the command there, as does a home whose
+//! units give it no socket directory: the gate makes no site of its own,
+//! and the stop carries the adapter's own words. The sign-in's code
+//! exchange stays the gate's own (10.1): the App's client and the
 //! callback are read here, and the session's secret
 //! never crosses the socket, so the adapter's answer to `signed_in` is a
 //! refusal by design and the gate completes the exchange itself.
@@ -33,9 +32,9 @@
 //! implements [`Refresh`].
 //!
 //! Exit: 0 the feature is off; 78 a setting or the App's client is missing
-//! or malformed, or the operator's adapter host is not there for the gate:
-//! not installed, given no socket directory, empty, not readable as text,
-//! or cannot be reached; 1 it cannot listen.
+//! or malformed, or the operator's adapter host is not there for the
+//! gate: its socket directory is not given, empty, not readable as text,
+//! or holds no reachable host; 1 it cannot listen.
 
 use std::collections::HashMap;
 use std::net::TcpListener;
@@ -120,14 +119,6 @@ const CALLER: Caller = Caller::new("plugin-gate");
 /// Who signs a person in: the factory's account at read scope, as the
 /// gate's ports module asks it.
 const READER: Actor = Actor::Ours(Scope::Read);
-
-/// Whether the gate takes the operator's adapter host: only where it is
-/// installed and the host's own units give the gate its socket
-/// directory (`tehas_core::features::adapter_host_in`); where it does not,
-/// the gate has no ports and stops.
-fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &std::path::Path) -> bool {
-    tehas_core::features::adapter_host_in(lookup, Some(home))
-}
 
 /// The gate's ports from the operator's adapter, over the socket directory
 /// the operator gives in the environment (10.6). The realm preflight is
@@ -244,24 +235,18 @@ impl Signins for AdapterSignins {
     }
 }
 
-/// The ports of [`adapter_on`]'s adapter, with the sign-in handles that go
-/// with them: the operator's adapter where its host is installed in `home`
-/// and its socket directory given, and a refusal otherwise, which the
-/// caller stops on: the gate makes no site of its own and asks no gh. The
-/// code exchange is the gate's own, so `exchange` opens the App's client
-/// only after the adapter has answered its preflight: a host that is down
+/// The gate's ports of the operator's adapter, with the sign-in handles
+/// that go with them: every question crosses the gate's own socket, and
+/// where the adapter is not there for the gate its own refusal is the
+/// stop: the gate makes no site of its own and asks no gh. The code
+/// exchange is the gate's own, so `exchange` opens the App's client only
+/// after the adapter has answered its preflight: a host that is down
 /// stops before any file of the App's client is read.
 fn gate_wiring(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: &std::path::Path,
     exchange: impl FnOnce() -> Arc<dyn Signins>,
 ) -> Result<(Ports, Box<dyn Signins>), String> {
-    if !adapter_on(lookup, home) {
-        return Err(
-            "the adapter host is not installed, or the host's own units give it no socket directory"
-                .to_string(),
-        );
-    }
     let ports = adapter_ports(lookup, home)?;
     let signins: Box<dyn Signins> = Box::new(AdapterSignins {
         ports: ports.clone(),
@@ -390,7 +375,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_on, adapter_ports, fallback, gate_wiring, Exchange, Ports, Signins};
+    use super::{adapter_ports, fallback, gate_wiring, Exchange, Ports, Signins};
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
@@ -614,92 +599,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The variables of a case, the home, and whether the adapter is taken.
-    type Case<'a> = (&'a [(&'a str, &'a str)], &'a PathBuf, bool);
-
     #[test]
-    fn the_adapter_is_taken_only_where_its_host_is_installed() {
-        // The truth table in this (test) build. The adapter is taken only
-        // when it is on, so install.sh installs its program, the program
-        // is in the home, and the host's own units give it its socket
-        // directory; never under the gh stub. The adapter is on by
-        // default; a checkout installs no program for it, and so the gate
-        // stops, as does an install whose units give it none, one without
-        // the plugin part.
-        let stub = tehas_core::features::GH_STUB_VAR;
-        let named = tehas_core::features::TEST_VAR;
-        let sock = (SOCK_DIR, "/run/tehas-adapter");
-        let (home, bare) = (installed(), temp("bare"));
-        let cases: &[Case] = &[
-            // On by default, its program in the home and its directory
-            // given: installed.
-            (&[sock], &home, true),
-            (&[("TEHAS_ADAPTER", ""), sock], &home, true),
-            (&[(named, "adapter-upstream"), sock], &home, true),
-            // Installed, but the units give no directory: not taken.
-            (&[], &home, false),
-            (&[("TEHAS_ADAPTER", "")], &home, false),
-            (&[(named, "adapter-upstream")], &home, false),
-            (&[NAMED], &home, false),
-            // Given but empty: taken, and the preflight stops on it.
-            (&[(SOCK_DIR, "")], &home, true),
-            (&[NAMED, (SOCK_DIR, "")], &home, true),
-            // On by default, but its program is not in the home.
-            (&[], &bare, false),
-            (&[sock], &bare, false),
-            // On, but its program is not in the home.
-            (&[NAMED], &bare, false),
-            (&[NAMED, sock], &bare, false),
-            // Installed.
-            (&[NAMED, sock], &home, true),
-            (&[NAMED, ("TEHAS_ADAPTER", ""), sock], &home, true),
-            (&[NAMED, (stub, ""), sock], &home, true),
-            (&[NAMED, (stub, " "), sock], &home, true),
-            // The selector given a value turns it off.
-            (&[NAMED, ("TEHAS_ADAPTER", "on"), sock], &home, false),
-            // The gh stub never takes the adapter.
-            (&[NAMED, (stub, "1"), sock], &home, false),
-            (&[(stub, "1"), sock], &home, false),
-            (&[(stub, "1")], &home, false),
-        ];
-        for (pairs, at, want) in cases {
-            assert_eq!(
-                adapter_on(&lookup(pairs), at),
-                *want,
-                "for {pairs:?} at {at:?}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn an_adapter_not_installed_or_not_named_stops_the_gate() {
+    fn an_adapter_not_there_for_the_gate_stops_it_with_its_own_words() {
         let home = installed();
         let w = world();
         let no_exchange = || unreachable!("no App's client is read before the stop");
-        let not_taken = "the adapter host is not installed";
-        // The gh stub is not the adapter: no site of its own is made and
-        // no App's client is read.
+        // The gh stub is no path of its own: the gate asks its adapter
+        // and stops on its refusal, reading no App's client.
         let stub = (tehas_core::features::GH_STUB_VAR, "1");
         let found = lookup(&[NAMED, stub, (SOCK_DIR, "")]);
         let Err(why) = gate_wiring(&found, &home, no_exchange) else {
             panic!("the gh stub ran on a site of its own");
         };
-        assert!(why.contains(not_taken), "{why}");
-        // Installed, and the host's own units give no socket directory:
-        // a stop, as for an install without the plugin part.
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
+        // The host's own units give the gate no socket directory: the
+        // adapter's own refusal is the stop, whatever the home holds.
         for pairs in [&[][..], &[NAMED][..]] {
-            let Err(why) = gate_wiring(&lookup(pairs), &home, no_exchange) else {
-                panic!("installed, unset, and no stop");
-            };
-            assert!(why.contains(not_taken), "{why}");
-        }
-        // Not installed: its program not in the home, by default too.
-        for pairs in [&[][..], &[NAMED][..]] {
-            let Err(why) = gate_wiring(&lookup(pairs), &temp("bare"), no_exchange) else {
-                panic!("no program, and no stop");
-            };
-            assert!(why.contains(not_taken), "{why}");
+            for at in [&home, &temp("bare")] {
+                let Err(why) = gate_wiring(&lookup(pairs), at, no_exchange) else {
+                    panic!("no socket directory, and no stop");
+                };
+                assert!(
+                    why.contains(&format!(
+                        "the operator gave no adapter socket directory ({SOCK_DIR})"
+                    )),
+                    "{why}"
+                );
+            }
         }
         // Installed, named and reachable: the adapter's ports.
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
@@ -712,7 +641,7 @@ mod tests {
         // Installed and named empty: a stop with its own reason.
         let found = lookup(&[NAMED, (SOCK_DIR, "")]);
         let Err(why) = gate_wiring(&found, &home, no_exchange) else {
-            panic!("an installed adapter named empty ran without the adapter");
+            panic!("an installed adapter named empty answered");
         };
         assert!(
             why.contains(&format!("{SOCK_DIR} is set but empty")),
@@ -724,7 +653,7 @@ mod tests {
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&[NAMED, (SOCK_DIR, empty.to_str().unwrap())]);
         let Err(why) = gate_wiring(&found, &home, no_exchange) else {
-            panic!("an installed adapter that serves nothing ran without the adapter");
+            panic!("an installed adapter that serves nothing answered");
         };
         assert!(why.contains(Socket::PluginGate.name()), "{why}");
         let _ = std::fs::remove_dir_all(&empty);
