@@ -1032,6 +1032,11 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
             ));
         }
     }
+    if let Some(reach) = &e.reach {
+        reach.check().map_err(|why| {
+            format!("the plugin {plugin}'s entry is held: its reach is refused, {why}")
+        })?;
+    }
     if let Some(l) = &e.label {
         if !is_label(l) {
             return Err(named("label", l));
