@@ -447,10 +447,21 @@ mod wiring {
     use tehas_core::forge::{Bounded, Retried};
     use tehas_ports::{Mark, MarkName, TicketWrites};
 
+    type Runner = Box<dyn tehas_core::forge::GhRunner>;
+
     /// The host's own gh, named once in the adapter. A module of this
     /// program asks wiring for it and never spells the word.
     pub(crate) fn host_gh() -> &'static str {
         tehas_github::host_gh()
+    }
+
+    fn operator_site(
+        home: Option<&std::path::Path>,
+        pin: &Result<Option<tehas_ports::ProjectId>, String>,
+    ) -> Option<Box<dyn tehas_ports::Site>> {
+        tehas_ops::operator::operator_site_in(&tehas_core::features::env_lookup, home, pin.clone())
+            .ok()
+            .flatten()
     }
 
     /// The instance's home and the project's id on record read there: the
@@ -463,7 +474,7 @@ mod wiring {
         match tehas_core::home::Home::from_env() {
             Some(home) => (
                 Some(home.root().to_path_buf()),
-                tehas_github::project_pin(home.root()),
+                tehas_ops::operator::project_pin(home.root()),
             ),
             None => (None, Ok(None)),
         }
@@ -472,16 +483,27 @@ mod wiring {
     /// A tickets handle on `repo`, asking the site through `program`, each
     /// call in `bound`: the console's one write handle of the instance's
     /// repository, so it carries the pin of the id on record (#3437,
-    /// [`tehas_github::project_pin`] of the home `TEHAS_HOME` names). With
-    /// no home set, or with no id on record, nothing pins it and it writes
-    /// as it did before the record. Where the store could not be read at
-    /// all, the pin refuses its writes before anything is sent.
-    pub(crate) fn tickets(repo: &str, program: &str, bound: Duration) -> Box<dyn TicketWrites> {
+    /// `tehas_ops::operator::project_pin` of the home `TEHAS_HOME` names).
+    /// With no home set, or with no id on record, nothing pins it and it
+    /// writes as it did before the record. Where the store could not be read
+    /// at all, the pin refuses its writes before anything is sent. The
+    /// handle is the operator's `ticket_writes` where the instance has a
+    /// site, asked as the factory by `caller`.
+    pub(crate) fn tickets(
+        repo: &str,
+        program: &str,
+        bound: Duration,
+        caller: &'static str,
+    ) -> Box<dyn TicketWrites> {
+        use tehas_ports::{Actor, Caller, Scope};
+        let (home, pin) = home_pin();
+        if let Some(site) = operator_site(home.as_deref(), &pin) {
+            if let Ok(handle) = site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new(caller)) {
+                return handle;
+            }
+        }
+        // No site answers: the direct handle, made only here.
         let runner = Box::new(Bounded::new(program, bound));
-        let pin = match tehas_core::home::Home::from_env() {
-            Some(home) => tehas_github::project_pin(home.root()),
-            None => Ok(None),
-        };
         Box::new(tehas_github::GitHub::new(repo, runner).with_pin(pin))
     }
 
@@ -502,11 +524,25 @@ mod wiring {
     }
 
     /// A tickets handle on `repo`, asking the site through `runner`: the
-    /// tidy's, whose runner holds its bound and its retry.
+    /// tidy's, whose runner holds its bound and its retry. The operator's
+    /// `tickets` where the instance has a site, asked by `caller`.
     pub(crate) fn tickets_over(
         repo: &str,
-        runner: Box<dyn tehas_core::forge::GhRunner>,
+        runner: Runner,
+        caller: &'static str,
     ) -> Box<dyn tehas_ports::Tickets> {
+        use tehas_ports::{Actor, Caller, Scope};
+        let (home, pin) = home_pin();
+        if let Some(site) = operator_site(home.as_deref(), &pin) {
+            if let Ok(handle) = site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller)) {
+                return handle;
+            }
+        }
+        plain_tickets(repo, runner)
+    }
+
+    /// The direct path's read handle over the caller's own runner.
+    pub(crate) fn plain_tickets(repo: &str, runner: Runner) -> Box<dyn tehas_ports::Tickets> {
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
@@ -529,7 +565,8 @@ mod wiring {
 
     /// The blueprints handles on `repo` as the factory, asking the site
     /// through `program`, each call in `bound`: the site knows the factory's
-    /// account by what `home` records of its bot.
+    /// account by what `home` records of its bot. The operator's handles
+    /// where the instance has a site.
     pub(crate) fn blueprints(
         repo: &str,
         program: &str,
@@ -540,15 +577,18 @@ mod wiring {
         Box<dyn tehas_ports::BlueprintWrites>,
     )> {
         use tehas_ports::{Actor, Caller, Scope, Site};
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
+        let pin = tehas_ops::operator::project_pin(home);
+        if let Some(site) = operator_site(Some(home), &pin) {
+            return Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?));
+        }
         let (login, id) = tehas_core::accounts::bot(home);
         let program = program.to_string();
         let make: tehas_github::MakeRunner = std::sync::Arc::new(move |_| {
             Ok(Box::new(Bounded::new(program.clone(), bound))
                 as Box<dyn tehas_core::forge::GhRunner>)
         });
-        let site = tehas_github::GitHubSite::new(repo, &login, id, make)
-            .with_pin(tehas_github::project_pin(home));
-        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
+        let site = tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(pin);
         Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
 
@@ -618,20 +658,25 @@ mod wiring {
     }
 
     /// The preview's one reader of changes, asked on the code-host port:
-    /// the site of `repo` acting as the factory, whose bot `home` records.
-    /// None when it cannot even be wired, which the sweep reads as no
-    /// answer and keeps every preview.
+    /// the site of `repo` acting as the factory, whose bot `home` records,
+    /// or the operator's handle where the instance has a site. None when it
+    /// cannot even be wired, which the sweep reads as no answer and keeps
+    /// every preview.
     pub(crate) fn preview_host(
         home: &std::path::Path,
         repo: &str,
     ) -> Option<Box<dyn tehas_ports::CodeHost + Send>> {
         use tehas_ports::{Actor, Caller, Scope, Site};
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("preview"));
+        let pin = tehas_ops::operator::project_pin(home);
+        if let Some(site) = operator_site(Some(home), &pin) {
+            return site.code_host(&by, c).ok();
+        }
         let (login, id) = tehas_core::accounts::bot(home);
         let site =
             tehas_github::GitHubSite::new(repo, &login, id, gh_make(tehas_core::call::GH_BOUND))
-                .with_pin(tehas_github::project_pin(home));
-        site.code_host(&Actor::Ours(Scope::Full), Caller::new("preview"))
-            .ok()
+                .with_pin(pin);
+        site.code_host(&by, c).ok()
     }
 
     /// The code host handle of `tehas update` on tehas's own release
@@ -943,15 +988,31 @@ mod wiring {
         }))
     }
 
-    /// A mark as the adapter spells it, for a command that writes its label
-    /// itself: the tidy's search and edit.
+    /// A mark as the site spells it, for a command that writes its label
+    /// itself: the tidy's search and edit. The operator's word where the
+    /// instance has a site.
     pub(crate) fn mark_name(mark: &Mark) -> String {
+        let (home, pin) = home_pin();
+        if let Some(site) = operator_site(home.as_deref(), &pin) {
+            let word = site.mark_name(mark);
+            if !word.is_empty() {
+                return word;
+            }
+        }
         tehas_github::table::mark_name(mark)
     }
 
     /// The mark a label name given on a command line is: one of tehas's
-    /// words, or a project's own mark. None for a name no mark can have.
+    /// words, or a project's own mark, the site's word where the instance
+    /// has one. None for a name no mark can have.
     pub(crate) fn mark_of(label: &str) -> Option<Mark> {
+        use tehas_ports::Marks;
+        let (home, pin) = home_pin();
+        if let Some(site) = operator_site(home.as_deref(), &pin) {
+            if let Some(mark) = Marks::open(&*site).word(label) {
+                return Some(mark);
+            }
+        }
         tehas_github::table::word(label).or_else(|| MarkName::new(label).ok().map(Mark::Project))
     }
 
@@ -1331,7 +1392,7 @@ mod wiring {
             let moved = dir.path().join("calls-moved");
             std::env::set_var("TEHAS_PIN_CALL_LOG", &moved);
             std::env::set_var("TEHAS_PIN_ANSWER", "999");
-            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20));
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20), "law");
             assert_eq!(
                 h.mark(&key(7), &Mark::Epic),
                 Err(Outcome::Unread(Unread::Inconsistent))
@@ -1347,7 +1408,7 @@ mod wiring {
             let stood = dir.path().join("calls-stood");
             std::env::set_var("TEHAS_PIN_CALL_LOG", &stood);
             std::env::set_var("TEHAS_PIN_ANSWER", "7001");
-            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20));
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20), "law");
             assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
             let calls = std::fs::read_to_string(&stood).unwrap_or_default();
             let lines: Vec<&str> = calls.lines().collect();
@@ -1457,7 +1518,7 @@ fn main() -> ExitCode {
             Some("tidy") => {
                 return ExitCode::from(tidy::main(
                     &given[1..],
-                    &wiring::tickets_over,
+                    &|repo, runner| wiring::tickets_over(repo, runner, "tidy"),
                     &wiring::mark_name,
                     wiring::host_gh(),
                 ))

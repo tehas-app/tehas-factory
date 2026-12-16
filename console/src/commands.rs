@@ -509,13 +509,13 @@ pub fn usage(given: &[String]) -> u8 {
 }
 
 /// A tickets handle on `repo` that asks with gh of `PATH`, each call in
-/// `bound`. `host/env.sh` puts the GitHub App shim first there on every
-/// host, so the handle asks as the factory's App: it fails with no App,
-/// and under `TEHAS_READ_ONLY=1` it does nothing yet reports success
-/// (known issue #3653). A person's shell that never sourced it asks with
-/// their own gh.
+/// `bound`, or the operator's handle where the instance has a site.
+/// `host/env.sh` puts the GitHub App shim first there on every host, so
+/// the handle asks as the factory's App: it fails with no App, and under
+/// `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue
+/// #3653). A person's shell that never sourced it asks with their own gh.
 fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::TicketWrites> {
-    crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
+    crate::wiring::tickets(repo, crate::wiring::host_gh(), bound, "stop")
 }
 
 /// A tickets read handle on `repo` for the approval read of `tehas start`.
@@ -613,7 +613,7 @@ fn start_read(
     let answer = tehas_ops::operator::operator_tickets(lookup, home, "start", pin, || {
         let runner = tehas_core::forge::Bounded::new(program, bound);
         *handed.borrow_mut() = Some((runner.program.clone(), runner.bound));
-        crate::wiring::tickets_over(repo, Box::new(runner))
+        crate::wiring::plain_tickets(repo, Box::new(runner))
     });
     (answer, handed.into_inner())
 }
