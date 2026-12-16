@@ -29,9 +29,9 @@ use tehas_github::markers::{foreign_text, kept, read};
 use tehas_github::GitHub;
 use tehas_ports::{
     At, BlueprintNo, Body, Branch, ChangeNo, CommentId, CommitId, Got, Marker, MarkerEdit,
-    NewBlueprint, NewChange, NewRelease, NewTicket, NoBlobs, Outcome, Priority, Proposal, Receipt,
-    RepoPath, Revision, Sha256, Status, StatusState, Sum, TagName, Takeover, TargetEdit, TargetId,
-    TicketKey, Write, WriteKind, Writer, Writes,
+    NewBlueprint, NewChange, NewTicket, NoBlobs, Outcome, Priority, Proposal, Receipt, RepoPath,
+    Revision, Sha256, Sum, Takeover, TargetEdit, TargetId, TicketKey, Write, WriteKind, Writer,
+    Writes,
 };
 
 const PROJECT: &str = "acme/widget";
@@ -304,26 +304,6 @@ fn writes(kind: &str, text: &str, markers: &[Marker], since: &Revision) -> Optio
             change: new_change("plain", text),
             takeover: Takeover::Never,
         })],
-        "SetStatus" => vec![Write::SetStatus {
-            at: CommitId::new("abc1234").unwrap(),
-            status: Status {
-                name: "tehas".into(),
-                state: StatusState::Passed,
-                about: text.into(),
-                link: None,
-            },
-        }],
-        "NewRelease" => [(text, "plain"), ("plain", text)]
-            .map(|(title, notes)| {
-                Write::NewRelease(NewRelease {
-                    tag: TagName::new("v2.0.0").unwrap(),
-                    title: title.into(),
-                    notes: body(notes),
-                    draft: true,
-                    prerelease: false,
-                })
-            })
-            .to_vec(),
         other => panic!("WriteKind::{other} is not listed: say whether it carries a text"),
     })
 }
