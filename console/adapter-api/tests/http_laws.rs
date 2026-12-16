@@ -164,8 +164,97 @@ fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Incoming {
     }
 }
 
+/// The reach the gates of these laws judge on: the roots the adapter
+/// opens, the two rows it may read and pin, the writes it makes with its
+/// own words, and the authored comment. One fixture, read by every law
+/// and by the gate alike.
+fn reach() -> tehas_ports::Reach {
+    use std::collections::BTreeMap;
+    use tehas_ports::{Chosen, Class, Exact, Root, Search, Source, Var as Kind};
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let pins = |method: &str, port: &str| Exact {
+        origin: s("api"),
+        method: s(method),
+        path: s("/pins/{id}"),
+        vars: [(
+            s("id"),
+            Kind {
+                ty: s("number"),
+                source: Source::Argument,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        keys: BTreeMap::new(),
+        body: None,
+        credential: Class::Factory,
+        search: None,
+        methods: words(&[port]),
+    };
+    let comment = format!("/repos/acme/widgets/{ISSUES}/{COMMENTS}/{{id}}");
+    tehas_ports::Reach {
+        roots: vec![Root {
+            origin: s("api"),
+            path: s("/spaces/{owner}/{name}"),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![pins("GET", "tickets.pins"), pins("POST", "tickets.pin")],
+        chosen: vec![
+            Chosen {
+                method: s("POST"),
+                path: s("/spaces/{owner}/{name}/items/{item}/marks/{mark}"),
+            },
+            Chosen {
+                method: s("PATCH"),
+                path: comment.clone(),
+            },
+            Chosen {
+                method: s("PUT"),
+                path: comment.clone(),
+            },
+            Chosen {
+                method: s("POST"),
+                path: comment.clone(),
+            },
+            Chosen {
+                method: s("DELETE"),
+                path: comment.clone(),
+            },
+        ],
+        persisted: None,
+        search: Some(Search {
+            scope: s("repo"),
+            plain: words(&["is", "label", "in", "state", "no"]),
+            dated: words(&["closed", "created", "updated"]),
+            refused: words(&["org", "user"]),
+            field: Some(s("search")),
+            argument: Some(s("query")),
+            key: Some(s("q")),
+            order: Some(
+                [
+                    (s("sort"), words(&["created", "updated"])),
+                    (s("order"), words(&["asc", "desc"])),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        }),
+        authored: Some(tehas_ports::Authored {
+            path: comment,
+            write: s("PATCH"),
+            id: words(&["id"]),
+            author: words(&["user", "id"]),
+            kind: Some(words(&["user", "type"])),
+            own: Some(s("Bot")),
+        }),
+        answers: None,
+        headers: Default::default(),
+    }
+}
+
 fn grant() -> Grant {
-    Grant::new(
+    Grant::with_reach(
         vec![
             Origin::new(
                 "api",
@@ -194,6 +283,7 @@ fn grant() -> Grant {
         ],
         &["X-Api-Version"],
         &["X-Request-Id"],
+        reach(),
     )
     .unwrap()
 }
@@ -2517,7 +2607,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
     } else {
         &["GET", "HEAD", "PATCH"]
     };
-    let grant = Grant::new(
+    let grant = Grant::with_reach(
         vec![Origin::new(
             "api",
             "https://api.example.com",
@@ -2528,6 +2618,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
         .expect("the origin is exact")],
         &["X-Api-Version"],
         &["X-Request-Id"],
+        reach(),
     )
     .expect("the grant is made");
     let mut keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
@@ -2558,7 +2649,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
 /// is its word alone. On an upstream wire, with all that core sends
 /// beside the token.
 fn comment_gate_second(upstream: bool) -> Gate<FakeWire, FakeKeys> {
-    let grant = Grant::new(
+    let grant = Grant::with_reach(
         vec![
             Origin::new(
                 "api",
@@ -2579,6 +2670,7 @@ fn comment_gate_second(upstream: bool) -> Gate<FakeWire, FakeKeys> {
         ],
         &["X-Api-Version"],
         &["X-Request-Id"],
+        reach(),
     )
     .expect("the grant is made");
     let mut keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
@@ -3193,5 +3285,179 @@ fn the_interface_is_one_function_whose_errors_carry_no_text() {
     assert_eq!(
         fields,
         ["origin", "method", "path", "args", "query", "headers", "body"]
+    );
+}
+
+/// The reach answers which of its rows, documents and roots a path is,
+/// and the gate judges with the same answers: a path the reach fits is
+/// judged by what it fits, and one it fits as nothing is refused.
+#[test]
+fn the_gates_answers_match_the_reachs_fits() {
+    let r = reach();
+    assert!(matches!(
+        r.template("api", "GET", "/spaces/acme/widgets"),
+        Ok(tehas_ports::Fit::Root)
+    ));
+    assert!(matches!(
+        r.template("api", "GET", "/pins/7"),
+        Ok(tehas_ports::Fit::Exact(row)) if row.method == "GET"
+    ));
+    assert!(r.template("api", "GET", "/nowhere").is_err());
+    let mut g = gate();
+    g.begin(reads(), soon(), None).unwrap();
+    g.request(item("7")).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+    let pins = Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/pins/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::Number))],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    };
+    let mut g = gate();
+    g.begin(call(Credential::Factory, vec![pins], 0), soon(), None)
+        .unwrap();
+    g.request(get("/pins/{id}", &[("id", "7")])).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(refused(g.request(get("/nowhere", &[]))), Rule::Route);
+}
+
+/// An exact write row of the reach carries no body: the gate refuses a
+/// byte from the adapter on it before anything is sent, and sends the
+/// same route whole when it names none.
+#[test]
+fn an_exact_write_takes_no_byte_from_the_adapter() {
+    let r = reach();
+    assert!(matches!(
+        r.template("api", "POST", "/pins/7"),
+        Ok(tehas_ports::Fit::Exact(row)) if row.body.is_none()
+    ));
+    let pins = Route {
+        origin: s("api"),
+        method: s("POST"),
+        path: s("/pins/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::Number))],
+        query: vec![],
+        body: Some(1024),
+        write: true,
+        idempotent: false,
+        persisted: None,
+    };
+    let mut g = gate();
+    g.begin(call(Credential::Factory, vec![pins], 1), soon(), None)
+        .unwrap();
+    let mut with = get("/pins/{id}", &[("id", "7")]);
+    with.method = s("POST");
+    with.body = Some(b"{}".to_vec());
+    assert_eq!(refused(g.request(with)), Rule::Body);
+    let mut without = get("/pins/{id}", &[("id", "7")]);
+    without.method = s("POST");
+    g.request(without).unwrap();
+    assert_eq!(g.wire().seen.len(), 1);
+}
+
+/// The edit call is open only where the reach authors a document: with
+/// no authored row the begin is refused, whatever the routes look like.
+#[test]
+fn an_edit_route_without_an_authored_row_is_refused() {
+    let mut r = reach();
+    r.authored = None;
+    let grant = Grant::with_reach(
+        vec![Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "HEAD", "PATCH"],
+            Body::Bounded(4096),
+        )
+        .expect("the origin is exact")],
+        &["X-Api-Version"],
+        &["X-Request-Id"],
+        r,
+    )
+    .expect("the grant is made");
+    let limits = Limits::default();
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        grant,
+        limits,
+        FakeWire::default(),
+        FakeKeys::new(vec![token(FACTORY, 3600)], limits.renew),
+    );
+    let t = comment_template(ISSUES, COMMENTS, false);
+    let call = Call {
+        method: s("blueprint-writes.edit_comment"),
+        credential: Credential::Factory,
+        routes: vec![comment_route("GET", &t), comment_route("PATCH", &t)],
+        writes: 1,
+    };
+    assert!(matches!(
+        g.begin(call, soon(), None),
+        Err(Begin::Invalid(_))
+    ));
+}
+
+/// The authored row of the reach is the shape the author rule reads: the
+/// words of the row find the author, and an answer shaped otherwise
+/// records nothing and leaves the write refused.
+#[test]
+fn a_comment_write_follows_the_authored_row() {
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(&author_body(9, BOT_ID, "Bot"))));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        comment_patch(g, "9").unwrap();
+        assert_eq!(sent(g), ["GET", "PATCH"]);
+    });
+    on_wires(false, |g| {
+        let t = comment_template(ISSUES, COMMENTS, false);
+        begin_comment(
+            g,
+            "blueprint-writes.edit_comment",
+            comment_routes(),
+            Some("9"),
+            Some(bot()),
+        );
+        g.wire_mut()
+            .script
+            .push_back(Ok(ok(br#"{"id":9,"author":{"id":4711,"type":"Bot"}}"#)));
+        g.request(comment_ask("GET", &t, "9")).unwrap();
+        assert_eq!(refused(comment_patch(g, "9")), Rule::Route);
+    });
+}
+
+/// A write under a root takes the adapter's word into its path only
+/// where the reach's chosen names the route: the marks route is chosen
+/// and begins with an adapter's mark, a route beside it is not and never
+/// begins.
+#[test]
+fn a_write_under_a_root_takes_the_adapters_word_only_when_chosen() {
+    let begun = gate().begin(
+        call(Credential::Factory, vec![label_route()], 1),
+        soon(),
+        None,
+    );
+    assert!(begun.is_ok(), "the chosen marks route: {begun:?}");
+    let mut wider = label_route();
+    wider.path = s("/spaces/{space}/{project}/items/{item}/stars/{star}");
+    let begun = gate().begin(call(Credential::Factory, vec![wider], 1), soon(), None);
+    assert!(
+        matches!(begun, Err(Begin::Invalid(_))),
+        "an unchosen write of the adapter's word: {begun:?}"
     );
 }

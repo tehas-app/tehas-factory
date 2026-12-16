@@ -3,12 +3,19 @@
 //! builds them from the manifest, the signed vetted entry and the route
 //! table; each is checked when made, so the gate holds only kept rules.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tehas_ports::{Reach, Search};
 use url::Url;
 
 use super::rules;
+
+/// The methods that change what the supplier holds.
+pub(crate) fn writes(method: &str) -> bool {
+    matches!(method, "POST" | "PATCH" | "PUT" | "DELETE")
+}
 
 /// What an origin takes as a request's body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +103,11 @@ pub struct Grant {
     origins: Vec<Origin>,
     sent: Vec<String>,
     read: Vec<String>,
+    /// The reach the adapter was vetted to: the rows, roots, document,
+    /// search and authored shape the gate judges every call against.
+    /// None where the grant was made without one, which keeps the
+    /// reach's rules inert.
+    reach: Option<Arc<Reach>>,
 }
 
 impl Grant {
@@ -118,7 +130,34 @@ impl Grant {
             origins,
             sent: sent.iter().map(|h| h.to_string()).collect(),
             read: read.iter().map(|h| h.to_string()).collect(),
+            reach: None,
         })
+    }
+
+    /// As [`Grant::new`], of the reach `reach`: a reach that breaks one
+    /// of its laws is a grant that is never made, so the gate holds only
+    /// a whole reach or none.
+    pub fn with_reach(
+        origins: Vec<Origin>,
+        sent: &[&str],
+        read: &[&str],
+        reach: Reach,
+    ) -> Result<Grant, String> {
+        reach
+            .check()
+            .map_err(|why| format!("the reach is refused: {why}"))?;
+        Ok(Grant {
+            origins,
+            sent: sent.iter().map(|h| h.to_string()).collect(),
+            read: read.iter().map(|h| h.to_string()).collect(),
+            reach: Some(Arc::new(reach)),
+        })
+    }
+
+    /// The reach the gate judges every call against, None where the
+    /// grant carries none.
+    pub fn reach(&self) -> Option<&Reach> {
+        self.reach.as_deref()
     }
 
     pub fn origin(&self, id: &str) -> Option<&Origin> {
@@ -163,6 +202,9 @@ pub enum Type {
     Text(u32),
     /// `true` or `false`. Never a path segment.
     Bool,
+    /// A page token: 1 to 256 of letters, digits, `+`, `/`, `=`, `_` and
+    /// `-`. Never a path segment.
+    Cursor,
 }
 
 /// Where a template variable's value comes from.
@@ -175,6 +217,10 @@ pub enum Var {
     Intent(String),
     /// The adapter, a value of this type.
     Adapter(Type),
+    /// The adapter, a list of values of this type. A body's alone: a
+    /// route of no persisted operation never names one, and a persisted
+    /// route alone may fill one.
+    Adapters(Type),
     /// The port call in flight: its argument of the variable's name, a
     /// value of this type as the host read it from the call's typed
     /// arguments, or None for a null. A persisted operation's variable
@@ -202,21 +248,29 @@ pub struct Operation {
     /// Its search variables, found once when it is made: None for a text
     /// the search rule refuses, which `new` never makes.
     pub(crate) searches: Option<Vec<String>>,
-    /// The variables its text declares, each of which its route fills.
-    pub(crate) variables: Vec<String>,
+    /// The variables its text declares, each with the type text the
+    /// document gives it, each of which its route fills.
+    pub(crate) variables: Vec<(String, String)>,
 }
 
 impl Operation {
     /// The operation `name` of `kind`, whose text `text` is and whose
     /// sha256 `sha256` is: a text that defines exactly that one operation,
     /// with fragments beside it alone, each of its searches taking its
-    /// query from one variable, or the reason it is not one.
+    /// query from one variable of the reach's search rule `search`, or the
+    /// reason it is not one.
     ///
     /// The hash check proves only that the text and the hash agree. The
     /// caller takes `sha256` from the signed vetted entry or the host's
     /// corpus, never from the plugin's own `dist/operations.json`, whose
     /// text and hash a plugin writes together.
-    pub fn new(name: &str, kind: Kind, sha256: &str, text: &str) -> Result<Operation, String> {
+    pub fn new(
+        name: &str,
+        kind: Kind,
+        sha256: &str,
+        text: &str,
+        search: &Search,
+    ) -> Result<Operation, String> {
         let sum: String = Sha256::digest(text.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -228,7 +282,7 @@ impl Operation {
         if n != name || k != kind {
             return Err(format!("{name}: the text defines another operation"));
         }
-        let Some(searches) = super::searched(text) else {
+        let Some(searches) = search.searched(text) else {
             return Err(format!("{name}: a search whose query is not one variable"));
         };
         Ok(Operation {
@@ -241,10 +295,74 @@ impl Operation {
     }
 }
 
+/// Whether the adapter may give the variable `k` of `op`: never of a
+/// mutation, never by a name that reads as a repository's locator, never
+/// one the document declares an `ID` of at any depth; the search's own
+/// argument, or a value of one of the adapter's scalar types alone. The
+/// gate's one rule, read by `persisted_ok` when a route is made and by
+/// the body reader when a call is made: the same gate, not a copy.
+pub(crate) fn adapter_ok(op: &Operation, reach: Option<&Reach>, k: &str, ty: Type) -> bool {
+    if op.kind == Kind::Mutation || super::locator(reach, k) {
+        return false;
+    }
+    let Some((_, text)) = op.variables.iter().find(|(n, _)| n == k) else {
+        return false;
+    };
+    if declares_id(text) {
+        return false;
+    }
+    if reach
+        .and_then(|r| r.search.as_ref())
+        .and_then(|s| s.argument.as_deref())
+        == Some(k)
+    {
+        return true;
+    }
+    rules::adapter_scalar(ty)
+}
+
+/// Whether the type text `text`, as a variable declaration gives it,
+/// holds the name `ID` at any depth: a list of them, a non-null of them,
+/// all read as one.
+fn declares_id(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| w == "ID")
+}
+
+/// Whether the reach's chosen names a write of `method` on `template`:
+/// the literals of the paths equal, their braces standing for one
+/// another, as the gate reads one path of two routes.
+pub(crate) fn chosen_names(reach: &Reach, method: &str, template: &str) -> bool {
+    reach
+        .chosen
+        .iter()
+        .any(|c| c.method == method && rules::overlap(&c.path, template))
+}
+
+/// Whether `template` stands under one of the reach's roots: the root's
+/// segments lead it, their literals equal and their braces, and the
+/// route's, standing for one another.
+pub(crate) fn under_root(reach: &Reach, template: &str) -> bool {
+    let segs: Vec<&str> = template.split('/').collect();
+    reach.roots.iter().any(|root| {
+        let rs: Vec<&str> = root.path.split('/').collect();
+        rs.len() <= segs.len()
+            && rs.iter().zip(&segs).all(|(x, y)| {
+                rules::variable(x).is_some()
+                    || rules::variable(y).is_some()
+                    || x.eq_ignore_ascii_case(y)
+            })
+    })
+}
+
 /// The variables `text`, which [`defines`] one operation of, declares:
 /// each `$` name at the top of the brackets after the operation's name,
-/// strings skipped. Only those brackets open at the top of the text.
-fn declared(text: &str) -> Vec<String> {
+/// with the type text that follows it, strings skipped. Only those
+/// brackets open at the top of the text. The type text runs from after
+/// the name's `:` to the next comma, default or closing bracket outside
+/// brackets of its own: the words and marks of a declaration, `Int!` and
+/// `[Label!]!` among them.
+fn declared(text: &str) -> Vec<(String, String)> {
     let b = text.as_bytes();
     let at = |i: usize, s: &[u8]| b.get(i..i + s.len()) == Some(s);
     let mut out = Vec::new();
@@ -281,13 +399,60 @@ fn declared(text: &str) -> Vec<String> {
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
                 i += name.len();
-                out.push(name);
+                // The type: the name's colon, then the text to the next
+                // comma, default or close of this bracket's own.
+                let after = text[i + 1..].trim_start();
+                let gap = text[i + 1..].len() - after.len();
+                let ty = match after.strip_prefix(':') {
+                    Some(_) => {
+                        let start = i + 1 + gap + 1;
+                        let end = type_end(text, start);
+                        i = end;
+                        text[start..end].trim().to_string()
+                    }
+                    None => String::new(),
+                };
+                out.push((name, ty));
             }
             _ => {}
         }
         i += 1;
     }
     out
+}
+
+/// Where the type text at `from` ends: the first comma, `=` or `)`
+/// outside brackets of its own, strings skipped.
+fn type_end(text: &str, from: usize) -> usize {
+    let b = text.as_bytes();
+    let at = |i: usize, s: &[u8]| b.get(i..i + s.len()) == Some(s);
+    let mut depth = 0usize;
+    let mut i = from;
+    while i < b.len() {
+        match b[i] {
+            b'"' if at(i, b"\"\"\"") => {
+                i += 3;
+                while i < b.len() && !at(i, b"\"\"\"") {
+                    i += if at(i, b"\\\"\"\"") { 4 } else { 1 };
+                }
+                i += 2;
+            }
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'(' | b'{' | b'[' => depth += 1,
+            b']' | b'}' if depth > 0 => depth -= 1,
+            b',' | b'=' if depth == 0 => break,
+            b')' if depth == 0 => break,
+            b')' | b'}' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    i
 }
 
 /// The type and name of the one operation `text` defines. Fragments may
@@ -489,13 +654,18 @@ impl Call {
     ///
     /// A route of a persisted operation has no path variable and no query
     /// key, takes a body whose cap holds its operation's text, fills every variable
-    /// the text declares and no other, each once, from the instance or
-    /// the port call's arguments, a repository's locator from the
-    /// instance alone, and sends a mutation on a write route or a query
-    /// on a read route; no two routes send one operation, and no route of
-    /// no operation names its path. A mutation and a query on one path
-    /// are two classes, so one call never mixes them. Only a persisted
-    /// operation's variable is filled from the port call's arguments.
+    /// the text declares and no other, each once, from the instance, the
+    /// port call's arguments or the adapter, a repository's locator from
+    /// the instance alone, and sends a mutation on a write route or a
+    /// query on a read route; no two routes send one operation, and no
+    /// route of no operation names its path. A mutation and a query on one
+    /// path are two classes, so one call never mixes them. Only a persisted
+    /// operation's variable is filled from the port call's arguments; the
+    /// adapter fills one alone as [`adapter_ok`] holds, never of a
+    /// mutation, never by a locator's name, never one the document
+    /// declares an `ID` of, and of its scalar types alone. A write of a
+    /// root's method takes the adapter's word into its path only where
+    /// the reach's chosen names the route.
     ///
     /// A route of no operation never names the GraphQL endpoint: its last
     /// segment, decoded, is no `graphql` in any case, and no route there
@@ -503,6 +673,7 @@ impl Call {
     /// has a `search` segment takes each query key once, and no key of
     /// free text but `q`, which the gate holds to the search rule.
     pub fn check(&self, grant: &Grant) -> Result<(), String> {
+        let reach = grant.reach();
         for (i, r) in self.routes.iter().enumerate() {
             let at = format!("{} {} {}", self.method, r.method, r.path);
             let Some(o) = grant.origin(&r.origin) else {
@@ -515,22 +686,24 @@ impl Call {
                 return Err(format!("{at}: not a path template"));
             }
             let names: Vec<&str> = r.path.split('/').filter_map(rules::variable).collect();
-            if r.persisted.is_none() && super::documents(&r.path) {
+            if r.persisted.is_none() && super::documents(reach, &r.path) {
                 return Err(format!(
                     "{at}: only a persisted operation's route names the GraphQL endpoint"
                 ));
             }
-            if super::documents(&r.path) && !r.query.is_empty() {
+            if super::documents(reach, &r.path) && !r.query.is_empty() {
                 return Err(format!(
                     "{at}: a route at the GraphQL endpoint takes no query key"
                 ));
             }
-            if super::searching(&r.path) {
-                let held = r.query.iter().enumerate().all(|(n, (k, ty))| {
-                    super::search_key(k, *ty) && !r.query[..n].iter().any(|(j, _)| j == k)
-                });
-                if !held {
-                    return Err(format!("{at}: a query key the search rule cannot hold"));
+            if let Some(s) = reach.and_then(|r| r.search.as_ref()) {
+                if super::searching(Some(s), &r.path) {
+                    let held = r.query.iter().enumerate().all(|(n, (k, ty))| {
+                        super::search_key(s, k, *ty) && !r.query[..n].iter().any(|(j, _)| j == k)
+                    });
+                    if !held {
+                        return Err(format!("{at}: a query key the search rule cannot hold"));
+                    }
                 }
             }
             if let Some(op) = &r.persisted {
@@ -538,7 +711,7 @@ impl Call {
                     Body::None => 0,
                     Body::Bounded(n) => r.body.map_or(0, |b| b.min(n)),
                 };
-                persisted_ok(r, op, &self.routes[..i], cap)
+                persisted_ok(r, op, &self.routes[..i], cap, reach)
                     .map_err(|why| format!("{at}: {why}"))?;
             } else if r
                 .vars
@@ -547,6 +720,22 @@ impl Call {
             {
                 return Err(format!(
                     "{at}: only a persisted operation's variable is the port call's argument"
+                ));
+            } else if r.vars.iter().any(|(_, v)| matches!(v, Var::Adapters(..))) {
+                return Err(format!(
+                    "{at}: a list the adapter gives is a persisted body's alone"
+                ));
+            }
+            if r.write
+                && writes(&r.method)
+                && reach.is_some_and(|x| under_root(x, &r.path))
+                && !reach.is_some_and(|x| chosen_names(x, &r.method, &r.path))
+                && r.vars
+                    .iter()
+                    .any(|(_, v)| matches!(v, Var::Adapter(..) | Var::Adapters(..)))
+            {
+                return Err(format!(
+                    "{at}: only a chosen write takes the adapter's word into its path"
                 ));
             }
             for n in &names {
@@ -606,27 +795,34 @@ impl Call {
 /// write's intent, or a repository's locator from the port call; no body,
 /// or a cap below the text; a mutation on a read route or a query on a
 /// write one; or an operation a route before it sends.
-fn persisted_ok(r: &Route, op: &Operation, before: &[Route], cap: u32) -> Result<(), &'static str> {
+fn persisted_ok(
+    r: &Route,
+    op: &Operation,
+    before: &[Route],
+    cap: u32,
+    reach: Option<&Reach>,
+) -> Result<(), &'static str> {
     if r.path.split('/').any(|s| rules::variable(s).is_some()) {
         return Err("a route of a persisted operation has no path variable");
     }
     for (n, (k, v)) in r.vars.iter().enumerate() {
         let host = match v {
             Var::Instance(_) => true,
-            Var::Argument(..) | Var::Arguments(..) => !super::locator(k),
-            Var::Intent(_) | Var::Adapter(_) => false,
+            Var::Argument(..) | Var::Arguments(..) => !super::locator(reach, k),
+            Var::Adapter(ty) | Var::Adapters(ty) => adapter_ok(op, reach, k, *ty),
+            Var::Intent(_) => false,
         };
         if !host || r.vars[..n].iter().any(|(j, _)| j == k) {
             return Err("the host fills each variable once, a repository's from the instance");
         }
-        if !op.variables.contains(k) {
+        if !op.variables.iter().any(|(v, _)| v == k) {
             return Err("a source of no variable of the operation");
         }
     }
     if op
         .variables
         .iter()
-        .any(|v| !r.vars.iter().any(|(k, _)| k == v))
+        .any(|(v, _)| !r.vars.iter().any(|(k, _)| k == v))
     {
         return Err("a variable of the operation with no source");
     }
