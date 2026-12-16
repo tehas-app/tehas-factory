@@ -415,10 +415,10 @@ impl World {
         }
     }
 
-    /// The host a run is really given, aimed at the host's git, or at `git`,
-    /// and at a gh that is not there: a run asks no gh.
+    /// The host a run is really given, aimed at the host's git, or at `git`:
+    /// the run asks no other program.
     fn live(&self, git: &Path) -> Live {
-        live(git, &self.dir.join("gh"))
+        live(git)
     }
 }
 
@@ -614,8 +614,8 @@ fn toolless_path(dir: &Path) -> String {
 fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
     let w = World::new("served-no-tool");
     w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
-    let mut host = Live::on_path(&toolless_path(&w.dir), true)
-        .expect("served, the tool's absence is no refusal");
+    let mut host =
+        Live::on_path(&toolless_path(&w.dir)).expect("served, the tool's absence is no refusal");
     let mut ports = w.ports();
     let got = finish(&w.plan(), &mut host, &mut ports);
     assert_eq!(got.why, "", "the run refused: {}", got.why);
@@ -624,21 +624,19 @@ fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
     assert_eq!(w.drafts().len(), 1, "{:?}", w.drafts());
 }
 
-/// Unserved, both lookups stay as they are: without the tool the host is
-/// refused before the run begins, and with it it is built as today. git is
-/// wanted on both paths: it runs every step of a run.
+/// No lookup of the tool is made on any path: the host is built whether the
+/// tool stands on the path or not, and is aimed at no program of it. git is
+/// wanted all the same: it runs every step of a run.
 #[test]
-fn the_unserved_lookups_stay_as_they_are() {
+fn the_host_is_built_whether_the_tool_stands_or_not_and_git_is_wanted() {
     let w = World::new("lookups");
-    let path = toolless_path(&w.dir);
-    let why = Live::on_path(&path, false).expect_err("unserved, the tool is wanted");
-    assert_eq!(why, "gh is not on PATH");
+    Live::on_path(&toolless_path(&w.dir)).expect("built with the tool not on the path");
     tehas_core::testing::stub_gh(w.dir.join("bin"), "exit 0").unwrap();
-    Live::on_path(&path, false).expect("with the tool, built as today");
+    Live::on_path(&w.dir.join("bin").display().to_string())
+        .expect("built with the tool on the path too");
     let bare = w.dir.join("bare");
     fs::create_dir_all(&bare).unwrap();
-    let why =
-        Live::on_path(&bare.display().to_string(), true).expect_err("git is wanted served too");
+    let why = Live::on_path(&bare.display().to_string()).expect_err("git is wanted");
     assert_eq!(why, "git is not on PATH");
 }
 
@@ -1505,7 +1503,7 @@ fn the_pins_of_a_call_are_its_own_words_and_no_call_of_git_goes_without_them() {
     assert!(!asked_of_git(&["-c".to_string(), "x=y".to_string()]));
     let says = dir.join("says");
     write_exe(&says, "#!/bin/sh\nprintf 'x\\n'\n").unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     // A call without them prints nothing and is not run: a run cannot decide
     // from an empty stream, and a git of the workspace run that way would
     // honour the tree's own hooks. The two cases below are what show the
@@ -1552,11 +1550,11 @@ fn a_run_that_refused_left_nothing_and_a_run_that_finished_left_nothing() {
 }
 
 /// The host of a rule that runs a program of the host for real: the same
-/// [`Live`] a run is given, aimed at the case's own `git` and `gh`. A rule is
-/// decided from what the program printed, so this is the only host a case can
-/// read the printed words back through.
-fn live(git: &Path, gh: &Path) -> Live {
-    Live::aimed_at(git, gh)
+/// [`Live`] a run is given, aimed at the case's own `git`. A rule is decided
+/// from what the program printed, so this is the only host a case can read
+/// the printed words back through.
+fn live(git: &Path) -> Live {
+    Live::aimed_at(git)
 }
 
 /// The host's git behind a script that gives it a committer, as a host's user
@@ -1588,7 +1586,7 @@ fn a_call_carries_what_the_program_printed_on_both_its_streams() {
         &says,
         "#!/bin/sh\n# One call of the case: what it prints on each stream and the\n# status it ends with, all three from the words it was given.\nprintf 'feature/issue-7-flaky\\n'\nprintf 'a word of its own\\n' >&2\nexit 0\n",
     ).unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "feature/issue-7-flaky\n", "{got:?}");
@@ -1603,7 +1601,7 @@ fn a_call_carries_what_the_program_printed_on_both_its_streams() {
     );
     let quiet = dir.join("quiet");
     write_exe(&quiet, "#!/bin/sh\nprintf 'nothing of an issue\\n'\n").unwrap();
-    let mut h = live(&quiet, &quiet);
+    let mut h = live(&quiet);
     let said = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(said.out, "nothing of an issue\n", "{said:?}");
     assert_eq!(
@@ -1845,10 +1843,11 @@ fn the_hooks_of_the_workspace_are_asked_of_nobody_and_the_push_goes() {
 
 #[test]
 fn a_run_asks_its_programs_by_their_names_and_the_host_decides_where_they_are() {
-    // The names a run gives a host are `git` and `gh` and never a path, so the
-    // host alone chooses which program answers: a case stands in for GitHub by
-    // putting its own script where gh would be, and a run that named a path could
-    // reach past that choice.
+    // The one name a run gives a host is `git` and never a path, so the host
+    // alone chooses which program answers: a case puts its own script where
+    // git stands, and a run that named a path could reach past that choice.
+    // The tool of the command line client is answered by no program: a call
+    // that names it is the refusal, and the host's own program is not run.
     let dir = root("names");
     let seen = dir.join("asked");
     let says = dir.join("says");
@@ -1857,20 +1856,28 @@ fn a_run_asks_its_programs_by_their_names_and_the_host_decides_where_they_are() 
         seen.display()
     );
     write_exe(&says, script).unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     h.run("git", &asked(vec!["status".to_string()]), &dir);
-    h.run("gh", &["pr".to_string(), "list".to_string()], &dir);
     let names = fs::read_to_string(&seen).unwrap_or_default();
-    // The host answers the name with a program of its own, and the program the
-    // run reached is the one the host was given: both calls are of `says`.
+    // The host answers the name with a program of its own, and the program
+    // the run reached is the one the host was given.
     let lines: Vec<&str> = names.lines().collect();
-    assert_eq!(lines.len(), 2, "{names}");
+    assert_eq!(lines.len(), 1, "{names}");
     assert!(
-        lines.iter().all(|l| l.contains("says")),
-        "the host's own program answers every call: {names}"
+        lines[0].contains("says"),
+        "the host's own program answers the call: {names}"
     );
     assert!(lines[0].ends_with("status"), "{names}");
-    assert!(lines[1].ends_with("pr list"), "{names}");
+    let gh = h.run("gh", &["pr".to_string(), "list".to_string()], &dir);
+    assert_eq!(gh.status, None, "{gh:?}");
+    assert!(gh.err.contains("gh is not on PATH"), "{gh:?}");
+    assert_eq!(gh.out, "", "a refused call reads nothing: {gh:?}");
+    let names = fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(
+        names.lines().count(),
+        1,
+        "a call that names the tool ran the host's program: {names}"
+    );
 }
 
 #[test]
@@ -1896,7 +1903,7 @@ fn a_program_busy_under_a_writer_is_asked_again_and_is_run() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(
         got.status,
@@ -1920,7 +1927,7 @@ fn a_program_busy_past_its_bound_is_a_call_that_could_not_be_run() {
     let held = fs::OpenOptions::new().write(true).open(&says).unwrap();
     // No child is forked, so this process itself is the writer and stays one for
     // the whole call: the asks run out and the call is refused.
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(got.status, None, "{got:?}");
     assert!(got.err.contains("could not be run"), "{got:?}");
@@ -1931,10 +1938,10 @@ fn a_program_busy_past_its_bound_is_a_call_that_could_not_be_run() {
 #[test]
 fn a_run_of_the_real_host_finishes_a_repository_of_its_own() {
     // One run through the host a run is really given, over the World's own
-    // repositories and the case's stub of gh: the case that reaches the draft has
-    // read a branch's name, a count of commits and a URL out of the streams of
-    // real commands. A case that goes only through a host of its own cannot show
-    // that, and a rule that reads nothing decides from nothing.
+    // repositories and the host's identified git: the case that reaches the
+    // draft has read a branch's name, a count of commits and a URL out of the
+    // streams of real commands. A case that goes only through a host of its
+    // own cannot show that, and a rule that reads nothing decides from nothing.
     let w = World::new("live-host");
     w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
     w.remote_commit("other.md", "later\n", "later");
@@ -2062,8 +2069,8 @@ fn a_byte_that_is_not_utf8_does_not_empty_what_a_program_printed() {
     let dir = root("lossy");
     let says = dir.join("says");
     write_exe(&says, "#!/bin/sh\nprintf 'main\\377\\n'\n").unwrap();
-    let mut h = live(&says, &says);
-    let got = h.run("gh", &["x".to_string()], &dir);
+    let mut h = live(&says);
+    let got = h.run("git", &asked(vec!["x".to_string()]), &dir);
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "main\u{fffd}\n", "{got:?}");
 }
