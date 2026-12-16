@@ -552,7 +552,7 @@ t_eq "$t_rc:$(grep '^Environment=TEHAS_REPO=' "$unit")" "0:Environment=TEHAS_REP
 t_case "root goes on over a host with an instance, no adapter host unit and no known repository, twice in a row, and names the command that adds them; plugins asked by name and a call naming an upstream still stop"
 upfresh
 t_run "$bootstrap root alice --root-only"
-t_eq "$t_rc:$([ -e "$unit" ] && echo there):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0::0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.service tehas-af-$a.timer")"
+t_eq "$t_rc:$([ -e "$unit" ] && echo there):$([ -e "$etc/systemd/system/tehas-ad-$a.service.d" ] && echo there):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0:::0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.service tehas-af-$a.timer")"
 t_contains "$t_out" "the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0"
 t_contains "$t_out" "run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
@@ -702,5 +702,21 @@ rm -rf "$T/proc/4321"
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc" 1
 t_contains "$t_out" "cannot read the status of its main process 4321"
+
+t_case "the_first_run_on_a_host_upgraded_from_before_the_drop_in_stops_until_the_upstream_is_named_again"
+upfresh
+t_run "$bootstrap plugins alice --repo acme/widget $up"
+t_eq "$t_rc" 0
+# The shape the older release left on an upgraded host: the unit carries the
+# four upstream lines and there is no drop in beside it. The unit's own
+# credential lines are not read, so a run naming no upstream cannot know the
+# sources: it stops before any change, and the message names the run that
+# names the upstream again and so writes the drop in.
+rm -rf "$etc/systemd/system/tehas-ad-$a.service.d"
+rc_refused 1 "$bootstrap plugins alice --repo acme/widget" "$unit and $(drop "$a") do not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept"
+t_contains "$t_out" "run sudo ./bootstrap.sh plugins <user> with --upstream and the instance's upstream settings, or --upstream direct; nothing was changed"
+t_run "$bootstrap plugins alice --repo acme/widget $up"
+t_eq "$t_rc:$(ls "$etc/systemd/system/tehas-ad-$a.service.d")" "0:zzzz-tehas.conf"
+t_eq "$(fences "$(drop "$a")")" "$(fences "$unit")"
 
 t_done

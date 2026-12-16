@@ -251,16 +251,30 @@ values ([tehas setup](/tools-setup#tehas-setup)).
 The unit then carries `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
 `Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
 `LoadCredential=upstream-cert:<cert path>` and
-`LoadCredential=upstream-key:<key path>`: systemd reads the two files as
-root when the unit starts and hands the adapter host copies it alone can
-read. `--upstream direct` takes the four lines out. Without an upstream
-option, a run keeps the four lines of the installed unit, read as the
-repository is read; a unit with some of them, or a value out of its form,
-stops the run. The upstream also settles whether the part hands the adapter
-host to the factory: only a unit that names one brings the callers' drop
-ins and the person's socket file (above), and every other factory reads
-GitHub directly, as in 2.0. Every adapter host unit stops for good, with no restart, on
-78 and on 243, systemd's exit when it cannot load a credential.
+`LoadCredential=upstream-key:<key path>`, and `bootstrap.sh` writes a
+drop in beside it, `tehas-ad-<id>.service.d/zzzz-tehas.conf`, which says
+both `LoadCredential=` sources and the four protections `NoNewPrivileges`,
+`ProtectProc`, `ProtectKernelTunables` and `ProtectControlGroups` again.
+An image built with distrobuilder writes a drop in of its own for every
+service at each start of a system container, an empty `LoadCredential=`
+and those four protections open, and a line written on the unit loses to
+it; the drop in's name sorts after the image's, so the adapter host keeps
+its credentials directory and its fences. On a plain host the drop in
+says what the unit says. systemd reads the two files as root when the
+unit starts and hands the adapter host copies it alone can read.
+`--upstream direct` takes the four lines out. Without an upstream option,
+a run keeps the four lines of the installed unit and its drop in, read as
+the repository is read; the two `LoadCredential=` sources are read from
+the drop in alone, so unit and drop in take them from one render and can
+never disagree. A unit or a drop in with some of the four lines, or a
+value out of its form, stops the run with no change, and the message
+names the `plugins` run with the instance's upstream settings, which
+names the upstream again and writes the drop in. Where the run proves the
+adapter host up it reads `NoNewPrivs` of the running process too, and
+stops when it is 0. The upstream also settles whether the part hands the adapter host to the factory: only a unit that names one brings the callers' drop ins and the person's socket file (above), and every other factory reads GitHub directly, as in 2.0. Every adapter host unit stops
+for good, with no
+restart, on 78 and on 243, systemd's exit when it cannot load a
+credential.
 
 Keep the two files in `/etc/tehas/upstream/<user>/`: the directory root's
 and 0700, the key root's and 0600, the certificate root's and 0644 or 0600.
