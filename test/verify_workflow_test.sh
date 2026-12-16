@@ -91,4 +91,34 @@ t_case "a push gets the full run on the tehas runners"
 t_eq "$(gate_call push '')" "ran"
 t_eq "$(gate_runners '')" "tehas"
 
+# A push first asks the seen job whether its tree passed the whole gate as a
+# batch's pull request; the seen step's body runs against a stub of the script.
+seen_job=$(awk '/^  seen:$/ { s = 1; next } s && /^  [a-z]/ { exit } s' "$workflow")
+seen_body=$(awk '/^        run: \|$/ { s = 1; next } s && !/^          / { exit } s { sub(/^          /, ""); print }' <<<"$seen_job")
+seen_out() { # what the stub prints, then its status: what the step hands the verify job
+  printf '#!/usr/bin/env bash\n%s\nexit %s\n' "$1" "$2" >"$gate/scripts/seen-tree.sh"
+  chmod 755 "$gate/scripts/seen-tree.sh"
+  : >"$T/out"
+  (cd "$gate" && RUNNER_TEMP=$T GITHUB_OUTPUT=$T/out bash -eo pipefail -c "$seen_body") >/dev/null 2>&1
+  cat "$T/out"
+}
+
+t_case "only a push asks, with read access to the runs and the pull requests and nothing more"
+t_contains "$seen_job" "if: github.event_name == 'push'"
+t_contains "$seen_job" "continue-on-error: true"
+t_eq "$(sed -n '/^    permissions:$/,/^    outputs:$/p' <<<"$seen_job")" "    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:"
+t_contains "$verify_job" "needs: seen"
+t_contains "$verify_job" "if: \${{ !cancelled() && needs.seen.outputs.passed != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}"
+
+t_case "only a printed yes skips the gate: a no, no answer or a failed script runs it"
+t_eq "$(seen_out 'echo passed=true; echo why' 0)" "passed=true"
+t_eq "$(seen_out 'echo passed=false; echo why' 0)" "passed=false"
+t_eq "$(seen_out 'echo nothing' 0)" "passed=false"
+t_eq "$(seen_out 'echo passed=true' 1)" "passed=false"
+t_eq "$(seen_out '' 2)" "passed=false"
+
 t_done
