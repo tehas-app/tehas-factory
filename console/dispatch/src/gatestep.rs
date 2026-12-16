@@ -63,7 +63,9 @@ use tehas_core::features;
 use tehas_core::hold::{Held as ReportHeld, HELD_GATE};
 use tehas_core::plugin::channel::{serve, ErrorName, Reply};
 use tehas_core::plugin::dist::link;
-use tehas_core::plugin::door::{self, Ask, Code, Grant, GRANTS_MAX, NAME_MAX};
+use tehas_core::plugin::door::{
+    self, Ask, Code, Grant, ModuleBytes, GRANTS_MAX, MODULES_MAX, MODULE_BYTES_MAX, NAME_MAX,
+};
 use tehas_core::plugin::exec::{self, Cmd, Done, Exec, Git};
 use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
@@ -801,40 +803,69 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     // commit, the door joining them when it runs the ask. A compiled
     // entry travels as its bytes. A file the pinned commit does not
     // answer for is no component: the plugin cannot answer the gate.
-    let code = if entry.ends_with(".js") {
+    // The modules of the manifest ride with the script when the hook is
+    // JavaScript: the operator reads no repository, so `wasm.load` and
+    // `run.module` answer only what the ask carried. A compiled
+    // component's ask carries none: a component loads no other module.
+    let (code, modules) = if entry.ends_with(".js") {
         // What the ask can carry is bounded whole, not file by file:
-        // every read draws from one budget of `COMPONENT_MAX`, so a
-        // set of files that fits each on its own but not together
-        // fails as no answer before any of it is carried to the door.
-        let reads: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+        // every read, script or module, draws from one budget of
+        // `COMPONENT_MAX`, so a set that fits each on its own but not
+        // together fails as no answer before any of it is carried to
+        // the door. A module is further held to its own bytes.
+        let reads: RefCell<HashMap<String, Option<Vec<u8>>>> = RefCell::new(HashMap::new());
         let bytes_left = RefCell::new(COMPONENT_MAX);
         let runner = RefCell::new(&mut *x);
-        let read = |path: &str| -> Option<String> {
+        let read_bytes = |path: &str, each: usize| -> Option<Vec<u8>> {
             if let Some(seen) = reads.borrow().get(path) {
                 return seen.clone();
             }
-            let left = *bytes_left.borrow();
-            let text = blob(home, *runner.borrow_mut(), pin, path, left)
-                .inspect(|bytes| {
-                    *bytes_left.borrow_mut() -= bytes.len();
-                })
-                .and_then(|bytes| String::from_utf8(bytes).ok());
-            reads.borrow_mut().insert(path.to_string(), text.clone());
-            text
+            let left = (*bytes_left.borrow()).min(each);
+            let got = blob(home, *runner.borrow_mut(), pin, path, left).inspect(|bytes| {
+                *bytes_left.borrow_mut() -= bytes.len();
+            });
+            reads.borrow_mut().insert(path.to_string(), got.clone());
+            got
+        };
+        let read = |path: &str| -> Option<String> {
+            read_bytes(path, COMPONENT_MAX).and_then(|bytes| String::from_utf8(bytes).ok())
         };
         match link::reaches(&entry, &read) {
             Err(_) => return Gated::Unavailable(NoAnswer::Failed),
-            Ok(paths) => Code::Script {
-                entry: entry.clone(),
-                files: paths
-                    .into_iter()
-                    .filter_map(|p| read(&p).map(|text| (p, text)))
-                    .collect(),
-            },
+            Ok(paths) => {
+                if m.wasm.len() > MODULES_MAX {
+                    // More modules than one run could ever load: the
+                    // whole set is no answer, and never a half set.
+                    return Gated::Unavailable(NoAnswer::Failed);
+                }
+                let mut modules: Vec<ModuleBytes> = Vec::new();
+                for module in &m.wasm {
+                    // A manifest module the read cannot answer, at its
+                    // size or in its bytes, is the gate's failed no
+                    // answer: the start holds, the door hears nothing.
+                    match read_bytes(&module.path, MODULE_BYTES_MAX) {
+                        Some(bytes) => modules.push(ModuleBytes {
+                            name: module.name.clone(),
+                            bytes,
+                        }),
+                        None => return Gated::Unavailable(NoAnswer::Failed),
+                    }
+                }
+                (
+                    Code::Script {
+                        entry: entry.clone(),
+                        files: paths
+                            .into_iter()
+                            .filter_map(|p| read(&p).map(|text| (p, text)))
+                            .collect(),
+                    },
+                    modules,
+                )
+            }
         }
     } else {
         match blob(home, x, pin, &entry, COMPONENT_MAX) {
-            Some(c) => Code::Component(c),
+            Some(c) => (Code::Component(c), Vec::new()),
             None => return Gated::Unavailable(NoAnswer::Failed),
         }
     };
@@ -878,6 +909,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     );
     a.key = (now.unsigned_abs() << 8) ^ issue;
     a.id = 1;
+    a.modules = modules;
     // The ask's own time, and never more than the time the poll has left.
     let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS)).min(left);
     let answer = door::ask(&mut stream, &a, &gifted, limit);

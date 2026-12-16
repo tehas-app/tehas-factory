@@ -23,7 +23,7 @@ use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::home::Home;
 use tehas_core::plugin::door::{
     door_sock_path, read_exact, read_head, write_frame, Answer, Ask, Cause, Code, Grant,
-    DOOR_SOCKET,
+    ModuleBytes, DOOR_SOCKET,
 };
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
@@ -2002,6 +2002,260 @@ fn a_gated_hook_whose_files_fit_each_alone_but_not_together_is_held() {
     assert!(
         !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/words.js")),
         "the file that does not fit what remains is refused at its size: {:?}",
+        x.ran
+    );
+}
+
+/// A JavaScript hook of a manifest that lists two modules is asked with
+/// both (part 1.1, #3298): the operator reads no repository, so each
+/// module the manifest names rides with the ask, read at the pin beside
+/// the script's own files.
+#[test]
+fn a_gated_hook_of_a_manifest_listing_modules_is_asked_with_both() {
+    let door = a_door("hook-modules-asked", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        "dist/hook/before.js",
+        Some(
+            &[
+                ("score", "dist/wasm/score.wasm"),
+                ("map", "dist/wasm/map.wasm"),
+            ][..],
+        ),
+    ));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    let words = "export const hello = (ctx) => JSON.stringify(ctx);\n";
+    let score = "(module score)";
+    let map = "(module map)";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(words),
+    );
+    // Each blob rule stands beside its size rule: the size is asked
+    // before the bytes, as for every other blob of the pin.
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/score.wasm"),
+        size(score),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/score.wasm"),
+        ok(score),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/map.wasm"),
+        size(map),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/map.wasm"),
+        ok(map),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the modules ride and the hook answers"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert!(
+        matches!(asks[0].code, Code::Script { .. }),
+        "the hook still rides as its own script"
+    );
+    assert_eq!(
+        asks[0].modules,
+        // The manifest's own order: its reader keeps the table by name.
+        vec![
+            ModuleBytes {
+                name: "map".to_string(),
+                bytes: map.as_bytes().to_vec(),
+            },
+            ModuleBytes {
+                name: "score".to_string(),
+                bytes: score.as_bytes().to_vec(),
+            },
+        ],
+        "both modules ride, each at its name and its bytes as the pin holds them"
+    );
+}
+
+/// A manifest module the pin cannot answer for is no answer of the gate:
+/// the run could load a half set, which is never sent. The start holds
+/// as the failed no answer, the door is connected no once, and the
+/// module is refused at its `cat-file -s` pre-check: its bytes are never
+/// read.
+#[test]
+fn a_gated_hook_of_a_manifest_module_the_pin_cannot_answer_holds_the_start() {
+    let door = a_door("hook-module-missing", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        "dist/hook/before.js",
+        Some(&[("score", "dist/wasm/score.wasm")][..]),
+    ));
+    let before =
+        "import { hello } from \"./words.js\";\nexport function run(ctx) { return hello(ctx); }\n";
+    let words = "export const hello = (ctx) => JSON.stringify(ctx);\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(words),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/score.wasm"),
+        fails("fatal: not a valid object name"),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/score.wasm"),
+        fails("fatal: not a valid object name"),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a manifest the run could only half-load starts nothing"
+    );
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the unreadable module holds as the failed no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set that cannot be completed asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/score.wasm")),
+        "the missing module is refused at its size, its bytes are never read: {:?}",
+        x.ran
+    );
+}
+
+/// Files and modules that each fit their bounds but not within the one
+/// shared budget hold as no answer: the module read draws from what the
+/// script left, so it is refused at its size and its bytes never reach
+/// the poll. The poll never allocates past what the door could carry.
+#[test]
+fn a_gated_hook_whose_files_and_modules_fit_each_alone_but_not_together_is_held() {
+    let door = a_door("hook-modules-total", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        "dist/hook/before.js",
+        Some(&[("map", "dist/wasm/map.wasm")][..]),
+    ));
+    // The entry stands at nine MiB and its one import at eight: together
+    // they spend the sixteen, and the module below has nothing left to
+    // draw from.
+    let before = format!(
+        "import {{ hello }} from \"./words.js\";\n{}",
+        "a".repeat(9 << 20)
+    );
+    let words = "a".repeat(8 << 20);
+    let map = "m".repeat(1 << 10);
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(&before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(&before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(&words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(&words),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/map.wasm"),
+        size(&map),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/map.wasm"),
+        ok(&map),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a set that does not fit together lets no start through"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the set that does not fit holds as no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set beyond the total bound asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/map.wasm")),
+        "the module that does not fit what the script left is refused at its size: {:?}",
+        x.ran
+    );
+}
+
+/// A compiled component's ask carries no modules: a component loads no
+/// other module, so the manifest's list means nothing to it and its
+/// bytes are never drawn for it.
+#[test]
+fn a_compiled_component_ask_carries_no_modules() {
+    let door = a_door("compiled-no-modules", Script::Bytes(ALLOW));
+    // The gated manifest of `manifest_timed` lists its hook entry as a
+    // module under `wasm` and hooks at it: the entry rides as the
+    // component the door compiles, and nothing else is read of it.
+    let mut x = a_fake(&manifest_timed(true, 1));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "the compiled hook answers its gate");
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert_eq!(
+        asks[0].code,
+        Code::Component(COMPONENT.to_vec()),
+        "the entry rides as the component it is"
+    );
+    assert!(
+        asks[0].modules.is_empty(),
+        "a compiled ask loads no other module: {:?}",
+        asks[0].modules
+    );
+    let reads = x
+        .ran
+        .iter()
+        .filter(|c| c.contains(&format!("cat-file blob {COMMIT}:{ENTRY}")))
+        .count();
+    assert_eq!(
+        reads, 1,
+        "the listed module path is read once, as the component, never again: {:?}",
         x.ran
     );
 }
