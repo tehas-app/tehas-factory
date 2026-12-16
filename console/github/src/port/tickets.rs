@@ -15,10 +15,10 @@ use super::unsupported;
 use crate::forge::uri;
 use crate::GitHub;
 use tehas_ports::{
-    At, Blocker, Bound, ChangeToken, ClosedTicket, Comment, CommentId, Cursor, Depth, Edit, Filed,
-    Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld, MarkerKey, MarkerKind, Outcome, Part,
-    Target, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, Tickets, Took,
-    Unread, WebLink, Whole, Window, WithCloser, Within,
+    At, Blocker, Bound, ClosedTicket, Comment, CommentId, Cursor, Depth, Edit, Filed, Filter, Got,
+    HappenedKind, Item, Kind, Mark, MarkHeld, MarkerKey, MarkerKind, Outcome, Part, Target, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, Tickets, Took, Unread, WebLink, Whole,
+    Window, WithCloser, Within,
 };
 
 const INCONSISTENT: Outcome = Outcome::Unread(Unread::Inconsistent);
@@ -50,10 +50,6 @@ impl Tickets for GitHub {
     /// The newest of the repository's issues, a search question.
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
         GitHub::recent(self, filter, first)
-    }
-
-    fn recently_closed(&mut self, _: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        unsupported()
     }
 
     /// The search's own figure of the tickets the filter takes.
@@ -151,14 +147,6 @@ impl Tickets for GitHub {
     }
 
     fn targets(&mut self, _: Bound) -> Got<Whole<Target>> {
-        unsupported()
-    }
-
-    fn members(&mut self, _: &TargetId, _: Bound) -> Got<Whole<TicketDigest>> {
-        unsupported()
-    }
-
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         unsupported()
     }
 

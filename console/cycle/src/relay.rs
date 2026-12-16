@@ -795,8 +795,8 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, Attachment, AttachmentId, Blueprint, BlueprintDelta, BlueprintHit, Blueprints,
-        Bound, Caller, ChangeToken, Cite, Cites, Comment, CommentId, Cursor, Did, Edit, Got,
-        Marker, Posted, Report, Reports, Revision, Site, Took, WebLink, Whole, Within, Write,
+        Bound, Caller, Cite, Cites, Comment, CommentId, Cursor, Did, Edit, Got, Marker, Posted,
+        Report, Reports, Revision, Site, Took, WebLink, Whole, Within, Write,
     };
 
     const REPO: &str = "acme/widget";
@@ -1711,9 +1711,6 @@ mod tests {
         fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>> {
             self.inner.body_edits(no, bound)
         }
-        fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-            self.inner.comment_edits(id, bound)
-        }
         fn search(
             &mut self,
             words: &str,
@@ -1731,9 +1728,6 @@ mod tests {
         }
         fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
             self.inner.fetch(a, limit, into)
-        }
-        fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-            self.inner.changed(since)
         }
         fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
             self.inner.delta(from, bound)
@@ -1770,9 +1764,6 @@ mod tests {
             since: &Revision,
         ) -> Got<WebLink> {
             self.inner.edit_comment(id, body, markers, since)
-        }
-        fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
-            self.inner.close(no, done)
         }
     }
 

@@ -45,7 +45,7 @@ fn names(
 }
 
 #[test]
-fn the_world_is_tehas_adapter_2_0_0() {
+fn the_world_is_tehas_adapter_3_0_0() {
     let (resolve, package, _) = world();
     let name = &resolve.packages[package].name;
     assert_eq!(
@@ -54,7 +54,7 @@ fn the_world_is_tehas_adapter_2_0_0() {
             name.name.as_str(),
             name.version.as_ref().map(|v| v.to_string())
         ),
-        ("tehas", "adapter", Some("2.0.0".to_string()))
+        ("tehas", "adapter", Some("3.0.0".to_string()))
     );
 }
 
@@ -428,15 +428,9 @@ fn the_ticket_writes_resource_holds_its_own_methods_in_the_writers_order() {
                 ],
                 "result<web-link, outcome>"
             ),
-            m(did.to_string() + "reopen", &[key], o),
             m(
                 did.to_string() + "set-kind",
                 &[key, ("kind", "option<kind>")],
-                o
-            ),
-            m(
-                did.to_string() + "set-priority",
-                &[key, ("p", "priority")],
                 o
             ),
             m(did.to_string() + "wait-on", &[key, ("on", "item")], o),
@@ -444,11 +438,6 @@ fn the_ticket_writes_resource_holds_its_own_methods_in_the_writers_order() {
             m(did.to_string() + "assign", &[key, ("who", "account-id")], o),
             m(
                 did.to_string() + "add-part",
-                &[("parent", "ticket-key"), ("child", "ticket-key")],
-                o
-            ),
-            m(
-                did.to_string() + "remove-part",
                 &[("parent", "ticket-key"), ("child", "ticket-key")],
                 o
             ),
@@ -524,7 +513,7 @@ fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
     );
 }
 
-/// The blueprints' read resource holds the fifteen methods of its trait,
+/// The blueprints' read resource holds the twelve methods of its trait,
 /// with `cite` and `link` before them, in design 2.2's order, names,
 /// argument order and answers; `fetch` is a sink, answering the request
 /// the host sends (10.2).
@@ -576,21 +565,11 @@ fn the_blueprints_resource_holds_its_reads_in_the_designs_order() {
                 &[no, bound],
                 "result<whole-edit, outcome>"
             ),
-            m(
-                r.to_string() + "comment-edits",
-                &[("id", "comment-id"), bound],
-                "result<whole-edit, outcome>"
-            ),
             m(r.to_string() + "body-edits-of", &[nos, bound], edits_each),
             m(
                 r.to_string() + "body-edits-together",
                 &[nos, bound],
                 &format!("result<{edits_each}, outcome>")
-            ),
-            m(
-                r.to_string() + "comment-edits-of",
-                &[("ids", "list<comment-id>"), bound],
-                "list<tuple<comment-id, result<whole-edit, outcome>>>"
             ),
             m(
                 r.to_string() + "search",
@@ -616,11 +595,6 @@ fn the_blueprints_resource_holds_its_reads_in_the_designs_order() {
                 r.to_string() + "fetch",
                 &[("a", "attachment-id"), ("limit", "string")],
                 "result<outbound, outcome>"
-            ),
-            m(
-                r.to_string() + "changed",
-                &[("since", "option<change-token>")],
-                "result<tuple<bool, change-token>, outcome>"
             ),
             m(
                 r.to_string() + "delta",
@@ -659,7 +633,7 @@ fn a_sink_answers_the_networks_own_outbound() {
     assert_eq!(resolve.types[used].name.as_deref(), Some("outbound"));
 }
 
-/// The blueprints' write resource holds its own trait's five methods
+/// The blueprints' write resource holds its own trait's four methods
 /// alone, `open` written `open-blueprint` since `open` is the
 /// constructor's, in design 2.2's order, names, argument order and
 /// answers, and none of the reads (Q-12).
@@ -708,11 +682,6 @@ fn the_blueprint_writes_resource_holds_its_own_methods_in_the_designs_order() {
                     ("since", "revision"),
                 ],
                 link
-            ),
-            m(
-                w.to_string() + "close",
-                &[no, ("done", "bool")],
-                "result<_, outcome>"
             ),
         ]
     );
@@ -843,11 +812,10 @@ fn the_code_host_streams_as_sinks_and_answers_its_remote_as_a_url() {
     assert_eq!(cases, ["fetch", "push"]);
 }
 
-/// The code host's write resource holds its own trait's thirteen methods
+/// The code host's write resource holds its own trait's nine methods
 /// alone, in design 2.2's order, names, argument order and answers, and
 /// none of the reads (Q-12). `propose` keeps the ports' answer of how far
-/// it got; `propose` and `upload` take no files: those are read through
-/// `blobs`.
+/// it got and takes no files: those are read through `blobs`.
 #[test]
 fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
     let (resolve, _, _) = world();
@@ -899,30 +867,6 @@ fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
             m(
                 w.to_string() + "tag",
                 &[("name", "tag-name"), ("at", "commit-id")],
-                o
-            ),
-            m(
-                w.to_string() + "set-status",
-                &[("at", "commit-id"), ("status", "status")],
-                o
-            ),
-            m(
-                w.to_string() + "new-release",
-                &[("new", "new-release")],
-                "result<posted-release-id, outcome>"
-            ),
-            m(
-                w.to_string() + "upload",
-                &[
-                    ("release", "release-id"),
-                    ("name", "file-name"),
-                    ("file", "sum"),
-                ],
-                o
-            ),
-            m(
-                w.to_string() + "publish-release",
-                &[("release", "release-id")],
                 o
             ),
         ]
