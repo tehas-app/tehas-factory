@@ -1197,9 +1197,6 @@ impl p::Tickets for Remote {
     ) -> p::Got<p::Took<p::TicketDigest>> {
         self.got("recent", &(filter, first))
     }
-    fn recently_closed(&mut self, first: NonZeroU32) -> p::Got<p::Took<p::ClosedTicket>> {
-        self.got("recently-closed", &(first,))
-    }
     fn count(&mut self, filter: &p::Filter) -> p::Got<u64> {
         self.got("count", &(filter,))
     }
@@ -1274,16 +1271,6 @@ impl p::Tickets for Remote {
     }
     fn targets(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::Target>> {
         self.got("targets", &(bound,))
-    }
-    fn members(
-        &mut self,
-        target: &p::TargetId,
-        bound: p::Bound,
-    ) -> p::Got<p::Whole<p::TicketDigest>> {
-        self.got("members", &(target, bound))
-    }
-    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
-        self.got("changed", &(since,))
     }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::TicketDelta> {
         self.got("delta", &(from, bound))
@@ -1362,14 +1349,8 @@ impl p::TicketWrites for Remote {
     ) -> p::Got<p::WebLink> {
         self.put("edit", &(key, title, text, markers, since))
     }
-    fn reopen(&mut self, key: &p::TicketKey) -> p::Did {
-        self.put("reopen", &(key,))
-    }
     fn set_kind(&mut self, key: &p::TicketKey, kind: Option<&p::Kind>) -> p::Did {
         self.put("set-kind", &(key, kind))
-    }
-    fn set_priority(&mut self, key: &p::TicketKey, priority: p::Priority) -> p::Did {
-        self.put("set-priority", &(key, priority))
     }
     fn wait_on(&mut self, key: &p::TicketKey, on: &p::Item) -> p::Did {
         self.put("wait-on", &(key, on))
@@ -1382,9 +1363,6 @@ impl p::TicketWrites for Remote {
     }
     fn add_part(&mut self, parent: &p::TicketKey, child: &p::TicketKey) -> p::Did {
         self.put("add-part", &(parent, child))
-    }
-    fn remove_part(&mut self, parent: &p::TicketKey, child: &p::TicketKey) -> p::Did {
-        self.put("remove-part", &(parent, child))
     }
     fn new_target(&mut self, title: &str, due: Option<p::At>) -> p::Got<p::TargetId> {
         self.put("new-target", &(title, due))
@@ -1417,9 +1395,6 @@ impl p::Blueprints for Remote {
     fn body_edits(&mut self, no: p::BlueprintNo, bound: p::Bound) -> p::Got<p::Whole<p::Edit>> {
         self.got("body-edits", &(no, bound))
     }
-    fn comment_edits(&mut self, id: &p::CommentId, bound: p::Bound) -> p::Got<p::Whole<p::Edit>> {
-        self.got("comment-edits", &(id, bound))
-    }
     fn body_edits_of(
         &mut self,
         nos: &[p::BlueprintNo],
@@ -1433,13 +1408,6 @@ impl p::Blueprints for Remote {
         bound: p::Bound,
     ) -> p::Got<Vec<(p::BlueprintNo, p::Got<p::Whole<p::Edit>>)>> {
         self.got("body-edits-together", &(nos, bound))
-    }
-    fn comment_edits_of(
-        &mut self,
-        ids: &[p::CommentId],
-        bound: p::Bound,
-    ) -> Vec<(p::CommentId, p::Got<p::Whole<p::Edit>>)> {
-        self.each("comment-edits-of", &(ids, bound), ids)
     }
     fn search(
         &mut self,
@@ -1458,9 +1426,6 @@ impl p::Blueprints for Remote {
     }
     fn fetch(&mut self, a: &p::AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
         self.sink("fetch", &(a, limit), limit, into)
-    }
-    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
-        self.got("changed", &(since,))
     }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::BlueprintDelta> {
         self.got("delta", &(from, bound))
@@ -1498,9 +1463,6 @@ impl p::BlueprintWrites for Remote {
     ) -> p::Got<p::WebLink> {
         self.put("edit-comment", &(id, body, markers, since))
     }
-    fn close(&mut self, no: p::BlueprintNo, done: bool) -> p::Did {
-        self.put("close", &(no, done))
-    }
 }
 
 impl p::CodeHost for Remote {
@@ -1509,9 +1471,6 @@ impl p::CodeHost for Remote {
     }
     fn branch(&mut self, name: &p::Branch) -> p::Got<Option<p::CommitId>> {
         self.got("branch", &(name,))
-    }
-    fn compare(&mut self, base: &p::CommitId, head: &p::CommitId) -> p::Got<p::Compared> {
-        self.got("compare", &(base, head))
     }
     fn file(&mut self, path: &p::RepoPath, at: &p::Rev, limit: u64) -> p::Got<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -1597,9 +1556,6 @@ impl p::CodeHost for Remote {
     fn archive(&mut self, at: &p::CommitId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
         self.sink("archive", &(at, limit), limit, into)
     }
-    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
-        self.got("changed", &(since,))
-    }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::ChangeDelta> {
         self.got("delta", &(from, bound))
     }
@@ -1666,24 +1622,6 @@ impl p::CodeHostWrites for Remote {
     fn tag(&mut self, name: &p::TagName, at: &p::CommitId) -> p::Did {
         self.put("tag", &(name, at))
     }
-    fn set_status(&mut self, at: &p::CommitId, status: &p::Status) -> p::Did {
-        self.put("set-status", &(at, status))
-    }
-    fn new_release(&mut self, new: &p::NewRelease) -> p::Got<p::Posted<p::ReleaseId>> {
-        self.put("new-release", &(new,))
-    }
-    fn upload(
-        &mut self,
-        release: &p::ReleaseId,
-        name: &p::FileName,
-        file: &p::Sum,
-        files: &dyn p::Blobs,
-    ) -> p::Did {
-        self.with_files::<_, p::Did>("upload", &(release, name, file), &[file], files)?
-    }
-    fn publish_release(&mut self, release: &p::ReleaseId) -> p::Did {
-        self.put("publish-release", &(release,))
-    }
 }
 
 impl p::Identity for Remote {
@@ -1693,14 +1631,8 @@ impl p::Identity for Remote {
     fn standing(&mut self, who: &p::AccountId) -> p::Got<p::Standing> {
         self.got("standing", &(who,))
     }
-    fn account(&mut self, who: &p::AccountId) -> p::Got<p::Account> {
-        self.got("account", &(who,))
-    }
     fn account_by_login(&mut self, login: &p::Login) -> p::Got<p::Account> {
         self.got("account-by-login", &(login,))
-    }
-    fn is_organisation(&mut self, name: &p::Login) -> p::Got<bool> {
-        self.got("is-organisation", &(name,))
     }
     fn assignable(&mut self, who: &p::AccountId) -> p::Got<bool> {
         self.got("assignable", &(who,))

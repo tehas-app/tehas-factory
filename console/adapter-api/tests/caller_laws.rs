@@ -1193,8 +1193,8 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
         let mut identity = site
             .identity(&by, tehas_ports::Caller::new("test.again"))
             .expect("the host opens identity");
-        let first = identity.is_organisation(&tehas_ports::Login::new("acme"));
-        let second = identity.is_organisation(&tehas_ports::Login::new("acme"));
+        let first = identity.assignable(&tehas_ports::AccountId::new("acme"));
+        let second = identity.assignable(&tehas_ports::AccountId::new("acme"));
         (first, second)
     });
     let mut old = Host::accept(&listener);
@@ -1207,7 +1207,7 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     assert_eq!(open.body.text("method"), Some("open"));
     old.end_ok(open.call, Item::Int(0));
     let slow = old.recv();
-    assert_eq!(slow.body.text("method"), Some("is-organisation"));
+    assert_eq!(slow.body.text("method"), Some("assignable"));
     assert_eq!(slow.body.int("handle"), Some(0));
     std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
     // The late answer of the old connection: a lie for any later call.
@@ -1233,7 +1233,7 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     );
     new.end_ok(reopen.call, Item::Int(5));
     let call = new.recv();
-    assert_eq!(call.body.text("method"), Some("is-organisation"));
+    assert_eq!(call.body.text("method"), Some("assignable"));
     assert_eq!(
         call.body.int("handle"),
         Some(5),

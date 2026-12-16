@@ -795,6 +795,14 @@ while read -r kind name rest; do
   esac
 done <<<"$featured"
 
+# vipune and oo, when the release carries them ready made (libexec/tools,
+# built once by release.yml): sandbox/build.sh gives them to the base, which
+# then compiles neither. A release or a checkout without them leaves none of an
+# older install behind.
+for f in vipune oo; do
+  [ ! -x "$root/libexec/tools/$f" ] || files+=("libexec/tools/$f|$TEHAS_HOME/libexec/tools/$f|755")
+done
+
 # Whether this run owes the sandbox build, asked once before any copy is made
 # (console/ops/src/update/sandbox.rs): the pins of versions.env the image reads, by
 # the host's copy against this checkout's, and the instance's own sandbox file
@@ -1158,6 +1166,12 @@ if ! "$loaded_console" update assets "$host" "$stage"; then
   note "note: $loaded_console could not stage the dashboard's pages from $host"
 fi
 copy_files --sync docs --sync fun <<<"$(printf '%s\n' "${files[@]}")"
+# The ready made tools of an older install go once a release or a checkout
+# without them is installed (see the files table above), after the copies, so
+# a run that stops earlier leaves them.
+if [ ! -x "$root/libexec/tools/vipune" ] && [ "$check" != 1 ]; then
+  rm -rf "$TEHAS_HOME/libexec/tools"
+fi
 
 # The version in the footer of every page (1c), in a file beside the pages,
 # which read it. It is no part of --check: a host is as current as its files are.
