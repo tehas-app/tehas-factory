@@ -3,10 +3,9 @@
 //! this module run, one per reader of the operator this build reaches: the
 //! door's ask reader, the no-follow opens of the run's files, the
 //! cleaning of a run's directories, the log lines of the run, the git
-//! reader's `show`, the model's `chat`, and the two rows that stand in
-//! until their engines are linked, `wasm.load` and `run.module` (part
-//! 1.4 of the operator's spec, the standing-in rows of
-//! tehas-app/tehas-factory#3298). Each body holds the property of its
+//! reader's `show`, the model's `chat`, and the two rows of the module
+//! engine, `wasm.load` and `run.module` (parts 1.1 and 1.2), each driven
+//! with an empty set of ask-carried modules. Each body holds the property of its
 //! reader, so the target, the corpus and the law have one owner. The
 //! default-off `fuzzing` feature names this module for the fuzz
 //! workspace, and `test` for the corpora: a build for shipping leaves it
@@ -46,12 +45,11 @@ use crate::files::{Files, Roots};
 use crate::hostfns::{add_git, add_model};
 use crate::imports::{interface, Imports};
 use crate::lines::{Lines, LINE_MAX, TOTAL_MAX};
+use crate::module::{self, Entries};
 use crate::run::Operator;
 use crate::rundirs;
 use crate::service;
-use crate::service::{
-    add_run_standin, add_wasm_standin, COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX,
-};
+use crate::service::{COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX};
 use crate::{CoreChannel, Limits};
 
 /// How long a fuzz body waits of a stream that has stopped talking. The
@@ -817,26 +815,32 @@ fn run_program(data: &[u8]) -> (String, Vec<String>, Vec<(String, String)>) {
     (entry, argv, env)
 }
 
+/// A log port that keeps nothing: these bodies hold no channel to answer.
+struct NoLog;
+
+impl Log for NoLog {
+    fn log(&mut self, _line: String) {}
+}
+
 /// The body of the `wasm_load` target: the bytes name a module, and the
-/// run's `wasm.load` asks the door for its handle. The row stands in
-/// until part 1.1's engine is linked: no name of any shape, empty,
-/// dashed, dotted, overlong or unprintable, ever answers a handle, and
-/// every answer is the named `unavailable` refusal naming the engine.
-/// The run goes on after the call, whatever the name was.
+/// run's `wasm.load` asks the door for its handle. The run carries no
+/// modules: no name of any shape, empty, dashed, dotted, overlong or
+/// unprintable, ever answers a handle, and every answer is a named
+/// refusal. The run goes on after the call, whatever the name was.
 pub fn wasm_load(data: &[u8]) {
     let name = std::string::String::from_utf8_lossy(data).into_owned();
     let operator = Operator::new(1).expect("an operator");
     let component = Component::new(operator.engine(), include_str!("fuzz_probe.wat"))
-        .expect("the standing-in probe compiles");
+        .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
-    add_wasm_standin(&mut imports).expect("the standing-in row links");
-    add_run_standin(&mut imports).expect("the standing-in row links");
+    module::add_wasm(&mut imports, Entries::default()).expect("the row links");
+    module::add_run(&mut imports, Entries::default()).expect("the row links");
     let (answer, went_on) = operator
         .run(
             &component,
             &imports,
             Limits::for_timeout(Duration::from_secs(30)),
-            (),
+            Host::new(Grants::new(Vec::new()), NoLog),
             |exports| {
                 let answer = exports
                     .call::<_, (Result<u32, Error>,)>("wasm-load", (name,))?
@@ -847,11 +851,7 @@ pub fn wasm_load(data: &[u8]) {
         )
         .expect("the run ends well: no name ends a run");
     match answer {
-        Err(Error::Unavailable(_)) => {}
-        Err(other) => panic!(
-            "wasm.load answered {other:?} for a name of {} bytes",
-            data.len()
-        ),
+        Err(_) => {}
         Ok(handle) => panic!(
             "wasm.load handed out handle {handle} for a name of {} bytes",
             data.len()
@@ -862,25 +862,24 @@ pub fn wasm_load(data: &[u8]) {
 
 /// The body of the `run_module` target: the bytes decode to an entry
 /// with arguments and environment, and the run's `run.module` asks the
-/// door to run them. The row stands in until part 1.2's JavaScript
-/// engine is linked: no entry of any shape, with or without arguments
-/// and environment, ever answers an exit, and every answer is the named
-/// `unavailable` refusal naming the engine. The run goes on after the
-/// call, whatever the program was.
+/// door to run them. The run carries no modules: no entry of any shape,
+/// with or without arguments and environment, ever answers an exit, and
+/// every answer is a named refusal. The run goes on after the call,
+/// whatever the program was.
 pub fn run_module(data: &[u8]) {
     let (entry, argv, env) = run_program(data);
     let operator = Operator::new(1).expect("an operator");
     let component = Component::new(operator.engine(), include_str!("fuzz_probe.wat"))
-        .expect("the standing-in probe compiles");
+        .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
-    add_wasm_standin(&mut imports).expect("the standing-in row links");
-    add_run_standin(&mut imports).expect("the standing-in row links");
+    module::add_wasm(&mut imports, Entries::default()).expect("the row links");
+    module::add_run(&mut imports, Entries::default()).expect("the row links");
     let (answer, went_on) = operator
         .run(
             &component,
             &imports,
             Limits::for_timeout(Duration::from_secs(30)),
-            (),
+            Host::new(Grants::new(Vec::new()), NoLog),
             |exports| {
                 let answer = exports
                     .call::<_, (Result<Exit, Error>,)>("run-module", (entry, argv, env))?
@@ -891,11 +890,7 @@ pub fn run_module(data: &[u8]) {
         )
         .expect("the run ends well: no program ends a run");
     match answer {
-        Err(Error::Unavailable(_)) => {}
-        Err(other) => panic!(
-            "run.module answered {other:?} for {} bytes of program",
-            data.len()
-        ),
+        Err(_) => {}
         Ok(exit) => panic!(
             "run.module answered an exit, code {}, for {} bytes of program",
             exit.code,

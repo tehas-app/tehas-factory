@@ -15,8 +15,6 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tehas_core::sum::sha256_hex;
-use tehas_plugin_api::bindings::tehas::plugin::types::Error;
-use tehas_plugin_api::bindings::tehas::plugin::wasm::Module;
 use wasmtime::component::{Component, ComponentType, Lower, Resource, ResourceType};
 use wasmtime::StoreContextMut;
 
@@ -29,12 +27,13 @@ const PIN: &str = include_str!("../../../api/engine/pin");
 /// The most bytes read of an engine file: the pinned one is 14 MB.
 const ENGINE_MAX: u64 = 64 << 20;
 
-/// What the steady clock moves on by at each read, in nanoseconds.
-const STEP: u64 = 10_000_000;
+/// What the steady clock moves on by at each read, in nanoseconds. The
+/// module rows of `crate::module` read the same step.
+pub(crate) const STEP: u64 = 10_000_000;
 
 /// The most random bytes one call gives: the world's own cap on a call of
-/// `crypto.getRandomValues`.
-const RANDOM_MAX: u64 = 65_536;
+/// `crypto.getRandomValues`, and the null WASI's on one `random_get`.
+pub(crate) const RANDOM_MAX: u64 = 65_536;
 
 const LOADER: &str = "jco:script-engine/script-loader@0.1.0";
 const RANDOM: &str = "wasi:random/random@0.2.12";
@@ -162,41 +161,13 @@ pub(crate) fn add_engine<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Resu
     Ok(())
 }
 
-/// Links `wasm` for the engine, which names its `module` resource: loading
-/// one answers that modules are not linked yet, so none is ever held.
-pub(crate) fn add_modules_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
-    type Answer<R> = wasmtime::Result<(Result<R, Error>,)>;
-    fn absent<R>() -> Answer<R> {
-        Ok((Err(Error::Unavailable(
-            crate::service::NO_MODULES.to_string(),
-        )),))
-    }
-    let mut wasm = imports.linker_mut().instance(&world("wasm")?)?;
-    wasm.resource("module", ResourceType::host::<Module>(), |_, _| Ok(()))?;
-    wasm.func_wrap("load", |_: StoreContextMut<'_, Run<T>>, (_,): (String,)| {
-        absent::<Resource<Module>>()
-    })?;
-    type Held = Resource<Module>;
-    wasm.func_wrap(
-        "[method]module.call",
-        |_: StoreContextMut<'_, Run<T>>, (_, _, _): (Held, String, Vec<f64>)| absent::<Vec<f64>>(),
-    )?;
-    wasm.func_wrap(
-        "[method]module.copy-in",
-        |_: StoreContextMut<'_, Run<T>>, (_, _, _): (Held, u32, Vec<u8>)| absent::<()>(),
-    )?;
-    wasm.func_wrap(
-        "[method]module.copy-out",
-        |_: StoreContextMut<'_, Run<T>>, (_, _, _): (Held, u32, u32)| absent::<Vec<u8>>(),
-    )
-}
-
 fn world(name: &str) -> wasmtime::Result<String> {
     interface(name).ok_or_else(|| wasmtime::format_err!("the world has no name for {name}"))
 }
 
-/// Fills `bytes` from the kernel.
-fn random(bytes: &mut [u8]) -> wasmtime::Result<()> {
+/// Fills `bytes` from the kernel. The null WASI's `random_get` fills from
+/// here too.
+pub(crate) fn random(bytes: &mut [u8]) -> wasmtime::Result<()> {
     let mut at = 0;
     while at < bytes.len() {
         at += rustix::rand::getrandom(&mut bytes[at..], rustix::rand::GetRandomFlags::empty())?;

@@ -10,8 +10,9 @@
 //! - `files`: the run's real files, answered from the narrow view core
 //!   prepared and the run's own directories.
 //! - `lines`: the run's log lines, held to the caps of part 1.4.
-//! - `module`: the module engine of part 1.1: the one owner of part 1.1's
-//!   audit of a module's bytes, which vetting and the module rows share.
+//! - `module`: the module engine of part 1.1: the `wasm` and `run` rows,
+//!   which answer only the modules the ask carried, each an instance of
+//!   the run's own store, and part 1.1's audit of a module's bytes.
 //! - `channel`: the run's `git` and `model` ports, its channel to core:
 //!   one request frame out and its answer back for each call, in the
 //!   codec of `tehas_core::plugin::channel`.
@@ -32,7 +33,7 @@
 //!   1.1's audit of each module.
 //! - `service`: the door every ask of a run passes: the peer check, the
 //!   cap at the door, the keyed ask, and the run through `run` with the
-//!   `wasm` and `run` rows standing in. The program's `service` command
+//!   `wasm` and `run` rows of `module`. The program's `service` command
 //!   answers it on the socket systemd hands.
 //! - `ask`: how the chain reads one ask of the operator: the one way its
 //!   ending becomes a gate's reading, and the asker's side of the door's
@@ -74,6 +75,7 @@ pub use hostfns::{add_fs, add_git, add_log, add_model};
 pub use imports::{Imports, HOST_CALLS};
 pub use limits::{Limits, MAX_TIME, MEMORY};
 pub use lines::{Lines, LINE_MAX, TOTAL_MAX};
+pub use module::{add_run, add_wasm, Entries};
 pub use run::{Ended, Exports, Operator, RUNS};
 pub use tehas_core::plugin::door::Cause;
 

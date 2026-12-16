@@ -8,8 +8,8 @@
 //! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
 //! links the run's four ports `fs`, `log`, `git` and `model`, and the
-//! standing-in rows of the other two of the six the world imports,
-//! `wasm` and `run`,
+//! `wasm` and `run` rows of the module engine (`crate::module`), which
+//! answer only the modules of the ask itself,
 //! runs the plugin through the operator's own path, and answers keyed: the
 //! reply carries the `key` and the call id of its ask, so a reply left over
 //! from an earlier ask can never be read as this ask's answer (#4219).
@@ -45,7 +45,6 @@ use std::time::Duration;
 use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{self, KIND_ASK};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
-use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::ctx::Ctx;
@@ -56,12 +55,13 @@ use wasmtime::component::Component;
 use wasmtime::Engine;
 
 use crate::channel::CoreChannel;
-use crate::engine::{self, add_engine, add_modules_standin, Script};
+use crate::engine::{self, add_engine, Script};
 use crate::files::Files;
 use crate::hostfns::{add_fs, add_git, add_log, add_model};
 use crate::imports::{interface, Imports};
 use crate::limits::Limits;
 use crate::lines::Lines;
+use crate::module::{self, Entries};
 use crate::run::{Exports, Operator, RUNS};
 use crate::rundirs::RunDirs;
 
@@ -438,44 +438,6 @@ impl Model for Bundle {
     }
 }
 
-/// Why `wasm.load` answers no module.
-pub(crate) const NO_MODULES: &str =
-    "wasm.load: the module engine of part 1.1 is not linked into the door yet";
-
-/// The rows of `wasm` and `run` the door links itself: each answers the
-/// named `unavailable`, naming the engine it waits on, and the run goes
-/// on (part 1.2: a row the host cannot serve fails the call, not the
-/// run). `wasm.load` and `run.module` are the rows a plugin can reach;
-/// the module's own calls follow no handle, because no load hands one
-/// out. `wasm.load`'s success case would carry the module's handle as a
-/// number; no refusal of the door ever answers one.
-pub(crate) fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
-    imports.func("wasm.load", |_data, (_name,): (String,)| {
-        Ok((
-            || -> Result<u32, Error> { Err(Error::Unavailable(NO_MODULES.to_string())) },
-            || (),
-        ))
-    })
-}
-
-/// `run.module`: the JavaScript engine's row, standing in and naming the
-/// engine it waits on (issue #4200).
-pub(crate) fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
-    imports.func(
-        "run.module",
-        |_data, (_entry, _argv, _env): (String, Vec<String>, Vec<(String, String)>)| {
-            Ok((
-                || -> Result<Exit, Error> {
-                    Err(Error::Unavailable(
-                        "run.module: a second entry of a plugin does not run yet".to_string(),
-                    ))
-                },
-                || (),
-            ))
-        },
-    )
-}
-
 /// The one script of an ask's files (`tehas_core::plugin::dist::link`).
 fn joined(entry: &str, files: &[(String, String)]) -> Result<String, String> {
     let driver = interface("driver").unwrap_or_default();
@@ -594,7 +556,7 @@ impl Service {
 
     /// One plugin run, from this ask to the body's answer: the plugin's
     /// one place, the component compiled, the four ports linked once and
-    /// the standing-in rows with them, and the run through the operator's
+    /// the module engine's rows with them, and the run through the operator's
     /// own path. The run's channel goes whole to the run's `git` and
     /// `model` ports; its asker keeps its own end.
     ///
@@ -646,11 +608,13 @@ impl Service {
         add_model(&mut imports).map_err(failed)?;
         if script.is_some() {
             add_engine(&mut imports).map_err(failed)?;
-            add_modules_standin(&mut imports).map_err(failed)?;
-        } else {
-            add_wasm_standin(&mut imports).map_err(failed)?;
         }
-        add_run_standin(&mut imports).map_err(failed)?;
+        // The module engine answers only the modules of this ask; a
+        // compiled component carries none, and its loads and programs are
+        // refused by name.
+        let entries = Entries::of(&ask.modules);
+        module::add_wasm(&mut imports, entries.clone()).map_err(failed)?;
+        module::add_run(&mut imports, entries).map_err(failed)?;
         let limits = Limits::for_timeout(Duration::from_millis(ask.timeout_ms));
         self.started.fetch_add(1, Ordering::Relaxed);
         let op = self.op.clone();

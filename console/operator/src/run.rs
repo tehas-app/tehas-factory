@@ -130,6 +130,28 @@ impl<T> Run<T> {
         }
         Ok(())
     }
+
+    /// Count one host call a row makes itself, on the run's own thread:
+    /// the rows of `crate::module` answer in place, so they count here
+    /// where `call` counts for the rows that spawn onto a deadline
+    /// thread. Past the cap it refuses as `call` does.
+    pub(crate) fn take_call(&mut self) -> Result<(), Error> {
+        self.call_left()?;
+        self.calls += 1;
+        Ok(())
+    }
+
+    /// The bytes of memory the run's cap still holds, for a module about
+    /// to be instantiated (part 1.1).
+    pub(crate) fn memory_left(&self) -> usize {
+        self.memory.left()
+    }
+
+    /// The epoch ticks of the time left to the run: a `run.module` program
+    /// runs on a store of its own and is cut by the same end (`crate::module`).
+    pub(crate) fn ticks_left(&self) -> u64 {
+        ticks(self.end.saturating_duration_since(Instant::now()))
+    }
 }
 
 /// What a run's body gets: its exports to call, and its data. Not its

@@ -53,6 +53,9 @@ wasmparser = "0.263"
 rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "rand", "std"] }
 
 [dev-dependencies]
+# The WAT text of the module laws: the audit reads bytes, so the laws
+# parse their text here, beside the `wat` the workspace already holds.
+wat = "1"
 # The read pool makers of the budget laws (tests/budget_laws.rs): the same
 # plugin-api as the dependency above, with its test hooks.
 tehas-plugin-api = { path = "../plugin-api", features = ["testing"] }

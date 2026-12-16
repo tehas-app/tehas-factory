@@ -126,7 +126,7 @@ fn the_hoststats_plugin_copies_its_feed() {
 
 /// tehas-plugin-example v0.1.33 as it was released, whose driver is five
 /// files: its run by hand writes a greeting, and its timed run, which wants
-/// a module, is told by name that none is linked yet.
+/// a module the ask did not carry, is refused by name.
 #[test]
 fn the_example_plugin_greets() {
     let Some((service, _)) = door_with_engine() else {
