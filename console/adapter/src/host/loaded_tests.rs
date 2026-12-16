@@ -21,12 +21,12 @@ use tehas_ports::{At, Filter, Site};
 
 use super::sent_tests::common::{component, full, shim, temp, Kind, C};
 use super::table_tests::{
-    corpus_reach, given, held, loaded, operations_file, persisted, sample, table_file, Op,
+    corpus_reach, given, held, load, loaded, operations_file, persisted, sample, table_file, Op,
     ENDPOINT, REPO,
 };
 use super::{
-    instance, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table, COMPONENT_PIN,
-    DEFAULT_ENTRIES,
+    instance, laws_release, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table,
+    COMPONENT_PIN, DEFAULT_ENTRIES,
 };
 
 /// What the wire of a law was handed: each request's URL and body.
@@ -146,14 +146,7 @@ fn the_gates_repository_is_the_instances() {
     let route = persisted("SearchCount", &[("q", "text(255)", "argument")]);
     let table = table_file(&[route], &[("tickets.count", &["SearchCount"])]);
     let ops = operations_file(&[Op::of("SearchCount")]);
-    let t = Table::load(
-        table.as_bytes(),
-        Some(ops.as_bytes()),
-        None,
-        Some(&corpus_reach()),
-        Some(REPO),
-    )
-    .expect("loads");
+    let t = load(&table, Some(&ops), &corpus_reach(), Some(REPO)).expect("loads");
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);
     for (q, sends) in [
@@ -187,18 +180,25 @@ fn nothing_is_sent_before_the_table_is_loaded() {
 /// The host loads the table installed beside the component when it
 /// starts: a table it refuses holds the adapter with the reason, and every
 /// pass answers as a held adapter does; a table it takes is the passes';
-/// no table leaves the host as it was.
+/// and with the routes file not installed at all the adapter is held too,
+/// the release's files standing together or the adapter not running (H14).
 #[test]
 fn a_refused_table_holds_the_adapter_with_its_reason() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
     let open = || {
-        Runtime::open_for(&wasm, "p", "i", &[], Some(REPO), Some(corpus_reach()))
-            .expect("the engine starts")
+        Runtime::open_for(&wasm, "i", &[], Some(REPO), &corpus_reach()).expect("the engine starts")
     };
     let rt = open();
-    assert_eq!(rt.held(), None);
+    let why = rt
+        .held()
+        .expect("no routes file holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("dist/routes.json is not installed beside the component"),
+        "{why}"
+    );
     assert!(rt.table.is_none(), "no table is installed");
     fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
     let (table, ops) = sample();
@@ -233,8 +233,7 @@ fn a_table_file_that_is_a_link_or_past_its_cap_holds_the_adapter() {
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
     let open = || {
-        Runtime::open_for(&wasm, "p", "i", &[], Some(REPO), Some(corpus_reach()))
-            .expect("the engine starts")
+        Runtime::open_for(&wasm, "i", &[], Some(REPO), &corpus_reach()).expect("the engine starts")
     };
     fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
     let (table, ops) = sample();
@@ -275,14 +274,7 @@ fn what_is_table() -> Table {
     );
     let table = table_file(&[route], &[("tickets.what_is", &["BoardOnePull"])]);
     let ops = operations_file(&[Op::of("BoardOnePull")]);
-    Table::load(
-        table.as_bytes(),
-        Some(ops.as_bytes()),
-        None,
-        Some(&corpus_reach()),
-        Some(REPO),
-    )
-    .expect("the table loads")
+    load(&table, Some(&ops), &corpus_reach(), Some(REPO)).expect("the table loads")
 }
 
 /// A call through the real shim begins the gate with its port method's
@@ -351,12 +343,14 @@ fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
     fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
     fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
     let open = |repo| {
-        Runtime::open_for(&wasm, "p", "i", &[], repo, Some(corpus_reach()))
-            .expect("the engine starts")
+        Runtime::open_for(&wasm, "i", &[], repo, &corpus_reach()).expect("the engine starts")
     };
     for (repo, reason) in [
-        (None, "TEHAS_REPO is not set"),
-        (Some("widgets"), "TEHAS_REPO widgets is not owner/name"),
+        (None, "the route table is refused: TEHAS_REPO is not set"),
+        (
+            Some("widgets"),
+            "the route table is refused: TEHAS_REPO widgets is not owner/name",
+        ),
     ] {
         let rt = open(repo);
         let why = rt.held().expect("the adapter is held").to_string();
@@ -388,17 +382,9 @@ fn a_routes_file_of_another_sha256_holds_the_adapter_and_sends_nothing() {
     let (table, ops) = sample();
     fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
     fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
-    let sha = tehas_core::sum::sha256_hex(&asked);
-    let (pin, defaults) = pinned_release(&sha, &"0".repeat(64));
-    let rt = Runtime::open_held(
-        &wasm,
-        "p",
-        "i",
-        &[],
-        Some(REPO),
-        Held::Pinned { pin, defaults },
-    )
-    .expect("the engine starts");
+    let (pin, defaults) = laws_release(&asked, &"0".repeat(64), &corpus_reach());
+    let rt = Runtime::open_held(&wasm, "i", &[], Some(REPO), Held::Pinned { pin, defaults })
+        .expect("the engine starts");
     let why = rt.held().expect("the adapter is held").to_string();
     assert!(
         why.starts_with(
@@ -426,41 +412,17 @@ fn the_routes_file_of_the_vetted_hash_loads() {
     let sha = tehas_core::sum::sha256_hex(table.as_bytes());
     let rt = Runtime::open_held(
         &wasm,
-        "p",
         "i",
         &[],
         Some(REPO),
         Held::Hash {
             sha,
-            reach: Some(corpus_reach()),
+            reach: Box::new(corpus_reach()),
         },
     )
     .expect("the engine starts");
     assert_eq!(rt.held(), None);
     assert!(rt.table.is_some(), "the table of the vetted hash is loaded");
-}
-
-/// The release's own pin and default entries as a law's own: the pin's
-/// component sha and the entry's routes hash are the ones the law
-/// installs beside its component, so the holds run on words the law
-/// chose and not on another release's.
-fn pinned_release(wasm_sha: &str, routes_sha: &str) -> (String, Vec<u8>) {
-    let real = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
-    let pin = COMPONENT_PIN.replace(real.component.as_str(), wasm_sha);
-    let mut all: serde_json::Value =
-        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
-    let entry = all["entries"][0]["entry"]
-        .as_object_mut()
-        .expect("the entry is an object");
-    entry["routes_sha256"] = serde_json::json!(routes_sha);
-    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(wasm_sha);
-    // The entry holds the reach the host loads the table under and the
-    // gate judges its calls against: the laws' own reach.
-    entry.insert(
-        "reach".to_string(),
-        serde_json::to_value(corpus_reach()).expect("the reach writes"),
-    );
-    (pin, all.to_string().into_bytes())
 }
 
 /// Under the release's own holds, the component installed beside a
@@ -477,13 +439,11 @@ fn another_component_beside_a_routes_file_holds_the_adapter() {
     let (table, ops) = sample();
     fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
     fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
-    let sha = tehas_core::sum::sha256_hex(&asked);
     let routes = tehas_core::sum::sha256_hex(table.as_bytes());
-    let (pin, defaults) = pinned_release(&sha, &routes);
+    let (pin, defaults) = laws_release(&asked, &routes, &corpus_reach());
     let held = || {
         Runtime::open_held(
             &wasm,
-            "p",
             "i",
             &[],
             Some(REPO),
@@ -530,11 +490,16 @@ fn the_component_is_held_before_the_routes_file() {
     fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
     fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
     // A component of another sha, and a routes file of another hash:
-    // the component names the hold.
-    let (pin, defaults) = pinned_release(&"a".repeat(64), &"b".repeat(64));
+    // the component names the hold. The laws' release is made beside
+    // other bytes than the installed ones, so the pin and the installed
+    // component are apart.
+    let (pin, defaults) = laws_release(
+        b"another component entirely",
+        &"b".repeat(64),
+        &corpus_reach(),
+    );
     let rt = Runtime::open_held(
         &wasm,
-        "p",
         "i",
         &[],
         Some(REPO),
@@ -551,27 +516,19 @@ fn the_component_is_held_before_the_routes_file() {
     );
     // Pin and entry apart on the commit: that names the hold, though
     // both installed bytes are wrong too.
-    let sha = tehas_core::sum::sha256_hex(&asked);
-    let (pin, defaults) = pinned_release(&sha, &"b".repeat(64));
+    let (pin, defaults) = laws_release(&asked, &"b".repeat(64), &corpus_reach());
     let defaults = {
         let mut all: serde_json::Value =
             serde_json::from_slice(&defaults).expect("the defaults read");
         all["entries"][0]["entry"]["commit"] = serde_json::json!("f".repeat(40));
         all.to_string().into_bytes()
     };
-    let rt = Runtime::open_held(
-        &wasm,
-        "p",
-        "i",
-        &[],
-        Some(REPO),
-        Held::Pinned { pin, defaults },
-    )
-    .expect("the engine starts");
+    let rt = Runtime::open_held(&wasm, "i", &[], Some(REPO), Held::Pinned { pin, defaults })
+        .expect("the engine starts");
     let why = rt.held().expect("held").to_string();
     assert!(
-        why.contains("name another commit"),
-        "{why}: the pin and entry are named before the installed bytes"
+        why.contains("no adapter entry at the pin's commit"),
+        "{why}: the pin and entry apart on the commit name the hold before the installed bytes"
     );
 }
 
@@ -584,23 +541,15 @@ fn a_component_off_the_pin_is_held_before_the_engine_compiles_it() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     let asked = component(Kind::Ask);
-    let sha = tehas_core::sum::sha256_hex(&asked);
     fs::write(&wasm, b"not a component of any release").expect("the bytes are written");
     fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
     let (table, ops) = sample();
     fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
     fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
     let routes = tehas_core::sum::sha256_hex(table.as_bytes());
-    let (pin, defaults) = pinned_release(&sha, &routes);
-    let rt = Runtime::open_held(
-        &wasm,
-        "p",
-        "i",
-        &[],
-        Some(REPO),
-        Held::Pinned { pin, defaults },
-    )
-    .expect("the engine starts");
+    let (pin, defaults) = laws_release(&asked, &routes, &corpus_reach());
+    let rt = Runtime::open_held(&wasm, "i", &[], Some(REPO), Held::Pinned { pin, defaults })
+        .expect("the engine starts");
     let why = rt
         .held()
         .expect("a component off the pin is held")
@@ -613,28 +562,37 @@ fn a_component_off_the_pin_is_held_before_the_engine_compiles_it() {
     );
 }
 
-/// The scope of that hold, named plain: the release's holds run on the
-/// route table's path alone. A release host with no routes file
-/// installed loads a component of another sha256 than its pin names,
-/// with no table and no wire, and says no hold: with no table there is
-/// nothing to hold and no request to route.
+/// The scope of that hold, named plain: the release's files stand
+/// together or the adapter is held. A release host with no routes file
+/// installed holds the adapter with a named reason, even beside a
+/// component of another sha256 than its pin names: with no table there
+/// is no reach and no words to hold a component run to, so the missing
+/// file names the hold before the pin's own cause is read.
 #[test]
-fn a_release_host_with_no_routes_file_loads_a_component_off_the_pin() {
+fn a_missing_routes_file_holds_the_adapter() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
-    let (pin, defaults) = pinned_release(&"a".repeat(64), &"b".repeat(64));
-    let rt = Runtime::open_held(
-        &wasm,
-        "p",
-        "i",
-        &[],
-        Some(REPO),
-        Held::Pinned { pin, defaults },
-    )
-    .expect("the engine starts");
-    assert_eq!(rt.held(), None, "no table installed is no hold");
+    let (pin, defaults) = laws_release(
+        b"another component entirely",
+        &"b".repeat(64),
+        &corpus_reach(),
+    );
+    let rt = Runtime::open_held(&wasm, "i", &[], Some(REPO), Held::Pinned { pin, defaults })
+        .expect("the engine starts");
+    let why = rt
+        .held()
+        .expect("no routes file holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("dist/routes.json is not installed beside the component"),
+        "{why}: the missing file names the hold, not the pin"
+    );
     assert!(rt.table.is_none(), "no table installed is no wire");
+    let Err(answered) = instance(&rt, &Desk::new(limits().renew), None) else {
+        panic!("a held adapter makes no pass");
+    };
+    assert_eq!(answered, why);
 }
 
 /// The release's own entry is the host's source of the hash: the pin it

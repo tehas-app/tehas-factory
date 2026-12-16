@@ -22,6 +22,7 @@ use tehas_ports::{
 
 use super::loaded_tests::{data, Seen};
 use super::sent_tests::common::{bound, full, shim, Kind, C, GRAPHQL};
+use super::table_tests::{all_ops, load_at, provider};
 use super::Table;
 
 /// The plugin's files, copied byte for byte (the fixture's README).
@@ -90,9 +91,72 @@ where
     text.parse().expect("the text is JSON")
 }
 
+/// The origins a first provider's route table names, as an entry must
+/// grant them: the hosts the table asks, which the entry of these laws
+/// grants id for id and host for host (H12). An origin of no credential
+/// asks none.
+pub(super) fn provider_origins(all: &serde_json::Value) -> Vec<tehas_core::plugin::vetted::Origin> {
+    all["origins"]
+        .as_array()
+        .expect("a list of origins")
+        .iter()
+        .map(|o| tehas_core::plugin::vetted::Origin {
+            id: o["id"].as_str().expect("an id").to_string(),
+            host: o["host"].as_str().expect("a host").to_string(),
+            credential: o["credential"].as_str() != Some("none"),
+        })
+        .collect()
+}
+
+/// The origins of the replay's own `routes.json`.
+fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
+    provider_origins(&json(ROUTES, tehas_core::call::store_failed))
+}
+
+/// The reach of the replay laws' entry: the provider's, whose chosen list
+/// also names the label write the plugin's own table carries, so the
+/// component may give a label's name on it (H14a).
+pub(super) fn replay_reach() -> tehas_ports::Reach {
+    let mut reach = provider(tehas_ports::Class::None);
+    reach.chosen.push(tehas_ports::Chosen {
+        method: "PATCH".to_string(),
+        path: "/repos/{owner}/{repo}/labels/{name}".to_string(),
+    });
+    reach
+}
+
+/// A first provider's route table as the load laws read it: on every
+/// route of no persisted operation the component gives the value of its
+/// path, never the port call, so each `argument` source of a rest route
+/// reads the component's word. That is the one edit the plugin's own file
+/// still owes the load laws, until the pass that re-files it says so;
+/// every other byte stands as the file has it.
+pub(super) fn fix_component_words(all: &mut serde_json::Value) {
+    let routes = all["routes"].as_array_mut().expect("a list of routes");
+    for r in routes {
+        if r["kind"].as_str() == Some("graphql") {
+            continue;
+        }
+        if let Some(vars) = r["variables"].as_array_mut() {
+            for v in vars {
+                if v["source"].as_str() == Some("argument") {
+                    v["source"] = serde_json::json!("adapter");
+                }
+            }
+        }
+    }
+}
+
+/// The replay's `routes.json` as the load laws read it.
+fn replay_routes_text() -> serde_json::Value {
+    let mut all = json(ROUTES, tehas_core::call::store_failed);
+    fix_component_words(&mut all);
+    all
+}
+
 /// The plugin's route table with the `methods` of `METHODS` added, and
-/// nothing else changed, loaded by the host for the instance
-/// `repository`.
+/// nothing else changed, loaded by the host against an entry of the
+/// replay's own origins, for the instance `repository`.
 fn table(repository: &str) -> Table {
     let methods: Vec<String> = METHODS
         .iter()
@@ -104,18 +168,28 @@ fn table(repository: &str) -> Table {
             )
         })
         .collect();
-    let mut routes = json(ROUTES, tehas_core::call::store_failed);
+    let mut routes = replay_routes_text();
     let top = routes.as_object_mut().expect("the routes are one object");
     let methods = json(
         &format!("{{{}}}", methods.join(", ")),
         tehas_core::call::store_failed,
     );
     top.insert("methods".to_string(), methods);
-    Table::load(
-        routes.to_string().as_bytes(),
+    load_table(&routes.to_string(), repository)
+}
+
+/// The plugin's table text, loaded for the instance `repository` on the
+/// replay entry: the documents of the laws' list, the replay's own
+/// origins, and the provider's reach with the plugin's label write chosen.
+fn load_table(routes: &str, repository: &str) -> Table {
+    let documents = all_ops();
+    let origins = replay_origins();
+    load_at(
+        routes,
         Some(OPERATIONS.as_bytes()),
-        None,
-        Some(&super::table_tests::corpus_reach()),
+        &documents,
+        &origins,
+        &replay_reach(),
         Some(repository),
     )
     .expect("the plugin's table loads")
@@ -691,20 +765,15 @@ fn a_held_call_names_its_reason() {
     assert!(seen.all().is_empty(), "nothing was sent");
 }
 
-/// The plugin's own table, as it is, loads: its sinks are no request the
-/// gate begins, so they are no route of its plan. It names no port method,
-/// so it routes nothing: every method's call begins with no route, and its
-/// request is refused as one off the call's routes.
+/// The plugin's own table loads, its bytes unchanged beside the one word
+/// the load laws say its next file will change (the component gives the
+/// value of a rest route's path, [`replay_routes_text`]): its sinks are no
+/// request the gate begins, so they are no route of its plan. It names no
+/// port method, so it routes nothing: every method's call begins with no
+/// route, and its request is refused as one off the call's routes.
 #[test]
-fn the_plugins_own_table_loads_as_it_is_and_routes_nothing() {
-    let t = Table::load(
-        ROUTES.as_bytes(),
-        Some(OPERATIONS.as_bytes()),
-        None,
-        Some(&super::table_tests::corpus_reach()),
-        Some("acme/widget"),
-    )
-    .expect("the plugin's own table loads");
+fn the_plugin_table_loads_on_the_laws_reach_and_routes_nothing() {
+    let t = load_table(&replay_routes_text().to_string(), "acme/widgets");
     assert!(t.methods.is_empty(), "no method is routed");
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);

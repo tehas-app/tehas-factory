@@ -217,7 +217,7 @@ fn comment_of(len: usize) -> Vec<u8> {
 #[test]
 fn a_rest_write_sends_its_body_up_to_the_write_cap() {
     use super::loaded_tests::{data, Seen};
-    use super::table_tests::{port, writes_table, COMMENTS};
+    use super::table_tests::{wport, writes_table, COMMENTS};
     use super::REST_WRITE_BODY;
     let seen = Seen::default();
     let mut d = data(Some(writes_table()), &seen);
@@ -231,7 +231,7 @@ fn a_rest_write_sends_its_body_up_to_the_write_cap() {
         comment_of(cap),
     ] {
         d.enter(
-            Some((&port("comments.create"), &none)),
+            Some((&wport("comments.create"), &none)),
             At::new(now_secs() + 30),
         );
         let ask = rest_ask("POST", COMMENTS, &[], Some(body.clone()));
@@ -251,7 +251,7 @@ fn a_rest_write_sends_its_body_up_to_the_write_cap() {
     }
     let before = seen.all().len();
     d.enter(
-        Some((&port("comments.create"), &none)),
+        Some((&wport("comments.create"), &none)),
         At::new(now_secs() + 30),
     );
     let over = rest_ask("POST", COMMENTS, &[], Some(comment_of(cap + 1)));
@@ -296,12 +296,12 @@ fn a_rest_read_that_carries_a_body_is_refused() {
 #[test]
 fn a_rest_delete_with_no_body_is_still_sent() {
     use super::loaded_tests::{data, Seen};
-    use super::table_tests::{port, writes_table, LOCK};
+    use super::table_tests::{wport, writes_table, LOCK};
     let seen = Seen::default();
     let mut d = data(Some(writes_table()), &seen);
     let none = |_: &str| None;
     d.enter(
-        Some((&port("lock.delete"), &none)),
+        Some((&wport("lock.delete"), &none)),
         At::new(now_secs() + 30),
     );
     let answer = wh::Host::request(&mut d, rest_ask("DELETE", LOCK, &[], None));
@@ -322,12 +322,12 @@ fn a_rest_delete_with_no_body_is_still_sent() {
 #[test]
 fn a_rest_delete_with_a_body_sends_it() {
     use super::loaded_tests::{data, Seen};
-    use super::table_tests::{port, writes_table, LOCK};
+    use super::table_tests::{wport, writes_table, LOCK};
     let seen = Seen::default();
     let mut d = data(Some(writes_table()), &seen);
     let none = |_: &str| None;
     d.enter(
-        Some((&port("lock.delete"), &none)),
+        Some((&wport("lock.delete"), &none)),
         At::new(now_secs() + 30),
     );
     let body = b"{\"reason\":\"spam\"}".to_vec();
@@ -353,9 +353,8 @@ fn a_rest_delete_with_a_body_sends_it() {
 #[test]
 fn a_pulls_read_by_its_head_query_is_sent() {
     use super::loaded_tests::{data, Seen};
-    use super::table_tests::{port, rest, rest_table, REPO};
-    use super::Table;
-    let path = "/repos/acme/{repo}/pulls";
+    use super::table_tests::{corpus_reach, load, port, rest, rest_table, REPO};
+    let path = "/repos/{owner}/{repo}/pulls";
     let route = rest(
         "pulls.list",
         "GET",
@@ -363,7 +362,7 @@ fn a_pulls_read_by_its_head_query_is_sent() {
         &[("head", "text(255)"), ("state", "label")],
     );
     let table = rest_table(&[route]);
-    let t = Table::load(table.as_bytes(), None, None, None, Some(REPO)).expect("the table loads");
+    let t = load(&table, None, &corpus_reach(), Some(REPO)).expect("the table loads");
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);
     let none = |_: &str| None;

@@ -509,11 +509,18 @@ fn table(dist: &Path, repository: &str) -> Table {
         })
         .collect();
     top.insert("methods".to_string(), methods.into());
-    Table::load(
-        all.to_string().as_bytes(),
+    // The one edit the plugin's own file still owes the load laws, until
+    // the pass that re-files it says so: the component gives the value of
+    // a rest route's path, never the port call.
+    super::replay_tests::fix_component_words(&mut all);
+    let origins = super::replay_tests::provider_origins(&all);
+    let documents = super::table_tests::all_ops();
+    super::table_tests::load_at(
+        &all.to_string(),
         operations.as_deref(),
-        None,
-        Some(&super::table_tests::changes_reach()),
+        &documents,
+        &origins,
+        &super::replay_tests::replay_reach(),
         Some(repository),
     )
     .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))

@@ -33,10 +33,12 @@ use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_ports::At;
 
-use super::table_tests::{given, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO};
+use super::table_tests::{
+    corpus_reach, given, load, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO,
+};
 use super::{
     checked_persisted_answer, cut_line, limits, now_secs, read_spans, refused_persisted_answer,
-    Checked, Data, Spanned, Table,
+    Checked, Data, Spanned,
 };
 use crate::egress::config::mint::{read, Word};
 
@@ -372,7 +374,7 @@ fn a_connection_of_subissues_with_its_page_window_walks() {
 fn a_rest_answer_is_not_walked() {
     let route = rest("comments.list", "GET", COMMENTS, &[]);
     let table = rest_table(&[route]);
-    let t = Table::load(table.as_bytes(), None, None, None, Some(REPO)).expect("the table loads");
+    let t = load(&table, None, &corpus_reach(), Some(REPO)).expect("the table loads");
     let foreign = br#"{"user":{"login":"mallory"},"repository":{"nameWithOwner":"other/things"}}"#;
     let seen = Seen::default();
     let mut d = Data::with_wire(

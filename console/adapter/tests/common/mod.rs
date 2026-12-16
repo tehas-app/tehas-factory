@@ -126,19 +126,102 @@ pub fn runtime(cfg: &Config) -> Arc<host::Runtime> {
 }
 
 /// As [`runtime`], with the hosts the served site names: a remote crosses
-/// only a URL whose host is one of them.
+/// only a URL whose host is one of them. The laws' own route file and
+/// release stand in for the installed ones: the release's shipped words
+/// name the shipped component and its shipped table, and a fixture
+/// component is neither, so the host opens on the same production path
+/// with the laws' words, as the host's own laws do.
 pub fn runtime_hosts(cfg: &Config, site_hosts: &[&str]) -> Arc<host::Runtime> {
     let hosts: Vec<String> = site_hosts.iter().map(|h| (*h).to_string()).collect();
+    let dir = cfg.component.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(dir.join("dist")).expect("the dist directory");
+    fs::write(dir.join("dist/routes.json"), LAWS_TABLE).expect("the routes file goes");
+    let bytes = fs::read(&cfg.component).unwrap_or_default();
+    let (pin, defaults) = laws_release(&bytes);
+    // A table that binds the instance's word asks the host for its
+    // repository: the served laws are not laws of that setting, so the
+    // fixture stands at a repository where its config names none.
+    let repository = cfg.repo.as_deref().unwrap_or("acme/widgets");
     Arc::new(
         host::Runtime::open(
             &cfg.component,
-            "adapter",
             &cfg.id,
             &hosts,
-            cfg.repo.as_deref(),
+            Some(repository),
+            &host::Release {
+                pin: &pin,
+                defaults: &defaults,
+            },
         )
         .expect("the engine starts"),
     )
+}
+
+/// The text of `api/adapter/component.pin`, and the bytes of
+/// `api/plugins-default`: the release the laws rewrite.
+const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin");
+const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+
+/// The laws' list of operations, the fixture that stands for the entry's
+/// documents.
+const LAWS_OPS: &[u8] = include_bytes!("../fixtures/laws-operations.json");
+
+/// The route table installed beside the fixture component: one read of
+/// the instance's repository under the laws' reach, of an operation the
+/// laws' list names, and no port method of its own.
+const LAWS_TABLE: &str = r#"{"mapping": 1, "origins": [{"id": "api", "host": "api.example.com", "credential": "none"}], "routes": [{"operation": "BoardOnePull", "kind": "rest", "method": "GET", "path": "/repos/{owner}/{repo}/issues", "origin": "api", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}], "methods": {}}"#;
+
+/// The reach the laws' entry holds: the one root of the one origin, on
+/// the instance's repository.
+const LAWS_REACH: &str =
+    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}]}"#;
+
+/// The pin and default entries rewritten to the laws' installed files:
+/// the pin's component sha and the entry's wasm hash become the
+/// component's own, the entry's routes hash that of the installed file,
+/// and the entry gains the label, the origins, the reach and the
+/// operations a default adapter's entry must hold. As the host's own
+/// `laws_release` writes them, read here because the entry's fields are
+/// the production `open`'s subject.
+fn laws_release(wasm: &[u8]) -> (String, Vec<u8>) {
+    use tehas_core::features::AdapterPin;
+    let real = AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let sha = tehas_core::sum::sha256_hex(wasm);
+    let routes = tehas_core::sum::sha256_hex(LAWS_TABLE.as_bytes());
+    let pin = COMPONENT_PIN.replace(real.component.as_str(), &sha);
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry["routes_sha256"] = serde_json::json!(routes);
+    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(&sha);
+    entry.insert("label".to_string(), serde_json::json!("adapter"));
+    entry.insert("operations".to_string(), laws_ops());
+    entry.insert(
+        "origins".to_string(),
+        serde_json::json!([{"id": "api", "host": "api.example.com", "credential": true}]),
+    );
+    entry.insert(
+        "reach".to_string(),
+        serde_json::from_str(LAWS_REACH).expect("the reach reads"),
+    );
+    (pin, all.to_string().into_bytes())
+}
+
+/// The laws' whole list, each operation by the sha256 the list gives it:
+/// the documents the entry holds.
+fn laws_ops() -> serde_json::Value {
+    let all: serde_json::Value = serde_json::from_slice(LAWS_OPS).expect("the laws' list reads");
+    let mut map = serde_json::Map::new();
+    for op in all["operations"]
+        .as_array()
+        .expect("the list of operations")
+    {
+        let name = op["name"].as_str().expect("an operation names itself");
+        map.insert(name.to_string(), op["sha256"].clone());
+    }
+    serde_json::Value::Object(map)
 }
 
 pub fn bound(n: u32) -> Bound {
