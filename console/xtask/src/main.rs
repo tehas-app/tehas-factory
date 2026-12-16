@@ -19,7 +19,6 @@
 //!   xtask adapter-wit [--check] --root <dir>
 //!   xtask adapter-component --root <dir> --component <file>
 //!   xtask gen-text-fixtures --out <fixtures dir>
-//!   xtask query-corpus [--check] --out <file>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
@@ -44,9 +43,7 @@
 //! component to the adapter's world: src/adapter_component.rs.
 //! gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
-//! src/gen.rs. query-corpus writes the corpus of the GraphQL documents
-//! the GitHub adapter sends, or with --check holds the file against it:
-//! src/query_corpus.rs. engine-check is the check
+//! src/gen.rs. engine-check is the check
 //! .github/workflows/engine.yml runs on the plugin engine it built:
 //! src/engine.rs.
 //!
@@ -68,7 +65,6 @@ mod notes;
 mod pack;
 mod plugin_types;
 mod polyfills;
-mod query_corpus;
 mod run;
 mod select;
 mod shapes;
@@ -100,7 +96,6 @@ fn main() -> ExitCode {
         Some("adapter-wit") => adapter_wit(&args[1..]),
         Some("adapter-component") => adapter_component::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
-        Some("query-corpus") => query_corpus(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
@@ -121,20 +116,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask adapter-wit [--check] --root <dir>");
             eprintln!("       xtask adapter-component --root <dir> --component <file>");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
-            eprintln!("       xtask query-corpus [--check] --out <file>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
-            ExitCode::from(64)
-        }
-    }
-}
-
-/// `query-corpus [--check] --out <file>`: the GitHub adapter's corpus of
-/// GraphQL documents (src/query_corpus.rs).
-fn query_corpus(args: &[String]) -> ExitCode {
-    match query_corpus::parse(args) {
-        Some(a) => ExitCode::from(query_corpus::run(&a, tehas_github::corpus::render())),
-        None => {
-            eprintln!("xtask: usage: xtask query-corpus [--check] --out <file>");
             ExitCode::from(64)
         }
     }
