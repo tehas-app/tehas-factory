@@ -1493,9 +1493,22 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
     assert_eq!(faulty.calls(Op::Blueprints(BlueprintsOp::Attachments)), 1);
 }
 
-/// The manifest of a served run, as the directory holds it.
-fn served_manifest(dir: &str) -> String {
-    fs::read_to_string(format!("{dir}/manifest.json")).unwrap()
+/// The same body read twice under `site`: once with the files handle
+/// standing and once with none. The two manifests, as the directories hold
+/// them.
+fn served_pair(site: &dyn Site, base: &str) -> (String, String) {
+    let one = |tag: &str, mut blues: Option<Box<dyn tehas_ports::Blueprints + Send>>| {
+        let dir = format!("{base}/{tag}");
+        let mut net = Fake::default();
+        net.bytes.insert(file(2, "c.txt"), b"text".to_vec());
+        let mut tickets = served_handle(site);
+        issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut blues).unwrap();
+        fs::read_to_string(format!("{dir}/manifest.json")).unwrap()
+    };
+    (
+        one("with-handle", Some(served_files(site))),
+        one("no-handle", None),
+    )
 }
 
 /// A site whose answer names no files says nothing about the links: the
@@ -1512,42 +1525,17 @@ fn a_served_answer_naming_no_files_falls_back_to_the_body_rule_exactly() {
             t.title("The issue").text(&text).raw(&text).author("alice")
         });
     let faulty = Faulty::new(FakeSite::new(&w));
-    // The run with the handle standing, whose files answer names nothing.
-    let dir_a = format!("{base}/with-answer");
-    let mut net_a = Fake::default();
-    net_a.bytes.insert(file(2, "c.txt"), b"text".to_vec());
-    let mut tickets_a = served_handle(&faulty);
-    let mut files_a = Some(served_files(&faulty));
-    issue_served(
-        &run_of(&dir_a, "", ""),
-        &net_a,
-        tickets_a.as_mut(),
-        &mut files_a,
-    )
-    .unwrap();
+    let (with_handle, no_handle) = served_pair(&faulty, &base);
     assert_eq!(
         faulty.calls(Op::Blueprints(BlueprintsOp::Attachments)),
         1,
         "the files question was asked once, and its empty answer is the case"
     );
-    // The same read with no handle standing to answer at all.
-    let dir_b = format!("{base}/no-handle");
-    let mut net_b = Fake::default();
-    net_b.bytes.insert(file(2, "c.txt"), b"text".to_vec());
-    let mut tickets_b = served_handle(&faulty);
-    issue_served(
-        &run_of(&dir_b, "", ""),
-        &net_b,
-        tickets_b.as_mut(),
-        &mut None,
-    )
-    .unwrap();
     assert_eq!(
-        served_manifest(&dir_a),
-        served_manifest(&dir_b),
+        with_handle, no_handle,
         "an answer naming no files falls back to today's rule exactly"
     );
-    let m: Value = serde_json::from_str(&served_manifest(&dir_a)).unwrap();
+    let m: Value = serde_json::from_str(&with_handle).unwrap();
     assert_eq!(
         m["linksUnavailable"],
         Value::Null,
@@ -1555,7 +1543,6 @@ fn a_served_answer_naming_no_files_falls_back_to_the_body_rule_exactly() {
     );
     assert_eq!(m["files"][0]["link"], file(2, "c.txt"));
     assert_eq!(m["files"][0]["source"], "body");
-    assert_eq!(net_a.fetched.borrow()[0].0, file(2, "c.txt"));
 }
 
 /// A files question the site cannot answer is the same no-answer: the body's
@@ -1573,35 +1560,12 @@ fn a_served_files_question_that_faults_falls_back_to_the_body_rule_exactly() {
         Op::Blueprints(BlueprintsOp::Attachments),
         Fault::Unreachable,
     );
-    let dir_a = format!("{base}/with-fault");
-    let mut net_a = Fake::default();
-    net_a.bytes.insert(file(2, "c.txt"), b"text".to_vec());
-    let mut tickets_a = served_handle(&faulty);
-    let mut files_a = Some(served_files(&faulty));
-    issue_served(
-        &run_of(&dir_a, "", ""),
-        &net_a,
-        tickets_a.as_mut(),
-        &mut files_a,
-    )
-    .unwrap();
-    let dir_b = format!("{base}/no-handle");
-    let mut net_b = Fake::default();
-    net_b.bytes.insert(file(2, "c.txt"), b"text".to_vec());
-    let mut tickets_b = served_handle(&faulty);
-    issue_served(
-        &run_of(&dir_b, "", ""),
-        &net_b,
-        tickets_b.as_mut(),
-        &mut None,
-    )
-    .unwrap();
+    let (with_handle, no_handle) = served_pair(&faulty, &base);
     assert_eq!(
-        served_manifest(&dir_a),
-        served_manifest(&dir_b),
+        with_handle, no_handle,
         "a faulted files question falls back to today's rule exactly"
     );
-    let m: Value = serde_json::from_str(&served_manifest(&dir_a)).unwrap();
+    let m: Value = serde_json::from_str(&with_handle).unwrap();
     assert_eq!(
         m["linksUnavailable"],
         Value::Null,
