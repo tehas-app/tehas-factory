@@ -187,6 +187,33 @@ impl fmt::Debug for Rendered {
     }
 }
 
+/// The answer to be proved and taken, in one context: the status it
+/// came with, its bytes, and the permissions list that went out with
+/// the body. [`Exact::take`] reads the three together, never apart.
+pub struct Proof<'a> {
+    /// The answer's status, as received.
+    pub status: u16,
+    /// The answer's bytes, as received.
+    pub body: &'a [u8],
+    /// The very list [`Exact::render`] put into the body:
+    /// [`Rendered::perms`] of the render that sent this row, never a
+    /// list recomputed from the tables. Empty when the body carried no
+    /// list: a row that sent no list proves nothing wide.
+    pub sent: &'a [(String, String)],
+}
+
+impl<'a> Proof<'a> {
+    /// The proof of an answer of `status` and `body` to the row that
+    /// sent `rendered`: the context carries that render's own list.
+    pub fn of(rendered: &'a Rendered, status: u16, body: &'a [u8]) -> Self {
+        Self {
+            status,
+            body,
+            sent: &rendered.perms,
+        }
+    }
+}
+
 /// An answer the hop would not take, named by what failed. The words
 /// are the host's, never the answer's: no variant's text holds a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,24 +391,21 @@ impl Exact {
     /// Read a 2xx answer, prove it, add it to `t`, and give what the
     /// component may see. Any other status is shown by `show` alone and
     /// takes nothing. A row sent before takes nothing again (H18). The
-    /// permissions an answer carries are proved against `sent`, the
-    /// very list [`Exact::render`] put into the body: pass the
-    /// [`Rendered::perms`] of the render that sent this row, never a
-    /// list recomputed from the tables. A row that sent no list proves
-    /// no permission beyond the entry's beside.
-    #[allow(clippy::too_many_arguments)]
+    /// permissions an answer carries are proved against the list the
+    /// [`Proof`] carries, the very list [`Exact::render`] put into the
+    /// body: build the context from the [`Rendered`] of the render that
+    /// sent this row, never a list recomputed from the tables. A row
+    /// that sent no list proves no permission beyond the entry's beside.
     pub fn take(
         &self,
         reach: &Reach,
         v: &Values,
         t: &mut Taken,
         now: i64,
-        status: u16,
-        body: &[u8],
-        sent: &[(String, String)],
+        proof: &Proof<'_>,
     ) -> Result<Vec<u8>, Unproved> {
         let _ = reach;
-        let answer = json::read(body).ok_or(Unproved::Shape)?;
+        let answer = json::read(proof.body).ok_or(Unproved::Shape)?;
         if !no_name_twice(&answer) {
             return Err(Unproved::Shape);
         }
@@ -392,8 +416,8 @@ impl Exact {
         if t.sent(self) {
             return Err(Unproved::Shape);
         }
-        let shown = |answer: &Word| self.shown(answer, body);
-        if !(200..=299).contains(&status) {
+        let shown = |answer: &Word| self.shown(answer, proof.body);
+        if !(200..=299).contains(&proof.status) {
             return Ok(shown(&answer));
         }
         let Some(answer_def) = &self.answer else {
@@ -409,7 +433,7 @@ impl Exact {
         let mut got: Vec<(String, Val)> = Vec::new();
         for (word, path) in &answer_def.take {
             let value = walk(entries, path)?;
-            let val = self.prove(word, value, v, sent, now)?;
+            let val = self.prove(word, value, v, proof.sent, now)?;
             got.push((word.clone(), val));
         }
         for (word, val) in got {
@@ -964,7 +988,17 @@ mod tests {
     fn read_grant(v: &Values, t: &mut Taken) {
         let r = reach();
         installation_row()
-            .take(&r, v, t, now(), 200, &installation_body(&full_grant()), &[])
+            .take(
+                &r,
+                v,
+                t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &installation_body(&full_grant()),
+                    sent: &[],
+                },
+            )
             .expect("the grant is read");
     }
 
@@ -1004,9 +1038,7 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &token_body(&full_grant()),
-                &rendered.perms,
+                &Proof::of(&rendered, 200, &token_body(&full_grant())),
             )
             .expect("the token is proved");
         assert!(t.secret("token").is_some(), "the call holds the token");
@@ -1040,9 +1072,11 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &installation_body(&granted),
-                &[],
+                &Proof {
+                    status: 200,
+                    body: &installation_body(&granted),
+                    sent: &[],
+                },
             )
             .expect("the lesser grant is read");
         let rendered = token_row().render(&r, &v, &t).expect("the lesser mints");
@@ -1073,9 +1107,11 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &installation_body(&granted),
-                &[],
+                &Proof {
+                    status: 200,
+                    body: &installation_body(&granted),
+                    sent: &[],
+                },
             )
             .expect("the grant is read");
         let err = token_row().render(&r, &v, &t).unwrap_err();
@@ -1094,9 +1130,11 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &installation_body(&granted),
-                &[],
+                &Proof {
+                    status: 200,
+                    body: &installation_body(&granted),
+                    sent: &[],
+                },
             )
             .expect("the grant is read");
         let err = token_row().render(&r, &v, &t).unwrap_err();
@@ -1137,9 +1175,7 @@ mod tests {
                     &v,
                     &mut t,
                     now(),
-                    200,
-                    &token_body(&answer),
-                    &rendered.perms,
+                    &Proof::of(&rendered, 200, &token_body(&answer)),
                 )
                 .expect_err("a wider answer is refused");
             assert_eq!(err, Unproved::Wider, "{name} at {} answered wide", wider.1);
@@ -1182,7 +1218,17 @@ mod tests {
         let v = values();
         let mut t = Taken::default();
         let shown = installation_row()
-            .take(&r, &v, &mut t, now(), 404, b"{\"message\":\"gone\"}", &[])
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 404,
+                    body: b"{\"message\":\"gone\"}",
+                    sent: &[],
+                },
+            )
             .expect("an error answer is shown, not taken");
         assert!(!t.has("granted"), "an error takes nothing");
         assert!(String::from_utf8_lossy(&shown).contains("gone"));
@@ -1193,9 +1239,11 @@ mod tests {
             &v,
             &mut t,
             now(),
-            200,
-            &installation_body(&full_grant()),
-            &[],
+            &Proof {
+                status: 200,
+                body: &installation_body(&full_grant()),
+                sent: &[],
+            },
         );
         assert_eq!(again.unwrap_err(), Unproved::Shape, "no row is sent twice");
     }
@@ -1211,9 +1259,11 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &installation_body(&full_grant()),
-                &[],
+                &Proof {
+                    status: 200,
+                    body: &installation_body(&full_grant()),
+                    sent: &[],
+                },
             )
             .expect("once");
         let again = installation_row().take(
@@ -1221,9 +1271,11 @@ mod tests {
             &v,
             &mut t,
             now(),
-            200,
-            &installation_body(&full_grant()),
-            &[],
+            &Proof {
+                status: 200,
+                body: &installation_body(&full_grant()),
+                sent: &[],
+            },
         );
         assert_eq!(
             again.unwrap_err(),
@@ -1244,9 +1296,11 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                b"{\"token\":\"a\",\"token\":\"b\"}",
-                &[],
+                &Proof {
+                    status: 200,
+                    body: b"{\"token\":\"a\",\"token\":\"b\"}",
+                    sent: &[],
+                },
             )
             .expect_err("a name twice is no answer");
         assert_eq!(err, Unproved::Shape);
@@ -1263,7 +1317,17 @@ mod tests {
             ("id", Word::Number(Number::Pos(1))),
         ]));
         let err = installation_row()
-            .take(&r, &v, &mut t, now(), 200, &body, &[])
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &body,
+                    sent: &[],
+                },
+            )
             .expect_err("granted is an object of names with text");
         assert_eq!(err, Unproved::Shape);
         // And a level no word of the app's counts as not granted.
@@ -1276,9 +1340,11 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &installation_body(&granted),
-                &[],
+                &Proof {
+                    status: 200,
+                    body: &installation_body(&granted),
+                    sent: &[],
+                },
             )
             .expect("an unknown level is left out, not refused");
         assert!(!t.map("granted").unwrap().contains_key("metadata"));
@@ -1308,7 +1374,7 @@ mod tests {
         let body = token_body_with(("expires_at", Word::Text("2026-12-31T23:59:59Z".to_string())));
         let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
         let err = token_row()
-            .take(&r, &v, &mut t, now(), 200, &body, &rendered.perms)
+            .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &body))
             .expect_err("past is expired");
         assert_eq!(err, Unproved::Expired);
         // More than a day ahead.
@@ -1316,7 +1382,7 @@ mod tests {
         let body = token_body_with(("expires_at", Word::Text("2027-01-03T00:00:00Z".to_string())));
         let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
         let err = token_row()
-            .take(&r, &v, &mut t, now(), 200, &body, &rendered.perms)
+            .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &body))
             .expect_err("a week is no hour");
         assert_eq!(err, Unproved::Expired);
         // A number of seconds, the same rule.
@@ -1331,13 +1397,13 @@ mod tests {
         let body = token_body_with(("expires_in", Word::Number(Number::Pos(90_000))));
         let rendered = tok.render(&r, &v, &t).expect("the mint renders");
         let err = tok
-            .take(&r, &v, &mut t, now(), 200, &body, &rendered.perms)
+            .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &body))
             .expect_err("above a day is expired");
         assert_eq!(err, Unproved::Expired);
         let (v, mut t) = minted();
         let body = token_body_with(("expires_in", Word::Number(Number::Pos(3_600))));
         let rendered = tok.render(&r, &v, &t).expect("the mint renders");
-        tok.take(&r, &v, &mut t, now(), 200, &body, &rendered.perms)
+        tok.take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &body))
             .expect("an hour is held");
         assert_eq!(t.number("lasts"), Some(3_600));
     }
@@ -1361,7 +1427,7 @@ mod tests {
         ]));
         let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
         let err = token_row()
-            .take(&r, &v, &mut t, now(), 200, &body, &rendered.perms)
+            .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &body))
             .expect_err("a space is no token");
         assert_eq!(err, Unproved::Secret);
         // A key that is no key.
@@ -1371,7 +1437,17 @@ mod tests {
         let (v, mut t) = minted();
         let body = json::write(&obj(vec![("pem", Word::Text("not-a-key".to_string()))]));
         let err = tok
-            .take(&r, &v, &mut t, now(), 200, &body, &[])
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &body,
+                    sent: &[],
+                },
+            )
             .expect_err("no BEGIN is no key");
         assert_eq!(err, Unproved::Secret);
     }
@@ -1391,8 +1467,18 @@ mod tests {
             "pem",
             Word::Text(pem("RSA PRIVATE KEY", "RSA PRIVATE KEY")),
         )]));
-        tok.take(&r, &v, &mut t, now(), 200, &body, &[])
-            .expect("a private key is a key");
+        tok.take(
+            &r,
+            &v,
+            &mut t,
+            now(),
+            &Proof {
+                status: 200,
+                body: &body,
+                sent: &[],
+            },
+        )
+        .expect("a private key is a key");
         // A certificate, a public key and a stray BEGIN word are none.
         for (header, footer) in [
             ("CERTIFICATE", "CERTIFICATE"),
@@ -1402,7 +1488,17 @@ mod tests {
             let (v, mut t) = minted();
             let body = json::write(&obj(vec![("pem", Word::Text(pem(header, footer)))]));
             let err = tok
-                .take(&r, &v, &mut t, now(), 200, &body, &[])
+                .take(
+                    &r,
+                    &v,
+                    &mut t,
+                    now(),
+                    &Proof {
+                        status: 200,
+                        body: &body,
+                        sent: &[],
+                    },
+                )
                 .expect_err("no private header, no key");
             assert_eq!(err, Unproved::Secret, "{header} is no key");
         }
@@ -1413,7 +1509,17 @@ mod tests {
             Word::Text("-----BEGIN PRIVATE KEY-----\nQUJDRA==\n".to_string()),
         )]));
         let err = tok
-            .take(&r, &v, &mut t, now(), 200, &body, &[])
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &body,
+                    sent: &[],
+                },
+            )
             .expect_err("no closing marker, no key");
         assert_eq!(err, Unproved::Secret);
     }
@@ -1437,9 +1543,7 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &token_body(&full_grant()),
-                &rendered.perms,
+                &Proof::of(&rendered, 200, &token_body(&full_grant())),
             )
             .expect_err("an answer is never wider than a body that sent none");
         assert_eq!(err, Unproved::Wider);
@@ -1463,7 +1567,7 @@ mod tests {
         ]));
         let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
         let err = token_row()
-            .take(&r, &v, &mut t, now(), 200, &body, &rendered.perms)
+            .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &body))
             .expect_err("another repository");
         assert_eq!(err, Unproved::Project);
         // In any case it is the call's own.
@@ -1482,7 +1586,7 @@ mod tests {
         ]));
         let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
         token_row()
-            .take(&r, &v, &mut t, now(), 200, &body, &rendered.perms)
+            .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &body))
             .expect("the case is none of the proof");
     }
 
@@ -1514,8 +1618,18 @@ mod tests {
                 ]),
             ),
         ]));
-        row.take(&r, &v, &mut t, now(), 200, &body, &[])
-            .expect("the person's token is taken");
+        row.take(
+            &r,
+            &v,
+            &mut t,
+            now(),
+            &Proof {
+                status: 200,
+                body: &body,
+                sent: &[],
+            },
+        )
+        .expect("the person's token is taken");
         assert!(t.secret("token").is_some());
         assert_eq!(t.text("account-login"), Some("janit"));
     }
@@ -1527,7 +1641,17 @@ mod tests {
         let mut t = Taken::default();
         let body = b"{\"login\":\"janit\",\"id\":7,\"site_admin\":false}";
         let shown = person_row()
-            .take(&r, &v, &mut t, now(), 200, body, &[])
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body,
+                    sent: &[],
+                },
+            )
             .expect("the account is read");
         assert_eq!(t.text("login"), Some("janit"));
         assert_eq!(t.number("account-id"), Some(7));
@@ -1589,9 +1713,7 @@ mod tests {
                 &v,
                 &mut t,
                 now(),
-                200,
-                &token_body(&full_grant()),
-                &rendered.perms,
+                &Proof::of(&rendered, 200, &token_body(&full_grant())),
             )
             .expect("the token is taken");
         let said = format!("{t:?}");
