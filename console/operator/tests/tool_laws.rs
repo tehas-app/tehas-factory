@@ -226,23 +226,33 @@ fn the_run_leaves_nothing_standing_after_its_answer() {
         "the first answer did not arrive whole"
     );
     wait_until("the door holds no finished run", || service.running() == 0);
+    // The runs directory is made when the door opens, so it must be
+    // seen standing: an absent directory would let a law that never
+    // watched the directory at all count as empty.
     wait_until(
-        "the run's set is gone from the runs set",
+        "the runs directory stands and holds nothing",
         || match fs::read_dir(op.join("runs")) {
             Ok(entries) => entries.count() == 0,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
             Err(_) => false,
         },
     );
-    // The plugin's own directory stands between its runs by the
-    // operator's design, named by the operator itself; what must not
-    // stand in it are the leavings of a run that ended.
-    let state = tehas_operator::rundirs::RunDirs::plugin_state(&op, "tool-law")
-        .expect("the plugin's own directory opens");
+    let runs = fs::read_dir(op.join("runs"))
+        .expect("the runs directory stands: the door makes it when it opens");
     assert_eq!(
-        fs::read_dir(&state)
-            .expect("the plugin's state directory reads")
-            .count(),
+        runs.count(),
+        0,
+        "a finished run left its set in the runs directory"
+    );
+    // The plugin's own directory stands between its runs by the
+    // operator's design, named by the operator itself; the run's own
+    // files port opens it, so the law holds it already standing and
+    // reads it without making it: a helper that made the directory
+    // would carry the law's own premise.
+    let state = op.join("state").join("tool-law");
+    let left = fs::read_dir(&state)
+        .expect("the plugin's state directory already stands from the run's own files port");
+    assert_eq!(
+        left.count(),
         0,
         "a finished run left files in the plugin's state directory"
     );
