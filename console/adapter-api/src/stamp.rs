@@ -67,7 +67,7 @@ const WRITER: &[(&str, &str)] = &[
     ("metadata", "read"),
     ("actions", "read"),
     ("checks", "read"),
-    ("statuses", "write"),
+    ("statuses", "read"),
 ];
 const CYCLE: &[(&str, &str)] = &[
     ("contents", "write"),

@@ -2157,7 +2157,7 @@ const WRITER_BOUND: [(&str, &str); 7] = [
     ("metadata", "read"),
     ("actions", "read"),
     ("checks", "read"),
-    ("statuses", "write"),
+    ("statuses", "read"),
 ];
 
 /// The bound the read sockets stamp: the adapter's reads, nothing

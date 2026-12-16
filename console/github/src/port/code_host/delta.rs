@@ -49,14 +49,15 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::super::blueprint_writes::comment_revision;
-use super::super::board::{pull_fields_of, Pull, PullAsk};
+use super::super::board::PullAsk;
 use super::super::named::Named;
-use super::change::{author, is_node_id, parse, says_closes, time, User};
+use super::change::{author, is_node_id, parse, time, User};
+use super::{pull_fields, PullNode};
 use crate::markers;
 use crate::GitHub;
 use tehas_ports::{
-    At, BlueprintNo, Bound, ChangeDelta, ChangeDigest, ChangeNo, ChangeStates, Comment, CommentId,
-    Cursor, Got, Outcome, Refusal, Unread, WebLink,
+    At, BlueprintNo, Bound, ChangeDelta, ChangeDigest, ChangeFilter, ChangeNo, ChangeStates,
+    Comment, CommentId, Cursor, Got, Outcome, Refusal, Unread, WebLink,
 };
 
 /// What one page of a REST list asks for, the most GitHub gives.
@@ -131,8 +132,11 @@ fn digits(w: &str) -> Option<u64> {
 /// end.
 type ChangeRead = (Vec<(Key, ChangeDigest)>, Option<At>);
 
-/// One list of comments read by the delta, as `ChangeRead`.
-type NoteRead = (Vec<(Key, ChangeNo, Comment)>, Option<At>);
+/// One list of comments read by the delta, as `ChangeRead`, with the id
+/// of the last note the reading read: the list is ordered by the
+/// ceiling's time and its ids rise down it, so no unread note shares
+/// that second under that id.
+type NoteRead = (Vec<(Key, ChangeNo, Comment)>, Option<At>, Option<u64>);
 
 /// One item of the merged page: which list it answers in.
 enum Item {
@@ -180,6 +184,20 @@ fn delta_ask() -> PullAsk {
     }
 }
 
+/// What the wrapper's read takes of a delta node: every one, its body
+/// with it, its updated time too. The wrapper reads that time only where
+/// a filter asks for it, and the delta needs it of every node for its
+/// key: this since stands before the first instant, so the filter leaves
+/// nothing out.
+fn delta_filter() -> ChangeFilter {
+    ChangeFilter {
+        states: ChangeStates::All,
+        updated_since: Some(At::new(i64::MIN)),
+        bodies: true,
+        ..Default::default()
+    }
+}
+
 /// The question of one page of the repository's pull requests, newest
 /// updated first, every state, each with what the code host's list asks.
 fn delta_question() -> String {
@@ -196,7 +214,7 @@ fn delta_question_oldest() -> String {
 /// The question of one page of the repository's pull requests, every
 /// state, in the given updated order.
 fn delta_question_at(direction: &str) -> String {
-    let fields = pull_fields_of(delta_ask());
+    let fields = pull_fields(true);
     format!(
         "query DeltaPulls{tag}($owner: String!, $name: String!, $cursor: String) {{ repository(owner: $owner, name: $name) {{ databaseId pullRequests(first: 100, after: $cursor, states: [OPEN, MERGED, CLOSED], orderBy: {{field: UPDATED_AT, direction: {direction}}}) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }} }}",
         tag = if direction == "DESC" { "" } else { "Oldest" }
@@ -232,7 +250,7 @@ impl GitHub {
         // pass over a change the other read never saw.
         let started = At::new((self.now)());
         let (changes, pull_ceil) = self.delta_changes(after)?;
-        let (notes, note_ceil) = self.delta_comments(after)?;
+        let (notes, note_ceil, last_read) = self.delta_comments(after)?;
         // An item stands in the page only when nothing unread can be
         // older than it. The newest-first side read down to its ceiling
         // and may have left a pull request unread at or newer than it,
@@ -247,11 +265,19 @@ impl GitHub {
         };
         let mut merged: Vec<(Key, Item)> = Vec::new();
         let mut held = false;
+        // Whether the clock or the pulls ceiling holds an item: an item
+        // the notes ceiling alone holds waits on the notes list only,
+        // but one the pulls side or the clock holds waits on the other
+        // read too, and a cursor standing past it would pass it over.
+        let mut held_by_pulls = false;
         for (k, d) in changes {
             if stands(k) {
                 merged.push((k, Item::Change(Box::new(d))));
             } else {
                 held = true;
+                if started <= k.at || pull_ceil.is_some_and(|c| k.at >= c) {
+                    held_by_pulls = true;
+                }
             }
         }
         for (k, no, c) in notes {
@@ -259,6 +285,9 @@ impl GitHub {
                 merged.push((k, Item::Comment(Box::new((no, c)))));
             } else {
                 held = true;
+                if started <= k.at || pull_ceil.is_some_and(|c| k.at >= c) {
+                    held_by_pulls = true;
+                }
             }
         }
         merged.sort_by_key(|(k, _)| *k);
@@ -272,20 +301,28 @@ impl GitHub {
             .map(|(k, _)| cursor_of(*k))
             .or_else(|| {
                 // An empty page under a notes ceiling must not hold the
-                // cursor where it is: the pages would be read again
-                // forever and the unread tail would never be reached.
-                // Every unread note is newer than the ceiling, or
-                // shares its second under a higher id than any key the
-                // ceiling can name, and nothing was delivered, so the
-                // cursor may stand at the ceiling itself: the next
-                // read's since filter returns it and the tail moves.
+                // cursor where it is when the pulls side read all it
+                // had and the clock holds nothing: the pages would be
+                // read again forever and the unread tail would never be
+                // reached. Every unread note is newer than the ceiling,
+                // or shares its second under a higher id than the last
+                // note read, and nothing was delivered, so the cursor
+                // may stand at the last note read itself: the next
+                // read's since filter returns the tail and it moves.
+                // Only then: while the pulls ceiling stands or the
+                // clock holds an item, a change may wait under the
+                // ceiling and this jump would pass it over for good —
+                // the cursor then stays, stuck and honest, as the
+                // module text says.
                 note_ceil
+                    .filter(|_| pull_ceil.is_none() && !held_by_pulls)
                     .filter(|c| after.is_none_or(|a| *c > a.at))
-                    .map(|c| {
+                    .zip(last_read)
+                    .map(|(c, id)| {
                         cursor_of(Key {
                             at: c,
                             list: List::Comment,
-                            id: u64::MAX,
+                            id,
                         })
                     })
             })
@@ -377,7 +414,7 @@ impl GitHub {
             }
             let mut older = false;
             for node in &page.nodes {
-                let (key, digest) = self.delta_digest(node)?;
+                let (key, digest) = self.delta_digest(&PullNode { node })?;
                 if last.is_some_and(|l| if oldest_first { key.at < l } else { key.at > l }) {
                     return Err(Outcome::Unread(Unread::Inconsistent));
                 }
@@ -462,36 +499,22 @@ impl GitHub {
     }
 
     /// One pull request node of the delta question: its key and its
-    /// digest, read as the board reads one, its body as `change` reads a
-    /// body and its author's relation as the code host's list reads it.
-    fn delta_digest(&mut self, node: &Value) -> Got<(Key, ChangeDigest)> {
-        let malformed = Outcome::Unread(Unread::Malformed);
-        let mut pull = Pull::deserialize(node).map_err(|_| malformed.clone())?;
-        let no = node
-            .get("number")
-            .and_then(Value::as_u64)
-            .and_then(ChangeNo::new)
-            .ok_or(Outcome::Unread(Unread::Inconsistent))?;
-        let updated = node
-            .get("updatedAt")
-            .and_then(Value::as_str)
-            .ok_or(malformed.clone())?;
-        let at = time(Some(updated))?;
-        let body = pull.body.take().ok_or(malformed.clone())?;
-        let mut digest = self.pull_read(pull, ChangeStates::All, delta_ask())?;
-        digest.author_relation = node
-            .get("authorAssociation")
-            .and_then(Value::as_str)
-            .map(super::change::relation);
-        let item = BlueprintNo::new(no.get()).ok_or(malformed.clone())?;
-        let read = markers::read(&body, Some(item));
-        digest.says_closes = says_closes(&read.text);
-        digest.body = Some(read.text);
+    /// digest, read through the code host's own `PullNode` wrapper as the
+    /// numbers reader reads a node, its body through the markers and its
+    /// author's relation as the code host's list reads it.
+    fn delta_digest(&mut self, node: &PullNode) -> Got<(Key, ChangeDigest)> {
+        let read = node.read_ask(self, None, &delta_filter(), delta_ask())?;
+        // The filter takes every node and asks its time, so neither is
+        // none of its own accord.
+        let (at, digest) = match (read.updated, read.pull) {
+            (Some(at), Some(digest)) => (at, digest),
+            _ => return Err(Outcome::Unread(Unread::Inconsistent)),
+        };
         Ok((
             Key {
                 at,
                 list: List::Change,
-                id: no.get(),
+                id: read.no.get(),
             },
             digest,
         ))
@@ -622,7 +645,7 @@ impl GitHub {
             }
         }
         let ceil = if full { last_created } else { None };
-        Ok((all, ceil))
+        Ok((all, ceil, last))
     }
 }
 

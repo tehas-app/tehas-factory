@@ -63,10 +63,11 @@ fn a_key_written_with_names_and_values_held_leaves_no_body_line() {
     );
     let w = "RSA PRIVATE KEY";
     let body = made_body("MIIEpAIBAAKCAQEA", 10, 64, 301);
-    let refused: Vec<Result<(), String>> = ["begin", "openssh", "-----END", "ENCRYPTED"]
-        .iter()
-        .map(|n| tehas_core::mask::set_private(&[n.to_string(), "build-host".to_string()]))
-        .collect();
+    // A bracketed name is still refused, and the refusal keeps the names
+    // below the first ones the process sets.
+    let refused =
+        tehas_core::mask::set_private(&["host[key]".to_string(), "build-host".to_string()]);
+    assert!(refused.expect_err("a bracketed name").contains("--private"));
     let names: Vec<String> = ["AAAA", &body[8][20..30], "MIIEpAIBAAKCAQEA", "build-host"]
         .map(String::from)
         .to_vec();
@@ -112,7 +113,9 @@ fn a_key_written_with_names_and_values_held_leaves_no_body_line() {
             }
         }
     }
-    for why in refused {
-        assert!(why.expect_err("a piece of a marker").contains("--private"));
+    // A piece of a key's marker is left out of the list, not a stop.
+    for n in ["begin", "openssh", "-----END", "ENCRYPTED"] {
+        tehas_core::mask::set_private(&[n.to_string(), "build-host".to_string()])
+            .expect("a piece of a marker stops nothing");
     }
 }
