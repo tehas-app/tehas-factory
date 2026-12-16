@@ -77,17 +77,17 @@ use tehas_ports::{
     Access, Account, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
     BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
-    Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
-    CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
-    HappenedKind, Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
-    NewChange, NewRelease, NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, Priority,
-    ProjectId, ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId,
-    Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope, Secret, Sent,
-    SignInCode, SignInState, Site, Standing, Status, Step, StepPart, Sum, Tag, TagName, Target,
-    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
-    Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite, Cites,
+    CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId,
+    Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, Identity,
+    InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
+    MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewTicket, OpenWork,
+    Outcome, Part, Passing, PortName, Posted, ProjectId, ProjectName, Proposal, ProposalPart,
+    Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment,
+    Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, Standing, Step, StepPart, Sum,
+    Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
+    TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Window,
+    WithCloser, Within, WorkItem,
 };
 use url::Url;
 use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
@@ -1289,16 +1289,6 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
         )
     }
 
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        let entry = Entry::of("identity.account", vec![("who", as_text(who.as_str()))]);
-        let who = who.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.identity().call_account(s, h, &who)),
-            from::account,
-        )
-    }
-
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         let entry = Entry::of(
             "identity.account_by_login",
@@ -1309,19 +1299,6 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
             &entry,
             Box::new(move |g, s, h| g.identity().call_account_by_login(s, h, &login)),
             from::account,
-        )
-    }
-
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        let entry = Entry::of(
-            "identity.is_organisation",
-            vec![("name", as_text(name.as_str()))],
-        );
-        let name = name.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.identity().call_is_organisation(s, h, &name)),
-            Ok,
         )
     }
 
@@ -1475,21 +1452,6 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
             |t| {
                 at_most(t.items.len(), first.get())?;
                 from::took_ticket_digest(t)
-            },
-        )
-    }
-
-    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        let entry = Entry::of(
-            "tickets.recently_closed",
-            vec![("first", as_number(first.get()))],
-        );
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.tickets().call_recently_closed(s, h, first.get())),
-            |t| {
-                at_most(t.items.len(), first.get())?;
-                from::took_closed_ticket(t)
             },
         )
     }
@@ -1763,41 +1725,6 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
         )
     }
 
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        let entry = Entry::of(
-            "tickets.members",
-            vec![
-                ("target", as_text(target.as_str())),
-                ("bound", as_number(bound.get())),
-            ],
-        );
-        let target = target.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.tickets().call_members(s, h, &target, bound.get())),
-            |l| {
-                at_most(l.len(), bound.get())?;
-                from::whole(l, from::ticket_digest)
-            },
-        )
-    }
-
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        let entry = Entry::of(
-            "tickets.changed",
-            vec![(
-                "since",
-                since.map(|v| v.as_str().to_string()).into_iter().collect(),
-            )],
-        );
-        let since = since.map(|t| t.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.tickets().call_changed(s, h, since.as_ref())),
-            |(changed, token)| Ok((changed, ChangeToken::new(token))),
-        )
-    }
-
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         let entry = Entry::of(
             "tickets.delta",
@@ -1918,10 +1845,6 @@ impl<T: Given + Send + 'static> Tickets for TicketWritesHandle<T> {
         self.reads.recent(filter, first)
     }
 
-    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        self.reads.recently_closed(first)
-    }
-
     fn count(&mut self, filter: &Filter) -> Got<u64> {
         self.reads.count(filter)
     }
@@ -2002,14 +1925,6 @@ impl<T: Given + Send + 'static> Tickets for TicketWritesHandle<T> {
 
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.reads.targets(bound)
-    }
-
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.reads.members(target, bound)
-    }
-
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.reads.changed(since)
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
@@ -2208,15 +2123,6 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         )
     }
 
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        let entry = Entry::of("ticket-writes.reopen", vec![("key", as_key(key))]).issue(key);
-        let key = to::ticket_key(key);
-        self.did(
-            &entry,
-            Box::new(move |g, s, h| g.ticket_writes().call_reopen(s, h, &key)),
-        )
-    }
-
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
         let entry = Entry::of("ticket-writes.set_kind", vec![("key", as_key(key))]).issue(key);
         let key = to::ticket_key(key);
@@ -2224,16 +2130,6 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         self.did(
             &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_set_kind(s, h, &key, kind.as_ref())),
-        )
-    }
-
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        let entry = Entry::of("ticket-writes.set_priority", vec![("key", as_key(key))]).issue(key);
-        let key = to::ticket_key(key);
-        let p = to::priority(&p);
-        self.did(
-            &entry,
-            Box::new(move |g, s, h| g.ticket_writes().call_set_priority(s, h, &key, p)),
         )
     }
 
@@ -2281,19 +2177,6 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         self.did(
             &entry,
             Box::new(move |g, s, h| g.ticket_writes().call_add_part(s, h, &parent, &child)),
-        )
-    }
-
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        let entry = Entry::of(
-            "ticket-writes.remove_part",
-            vec![("parent", as_key(parent)), ("child", as_key(child))],
-        );
-        let parent = to::ticket_key(parent);
-        let child = to::ticket_key(child);
-        self.did(
-            &entry,
-            Box::new(move |g, s, h| g.ticket_writes().call_remove_part(s, h, &parent, &child)),
         )
     }
 
@@ -2485,22 +2368,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
         )
     }
 
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        let entry = Entry::of(
-            "blueprints.comment_edits",
-            vec![
-                ("id", as_text(id.as_str())),
-                ("bound", as_number(bound.get())),
-            ],
-        );
-        let id = id.as_str().to_string();
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.blueprints().call_comment_edits(s, h, &id, bound.get())),
-            |l| edits(Ok(l), bound),
-        )
-    }
-
     fn body_edits_of(
         &mut self,
         nos_: &[BlueprintNo],
@@ -2552,31 +2419,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
                     Ok((from::blueprint_no(&n)?, edits(l, bound)))
                 }))
             },
-        )
-    }
-
-    fn comment_edits_of(
-        &mut self,
-        ids_: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        let entry = Entry::of(
-            "blueprints.comment_edits_of",
-            vec![
-                ("ids", ids_.iter().map(|c| c.as_str().to_string()).collect()),
-                ("bound", as_number(bound.get())),
-            ],
-        );
-        let asked = ids(ids_);
-        self.0.each(
-            &entry,
-            ids_,
-            Box::new(move |g, s, h| {
-                g.blueprints()
-                    .call_comment_edits_of(s, h, &asked, bound.get())
-                    .map(Ok)
-            }),
-            |(id, l)| Ok((CommentId::new(id), edits(l, bound))),
         )
     }
 
@@ -2655,22 +2497,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
             Ok,
         )?;
         self.0.sink(&entry, req, limit, into)
-    }
-
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        let entry = Entry::of(
-            "blueprints.changed",
-            vec![(
-                "since",
-                since.map(|v| v.as_str().to_string()).into_iter().collect(),
-            )],
-        );
-        let since = since.map(|t| t.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.blueprints().call_changed(s, h, since.as_ref())),
-            |(changed, token)| Ok((changed, ChangeToken::new(token))),
-        )
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
@@ -2768,10 +2594,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
         self.reads.body_edits(no, bound)
     }
 
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        self.reads.comment_edits(id, bound)
-    }
-
     fn body_edits_of(
         &mut self,
         nos: &[BlueprintNo],
@@ -2786,14 +2608,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
         bound: Bound,
     ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
         self.reads.body_edits_together(nos, bound)
-    }
-
-    fn comment_edits_of(
-        &mut self,
-        ids: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        self.reads.comment_edits_of(ids, bound)
     }
 
     fn search(
@@ -2816,10 +2630,6 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
 
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
         self.reads.fetch(a, limit, into)
-    }
-
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.reads.changed(since)
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
@@ -2939,22 +2749,6 @@ impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle
                     .call_edit_comment(s, h, &id, &body, &markers, &since)
             }),
             from::web_link,
-        )
-    }
-
-    fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
-        let entry = Entry::of(
-            "blueprint-writes.close",
-            vec![
-                ("no", as_number(no.get())),
-                ("done", vec![done.to_string()]),
-            ],
-        );
-        let no = to::blueprint_no(no);
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.blueprint_writes().call_close(s, h, &no, done)),
-            Ok,
         )
     }
 }
@@ -3102,22 +2896,6 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
             &entry,
             Box::new(move |g, s, h| g.code_host().call_branch(s, h, &name)),
             |c| c.map(commit).transpose(),
-        )
-    }
-
-    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
-        let entry = Entry::of(
-            "code-host.compare",
-            vec![
-                ("base", as_text(base.as_str())),
-                ("head", as_text(head.as_str())),
-            ],
-        );
-        let (base, head) = (base.as_str().to_string(), head.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host().call_compare(s, h, &base, &head)),
-            from::compared,
         )
     }
 
@@ -3466,22 +3244,6 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
         self.0.sink(&entry, req, limit, into)
     }
 
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        let entry = Entry::of(
-            "code-host.changed",
-            vec![(
-                "since",
-                since.map(|v| v.as_str().to_string()).into_iter().collect(),
-            )],
-        );
-        let since = since.map(|t| t.as_str().to_string());
-        self.0.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host().call_changed(s, h, since.as_ref())),
-            |(changed, token)| Ok((changed, ChangeToken::new(token))),
-        )
-    }
-
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
         let entry = Entry::of(
             "code-host.delta",
@@ -3599,10 +3361,6 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
         self.reads.branch(name)
     }
 
-    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
-        self.reads.compare(base, head)
-    }
-
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
         self.reads.file(path, at, limit)
     }
@@ -3691,10 +3449,6 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
 
     fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did {
         self.reads.archive(at, limit, into)
-    }
-
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.reads.changed(since)
     }
 
     fn delta(&mut self, from_: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
@@ -3891,76 +3645,6 @@ impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T
         self.writes.ask(
             &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_tag(s, h, &name, &at)),
-            Ok,
-        )
-    }
-
-    fn set_status(&mut self, at: &CommitId, status: &Status) -> Did {
-        let entry = Entry::of(
-            "code-host-writes.set_status",
-            vec![("at", as_text(at.as_str()))],
-        );
-        let at = at.as_str().to_string();
-        let status = to::status(status);
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host_writes().call_set_status(s, h, &at, &status)),
-            Ok,
-        )
-    }
-
-    fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>> {
-        let entry = Entry::of("code-host-writes.new_release", vec![]);
-        let new = to::new_release(new);
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host_writes().call_new_release(s, h, &new)),
-            from::posted_release_id,
-        )
-    }
-
-    /// The file is given for the call alone (`Handle::given`); one not
-    /// given whole is refused before the adapter is asked.
-    fn upload(
-        &mut self,
-        release: &ReleaseId,
-        name: &FileName,
-        file: &Sum,
-        files: &dyn Blobs,
-    ) -> Did {
-        let entry = Entry::of(
-            "code-host-writes.upload",
-            vec![
-                ("release", as_text(release.as_str())),
-                ("name", as_text(name.as_str())),
-            ],
-        );
-        past(self.writes.until)?;
-        self.writes.confirm()?;
-        let id = release.as_str().to_string();
-        let name = name.as_str().to_string();
-        let sum = to::sum(file);
-        match self.writes.given(
-            &entry,
-            &[file],
-            files,
-            Box::new(move |g, s, h| g.code_host_writes().call_upload(s, h, &id, &name, &sum)),
-        )? {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.writes.failed_at(&fault)),
-        }
-    }
-
-    fn publish_release(&mut self, release: &ReleaseId) -> Did {
-        let entry = Entry::of(
-            "code-host-writes.publish_release",
-            vec![("release", as_text(release.as_str()))],
-        );
-        let id = release.as_str().to_string();
-        self.writes.ask(
-            &entry,
-            Box::new(move |g, s, h| g.code_host_writes().call_publish_release(s, h, &id)),
             Ok,
         )
     }
