@@ -270,8 +270,9 @@ fn size(text: &str) -> Done {
     ok(&text.len().to_string())
 }
 
-/// One more than the sixteen MiB a gate ask may carry of code.
-const OVER: usize = (16 << 20) + 1;
+/// One more than the thirty-two MiB a gate ask may carry of code by
+/// default, the cap of `TEHAS_PLUGIN_COMPONENT_MAX`.
+const OVER: usize = (32 << 20) + 1;
 
 fn start(issue: u64) -> Action {
     Action::Start(Box::new(CycleStart {
@@ -1915,10 +1916,10 @@ fn a_gated_hook_whose_files_import_each_other_in_a_ring_is_held() {
     );
 }
 
-/// An object bigger than the sixteen MiB a gate ask may carry is refused
-/// at its size, as the updater refuses it: the size is asked before the
-/// bytes, and the oversized file is never read at all. The start holds
-/// as the failed no answer and the door is connected no once.
+/// An object bigger than the component cap a gate ask may carry is
+/// refused at its size, as the updater refuses it: the size is asked
+/// before the bytes, and the oversized file is never read at all. The
+/// start holds as the failed no answer and the door is connected no once.
 #[test]
 fn a_gated_hook_with_a_file_beyond_the_component_size_is_refused_at_its_size() {
     let door = a_door("hook-js-oversize", Script::Bytes(ALLOW));
@@ -1975,11 +1976,11 @@ fn a_gated_hook_with_a_file_beyond_the_component_size_is_refused_at_its_size() {
 fn a_gated_hook_whose_files_fit_each_alone_but_not_together_is_held() {
     let door = a_door("hook-js-total", Script::Bytes(ALLOW));
     let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
-    // The entry stands at nine MiB, the file it reaches at eight: each
-    // fits the sixteen the ask carries, and together they do not.
+    // The entry stands at twenty-five MiB, the file it reaches at eight:
+    // each fits the thirty-two the ask carries, and together they do not.
     let before = format!(
         "import {{ hello }} from \"./words.js\";\n{}",
-        "a".repeat(9 << 20)
+        "a".repeat(25 << 20)
     );
     x.on(
         &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
@@ -3238,5 +3239,45 @@ fn the_reading_of_a_script_ends_when_the_tick_spent_its_bound() {
         !x.ran_any(&format!("cat-file -s {COMMIT}:dist/hook/extra.js")),
         "the file past the bound is not even asked for its size: {:?}",
         x.ran
+    );
+}
+
+/// The component cap is read as every other setting of the gate is: a
+/// value the poll cannot read as a cap is no answer that any ask would
+/// do. Every start of the tick stands held, named for the setting, and
+/// the door is connected no once.
+#[test]
+fn an_unreadable_component_cap_holds_every_start() {
+    let door = a_door("cap-unreadable", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let home = TestDir::new("cap-home");
+    let step = the_gate_clocked(
+        vec![start(9)],
+        home.path(),
+        &door,
+        &[("TEHAS_PLUGIN_COMPONENT_MAX", "12mib")],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        step.proceed.is_empty(),
+        "an unreadable cap lets no start through"
+    );
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 9,
+            plugin: "TEHAS_PLUGIN_COMPONENT_MAX".to_string(),
+            text: "the gate cannot read the cap of TEHAS_PLUGIN_COMPONENT_MAX: \
+                    it names no component cap the door could carry"
+                .to_string(),
+        }],
+        "the unreadable cap holds every start, named for the setting"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a cap the poll cannot reads asks the door nothing"
     );
 }

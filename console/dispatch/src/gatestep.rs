@@ -104,8 +104,10 @@ const POLL_BUDGET: Duration = Duration::from_secs(1_500);
 /// its way: an ask with less to live in than this does not start at all.
 const MIN_ASK: Duration = Duration::from_secs(1);
 
-/// The most bytes of one component read for a gate ask.
-const COMPONENT_MAX: usize = 16 << 20;
+/// The setting naming the door's component cap, read like the pins and
+/// the off list: what the poll cannot read as a cap holds every start,
+/// never sending an ask the door may refuse.
+pub const COMPONENT_MAX_VAR: &str = "TEHAS_PLUGIN_COMPONENT_MAX";
 
 /// The seconds one git read of the pinned commit waits before it is
 /// killed. The reads are of a local repository and finish in moments;
@@ -395,6 +397,21 @@ pub fn poll_the_gate_with(
             )
         }
     };
+    // The door's component cap, the one the door itself reads: an ask is
+    // bounded, written and read, by the same number on both sides. A
+    // value the poll cannot read as a cap is no answer that any ask
+    // would do: every start stands held until it can be read again.
+    let Some(component_max) = door::component_max_of(&get(COMPONENT_MAX_VAR)) else {
+        return held_all(
+            &starts,
+            &format!("the cap of {COMPONENT_MAX_VAR}"),
+            COMPONENT_MAX_VAR,
+            "it names no component cap the door could carry",
+            Vec::new(),
+            home,
+            &entries,
+        );
+    };
     let mut gated: Vec<(Pin, Manifest, Grants)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for pin in pins {
@@ -544,6 +561,7 @@ pub fn poll_the_gate_with(
                                 now,
                                 left,
                                 clock,
+                                component_max,
                             },
                         )
                     };
@@ -809,6 +827,8 @@ struct AskOf<'a> {
     now: i64,
     left: Duration,
     clock: &'a dyn Fn() -> Duration,
+    /// The door's component cap, as the instance's setting gives it.
+    component_max: usize,
 }
 
 /// The one ask of the door for one issue on one gated plugin: the plugin's
@@ -833,6 +853,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         now,
         left,
         clock,
+        component_max,
     } = a;
     let Some(sock) = sock else {
         return Gated::Unavailable(NoAnswer::Down);
@@ -858,12 +879,12 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     // component's ask carries none: a component loads no other module.
     let (code, modules) = if entry.ends_with(".js") {
         // What the ask can carry is bounded whole, not file by file:
-        // every read, script or module, draws from one budget of
-        // `COMPONENT_MAX`, so a set that fits each on its own but not
-        // together fails as no answer before any of it is carried to
-        // the door. A module is further held to its own bytes.
+        // every read, script or module, draws from one budget of the
+        // door's component cap, so a set that fits each on its own but
+        // not together fails as no answer before any of it is carried
+        // to the door. A module is further held to its own bytes.
         let reads: RefCell<HashMap<String, Option<Vec<u8>>>> = RefCell::new(HashMap::new());
-        let bytes_left = RefCell::new(COMPONENT_MAX);
+        let bytes_left = RefCell::new(component_max);
         let runner = RefCell::new(&mut *x);
         // The tick's bound covers the reading as it covers the ask:
         // past the deadline every read answers nothing, so the walk or
@@ -886,7 +907,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
             got
         };
         let read = |path: &str| -> Option<String> {
-            read_bytes(path, COMPONENT_MAX).and_then(|bytes| String::from_utf8(bytes).ok())
+            read_bytes(path, component_max).and_then(|bytes| String::from_utf8(bytes).ok())
         };
         match link::reaches(&entry, &read) {
             Err(_) => return Gated::Unavailable(NoAnswer::Failed),
@@ -922,7 +943,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
             }
         }
     } else {
-        match blob(home, x, pin, &entry, COMPONENT_MAX) {
+        match blob(home, x, pin, &entry, component_max) {
             Some(c) => (Code::Component(c), Vec::new()),
             None => return Gated::Unavailable(NoAnswer::Failed),
         }
@@ -970,7 +991,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     a.modules = modules;
     // The ask's own time, and never more than the time the poll has left.
     let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS)).min(left);
-    let answer = door::ask(&mut stream, &a, &gifted, limit);
+    let answer = door::ask_at(&mut stream, &a, &gifted, limit, component_max);
     drop(gifted);
     let gated = door::gate_of(answer.as_ref().map(|b| b.as_slice()));
     // The ask is over: the channel ends with it, however quiet the door

@@ -86,6 +86,11 @@ const ASK_WAIT: Duration = Duration::from_secs(30);
 /// check a peer's uid against anything, so it does not start.
 const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
 
+/// The environment naming the door's component cap, the instance setting
+/// of the same name: the door reads every ask's frame at it, and the
+/// poll writes them at it, from the same load.
+const COMPONENT_MAX_ENV: &str = "TEHAS_PLUGIN_COMPONENT_MAX";
+
 /// Who the peer of an ask's connection must be: the instance's login
 /// user, holding the instance's group. The uid is what the door's
 /// environment names it and the group's gid is the group of the socket
@@ -215,17 +220,26 @@ fn group_of(group_text: &str, gid: u32) -> Option<String> {
     name
 }
 
-/// The whole ask of the next connection, head and body. Err says why
-/// there is none: the peer closed, went quiet, or wrote no ask of the
-/// door.
+/// The whole ask of the next connection, head and body, at the default
+/// component cap. Err says why there is none: the peer closed, went
+/// quiet, or wrote no ask of the door. The fuzz surface reads asks this
+/// way; the door itself reads them at its own cap through `read_ask_at`.
+#[cfg(any(feature = "fuzzing", test))]
 pub(crate) fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
-    let (kind, key, id, len) = door::read_head(stream)?;
+    read_ask_at(stream, COMPONENT_MAX)
+}
+
+/// [`read_ask`] at the door's component cap: the head's length is read
+/// against the body bound of the cap, and every length of the body
+/// against the cap, before a byte of it is taken.
+fn read_ask_at(stream: &mut UnixStream, component_max: usize) -> Result<Ask, Bad> {
+    let (kind, key, id, len) = door::read_head_at(stream, door::body_max(component_max))?;
     if kind != KIND_ASK {
         return Err(Bad::Shape);
     }
     let mut body = vec![0u8; len];
     door::read_exact(stream, &mut body)?;
-    let mut ask = Ask::decode(&body).map_err(|_| Bad::Shape)?;
+    let mut ask = Ask::decode_at(&body, component_max).map_err(|_| Bad::Shape)?;
     ask.key = key;
     ask.id = id;
     Ok(ask)
@@ -470,6 +484,10 @@ pub struct Service {
     /// The JavaScript engine, or why there is none. Unset while it is
     /// being compiled.
     script: Arc<OnceLock<Result<Script, String>>>,
+    /// The door's component cap, as the instance's setting gives it: the
+    /// frame bound of every ask this door reads, and the cap its decoder
+    /// never allocates past.
+    component_max: usize,
 }
 
 impl Service {
@@ -484,6 +502,19 @@ impl Service {
         group_text: String,
         op: std::path::PathBuf,
     ) -> Service {
+        Service::new_at(operator, peer, group_text, op, COMPONENT_MAX)
+    }
+
+    /// A door at the component cap its instance names: the cap the
+    /// asker's frame is written at and this door reads at, so the two
+    /// sides of the wire hold the same number.
+    pub fn new_at(
+        operator: Operator,
+        peer: Peer,
+        group_text: String,
+        op: std::path::PathBuf,
+        component_max: usize,
+    ) -> Service {
         Service {
             operator,
             peer,
@@ -493,7 +524,13 @@ impl Service {
             started: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
             script: Arc::new(OnceLock::new()),
+            component_max,
         }
+    }
+
+    /// The component cap this door reads asks at.
+    pub fn component_max(&self) -> usize {
+        self.component_max
     }
 
     /// Opens the JavaScript engine at `path` and compiles it. Asks of a
@@ -701,7 +738,7 @@ impl Service {
             let _ = write_answer(stream, 0, 0, &Answer::Peer(why));
             return;
         }
-        let ask = match read_ask(stream) {
+        let ask = match read_ask_at(stream, self.component_max) {
             Ok(ask) => ask,
             Err(Bad::Shape) => {
                 let _ = write_answer(stream, 0, 0, &Answer::Refused(DOOR_REFUSALS[0]));
@@ -995,6 +1032,13 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     let op = operator_dir(&listener)?;
     check_operator_dir(&op)?;
     let var = |key: &str| std::env::var(key).ok();
+    // The component cap, the one the asker's poll reads from the same
+    // instance settings: text that names no cap stops the door before it
+    // listens, as every unreadable setting does (hard rule 2), because a
+    // door that reads asks at another cap than the asker writes them is
+    // a door that answers its instance's asks with refusals.
+    let component_max = door::component_max_of(&var(COMPONENT_MAX_ENV).unwrap_or_default())
+        .ok_or_else(|| format!("{COMPONENT_MAX_ENV} names no component cap: the door would read asks at a bound its asker does not write"))?;
     let login = var(LOGIN_UID_ENV).ok_or(format!("{LOGIN_UID_ENV} is not set"))?;
     let login_uid = login
         .parse::<u32>()
@@ -1033,11 +1077,12 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     }
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
     Ok((
-        Service::new(
+        Service::new_at(
             operator,
             Peer::new(login_uid, login_name, group, group_gid),
             group_text,
             op,
+            component_max,
         ),
         listener,
     ))

@@ -37,14 +37,49 @@ pub const KIND_ANSWER: u8 = 2;
 /// length, eighteen bytes, the numbers little endian.
 const HEAD_LEN: usize = 18;
 
-/// The most bytes a door frame's body may hold: a whole component with
-/// room for the ask's every other part.
-const BODY_MAX: usize = 24 << 20;
+/// What the body bound gives the ask's every other part beside the code
+/// and the modules: the ctx, the paths, the grants and the names never
+/// fill a mebibyte.
+const BODY_HEAD: usize = 1 << 20;
 
-/// The largest component the door compiles. Past it the ask is refused:
-/// a dist module is held to its own bytes by the vetting, and 16 MiB
-/// leaves room past every vetted plugin.
-pub const COMPONENT_MAX: usize = 16 << 20;
+/// The most bytes a door frame's body may hold for a component cap: the
+/// whole code and the whole module set, each held to the cap, beside
+/// [`BODY_HEAD`] for everything else. An ask the parts' own bounds let
+/// through always fits it, and the door refuses a frame whose head claims
+/// more before it reads a byte of its body.
+pub const fn body_max(component_max: usize) -> usize {
+    component_max.saturating_mul(2).saturating_add(BODY_HEAD)
+}
+
+/// The body bound of the default component cap.
+const BODY_MAX: usize = body_max(COMPONENT_MAX);
+
+/// The largest component the door compiles when the instance names no
+/// other: the default of `TEHAS_PLUGIN_COMPONENT_MAX`. Past the cap the
+/// ask is refused. A 12 MB componentize-js driver leaves room under
+/// 32 MiB that 16 MiB did not (the probes of 2026-12-16).
+pub const COMPONENT_MAX: usize = 32 << 20;
+
+/// The least and the greatest `TEHAS_PLUGIN_COMPONENT_MAX` may name. The
+/// least is a run's own module bound; the greatest is what the vetting
+/// of a dist module holds a component to (`tehas_ops::plugin`), so the
+/// door never caps lower than the factory already does above it.
+pub const COMPONENT_MAX_MIN: usize = 1 << 20;
+pub const COMPONENT_MAX_MAX: usize = 64 << 20;
+
+/// The component cap the setting's text names: `Some` a whole number of
+/// mebibytes within [`COMPONENT_MAX_MIN`] and [`COMPONENT_MAX_MAX`],
+/// `None` for text that names no cap. The empty text is the instance
+/// leaving the setting out: the default, not a refusal.
+pub fn component_max_of(text: &str) -> Option<usize> {
+    if text.is_empty() {
+        return Some(COMPONENT_MAX);
+    }
+    let bytes = text.parse::<usize>().ok()?;
+    ((COMPONENT_MAX_MIN..=COMPONENT_MAX_MAX).contains(&bytes)
+        && bytes.is_multiple_of(COMPONENT_MAX_MIN))
+        .then_some(bytes)
+}
 
 /// The most files of a script one ask carries.
 pub const FILES_MAX: usize = 1024;
@@ -330,7 +365,7 @@ pub struct ModuleBytes {
     /// The name the manifest's `wasm` table gives the module.
     pub name: String,
     /// The module's bytes: [`MODULE_BYTES_MAX`] at most, and the ask's
-    /// modules together [`COMPONENT_MAX`] at most.
+    /// modules together the ask's component cap at most.
     pub bytes: Vec<u8>,
 }
 
@@ -354,7 +389,7 @@ impl From<Vec<u8>> for Code {
 }
 
 impl Code {
-    /// The bytes of code it carries, which [`COMPONENT_MAX`] holds.
+    /// The bytes of code it carries, which the ask's component cap holds.
     pub fn bytes(&self) -> usize {
         match self {
             Code::Component(bytes) => bytes.len(),
@@ -362,11 +397,11 @@ impl Code {
         }
     }
 
-    fn encode(&self, body: &mut Vec<u8>) -> Result<(), &'static str> {
+    fn encode(&self, body: &mut Vec<u8>, component_max: usize) -> Result<(), &'static str> {
         match self {
             Code::Component(bytes) => {
                 body.push(0);
-                bounded32(body, bytes, COMPONENT_MAX)
+                bounded32(body, bytes, component_max)
             }
             Code::Script { entry, files } => {
                 body.push(1);
@@ -375,7 +410,7 @@ impl Code {
                     return Err(DOOR_REFUSALS[0]);
                 }
                 body.extend_from_slice(&(files.len() as u16).to_le_bytes());
-                let mut left = COMPONENT_MAX;
+                let mut left = component_max;
                 for (path, text) in files {
                     bounded(body, path, PATH_MAX)?;
                     bounded32(body, text.as_bytes(), left)?;
@@ -386,14 +421,14 @@ impl Code {
         }
     }
 
-    fn decode(r: &mut Reader<'_>) -> Result<Code, &'static str> {
+    fn decode(r: &mut Reader<'_>, component_max: usize) -> Result<Code, &'static str> {
         match r.u8()? {
-            0 => Ok(Code::Component(r.bytes(COMPONENT_MAX)?)),
+            0 => Ok(Code::Component(r.bytes(component_max)?)),
             1 => {
                 let entry = r.text(PATH_MAX)?;
                 let count = r.count(FILES_MAX)?;
                 let mut files = Vec::with_capacity(count);
-                let mut left = COMPONENT_MAX;
+                let mut left = component_max;
                 for _ in 0..count {
                     let path = r.text(PATH_MAX)?;
                     let text = String::from_utf8(r.bytes(left)?).map_err(|_| DOOR_REFUSALS[0])?;
@@ -436,8 +471,20 @@ impl Ask {
         }
     }
 
-    /// The bytes of this ask as one door frame.
+    /// The bytes of this ask as one door frame, at the default component
+    /// cap.
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        self.encode_at(COMPONENT_MAX)
+    }
+
+    /// The bytes of this ask as one door frame, at the ask's component
+    /// cap: every length is read against the cap before a byte of it is
+    /// written, and the whole body against [`body_max`] of the cap, so
+    /// the asker never sends bytes the door would refuse before reading
+    /// them. Asker and door read the same instance setting,
+    /// `TEHAS_PLUGIN_COMPONENT_MAX`, so an ask the parts' bounds let
+    /// through always reaches the door whole.
+    pub fn encode_at(&self, component_max: usize) -> Result<Vec<u8>, &'static str> {
         let mut body = Vec::new();
         bounded(&mut body, &self.plugin, NAME_MAX)?;
         if self.grants.len() > GRANTS_MAX {
@@ -457,7 +504,7 @@ impl Ask {
         opt_path(&mut body, self.feed.as_deref())?;
         opt_path(&mut body, self.live.as_deref())?;
         opt_path(&mut body, self.given.as_deref())?;
-        self.code.encode(&mut body)?;
+        self.code.encode(&mut body, component_max)?;
         // The modules ride whole: the count is read against its cap and
         // every size against its cap and what the total leaves, before
         // a byte of any of them is taken.
@@ -465,24 +512,31 @@ impl Ask {
             return Err(DOOR_REFUSALS[0]);
         }
         body.extend_from_slice(&(self.modules.len() as u16).to_le_bytes());
-        let mut left = COMPONENT_MAX;
+        let mut left = component_max;
         for module in &self.modules {
             bounded(&mut body, &module.name, NAME_MAX)?;
             bounded32(&mut body, &module.bytes, MODULE_BYTES_MAX.min(left))?;
             left -= module.bytes.len();
         }
-        // The body's own bound is the door's reading bound: an ask whose
-        // parts sum past it is no ask, and the asker never sends bytes
-        // the door would refuse before reading them.
-        if body.len() > BODY_MAX {
+        // The body's own bound is the door's reading bound: the code and
+        // the modules, each held to the cap, always fit it, so a frame
+        // that passes the parts' bounds passes this one too.
+        if body.len() > body_max(component_max) {
             return Err(DOOR_REFUSALS[0]);
         }
         Ok(frame(KIND_ASK, self.key, self.id, &body))
     }
 
-    /// The ask of one door frame's body, every length read against its
-    /// cap before a byte of it is taken.
+    /// The ask of one door frame's body at the default component cap.
     pub fn decode(body: &[u8]) -> Result<Ask, &'static str> {
+        Ask::decode_at(body, COMPONENT_MAX)
+    }
+
+    /// The ask of one door frame's body at the door's component cap,
+    /// every length read against its cap before a byte of it is taken:
+    /// a claimed length past the cap is refused with the bytes never
+    /// read, so a frame never makes the door allocate past the cap.
+    pub fn decode_at(body: &[u8], component_max: usize) -> Result<Ask, &'static str> {
         let mut r = Reader::new(body);
         let plugin = r.text(NAME_MAX)?;
         let count = r.count(GRANTS_MAX)?;
@@ -499,10 +553,10 @@ impl Ask {
         let feed = r.path()?;
         let live = r.path()?;
         let given = r.path()?;
-        let code = Code::decode(&mut r)?;
+        let code = Code::decode(&mut r, component_max)?;
         let count = r.count(MODULES_MAX)?;
         let mut modules = Vec::with_capacity(count);
-        let mut left = COMPONENT_MAX;
+        let mut left = component_max;
         for _ in 0..count {
             let name = r.text(NAME_MAX)?;
             let bytes = r.bytes(MODULE_BYTES_MAX.min(left))?;
@@ -644,8 +698,16 @@ fn frame(kind: u8, key: u64, id: u32, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The head of the next frame: its version, kind, key, id and body.
+/// The head of the next frame: its version, kind, key, id and body, at
+/// the default body bound.
 pub fn read_head(stream: &mut UnixStream) -> Result<(u8, u64, u32, usize), Bad> {
+    read_head_at(stream, BODY_MAX)
+}
+
+/// The head of the next frame, with the body bound the reader's component
+/// cap gives: a head whose length claims more than the bound is refused
+/// before a byte of the body is read.
+pub fn read_head_at(stream: &mut UnixStream, bound: usize) -> Result<(u8, u64, u32, usize), Bad> {
     let mut head = [0u8; HEAD_LEN];
     read_exact(stream, &mut head)?;
     if head[0] != VERSION {
@@ -654,7 +716,7 @@ pub fn read_head(stream: &mut UnixStream) -> Result<(u8, u64, u32, usize), Bad> 
     let key = u64::from_le_bytes(head[2..10].try_into().expect("eight bytes"));
     let id = u32::from_le_bytes(head[10..14].try_into().expect("four bytes"));
     let len = u32::from_le_bytes(head[14..18].try_into().expect("four bytes")) as usize;
-    if len > BODY_MAX {
+    if len > bound {
         return Err(Bad::Shape);
     }
     Ok((head[1], key, id, len))
@@ -699,10 +761,19 @@ pub fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-/// The asker's whole ask out, as one door frame. The run's channel
-/// follows it as a gift of the same stream, gifted by the asker itself.
+/// The asker's whole ask out, as one door frame at the default component
+/// cap. The run's channel follows it as a gift of the same stream, gifted
+/// by the asker itself.
 pub fn write_ask(stream: &mut UnixStream, ask: &Ask) -> io::Result<()> {
-    write_frame(stream, &ask.encode().map_err(io::Error::other)?)
+    write_ask_at(stream, ask, COMPONENT_MAX)
+}
+
+/// The asker's whole ask out at its component cap, as one door frame.
+pub fn write_ask_at(stream: &mut UnixStream, ask: &Ask, component_max: usize) -> io::Result<()> {
+    write_frame(
+        stream,
+        &ask.encode_at(component_max).map_err(io::Error::other)?,
+    )
 }
 
 /// The asker's read endings, as `read_answer` reports them: gone, quiet,
@@ -978,6 +1049,19 @@ pub fn ask(
     channel: &UnixStream,
     limit: Duration,
 ) -> Result<Vec<u8>, Stopped> {
+    ask_at(stream, a, channel, limit, COMPONENT_MAX)
+}
+
+/// [`ask`] with the asker's component cap: the cap the setting names, so
+/// the frame the asker writes is the frame the door of the same instance
+/// reads.
+pub fn ask_at(
+    stream: &mut UnixStream,
+    a: &Ask,
+    channel: &UnixStream,
+    limit: Duration,
+    component_max: usize,
+) -> Result<Vec<u8>, Stopped> {
     let deadline = Instant::now() + limit;
     stream
         .set_read_timeout(Some(limit))
@@ -991,7 +1075,7 @@ pub fn ask(
     stream
         .set_write_timeout(Some(limit))
         .map_err(|_| Stopped::Crashed)?;
-    write_ask(stream, a).map_err(|_| Stopped::Crashed)?;
+    write_ask_at(stream, a, component_max).map_err(|_| Stopped::Crashed)?;
     send_channel(stream, channel).map_err(|_| Stopped::Crashed)?;
     loop {
         // The bound is the ask's whole life, not each read's: what is
@@ -1030,9 +1114,10 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::{
-        ask, connect, door_sock_path, gate_of, read_answer, read_head, write_ask, Answer, Ask,
-        Cause, Code, Ended, ModuleBytes, Stopped, BODY_MAX, COMPONENT_MAX, DOOR_REFUSALS,
-        DOOR_SOCKET, HEAD_LEN, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS,
+        ask, component_max_of, connect, door_sock_path, gate_of, read_answer, read_head, write_ask,
+        Answer, Ask, Bad, Cause, Code, Ended, ModuleBytes, Stopped, BODY_MAX, COMPONENT_MAX,
+        COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, HEAD_LEN, KIND_ASK, MODULES_MAX,
+        MODULE_BYTES_MAX, REFUSALS,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -1209,12 +1294,13 @@ mod tests {
             Ask::decode(&body).is_err(),
             "one module past {MODULE_BYTES_MAX} bytes is refused on the way in"
         );
-        // Two modules that pass their own bounds but not the shared one:
-        // each fits 8 MiB, and the third name cannot draw from an empty
-        // total.
+        // Modules that pass their own bounds but not the shared one:
+        // each fits 8 MiB, enough of them fill the total exactly, and
+        // the next name cannot draw from an empty total.
+        let whole = COMPONENT_MAX / MODULE_BYTES_MAX;
         let mut body = head(&a);
-        body.extend_from_slice(&3u16.to_le_bytes());
-        for _ in 0..2 {
+        body.extend_from_slice(&((whole + 1) as u16).to_le_bytes());
+        for _ in 0..whole {
             body.extend_from_slice(&text("m"));
             body.extend_from_slice(&((MODULE_BYTES_MAX) as u32).to_le_bytes());
             body.extend_from_slice(&vec![0u8; MODULE_BYTES_MAX]);
@@ -1224,7 +1310,7 @@ mod tests {
         body.push(0);
         assert!(
             Ask::decode(&body).is_err(),
-            "a set past the {COMPONENT_MAX} total is refused as the third is read"
+            "a set past the {COMPONENT_MAX} total is refused as the next is read"
         );
     }
 
@@ -1291,27 +1377,132 @@ mod tests {
     }
 
     /// A part 1.4 tie: the door's code is one codec on both sides of the
-    /// wire, and the body bound is its own. An ask whose code and modules
-    /// together sum past the body bound is no ask: the asker never sends
-    /// whole a frame the door would refuse before reading it.
+    /// wire, and the body bound rides on the component cap. The largest
+    /// ask the parts' own bounds allow: the code at the cap and modules
+    /// filling it too, always fits the body bound, so the asker never
+    /// sends whole a frame the door would refuse before reading it.
     #[test]
-    fn an_ask_whose_code_and_modules_sum_past_the_body_bound_is_no_ask() {
+    fn the_largest_ask_the_caps_allow_fits_the_body_bound() {
         let mut a = law_ask(9);
         a.code = Code::Component(vec![0u8; COMPONENT_MAX]);
-        a.modules = vec![
-            ModuleBytes {
-                name: "m1".to_string(),
+        a.modules = (0..COMPONENT_MAX / MODULE_BYTES_MAX)
+            .map(|at| ModuleBytes {
+                name: at.to_string(),
                 bytes: vec![0u8; MODULE_BYTES_MAX],
-            },
-            ModuleBytes {
-                name: "m2".to_string(),
-                bytes: vec![0u8; MODULE_BYTES_MAX],
-            },
-        ];
+            })
+            .collect();
+        let frame = a
+            .encode()
+            .expect("the code and the modules, each at the cap, fit the body bound");
         assert!(
-            a.encode().is_err(),
-            "a body past {BODY_MAX} bytes is no ask: it would be refused before it reads"
+            frame.len() - HEAD_LEN <= BODY_MAX,
+            "the largest allowed ask is {} bytes, over the bound of {BODY_MAX}",
+            frame.len() - HEAD_LEN
         );
+        // And the door's reading bound is the same one: a head claiming
+        // one byte past it is refused before the body is read. Only the
+        // head goes onto the wire: the bound must stop a claim, not
+        // wait for the body a claim would carry.
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let over = {
+            let mut head = frame[..HEAD_LEN].to_vec();
+            head[14..18].copy_from_slice(&((BODY_MAX + 1) as u32).to_le_bytes());
+            asker.write_all(&head).expect("the head goes out");
+            read_head(&mut door_end)
+        };
+        assert!(
+            matches!(over, Err(Bad::Shape)),
+            "a body one byte past the bound is read, not refused: {over:?}"
+        );
+    }
+
+    /// The cap of the setting on the wire: an ask whose component is
+    /// exactly at the cap writes and reads back whole; one byte past it
+    /// is refused on the way out, and a frame claiming one byte past it
+    /// is refused on the way in before a byte of the claim is taken.
+    #[test]
+    fn an_ask_at_the_cap_round_trips_and_one_past_is_refused() {
+        let mut a = law_ask(3);
+        a.code = Code::Component(vec![7u8; COMPONENT_MAX]);
+        let frame = a.encode().expect("the cap itself is carried");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask at the cap reads back");
+        assert_eq!(back.code, a.code, "the component at the cap rode wrong");
+        let mut over = law_ask(3);
+        over.code = Code::Component(vec![7u8; COMPONENT_MAX + 1]);
+        assert!(
+            over.encode().is_err(),
+            "one byte past the cap is no ask on the way out"
+        );
+        // On the way in: the claim is read against the cap, not the
+        // bytes, so the door never allocates past the cap for a claim.
+        let mut body = law_ask(3).encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+        // The code stands where the last zero-length component stood:
+        // rewrite its kind and length as a claim one past the cap.
+        let claim = {
+            let at = body.len() - 2; // before the zero module count
+                                     // walk back over the component: kind, length, bytes are the
+                                     // ask's tail before the count; rewrite the kind to a
+                                     // component claim of COMPONENT_MAX + 1 bytes.
+            body.truncate(at);
+            body.push(0);
+            ((COMPONENT_MAX + 1) as u32).to_le_bytes().to_vec()
+        };
+        body.extend_from_slice(&claim);
+        assert!(
+            Ask::decode(&body).is_err(),
+            "a component claim one byte past the cap is refused before it allocates"
+        );
+    }
+
+    /// The setting changes the cap: a component the default would carry
+    /// is refused at a smaller one, on both sides of the wire, and the
+    /// reading of the setting's text holds the shape the load's rule
+    /// holds it to.
+    #[test]
+    fn the_setting_changes_the_cap() {
+        let small = COMPONENT_MAX_MIN;
+        let mut a = law_ask(4);
+        a.code = Code::Component(vec![9u8; small]);
+        let frame = a
+            .encode_at(small)
+            .expect("a component at the small cap frames");
+        assert!(
+            Ask::decode_at(&frame[HEAD_LEN..], small).is_ok(),
+            "the small cap reads its own ask"
+        );
+        let mut over = law_ask(4);
+        over.code = Code::Component(vec![9u8; small + 1]);
+        assert!(
+            over.encode_at(small).is_err(),
+            "one byte past the small cap is no ask"
+        );
+        // The same bytes pass at the default: it is the cap that speaks,
+        // not the codec.
+        assert!(
+            Ask::decode_at(&frame[HEAD_LEN..], COMPONENT_MAX).is_ok(),
+            "the default cap must read what a smaller cap wrote"
+        );
+        // The setting's text, as the load's rule reads it too.
+        for (text, want) in [
+            ("", Some(COMPONENT_MAX)),
+            ("33554432", Some(32 << 20)),
+            ("1048576", Some(1 << 20)),
+            ("67108864", Some(64 << 20)),
+            ("1048575", None),
+            ("524288", None),
+            ("0", None),
+            ("786432", None),
+            ("1048577", None),
+            ("70254592", None),
+            ("12mib", None),
+            ("-1", None),
+        ] {
+            assert_eq!(
+                component_max_of(text),
+                want,
+                "the text {text:?} reads wrong"
+            );
+        }
     }
 
     /// The rule of #4219, told from the other side: an answer that is no

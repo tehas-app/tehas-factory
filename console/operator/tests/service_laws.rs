@@ -25,7 +25,8 @@ use tehas_core::plugin::door::{write_frame, Ended, Grant};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_operator::ask::{ask, connect, gate_of};
 use tehas_operator::service::{
-    self, accepts, Answer as DoorAnswer, Ask, Cred, Peer, Service, Stopped, DOOR_REFUSALS, REFUSALS,
+    self, accepts, Answer as DoorAnswer, Ask, Code, Cred, Peer, Service, Stopped, DOOR_REFUSALS,
+    REFUSALS,
 };
 use tehas_operator::Operator;
 
@@ -1225,5 +1226,69 @@ fn the_door_audits_a_component_ask_before_it_compiles_the_bytes() {
         why.contains("the plugin's gate module is refused by the audit")
             && why.contains("a core module where the adapter's component stands"),
         "the door did not audit before it compiled: {why}"
+    );
+}
+
+/// The component cap the instance names is the door's frame bound: the
+/// head is read against the body bound of the cap and every length of
+/// the body against the cap itself. An ask whose component passes the
+/// asker's default and not the door's own cap is refused as no ask of
+/// the door before anything compiles or runs; the same size at the
+/// door's cap reaches the audit.
+#[test]
+fn the_door_reads_asks_at_the_cap_the_setting_names() {
+    let cap = tehas_core::plugin::door::COMPONENT_MAX_MIN;
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("op.sock");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let service = Arc::new(Service::new_at(
+        Operator::new(2).expect("an operator"),
+        my_peer(),
+        String::new(),
+        op_dir(keep.path()),
+        cap,
+    ));
+    assert_eq!(service.component_max(), cap, "the door keeps its cap");
+    let door = service.clone();
+    thread::spawn(move || {
+        let _ = door.serve(&listener);
+    });
+    let release = Release::new();
+    let code = |len: usize| {
+        let mut a = Ask::new(
+            "law".to_string(),
+            vec![],
+            30_000,
+            CTX.to_string(),
+            Code::Component(vec![0u8; len]),
+        );
+        a.key = 21;
+        a.id = 1;
+        a
+    };
+    // One byte past the door's cap: no ask of this door, and the door
+    // never compiled nor ran anything for it.
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &code(cap + 1),
+        vec![],
+        &release,
+        Duration::from_secs(30),
+    );
+    let Err(Stopped::Refused(why)) = answer else {
+        panic!("an ask past the door's cap read otherwise: {answer:?}");
+    };
+    assert_eq!(why, DOOR_REFUSALS[0], "the cap refusal names itself");
+    assert_eq!(service.started(), 0, "the refused ask started no run");
+    // At the cap the bytes pass the door's reading and reach the audit,
+    // which refuses them for what they are: not a component.
+    let (answer, _seen) =
+        ask_the_door(&path, &code(cap), vec![], &release, Duration::from_secs(30));
+    let Err(Stopped::Ended(Ended::Failed(why))) = answer else {
+        panic!("the ask at the cap read otherwise: {answer:?}");
+    };
+    assert!(
+        why.contains("refused by the audit"),
+        "the ask at the cap never reached the audit: {why}"
     );
 }
