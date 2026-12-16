@@ -123,8 +123,9 @@
 #   --no-pins    tag without moving the pinned tools
 #   --branch     tag the head of that branch of the remote instead of its
 #                default branch: an alpha and a beta only, and v22_riphub
-#                only, the one the release workflow takes; the gate runs there and a changelog pull request goes
-#                into it. The release workflow holds an rc and a final to main
+#                only, the one the release workflow takes; the gate runs
+#                there and a changelog pull request goes into it. The
+#                release workflow holds an rc and a final to main
 #
 # The head must carry api/plugins-default and api/plugins-blessed, and both
 # must parse: the release carries each inside its signed tarball, and a

@@ -93,6 +93,8 @@ t_eq "$t_rc" 1
 t_eq "$([ "$SECONDS" -lt 45 ] && echo early)" early
 t_contains "$t_out" "FAIL  shellcheck and the shell tests of the change"
 t_contains "$t_out" "not run: the workspace's tests"
+# They run after the workspace's tests, in the same job, so they did not run either.
+t_contains "$(grep '^note  stopped' <<<"$t_out")" "the documentation tests"
 
 t_case "a change with no shell test to run is a skip, and the tests beside it run to their end"
 fresh && touch "$T/on.skip" "$T/on.lag"
@@ -183,6 +185,13 @@ for mode in "" --full --changed; do
   t_eq "$t_rc" 1
   t_contains "$t_out" "ended from outside before it was done"
 done
+# Killed from outside while the workspace's tests ran on: the gate ends them,
+# and the note says what happened, not "the first failure".
+fresh && touch "$T/on.kill" "$T/on.slow"
+t_run "$gate --changed"
+t_eq "$t_rc" 1
+t_contains "$t_out" "note  ended from outside, not run: "
+t_lacks "$t_out" "stopped at the first failure"
 
 t_case "a whole workspace that ran no test fails, and a stop that is no number is refused"
 fresh && touch "$T/on.zero"
@@ -199,9 +208,13 @@ t_run "unset CI; $gate"
 t_eq "$t_rc" 0
 t_contains "$t_out" "note  cargo-nextest 1.2.3 is not installed"
 t_contains "$t_out" "ok    the workspace's tests (1 passed"
+rm -f "$T/ran"
 t_run "export CI=1; $gate"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  the test runner (cargo-nextest 1.2.3 is not installed)"
+# Red already, so the slow fallback does not run to its end first.
+t_contains "$t_out" "skip  the workspace's tests (no pinned test runner, failed above)"
+t_lacks "$(cat "$T/ran")" "test --locked"
 
 # A folder of the gate's own right under the mount: this file's scratch may lie
 # deeper in the folder of the gate that runs it.
@@ -218,5 +231,8 @@ t_run "export TEHAS_VERIFY_MEMORY_GB=99999999; $gate"
 t_eq "$(in_memory)" ""
 t_run "export TEHAS_VERIFY_MEMORY=; $gate"
 t_eq "$(in_memory)" ""
+t_run "export TEHAS_VERIFY_MEMORY_GB=lots; $gate"
+t_eq "$(in_memory)" ""
+t_contains "$t_out" "note  TEHAS_VERIFY_MEMORY_GB is not a number (lots): the shell tests keep their scratch on disk"
 
 t_done
