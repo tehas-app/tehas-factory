@@ -29,15 +29,30 @@
 //! Entries are written atomically, a temp file renamed into place, and
 //! the cache as a whole is held to [`CACHE_MAX`] bytes: the oldest
 //! entries go first when the newest would pass it.
+//!
+//! Every open of this module is made by handle from the cache
+//! directory's own descriptor, the way the `fs` port and the run
+//! directories do (`files.rs`, `rundirs.rs`): the directory is opened
+//! with `O_NOFOLLOW` and judged, on its own fd, to be the operator's
+//! own — its user's, at exactly 0700 — before one byte of it is read or
+//! written; a directory standing otherwise is refused outright, never
+//! repaired, and its asks are answered by a compile with the refusal
+//! logged once. Entries are opened with `O_NOFOLLOW` and judged regular
+//! files on the handle that was opened, so a link planted in the cache
+//! is never followed, and a temp file is made with `O_CREAT` and
+//! `O_EXCL`, so no planted name is ever written through.
 
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
+use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
+use rustix::process::geteuid;
 use tehas_core::plugin::door;
 use tehas_core::sum::sha256_hex;
 use wasmtime::component::Component;
@@ -142,11 +157,57 @@ impl Cache {
         Ok((component, None))
     }
 
+    /// The cache's own directory, opened by handle and judged before
+    /// it is used at all (H5): the open refuses a link at the last
+    /// part, and the fd itself must say the operator's own user's
+    /// directory at exactly 0700, so no other hand writes in it and no
+    /// account other than the operator's planted what stands in it. A
+    /// standing directory of another mode or owner is refused, never
+    /// repaired: its asks are answered by a compile and nothing is
+    /// kept. A directory made here is made 0700 by this call itself.
+    /// With `make`, a directory not on the disk yet is made whole
+    /// first, the operator's own tree under a path the operator chose.
+    fn open_dir(&self, make: bool) -> Option<OwnedFd> {
+        const DIR_FLAGS: OFlags = OFlags::empty()
+            .union(OFlags::RDONLY)
+            .union(OFlags::DIRECTORY)
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::CLOEXEC);
+        let dir = match rfs::openat(rfs::CWD, &self.dir, DIR_FLAGS, Mode::empty()) {
+            Ok(dir) => dir,
+            Err(rustix::io::Errno::NOENT) if make => {
+                if fs::create_dir_all(&self.dir).is_err() {
+                    return None;
+                }
+                let dir = rfs::openat(rfs::CWD, &self.dir, DIR_FLAGS, Mode::empty()).ok()?;
+                // The open's own mode, whatever the umask: a directory
+                // made here is 0700 from its first moment.
+                rfs::fchmod(&dir, Mode::from_bits_retain(0o700)).ok()?;
+                dir
+            }
+            Err(_) => return None,
+        };
+        let stat = rfs::fstat(&dir).ok()?;
+        if stat.st_uid != geteuid().as_raw() || stat.st_mode & 0o7777 != 0o700 {
+            refuse_once(&format!(
+                "the cache directory at {:?} is not the operator's own directory of mode 0700",
+                self.dir
+            ));
+            return None;
+        }
+        Some(dir)
+    }
+
     /// Take an entry away: a file that no record vouches for, or whose
     /// bytes do not match the record, or that does not deserialize. The
-    /// fresh compile below the ask rewrites it whole.
+    /// fresh compile below the ask rewrites it whole. Taken by handle
+    /// from the opened directory, so a swapped-in link at the name
+    /// goes with the name and not with what it points at.
     fn drop(&self, name: &str) {
-        let _ = fs::remove_file(self.dir.join(name));
+        if let Some(dir) = self.open_dir(false) {
+            let _ = rfs::unlinkat(&dir, name, AtFlags::empty());
+        }
     }
 
     /// The entry's name: the sha256 of the audited bytes and the
@@ -162,10 +223,28 @@ impl Cache {
     /// that fails is taken away, so the caller's fresh compile rewrites
     /// it clean.
     fn read(&self, engine: &Engine, name: &str, expect: &str) -> Option<Component> {
-        let path = self.dir.join(name);
-        let Ok(bytes) = fs::read(&path) else {
+        let dir = self.open_dir(false)?;
+        // Opened by handle from the judged directory, the link never
+        // followed, and judged a regular file on the handle itself: a
+        // link, a fifo or a directory planted under the entry's name
+        // answers no entry, and the read never leaves the cache.
+        let open = OFlags::RDONLY
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::NOCTTY)
+            .union(OFlags::CLOEXEC);
+        let handle = rfs::openat(&dir, name, open, Mode::empty()).ok()?;
+        if rfs::fstat(&handle)
+            .map(|stat| FileType::from_raw_mode(stat.st_mode))
+            .ok()
+            != Some(FileType::RegularFile)
+        {
             return None;
-        };
+        }
+        let mut bytes = Vec::new();
+        if fs::File::from(handle).read_to_end(&mut bytes).is_err() {
+            return None;
+        }
         // The check before the one unsafe of deserialization (H5): these
         // bytes are only ever deserialized when they are the bytes core
         // recorded under this entry's name, when this cache stored it.
@@ -177,13 +256,13 @@ impl Cache {
         // corruption leaves past a match, but a match is what lets the
         // bytes reach it at all.
         if sha256_hex(&bytes) != expect {
-            let _ = fs::remove_file(&path);
+            let _ = rfs::unlinkat(&dir, name, AtFlags::empty());
             return None;
         }
         match unsafe { Component::deserialize(engine, &bytes) } {
             Ok(component) => Some(component),
             Err(_) => {
-                let _ = fs::remove_file(&path);
+                let _ = rfs::unlinkat(&dir, name, AtFlags::empty());
                 None
             }
         }
@@ -193,33 +272,46 @@ impl Cache {
     /// renamed into place, then the whole held to [`CACHE_MAX`]. True
     /// when the entry stands: the ask that stored it may report it.
     fn store(&self, name: &str, cwasm: &[u8]) -> bool {
-        if fs::create_dir_all(&self.dir).is_err() {
+        let Some(dir) = self.open_dir(true) else {
             return false;
-        }
-        let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
-        let temp = self.dir.join(format!(
+        };
+        let temp = format!(
             ".new-{}-{}",
             std::process::id(),
             self.made.fetch_add(1, Ordering::Relaxed)
-        ));
-        let Ok(mut file) = fs::File::create(&temp) else {
-            return false;
-        };
+        );
+        // Made new by handle under the judged directory, never through
+        // a planted name: `O_EXCL` refuses what stands there already
+        // and `O_NOFOLLOW` refuses a link, so this open writes only
+        // bytes of a file it made itself, at the mode it gave.
+        let create = OFlags::WRONLY
+            .union(OFlags::CREATE)
+            .union(OFlags::EXCL)
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::NOCTTY)
+            .union(OFlags::CLOEXEC);
+        let opened =
+            match rfs::openat(&dir, &temp, create, Mode::from_bits_retain(0o600)) {
+                Ok(opened) => opened,
+                Err(_) => return false,
+            };
+        let mut file = fs::File::from(opened);
         if file
             .write_all(cwasm)
             .and_then(|()| file.sync_all())
             .is_err()
         {
             drop(file);
-            let _ = fs::remove_file(&temp);
+            let _ = rfs::unlinkat(&dir, &temp, AtFlags::empty());
             return false;
         }
         drop(file);
-        if fs::rename(&temp, self.dir.join(name)).is_err() {
-            let _ = fs::remove_file(&temp);
+        if rfs::renameat(&dir, temp.as_str(), &dir, name).is_err() {
+            let _ = rfs::unlinkat(&dir, &temp, AtFlags::empty());
             return false;
         }
-        self.evict();
+        self.evict(&dir);
         true
     }
 
@@ -227,20 +319,26 @@ impl Cache {
     /// bytes, the oldest entries going first. An entry the cache cannot
     /// take with the whole still over the bound is not kept; the cache
     /// is an answer of time, never of space.
-    fn evict(&self) {
-        let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    fn evict(&self, dir: &OwnedFd) {
+        let mut entries: Vec<(Vec<u8>, u64, Duration)> = Vec::new();
         let mut total: u64 = 0;
-        let Ok(read) = fs::read_dir(&self.dir) else {
+        let Ok(read) = Dir::read_from(dir) else {
             return;
         };
-        for entry in read.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
+        for child in read.flatten() {
+            // The kind and the size by the parent's handle, the link
+            // not followed: eviction takes away entries of the cache,
+            // never a name that leads out of it.
+            let Ok(stat) = rfs::statat(dir, child.file_name(), AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
                 continue;
             }
-            let at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            entries.push((entry.path(), meta.len(), at));
-            total = total.saturating_add(meta.len());
+            let at = Duration::new(stat.st_mtime as u64, stat.st_mtime_nsec as u32);
+            let len = stat.st_size as u64;
+            entries.push((child.file_name().to_bytes().to_vec(), len, at));
+            total = total.saturating_add(len);
         }
         if total <= self.bound {
             return;
@@ -253,14 +351,24 @@ impl Cache {
         // than the whole bound therefore stands alone, and the cache
         // shrinks to it.
         let keep = entries.len().saturating_sub(1);
-        for (path, len, _) in entries.into_iter().take(keep) {
+        for (name, len, _) in entries.into_iter().take(keep) {
             if total <= self.bound {
                 break;
             }
-            if fs::remove_file(&path).is_ok() {
+            if rfs::unlinkat(dir, &name[..], AtFlags::empty()).is_ok() {
                 total = total.saturating_sub(len);
             }
         }
+    }
+}
+
+/// The cache's one report of a directory it would not stand to use:
+/// the asks go on answering by compile, and the reason is said once,
+/// not on every ask.
+fn refuse_once(why: &str) {
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    if !REFUSED.swap(true, Ordering::Relaxed) {
+        eprintln!("tehas-operator: the compile cache is not used: {why}");
     }
 }
 
@@ -493,6 +601,130 @@ mod tests {
                 .expect("two again"),
         );
         assert_eq!(cache.compiled(), 2, "an old bytes ask compiled again");
+    }
+
+    /// A link planted where an entry stands is never read (H5): the
+    /// name holds the whole compile, so following it would answer by
+    /// the bytes of a hand that can write the cache. The read follows
+    /// no link, the entry answers nothing, and the ask compiles from
+    /// the audited bytes.
+    #[test]
+    fn a_link_where_an_entry_stands_is_never_read() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, None)
+            .expect("the first ask compiles");
+        let report = report.expect("the storing ask reported its entry");
+        // The true entry moves outside the cache, and its name becomes
+        // a link that leads to it: read through the link, the bytes
+        // match the record, and only the no-follow open knows.
+        let path = keep.path().join("cache").join(&report.name);
+        let outside = keep.path().join("outside.cwasm");
+        fs::rename(&path, &outside).expect("the entry moves");
+        std::os::unix::fs::symlink(&outside, &path).expect("the link stands in its place");
+        drop(
+            cache
+                .component(engine, &bytes, Some(&report))
+                .expect("the ask with the link is answered"),
+        );
+        assert_eq!(
+            cache.compiled(),
+            2,
+            "a link under the entry's name answered the cache"
+        );
+        assert_eq!(
+            fs::read(&outside).expect("the outside file stands"),
+            fs::read(keep.path().join("cache").join(&report.name)).expect("the rewrite"),
+            "the ask did not rewrite the entry whole"
+        );
+    }
+
+    /// A temp name planted as a link is not written through: the store
+    /// makes its temp by handle with `O_EXCL` and `O_NOFOLLOW`, so a
+    /// name standing there already is refused and what it points at is
+    /// left whole. The ask is answered anyway, with nothing kept.
+    #[test]
+    fn a_temp_name_planted_as_a_link_is_not_written_through() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let witness = keep.path().join("witness");
+        fs::write(&witness, b"witness").expect("the witness");
+        // The name of this cache's first temp, planted before the ask:
+        // a plain create would follow it and overwrite the witness.
+        let temp = format!(".new-{}-0", std::process::id());
+        fs::create_dir_all(keep.path().join("cache")).expect("the cache's directory");
+        fs::set_permissions(keep.path().join("cache"), fs::Permissions::from_mode(0o700))
+            .expect("the directory of its own");
+        std::os::unix::fs::symlink(&witness, keep.path().join("cache").join(&temp))
+            .expect("the planted name");
+        let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, None)
+            .expect("the ask is answered");
+        assert_eq!(cache.compiled(), 1);
+        assert!(report.is_none(), "a store through the planted name claimed");
+        assert_eq!(
+            fs::read(&witness).expect("the witness stands"),
+            b"witness",
+            "the store wrote through the planted link"
+        );
+    }
+
+    /// A cache directory that is not the operator's own 0700 directory
+    /// is not used, and not repaired: a standing directory opened to
+    /// the group is refused outright, its asks answer by compile, and
+    /// nothing is read from it or written into it. The refusal is the
+    /// ask's slower road, never the cache's.
+    #[test]
+    fn a_cache_directory_of_another_mode_is_not_used() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, None)
+            .expect("the first ask compiles");
+        let report = report.expect("the storing ask reported its entry");
+        let dir = keep.path().join("cache");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("opened to the group");
+        drop(
+            cache
+                .component(engine, &bytes, Some(&report))
+                .expect("the ask with the opened directory is answered"),
+        );
+        assert_eq!(
+            cache.compiled(),
+            2,
+            "an ask read a cache directory the operator does not keep alone"
+        );
+        let mode = fs::metadata(&dir).expect("the directory").permissions().mode();
+        assert_eq!(
+            mode & 0o7777,
+            0o775,
+            "the refused directory was repaired instead of refused"
+        );
+        // Swapped for a link, the same refusal: the open at the last
+        // part refuses it, and no name under the directory is read.
+        let elsewhere = keep.path().join("elsewhere");
+        fs::rename(&dir, &elsewhere).expect("the directory moves");
+        std::os::unix::fs::symlink(&elsewhere, &dir).expect("the link stands in its place");
+        drop(
+            cache
+                .component(engine, &bytes, Some(&report))
+                .expect("the ask behind the swapped directory is answered"),
+        );
+        assert_eq!(
+            cache.compiled(),
+            3,
+            "an ask followed the cache directory's link"
+        );
     }
 
     /// The whole cache is held to its bound: the oldest entries go
