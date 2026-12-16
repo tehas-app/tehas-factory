@@ -248,7 +248,10 @@ version to move to.
    `instances/example/instance.env`, and the update stops with 78 with nothing
    switched. The check runs under a limit of 120 seconds and reads at most
    64 KiB of what it says: one that runs out of time or says more stops the
-   update with 1, nothing switched. A `TEHAS_` key in `instance.env` that the
+   update with 1, nothing switched. From 2.1 the check also refuses the
+   pi-rukas line of step 1, so the first update from 2.0, which the 2.0
+   console runs with no step 1 of its own, still stops here with the line to
+   set and nothing switched. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
 6. point `~/tehas/current` at the version, and run `install.sh` and its
