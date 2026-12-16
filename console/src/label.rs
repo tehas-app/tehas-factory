@@ -17,7 +17,7 @@
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.
 
-use crate::forge::{gh_program, repo, repo_shaped, MissingShim, CALL_BOUND};
+use crate::forge::{gh_program, repo, repo_shaped, CALL_BOUND};
 use std::env;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -102,7 +102,13 @@ pub fn allowed(
     let Some(label) = label else {
         return 1;
     };
-    let Some(carried) = crate::wiring::mark_of(label.name()) else {
+    let Some(carried) = (match crate::wiring::mark_of(label.name()) {
+        Ok(carried) => carried,
+        Err(why) => {
+            eprintln!("console label: {why}");
+            return 78;
+        }
+    }) else {
         return 1;
     };
     let number = match key {
@@ -155,20 +161,18 @@ pub fn allowed(
 /// The tickets handle of this host: the repository's, through the
 /// instance's gh. None when either is missing; the error is a home whose
 /// shim cannot be run, which is a setting's failure, not a missing handle.
-fn handle() -> Result<Option<Box<dyn tehas_ports::TicketWrites>>, MissingShim> {
+fn handle() -> Result<Option<Box<dyn tehas_ports::TicketWrites>>, String> {
     let Some(repository) = repo().filter(|r| repo_shaped(r)) else {
         return Ok(None);
     };
     let path = env::var("PATH").unwrap_or_default();
     let home = env::var("TEHAS_HOME").ok();
-    let Some(program) = gh_program(home.as_deref(), &path, crate::wiring::host_gh())? else {
+    let Some(program) = gh_program(home.as_deref(), &path, crate::wiring::host_gh())
+        .map_err(|why| why.to_string())?
+    else {
         return Ok(None);
     };
-    Ok(Some(crate::wiring::tickets(
-        &repository,
-        &program,
-        CALL_BOUND,
-    )))
+    crate::wiring::tickets(&repository, &program, CALL_BOUND, "label").map(Some)
 }
 
 /// `console label allowed`, for a command of this program.

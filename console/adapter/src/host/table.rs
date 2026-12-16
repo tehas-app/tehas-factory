@@ -45,19 +45,25 @@ enum Held {
     /// sits in the state store the host's unit hides from it (10.5), so
     /// the release's entry is the host's source.
     Release,
-    /// A hash a law gives of its own, beside a table of its own.
+    /// A hash a law gives of its own, beside a table of its own and the
+    /// reach that table's corpus is loaded under.
     #[cfg(test)]
-    Hash(String),
+    Hash {
+        sha: String,
+        reach: Option<tehas_ports::Reach>,
+    },
     /// A pin and default entries a law gives of its own, as the release
     /// ships them: the component holds and the routes hold run on these
-    /// words, beside a component and a table of the law's. Reachable
-    /// from a law alone.
+    /// words, beside a component and a table of the law's. The entry
+    /// gives the reach, as the release's own does. Reachable from a law
+    /// alone.
     #[cfg(test)]
     Pinned { pin: String, defaults: Vec<u8> },
-    /// No hash: a law's table standing for a file of another release,
+    /// No hash, and the reach the law's table loads its operations
+    /// under: a law's table standing for a file of another release,
     /// where the hold is not the subject. Reachable from a law alone.
     #[cfg(test)]
-    None,
+    None(Option<tehas_ports::Reach>),
 }
 
 /// The cap of a persisted operation's body: the schema states none, so
@@ -109,11 +115,14 @@ struct Routed {
 }
 
 /// The installed adapter's table, loaded: the origins the gate is granted,
-/// the instance's repository, and each port method's routes.
+/// the instance's repository, the reach the vetted entry holds (which the
+/// gate judges every call of the table against), and each port method's
+/// routes.
 #[derive(Clone, Debug)]
 struct Table {
     origins: Vec<Origin>,
     repository: Option<String>,
+    reach: Option<tehas_ports::Reach>,
     methods: BTreeMap<String, Routed>,
 }
 
@@ -121,11 +130,17 @@ impl Table {
     /// The table of `routes` and `operations`, the files of the installed
     /// adapter, for the instance whose repository, `owner/name`, is
     /// `repository`, or why it is refused. `routes_sha256` is the routes
-    /// hash of the signed vetted entry, where the host has the entry.
+    /// hash of the signed vetted entry, and `reach` the reach it holds,
+    /// where the host has the entry: every persisted operation's search
+    /// is judged against the reach's search rule, and an operation whose
+    /// search it cannot judge is refused, as is every operation where the
+    /// entry declares no rule; and the reach itself is held to its laws
+    /// whole, as the gate holds only a whole reach.
     fn load(
         routes: &[u8],
         operations: Option<&[u8]>,
         routes_sha256: Option<&str>,
+        reach: Option<&tehas_ports::Reach>,
         repository: Option<&str>,
     ) -> Result<Table, String> {
         if let Some(vetted) = routes_sha256 {
@@ -148,7 +163,14 @@ impl Table {
                     o.name
                 ));
             };
-            let op = Operation::new(&o.name, kind_of(o.op_type), &held.sha256, &o.text)
+            let Some(search) = reach.and_then(|r| r.search.as_ref()) else {
+                return Err(format!(
+                    "{}: {}: the vetted entry declares no search rule to judge its search with",
+                    operations::OPERATIONS,
+                    o.name
+                ));
+            };
+            let op = Operation::new(&o.name, kind_of(o.op_type), &held.sha256, &o.text, search)
                 .map_err(|why| format!("{}: {why}", operations::OPERATIONS))?;
             made.insert(o.name.clone(), op);
         }
@@ -178,7 +200,12 @@ impl Table {
                     .map_err(|why| format!("{}: {why}", routes::ROUTES))?,
             );
         }
-        let grant = Grant::new(origins.clone(), &[], &[])?;
+        // The reach is held to its laws whole here, as the grant is made
+        // of a whole reach or none.
+        let grant = match reach {
+            Some(reach) => Grant::with_reach(origins.clone(), &[], &[], reach.clone())?,
+            None => Grant::new(origins.clone(), &[], &[])?,
+        };
         let mut methods = BTreeMap::new();
         for (name, m) in read.routes().methods.iter().flatten() {
             let routes: Vec<Planned> = planned
@@ -217,6 +244,7 @@ impl Table {
         Ok(Table {
             origins,
             repository: repository.map(str::to_string),
+            reach: reach.cloned(),
             methods,
         })
     }
@@ -400,6 +428,9 @@ fn planned_of(
             // value, held to its type: the gate fills no call's argument
             // there.
             (routes::Source::Argument, false, false) => (Var::Adapter(ty), Fill::Loaded),
+            // The component gives the value, held to its type, on any
+            // route: the gate fills no call's argument there.
+            (routes::Source::Adapter, _, false) => (Var::Adapter(ty), Fill::Loaded),
             (routes::Source::Intent, _, false) => (Var::Intent(String::new()), Fill::Intent),
             (_, _, true) => return Err(format!("{}: a list the gate cannot fill", v.name)),
         };

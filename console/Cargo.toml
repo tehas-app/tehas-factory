@@ -67,6 +67,10 @@ tehas-ports = { path = "ports" }
 # The MCP server's tool table, which the tool lines of the surface are read
 # from (tests/surface.rs).
 tehas-mcp = { path = "mcp" }
+# The adapter host's served sockets, which the console's and cycle's laws
+# bind in the tests so the attachment checker reads an issue through a fake
+# site handle (adapter-api/src/serve.rs).
+tehas-adapter-api = { path = "adapter-api" }
 
 # Line tables only, and no incremental data: a build of the workspace in the
 # dev and test profiles is about a third the size. Backtraces keep file and

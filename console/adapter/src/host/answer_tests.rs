@@ -390,7 +390,7 @@ fn a_reference_the_reach_does_not_name_walks_as_content() {
 fn a_rest_answer_is_not_walked() {
     let route = rest("comments.list", "GET", COMMENTS, &[]);
     let table = rest_table(&[route]);
-    let t = Table::load(table.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    let t = Table::load(table.as_bytes(), None, None, None, Some(REPO)).expect("the table loads");
     let foreign = br#"{"user":{"login":"mallory"},"repository":{"nameWithOwner":"other/things"}}"#;
     let seen = Seen::default();
     let mut d = Data::with_wire(

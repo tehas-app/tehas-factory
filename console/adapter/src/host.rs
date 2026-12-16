@@ -45,8 +45,10 @@
 //! gives a request past its grant. The wire is the upstream's where the
 //! host's settings name one (`egress::config`, 10.4, 10.5): each request
 //! leaves through it on a connection of its own, to an address core
-//! resolved for its name; with none named, the wire sends nothing, and
-//! neither path falls back to the other. A remote answers
+//! resolved for its name; with none named, the direct wire of the
+//! vetted entry dials the origin's host itself, held to the roots
+//! compiled into the binary and never to a refused address
+//! (`egress::direct`), and neither path falls back to the other. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
 //! own origin rule (10.7); with no site named yet, no remote crosses.
 
@@ -75,6 +77,7 @@ use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::config::Config;
 use crate::egress::config::Upstream;
+use crate::egress::{direct, Way};
 use crate::peer;
 
 include!("host/table.rs");
@@ -117,25 +120,12 @@ pub const MAX_LIVE: usize = 8;
 /// caps of part 1.4, kept small until the settings name it).
 const LOG_LIMIT: u64 = 1 << 20;
 
-/// The way out, until the settings give the grant it sends under: a
-/// gate with no origin asks it for nothing, and it sends nothing.
-struct NoWire;
+/// The gate's way out, whichever wire it is: one of the host's two
+/// wires (`egress::Way`), or a wire of the laws' own in the laws that
+/// prove what a request that left the host counts.
+struct Egress(Box<dyn Wire + Send>);
 
-impl Wire for NoWire {
-    fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
-        Err(Fault::Unavailable(Sent::No))
-    }
-    fn upstream(&self) -> bool {
-        false
-    }
-}
-
-/// The gate's way out, whichever wire it is: [`NoWire`] in the host
-/// until the settings give the grant it sends under, a wire of the laws'
-/// own in the laws that prove what a request that left the host counts.
-struct Way(Box<dyn Wire + Send>);
-
-impl Wire for Way {
+impl Wire for Egress {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.0.send(out)
     }
@@ -258,7 +248,7 @@ impl Minter for CycleMint {
 /// flight, the files of the write call in flight, the limits of the
 /// instance's memory, and the count of what its log has taken.
 pub struct Data {
-    gate: Gate<Way, Desk>,
+    gate: Gate<Egress, Desk>,
     files: Files,
     limits: StoreLimits,
     /// The bytes the instance's linear memories have grown by, all of
@@ -306,6 +296,14 @@ pub struct Data {
     /// The upstream path's cause the log told last: a line is written
     /// only when it changes.
     told: Option<Cause>,
+    /// The pass answers a stranger's handle: every call of it begins
+    /// with no credential and no writes, as the shim says when it arms
+    /// the entry (`Given::stranger`).
+    stranger: bool,
+    /// The call the last entry began the gate with, as the gate got it:
+    /// the laws of the stranger's call read it.
+    #[cfg(test)]
+    last: Option<Call>,
 }
 
 /// The call an entry begins the gate with where the route table routes
@@ -330,15 +328,16 @@ impl Data {
         table: Option<Arc<Table>>,
         site_hosts: &[String],
         desk: Desk,
-        upstream: Option<&Upstream>,
+        way: Way,
     ) -> Result<Data, String> {
-        // The table's origins are granted. The wire is the upstream's
-        // where the settings name one, and sends nothing where they name
-        // none: no fallback in either direction.
-        let wire = upstream.map_or_else(
-            || Box::new(NoWire) as Box<dyn Wire + Send>,
-            |u| Box::new(u.clone()),
-        );
+        // The table's origins are granted. The way out is the one the
+        // settings gave: the upstream's client where they name an
+        // upstream, the direct wire where they name none. No fallback
+        // in either direction.
+        let wire: Box<dyn Wire + Send> = match way {
+            Way::Upstream(up) => Box::new(up),
+            Way::Direct(direct) => Box::new(direct),
+        };
         Data::with_wire(plugin, instance, Vec::new(), table, wire, site_hosts, desk)
     }
 
@@ -355,7 +354,13 @@ impl Data {
     ) -> Result<Data, String> {
         origins.extend(table.iter().flat_map(|t| t.origins.iter().cloned()));
         let repository = table.as_ref().and_then(|t| t.repository.clone());
-        let grant = Grant::new(origins.clone(), &[], &[])?;
+        // The gate judges every call against the reach the vetted entry
+        // holds, beside the granted origins: a table of no entry keeps
+        // the reach's rules inert, as it did before the entry held one.
+        let grant = match table.as_ref().and_then(|t| t.reach.clone()) {
+            Some(reach) => Grant::with_reach(origins.clone(), &[], &[], reach)?,
+            None => Grant::new(origins.clone(), &[], &[])?,
+        };
         let mut hosts: Vec<String> = site_hosts.to_vec();
         hosts.extend(
             origins
@@ -369,7 +374,7 @@ impl Data {
                 repository.as_deref(),
                 grant,
                 limits(),
-                Way(wire),
+                Egress(wire),
                 desk,
             ),
             files: Files::default(),
@@ -391,6 +396,9 @@ impl Data {
             table,
             late: false,
             told: None,
+            stranger: false,
+            #[cfg(test)]
+            last: None,
         })
     }
 
@@ -411,9 +419,21 @@ impl Data {
             .and_then(|(_, args)| args("id"))
             .filter(|v| v.len() == 1)
             .map(|mut v| v.remove(0));
-        let call = method
+        let mut call = method
             .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
             .unwrap_or_else(|| self.call.clone());
+        if self.stranger {
+            // A stranger reads public pages with no credential and
+            // writes nothing, whatever call the table named: the gate
+            // sends a hop of no credential bare, and a call of no
+            // writes holds every write.
+            call.credential = Credential::None;
+            call.writes = 0;
+        }
+        #[cfg(test)]
+        {
+            self.last = Some(call.clone());
+        }
         let begun = self.gate.begin(call, instant_of(end), None);
         self.late = matches!(begun, Err(Begin::Late));
         if method.is_some() {
@@ -636,6 +656,13 @@ impl Given for Data {
         self.owner = bot;
     }
 
+    /// The shim says whether the handle the entry comes on is a
+    /// stranger's: every call of it then begins with no credential and
+    /// no writes, whatever call the table named (`Data::enter`).
+    fn stranger(&mut self, bare: bool) {
+        self.stranger = bare;
+    }
+
     fn made_request(&self) -> bool {
         self.asked
     }
@@ -806,25 +833,29 @@ fn table_beside(
     // held to the release's hash, read from the entry after it: a
     // release that gives the host nothing to hold the file to holds the
     // adapter itself.
-    let vetted = match held {
-        Held::Release => Some(
-            release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, component_sha)
-                .map_err(refused)?,
-        ),
-        #[cfg(test)]
-        Held::Hash(sha) => Some(sha.clone()),
-        #[cfg(test)]
-        Held::Pinned { pin, defaults } => {
-            Some(release_routes_sha256(pin, defaults, component_sha).map_err(refused)?)
+    let (vetted, reach) = match held {
+        Held::Release => {
+            let (sha, reach) = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, component_sha)
+                .map_err(refused)?;
+            (Some(sha), reach)
         }
         #[cfg(test)]
-        Held::None => None,
+        Held::Hash { sha, reach } => (Some(sha.clone()), reach.clone()),
+        #[cfg(test)]
+        Held::Pinned { pin, defaults } => {
+            let (sha, reach) =
+                release_routes_sha256(pin, defaults, component_sha).map_err(refused)?;
+            (Some(sha), reach)
+        }
+        #[cfg(test)]
+        Held::None(reach) => (None, reach.clone()),
     };
     let operations = read(operations::OPERATIONS)?;
     Table::load(
         &routes,
         operations.as_deref(),
         vetted.as_deref(),
+        reach.as_ref(),
         Some(repository),
     )
     .map(Some)
@@ -878,9 +909,10 @@ impl Runtime {
         )
     }
 
-    /// [`Runtime::open`], with the installed table held to no routes hash:
-    /// a law's table stands for a file of another release, and the hold is
-    /// not its subject. Reachable from a law alone.
+    /// [`Runtime::open`], with the installed table held to no routes hash
+    /// and loaded under the reach `reach`: a law's table stands for a
+    /// file of another release, and the hold is not its subject.
+    /// Reachable from a law alone.
     #[cfg(test)]
     fn open_for(
         component: &Path,
@@ -888,6 +920,7 @@ impl Runtime {
         instance: &str,
         site_hosts: &[String],
         repository: Option<&str>,
+        reach: Option<p::Reach>,
     ) -> Result<Runtime, String> {
         Runtime::open_held(
             component,
@@ -895,7 +928,7 @@ impl Runtime {
             instance,
             site_hosts,
             repository,
-            Held::None,
+            Held::None(reach),
         )
     }
 
@@ -983,17 +1016,16 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 
 /// One pass's instance of the adapter: its store, its imports linked, the
 /// host's links for the board the adapter leaves to the host.
-pub fn instance(
-    rt: &Runtime,
-    desk: &Desk,
-    upstream: Option<&Upstream>,
-) -> Result<Adapter<Data>, String> {
+pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
         .as_ref()
         .ok_or_else(|| rt.held().unwrap_or("no component").to_string())?;
     let mut linker = Linker::new(&rt.engine);
     link(&mut linker).map_err(|why| why.to_string())?;
+    // Given no way out at all, the pass gets the direct wire of no
+    // entry: it dials nothing, as the pass of a held adapter must.
+    let way = way.unwrap_or_else(|| Way::Direct(direct::Direct::empty()));
     let store = Store::new(
         &rt.engine,
         Data::new(
@@ -1002,7 +1034,7 @@ pub fn instance(
             rt.table.clone(),
             &rt.site_hosts,
             desk.clone(),
-            upstream,
+            way,
         )?,
     );
     // The adapter host reads no state store: the links and the bot id are
@@ -1096,9 +1128,55 @@ pub fn bind_and_serve_minting(
 /// adapter per connection, or, where the adapter is held, a site that
 /// answers as a host that cannot be reached (10.7).
 pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
-    let upstream = cfg.upstream.clone();
+    // The way out is decided once, by the setting that exists: the
+    // upstream's client where the settings name an upstream, the direct
+    // wire of the release's own entry where they name none. A direct
+    // wire the entry cannot give holds the adapter: every call then
+    // answers as a host that cannot be reached, and no request leaves
+    // on a wire the entry did not build.
+    let way: Result<Way, String> = match cfg.upstream.clone() {
+        Some(up) => Ok(Way::Upstream(up)),
+        None => (|| {
+            use tehas_core::features::AdapterPin;
+            use tehas_core::plugin::vetted;
+            let pin = AdapterPin::parse(COMPONENT_PIN)
+                .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+            let read = vetted::parse_defaults(DEFAULT_ENTRIES)
+                .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+            let found: Vec<&vetted::DefaultEntry> = read
+                .entries
+                .iter()
+                .filter(|d| {
+                    vetted::policy_is_adapter(&d.entry.policy) && d.entry.commit == pin.commit
+                })
+                .collect();
+            let one = found.first().filter(|_| found.len() == 1).ok_or_else(|| {
+                if found.is_empty() {
+                    "the default entries name no adapter entry at the pin's commit".to_string()
+                } else {
+                    format!(
+                        "the default entries name {} adapter entries at the pin's commit",
+                        found.len()
+                    )
+                }
+            })?;
+            vetted::default_reach_is_kept(&one.entry).map_err(|why| {
+                format!("the default adapter entry of {} is held: {why}", one.plugin)
+            })?;
+            direct::Direct::from_release(&one.plugin, &pin.commit, DEFAULT_ENTRIES)
+        })()
+        .map(Way::Direct),
+    };
     bind_and_serve_with(cfg, move |desk| {
-        match instance(&rt, desk, upstream.as_ref()) {
+        let way = match &way {
+            Ok(way) => way.clone(),
+            Err(why) => {
+                return Arc::new(Unreached {
+                    why: format!("the adapter is held: {why}"),
+                }) as Arc<dyn p::Site>
+            }
+        };
+        match instance(&rt, desk, Some(way)) {
             Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
             Err(why) => Arc::new(Unreached {
                 why: format!("the adapter is held: {why}"),
@@ -1206,7 +1284,7 @@ mod tests {
     #[test]
     fn the_way_says_upstream_as_its_wire_does() {
         for up in [true, false] {
-            assert_eq!(Way(Box::new(Says(up))).upstream(), up);
+            assert_eq!(Egress(Box::new(Says(up))).upstream(), up);
             let d = Data::with_wire(
                 "p",
                 "i",
@@ -1219,9 +1297,16 @@ mod tests {
             .expect("the data starts");
             assert_eq!(d.gate.wire().upstream(), up);
         }
-        assert!(!NoWire.upstream());
-        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
-            .expect("the data starts");
+        assert!(!direct::Direct::empty().upstream());
+        let d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
         assert!(
             !d.gate.wire().upstream(),
             "the host's own wire sends direct"
@@ -1229,8 +1314,8 @@ mod tests {
     }
 
     /// A host whose settings name an upstream gives each pass a wire to
-    /// it, and one whose settings name none the wire that sends nothing:
-    /// neither falls back to the other.
+    /// it, and one whose settings name none the direct wire of the
+    /// entry: neither falls back to the other.
     #[test]
     fn a_host_with_an_upstream_sends_through_it() {
         let fixtures =
@@ -1254,18 +1339,82 @@ mod tests {
         let up = crate::egress::config::load(&lookup);
         let _ = std::fs::remove_dir_all(&dir);
         let up = up.expect("the upstream loads").expect("an upstream");
-        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), Some(&up))
-            .expect("the data starts");
+        let d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Upstream(up),
+        )
+        .expect("the data starts");
         assert!(
             d.gate.wire().upstream(),
             "the pass sends through the upstream"
         );
-        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
-            .expect("the data starts");
+        let d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
         assert!(
             !d.gate.wire().upstream(),
-            "no upstream, the wire sends nothing"
+            "no upstream, the pass gets the direct wire, which dials none of the refused addresses"
         );
+    }
+
+    /// A stranger's call begins bare and writes nothing: the shim says
+    /// the handle is a stranger's, and the call the table named enters
+    /// with no credential and no writes, whatever it named. The mark
+    /// rides the handle alone: the next entry of a known handle begins
+    /// as its table named.
+    #[test]
+    fn a_strangers_call_begins_bare_and_writes_nothing() {
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
+        // The call a table would have begun: the factory's credential,
+        // and writes of its own.
+        d.call = Call {
+            method: "adapter.test".to_string(),
+            credential: Credential::Factory,
+            routes: Vec::new(),
+            writes: 3,
+        };
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.clone().expect("a call began");
+        assert_eq!(begun.credential, Credential::Factory, "as it was named");
+        assert_eq!(begun.writes, 3, "as it was named");
+        // The same entry on a stranger's handle.
+        d.stranger(true);
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.clone().expect("a call began");
+        assert_eq!(
+            begun.credential,
+            Credential::None,
+            "a stranger's call carries no credential"
+        );
+        assert_eq!(begun.writes, 0, "a stranger's call writes nothing");
+        // The mark does not outlive the stranger's entry.
+        d.stranger(false);
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.expect("a call began");
+        assert_eq!(
+            begun.credential,
+            Credential::Factory,
+            "a known handle's call begins as its table named"
+        );
+        assert_eq!(begun.writes, 3);
     }
 
     /// A wire that answers as its script says, and sends nothing.
@@ -1390,8 +1539,15 @@ mod tests {
     /// its own rules.
     #[test]
     fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
-        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
-            .expect("the data starts");
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
         // One second to its end: the margin each hop keeps, so a call
         // this short of its deadline sends nothing. The count is written
         // here, not from the constant, so the law moves when the margin
@@ -1419,8 +1575,15 @@ mod tests {
     /// call made.
     #[test]
     fn a_failed_growth_takes_back_its_own_bytes_alone() {
-        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
-            .expect("the data starts");
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
         let page = 64 << 10;
         assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
         assert_eq!(d.mem_bytes, 10 * page);
@@ -1447,8 +1610,15 @@ mod tests {
     /// clean as each call enters.
     #[test]
     fn the_count_of_requests_is_the_calls_own() {
-        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
-            .expect("the data starts");
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
         d.bounded(At::new(now_secs() + 30), None);
         assert!(wh::Host::request(&mut d, outbound()).is_err());
         assert!(!d.made_request(), "the gate refused; the host sent nothing");

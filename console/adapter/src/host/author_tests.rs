@@ -39,6 +39,34 @@ fn route(op: &str, method: &str, path: &str) -> String {
     )
 }
 
+/// The reach the laws' vetted entry holds: the authored shape of the
+/// comment the edit writes back, its author read at the words the answer
+/// carries it in, beside a root that opens no route of the laws' table.
+fn edit_reach() -> tehas_ports::Reach {
+    tehas_ports::Reach {
+        roots: vec![tehas_ports::Root {
+            origin: "api".to_string(),
+            path: "/workspaces/{owner}/{name}".to_string(),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![],
+        chosen: vec![],
+        persisted: None,
+        search: None,
+        authored: Some(tehas_ports::Authored {
+            path: comment_path(),
+            write: "PATCH".to_string(),
+            id: vec!["id".to_string()],
+            author: vec!["user".to_string(), "id".to_string()],
+            kind: Some(vec!["user".to_string(), "type".to_string()]),
+            own: Some("Bot".to_string()),
+        }),
+        answers: None,
+        headers: Default::default(),
+    }
+}
+
 /// The laws' table: the edit method alone, routed to the read and the
 /// write of a comment, one write.
 fn edit_table() -> Table {
@@ -51,7 +79,8 @@ fn edit_table() -> Table {
         "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"factory\"}}], \"routes\": [{}], \"methods\": {{\"blueprint-writes.edit_comment\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"comments.get\", \"comments.update\"]}}}}}}",
         routes.join(", ")
     );
-    Table::load(json.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+    Table::load(json.as_bytes(), None, None, Some(&edit_reach()), Some(REPO))
+        .expect("the table loads")
 }
 
 /// A wire that keeps the method of what left, and answers the comment

@@ -8,6 +8,9 @@
 //!   each checked against its sum before the adapter reads it.
 //! - `cross`: each port type to the world's and back, every answer held to
 //!   the ports' rules on the way in.
+//! - `direct`: the lender of a caller on the direct path: it lends what
+//!   the caller's lender lends and names the entry's hosts, asked of
+//!   the system's resolver per call.
 //! - `imports`: the check the host's loader runs on a component's imports
 //!   before it is instantiated; the loader joins with the adapter host
 //!   (#3339).
@@ -54,6 +57,7 @@ pub mod blobs;
 pub mod caller;
 #[cfg(feature = "component")]
 pub mod cross;
+pub mod direct;
 pub mod frame;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
