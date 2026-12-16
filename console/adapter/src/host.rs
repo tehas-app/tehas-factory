@@ -1058,7 +1058,36 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
     // on a wire the entry did not build.
     let way: Result<Way, String> = match cfg.upstream.clone() {
         Some(up) => Ok(Way::Upstream(up)),
-        None => direct::Direct::from_release(ADAPTER_PLUGIN, DEFAULT_ENTRIES).map(Way::Direct),
+        None => (|| {
+            use tehas_core::features::AdapterPin;
+            use tehas_core::plugin::vetted;
+            const WORLD_ADAPTER: &str = "tehas:adapter";
+            let pin = AdapterPin::parse(COMPONENT_PIN)
+                .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+            let read = vetted::parse_defaults(DEFAULT_ENTRIES)
+                .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+            let found: Vec<&vetted::DefaultEntry> = read
+                .entries
+                .iter()
+                .filter(|d| {
+                    vetted::Policy::parse(&d.entry.policy)
+                        .is_some_and(|p| p.world == WORLD_ADAPTER)
+                        && d.entry.commit == pin.commit
+                })
+                .collect();
+            let one = found.first().filter(|_| found.len() == 1).ok_or_else(|| {
+                if found.is_empty() {
+                    "the default entries name no adapter entry at the pin's commit".to_string()
+                } else {
+                    format!(
+                        "the default entries name {} adapter entries at the pin's commit",
+                        found.len()
+                    )
+                }
+            })?;
+            direct::Direct::from_release(&one.plugin, DEFAULT_ENTRIES)
+        })()
+        .map(Way::Direct),
     };
     bind_and_serve_with(cfg, move |desk| {
         let way = match &way {
