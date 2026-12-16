@@ -526,12 +526,18 @@ impl Exact {
                     if !is_var && !super::is_scope(t_) {
                         return Err("a body holds a brace it does not close");
                     }
-                    if is_var && self.vars[name].ty == "scope" {
+                    // A variable of kind `scope`, or a marker the row
+                    // declares no variable for, becomes the object of
+                    // the asked scope's permissions (3.2's def).
+                    let is_scope = if is_var {
+                        self.vars[name].ty == "scope"
+                    } else {
+                        super::is_scope(t_)
+                    };
+                    if is_scope {
                         return self.scope_object(v, t);
                     }
-                    if is_var || super::is_scope(t_) {
-                        return Ok(Word::Text(self.fill(name, v, t, false)?));
-                    }
+                    return Ok(Word::Text(self.fill(name, v, t, false)?));
                 }
                 Ok(Word::Text(t_.clone()))
             }

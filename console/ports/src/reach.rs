@@ -651,7 +651,7 @@ const NO_PAGE_SECRET: &str = "{client-secret}";
 /// The one method of the H15 exception, and the words its two rows may
 /// take (DS7 3.4).
 const STANDING: &str = "identity.standing";
-const STANDING_TAKES: [&str; 3] = ["login", "level", "account-id"];
+const STANDING_TAKES: [&str; 4] = ["login", "level", "account-id", "account-login"];
 
 /// Whether a port name is one of the credential ports.
 fn is_credentials(m: &str) -> bool {
@@ -1361,7 +1361,32 @@ impl Reach {
                 }
             }
         }
-        let full = g.get("full").expect("full asked for by needs above");
+        // H22: read and files hold the first level alone; session and
+        // agent hold none above the second. The rank is the app's own
+        // word, so the cap holds with or without a `full`.
+        let second = if app.levels.len() >= 2 { 1 } else { 0 };
+        for (scope, perms) in g {
+            let cap = match scope.as_str() {
+                "read" | "files" => Some(0),
+                "session" | "agent" => Some(second),
+                _ => None,
+            };
+            if let Some(cap) = cap {
+                for (name, level) in perms {
+                    if !level_rank(&app.levels, level).is_some_and(|r| r <= cap) {
+                        return Err(format!(
+                            "{at} scope {scope} writes with {name} at {level} (H22)"
+                        ));
+                    }
+                }
+            }
+        }
+        let Some(full) = g.get("full") else {
+            // With no `full` there is nothing for the other scopes or
+            // for needs to be within, so H20 and H23's fit rest. The
+            // mint's own check above names full a part of any mint.
+            return Ok(());
+        };
         // H20: full holds every other scope, each name at the same
         // level or higher.
         for (scope, perms) in g {
@@ -1377,25 +1402,6 @@ impl Reach {
                         return Err(format!(
                             "{at} scope {scope} holds {name} at {level}, which full does not (H20)"
                         ))
-                    }
-                }
-            }
-        }
-        // H22: read and files hold the first level alone; session and
-        // agent hold none above the second.
-        let second = if app.levels.len() >= 2 { 1 } else { 0 };
-        for (scope, perms) in g {
-            let cap = match scope.as_str() {
-                "read" | "files" => Some(0),
-                "session" | "agent" => Some(second),
-                _ => None,
-            };
-            if let Some(cap) = cap {
-                for (name, level) in perms {
-                    if !level_rank(&app.levels, level).is_some_and(|r| r <= cap) {
-                        return Err(format!(
-                            "{at} scope {scope} writes with {name} at {level} (H22)"
-                        ));
                     }
                 }
             }
