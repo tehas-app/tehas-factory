@@ -122,9 +122,12 @@ tag.
 
 ### Branches
 
-`main` is the line that is released: every tag, patch, minor or prerelease,
-is cut from it, and the release workflow publishes only a tag on `main`.
-Between minor releases two branches are open:
+`main` is the line that is released: every final and every release
+candidate is cut from it, and the release workflow publishes those only from
+`main`. An alpha or a beta of the next minor may also be cut from the branch
+where that minor is made, `v22_riphub` for 2.2: the workflow takes an alpha or
+a beta whose commit is on that branch, and `scripts/tag-release.sh --pre alpha
+--branch v22_riphub` tags its head. Between minor releases two branches are open:
 
 - `main` takes the fixes of the current minor line, released as patches
   (`scripts/tag-release.sh --patch`: v1.0.1, v1.0.2, ...).
@@ -141,9 +144,11 @@ carries that to the release branch; the next minor's wait there.
 
 The next minor lands with a last merge of `main` into its branch, one pull
 request of the branch into `main`, and `scripts/tag-release.sh --minor`. Its
-prereleases are tagged from `main` too, so the pull request lands before the
-first one. Patches to the old line after that need a branch to tag from that
-is not `main`, which the release workflow does not take today.
+alphas and betas may be tagged from its own branch before that, with
+`--branch`, once the newest final has been merged into it; its release
+candidates and its final are tagged from `main`, so the pull request lands
+before the first candidate. Patches to the old line after that need a branch
+to tag from that is not `main`, which the release workflow does not take today.
 
 `--version vX.Y.Z` names the release instead of raising a part, so a
 release can skip a version: from v1.2.0, `--version v1.4.0` tags v1.4.0,
@@ -321,8 +326,8 @@ fails, and checked against its hash), and Rust at its `RUST_VERSION` with the mu
 target, and musl-tools with apt: the static MCP server reaches wasmtime, whose
 build compiles C, so the musl build needs `musl-gcc`. The first step's jq is
 the image's. Before it runs anything of the
-tagged tree it checks that the tagged commit is on the default branch `main`
-and that the account that pushed the tag is an admin of the repository, not a
+tagged tree it checks that the tagged commit is on the default branch `main`,
+or, for an alpha or a beta, on `v22_riphub`, and that the account that pushed the tag is an admin of the repository, not a
 bot; a tag that fails either check publishes nothing. It builds the console, the
 analytics program, the store, the attachment checker, `tehas-dispatch`,
 `tehas-cycle` and the MCP
