@@ -2070,7 +2070,7 @@ fn a_byte_that_is_not_utf8_does_not_empty_what_a_program_printed() {
     let says = dir.join("says");
     write_exe(&says, "#!/bin/sh\nprintf 'main\\377\\n'\n").unwrap();
     let mut h = live(&says);
-    let got = h.run("git", &asked(vec!["x".to_string()]), &dir);
+    let got = h.run(GIT_BIN, &asked(vec!["x".to_string()]), &dir);
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "main\u{fffd}\n", "{got:?}");
 }
