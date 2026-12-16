@@ -72,6 +72,7 @@ tempfile = "3"
 # the standing door as the poll asks it.
 tehas-dispatch = { path = "../dispatch" }
 # The bind mount a walk law stands on (tests/walk_laws.rs), where the
-# host may refuse it and the law says so, and the pipe a gift law gifts
-# to the door (src/service.rs).
-rustix = { version = "1", default-features = false, features = ["mount", "pipe"] }
+# host may refuse it and the law says so, the pipe a gift law gifts to
+# the door (src/service.rs), and the clock the cache laws set an entry's
+# mtime by instead of sleeping on it (src/compile.rs).
+rustix = { version = "1", default-features = false, features = ["mount", "pipe", "time"] }

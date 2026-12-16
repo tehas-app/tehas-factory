@@ -49,7 +49,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::process::geteuid;
@@ -311,7 +311,7 @@ impl Cache {
             let _ = rfs::unlinkat(&dir, &temp, AtFlags::empty());
             return false;
         }
-        self.evict(&dir);
+        self.evict(&dir, name);
         true
     }
 
@@ -319,9 +319,20 @@ impl Cache {
     /// bytes, the oldest entries going first. An entry the cache cannot
     /// take with the whole still over the bound is not kept; the cache
     /// is an answer of time, never of space.
-    fn evict(&self, dir: &OwnedFd) {
+    ///
+    /// Two names never go: `keep`, the entry this store just wrote —
+    /// protection by name, not by mtime, so a clock step or a concurrent
+    /// writer that finished later cannot make some other file the
+    /// "newest" and take the running ask's own entry with it — and the
+    /// `.new-*` temp of another writer still in flight. A temp older
+    /// than [`TEMP_MAX_AGE`] can only be an orphan of a store that died
+    /// mid-write, and goes on sight, bound or no.
+    fn evict(&self, dir: &OwnedFd, keep: &str) {
         let mut entries: Vec<(Vec<u8>, u64, Duration)> = Vec::new();
         let mut total: u64 = 0;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
         let Ok(read) = Dir::read_from(dir) else {
             return;
         };
@@ -337,21 +348,31 @@ impl Cache {
             }
             let at = Duration::new(stat.st_mtime as u64, stat.st_mtime_nsec as u32);
             let len = stat.st_size as u64;
-            entries.push((child.file_name().to_bytes().to_vec(), len, at));
+            let name = child.file_name().to_bytes().to_vec();
+            if name.starts_with(b".new-") {
+                // Another writer's in-flight temp is no entry to evict;
+                // an old one is an orphan, and no live store keeps a
+                // temp this stale open.
+                if now.saturating_sub(at) >= TEMP_MAX_AGE {
+                    let _ = rfs::unlinkat(dir, &name[..], AtFlags::empty());
+                }
+                total = total.saturating_add(len);
+                continue;
+            }
+            entries.push((name, len, at));
             total = total.saturating_add(len);
         }
         if total <= self.bound {
             return;
         }
+        entries.retain(|(name, _, _)| name != keep.as_bytes());
         entries.sort_by_key(|(_, _, at)| *at);
-        // The oldest entries go first. The last entry standing is the
-        // newest, the one just stored: it stays even past the bound,
-        // because a cache that evicted the component the running ask
-        // needs would hurt the ask it exists to speed. An entry larger
-        // than the whole bound therefore stands alone, and the cache
-        // shrinks to it.
-        let keep = entries.len().saturating_sub(1);
-        for (name, len, _) in entries.into_iter().take(keep) {
+        // The oldest entries go first, the one just stored excepted: a
+        // cache that evicted the component the running ask needs would
+        // hurt the ask it exists to speed. An entry larger than the
+        // whole bound therefore stands alone, and the cache shrinks to
+        // it.
+        for (name, len, _) in entries {
             if total <= self.bound {
                 break;
             }
@@ -361,6 +382,11 @@ impl Cache {
         }
     }
 }
+
+/// How stale a `.new-*` temp must stand before eviction sweeps it as an
+/// orphan: far over any store's own write, so a temp this old belongs
+/// to no writer still running.
+const TEMP_MAX_AGE: Duration = Duration::from_secs(180);
 
 /// The cache's one report of a directory it would not stand to use:
 /// the asks go on answering by compile, and the reason is said once,
@@ -728,29 +754,29 @@ mod tests {
     }
 
     /// The whole cache is held to its bound: the oldest entries go
-    /// first, and the newest, the one the running ask needs, never
-    /// goes — an entry past the whole bound therefore stands alone.
+    /// first, and the entry the running ask just stored never goes —
+    /// an entry past the whole bound therefore stands alone. The
+    /// mtimes are set by name, never waited on: a sleep says only that
+    /// the clock moved, not which file is the older.
     #[test]
     fn the_cache_holds_to_its_bound_and_the_oldest_entries_go_first() {
         let keep = tempfile::tempdir().expect("the operator's place");
         let operator = Operator::new(1).expect("an operator");
         let cache = Cache::bound_to(operator.engine(), keep.path(), 1000);
         let dir = keep.path().join("cache");
+        let base = now_secs();
         // Three entries of 600 bytes against a bound of 1000: each new
-        // store takes the oldest with it, so only the newest stands.
-        // The sleeps keep the mtimes apart, which is the order eviction
-        // keeps to.
+        // store takes the older with it, so only the newest stands.
         cache.store("one.cwasm", &vec![7u8; 600]);
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        set_mtime(&dir.join("one.cwasm"), base);
         cache.store("two.cwasm", &vec![7u8; 600]);
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        set_mtime(&dir.join("two.cwasm"), base + 10);
         cache.store("three.cwasm", &vec![7u8; 600]);
         assert_eq!(entry_names(keep.path()), vec!["three.cwasm".to_string()]);
         // An entry larger than the whole bound stands on its own: it
         // takes the rest with it and stays, because the cache that
         // evicted the running ask's own component would hurt the ask
         // it exists to speed.
-        std::thread::sleep(std::time::Duration::from_millis(30));
         cache.store("big.cwasm", &vec![9u8; 5000]);
         assert_eq!(entry_names(keep.path()), vec!["big.cwasm".to_string()]);
         // The directory is the operator's own, and no other hand writes
@@ -760,5 +786,87 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700, "the cache's directory is not 0700");
+    }
+
+    /// The entry the running ask just stored is kept by name, not by
+    /// mtime: a file whose mtime runs ahead of the clock — a concurrent
+    /// store that finished writing later, or a step of the clock — must
+    /// never be the "newest" in eviction's eyes while the ask's own
+    /// entry stands behind it.
+    #[test]
+    fn the_entry_just_stored_never_goes_however_newer_the_others_look() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let cache = Cache::bound_to(operator.engine(), keep.path(), 1000);
+        let dir = keep.path().join("cache");
+        fs::create_dir_all(&dir).expect("the cache's directory");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("its own");
+        fs::write(dir.join("other.cwasm"), vec![7u8; 600]).expect("the older file");
+        set_mtime(&dir.join("other.cwasm"), now_secs() + 3600);
+        assert!(cache.store("mine.cwasm", &vec![9u8; 600]), "the store failed");
+        assert_eq!(
+            entry_names(keep.path()),
+            vec!["mine.cwasm".to_string()],
+            "eviction took the entry the running ask stored"
+        );
+    }
+
+    /// The temp of another writer still in flight is no entry to evict:
+    /// it is counted against the bound, and the oldest entries are the
+    /// ones taken, so another store's rename lands. A temp old enough
+    /// to be an orphan of a died store goes on sight, bound or no.
+    #[test]
+    fn another_writers_temp_is_never_evicted_and_an_old_orphan_goes() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let cache = Cache::bound_to(operator.engine(), keep.path(), 1000);
+        let dir = keep.path().join("cache");
+        fs::create_dir_all(&dir).expect("the cache's directory");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("its own");
+        // One writer's temp, in flight since a minute; one orphan of a
+        // died store, standing seven minutes; one older entry; and the
+        // store this call makes.
+        fs::write(dir.join(".new-9-0"), vec![7u8; 600]).expect("the in-flight temp");
+        set_mtime(&dir.join(".new-9-0"), now_secs() - 60);
+        fs::write(dir.join(".new-8-0"), vec![7u8; 600]).expect("the orphan");
+        set_mtime(&dir.join(".new-8-0"), now_secs() - 420);
+        fs::write(dir.join("old.cwasm"), vec![7u8; 600]).expect("the older entry");
+        set_mtime(&dir.join("old.cwasm"), now_secs() - 30);
+        assert!(cache.store("new.cwasm", &vec![9u8; 600]), "the store failed");
+        let names = entry_names(keep.path());
+        assert!(
+            names.contains(&".new-9-0".to_string()),
+            "eviction took another writer's in-flight temp: {names:?}"
+        );
+        assert!(
+            !names.contains(&".new-8-0".to_string()),
+            "the orphan of a died store still stood: {names:?}"
+        );
+        assert!(
+            names.contains(&"new.cwasm".to_string()),
+            "the stored entry went: {names:?}"
+        );
+    }
+
+    /// Whole seconds are enough to set an mtime apart; the helper is
+    /// the law's clock, never a sleep.
+    fn set_mtime(path: &Path, secs: u64) {
+        let file = fs::File::open(path).expect("the entry to time");
+        let stamp = rustix::time::Timespec {
+            tv_sec: secs as i64,
+            tv_nsec: 0,
+        };
+        let times = rustix::fs::Timestamps {
+            last_access: stamp,
+            last_modification: stamp,
+        };
+        rustix::fs::futimens(&file, &times).expect("the time set");
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .expect("a clock")
+            .as_secs()
     }
 }
