@@ -110,10 +110,7 @@ pub const TRAPPED: Outcome = Outcome::Unavailable {
     sent: Sent::Maybe,
 };
 
-/// What `Tickets::new_ticket_link` answers where the adapter's call traps
-/// or its link does not keep `WebLink`'s rule: the method has no failure,
-/// so it answers a link that opens nothing (`.invalid`, RFC 6761).
-pub const NO_LINK: &str = "https://adapter.invalid/";
+pub use crate::site::NO_LINK;
 
 /// What a method not in the world yet answers, and what a board's `open`
 /// answers where the adapter leaves the board to the host's `Join`.
@@ -528,20 +525,7 @@ pub struct Adapter<T: 'static> {
     bot: Arc<dyn BotId>,
 }
 
-/// Where the shim reads the factory's own account id, the bot id, as a
-/// handle opens: the caller's word for the call in flight. A bot whose id
-/// it is reads as `Ours` on that handle, and nothing else does; None
-/// makes no account ours (`cross::from::account`).
-pub trait BotId: Send + Sync {
-    fn bot_id(&self) -> Option<NonZeroU64>;
-}
-
-/// A bot id given outright, the same for every handle.
-impl BotId for Option<NonZeroU64> {
-    fn bot_id(&self) -> Option<NonZeroU64> {
-        *self
-    }
-}
+pub use crate::lend::BotId;
 
 fn lock<T>(pass: &Mutex<Pass<T>>) -> MutexGuard<'_, Pass<T>> {
     pass.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
