@@ -380,6 +380,7 @@ dependencies = [
  "sha2 0.10.9",
  "signal-hook",
  "store",
+ "tehas-adapter-api",
  "tehas-core",
  "tehas-cycle",
  "tehas-dispatch",
