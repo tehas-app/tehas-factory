@@ -1061,12 +1061,31 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
         None => (|| {
             use tehas_core::features::AdapterPin;
             use tehas_core::plugin::vetted;
+            const WORLD_ADAPTER: &str = "tehas:adapter";
             let pin = AdapterPin::parse(COMPONENT_PIN)
                 .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
-            let defaults = vetted::parse_defaults(DEFAULT_ENTRIES)
+            let read = vetted::parse_defaults(DEFAULT_ENTRIES)
                 .map_err(|why| format!("the release's default entries do not read: {why}"))?;
-            let entry = vetted::default_adapter(&defaults, &pin)?;
-            direct::Direct::from_release(&entry.plugin, DEFAULT_ENTRIES)
+            let found: Vec<&vetted::DefaultEntry> = read
+                .entries
+                .iter()
+                .filter(|d| {
+                    vetted::Policy::parse(&d.entry.policy)
+                        .is_some_and(|p| p.world == WORLD_ADAPTER)
+                        && d.entry.commit == pin.commit
+                })
+                .collect();
+            let one = found.first().filter(|_| found.len() == 1).ok_or_else(|| {
+                if found.is_empty() {
+                    "the default entries name no adapter entry at the pin's commit".to_string()
+                } else {
+                    format!(
+                        "the default entries name {} adapter entries at the pin's commit",
+                        found.len()
+                    )
+                }
+            })?;
+            direct::Direct::from_release(&one.plugin, DEFAULT_ENTRIES)
         })()
         .map(Way::Direct),
     };
