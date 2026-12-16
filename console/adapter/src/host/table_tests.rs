@@ -53,8 +53,8 @@ const LAWS_PATHS: &str = include_str!("../../tests/fixtures/laws-paths.json");
 /// The laws' shape named `key`, the instance's words filled in.
 pub(super) fn laws_doc(key: &str) -> String {
     static SHAPES: OnceLock<serde_json::Value> = OnceLock::new();
-    let shapes = SHAPES
-        .get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"));
+    let shapes =
+        SHAPES.get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"));
     shapes[key]
         .as_str()
         .expect("the laws' shapes name the key")
@@ -66,11 +66,9 @@ pub(super) fn laws_doc(key: &str) -> String {
 /// their own text, not the instance's.
 pub(super) fn laws_word(key: &str) -> &'static str {
     static SHAPES: OnceLock<serde_json::Value> = OnceLock::new();
-    let shapes = SHAPES
-        .get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"));
-    shapes[key]
-        .as_str()
-        .expect("the laws' shapes name the key")
+    let shapes =
+        SHAPES.get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"));
+    shapes[key].as_str().expect("the laws' shapes name the key")
 }
 
 /// Every operation of the laws' list, by the sha256 the list gives it:
@@ -931,10 +929,7 @@ fn a_repository_named_past_the_first_segment_is_refused() {
 /// call can bring the repository.
 #[test]
 fn the_table_loads_with_no_repository() {
-    let route = table_file(
-        &[laws_doc("account_of_id_a")],
-        &[],
-    );
+    let route = table_file(&[laws_doc("account_of_id_a")], &[]);
     let t = load(&route, None, &corpus_reach(), None).expect("no instance word, no repository");
     assert_eq!(t.repository, None);
     assert!(!t.uses_instance, "no route binds the instance's word");
@@ -2095,10 +2090,7 @@ fn the_fit_refuses_an_undeclared_variable_on_the_account_read_by_id() {
 #[test]
 fn an_exact_route_is_refused_outside_its_methods() {
     let route = laws_doc("account_of_id_b");
-    let table = table_file(
-        &[route],
-        &[("code-host.other", &["AccountOfId"])],
-    );
+    let table = table_file(&[route], &[("code-host.other", &["AccountOfId"])]);
     let why = load(&table, None, &corpus_reach(), Some(REPO)).expect_err("outside the row");
     assert!(
         why.contains("a port method of the route outside the row"),
