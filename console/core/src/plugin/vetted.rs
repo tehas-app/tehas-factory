@@ -427,7 +427,9 @@ pub struct Entry {
     /// own `version` at the commit. Named beside the commit, so a tag
     /// moved to another commit is refused (tehas-app/tehas-factory#4145).
     pub version: String,
-    /// The sha256 of `dist/`, the hash an approval ties to.
+    /// The sha256 of `dist/`, the hash an approval ties to:
+    /// [`super::dist::sha256`] of its files, not the hash of a package's
+    /// index, which lists the manifest too.
     pub dist_sha256: String,
     /// The sha256 of the manifest.
     pub manifest_sha256: String,

@@ -988,12 +988,20 @@ pub(super) fn author(user: Option<&User>, bot: Option<&Bot>) -> Option<Account> 
     account(u.login.as_deref()?, &facts, bot)
 }
 
-/// A node id GitHub gives: letters, digits, `_` and `-`, so it goes in a
-/// question as it is.
+/// A node id GitHub gives: letters, digits, `_` and `-`, and the base64
+/// characters `+ / =` its older ids carry, so it goes in a question as it
+/// is. The id is only ever a variable of the question, where it is read
+/// as one word: only a quote or a backslash could end a quoted word, and
+/// a control character could split it, and base64 gives none of those.
 pub(super) fn is_node_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && id.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b == b'_'
+                || b == b'-'
+                || b == b'+'
+                || b == b'/'
+                || b == b'='
+        })
 }

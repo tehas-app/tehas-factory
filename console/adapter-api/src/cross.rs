@@ -1157,6 +1157,7 @@ pub mod from {
     use std::num::{NonZeroU32, NonZeroU64};
 
     use crate::bindings::tehas::adapter::outcome as w;
+    use crate::typed::caller;
     use tehas_ports as p;
 
     pub use super::blueprint_writes::from::*;
@@ -1367,25 +1368,6 @@ pub mod from {
         let mut out = p::Report::new(port_name(r.port), outcome(r.outcome));
         out.calls = r.calls;
         out
-    }
-
-    /// A caller's name read back as the ports' `Caller`, a `&'static str`:
-    /// each name is kept once, and at most 64 of them, so a peer that
-    /// names a new caller on every call holds a bounded few bytes. Past
-    /// that, and for an empty name or one over 64 bytes, the caller is
-    /// `"caller"`.
-    pub fn caller(name: &str) -> p::Caller {
-        static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-        let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(known) = names.iter().find(|n| **n == name) {
-            return p::Caller::new(known);
-        }
-        if names.len() >= 64 || name.is_empty() || name.len() > 64 {
-            return p::Caller::new("caller");
-        }
-        let kept: &'static str = Box::leak(name.to_string().into_boxed_str());
-        names.push(kept);
-        p::Caller::new(kept)
     }
 
     pub fn meter_row(r: w::MeterRow) -> p::MeterRow {
