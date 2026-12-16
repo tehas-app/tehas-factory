@@ -591,6 +591,17 @@ impl Service {
         let compiled;
         let (component, script) = match &ask.code {
             Code::Component(bytes) => {
+                // Part 1.1's audit stands before the compile, as it
+                // stands before every other compile of plugin bytes:
+                // what the door runs is a component the one audit
+                // keeps, never bytes it merely tries.
+                let whys = module::audit(bytes, true);
+                if !whys.is_empty() {
+                    return Err(failed(wasmtime::Error::msg(format!(
+                        "the plugin's gate module is refused by the audit: {}",
+                        whys.join("; ")
+                    ))));
+                }
                 compiled = Component::new(self.engine(), bytes).map_err(failed)?;
                 (&compiled, None)
             }

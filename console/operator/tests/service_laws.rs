@@ -29,10 +29,14 @@ use tehas_operator::service::{
 };
 use tehas_operator::Operator;
 
-/// The probe: it imports every port the door links, exports each again,
-/// and its driver asks `git.head` before answering the gate allow, so a
-/// law can hold a run inside that one host call.
-const PROBE: &str = include_str!("service_laws/probe.wat");
+/// The probe, committed compiled as the plugin's entry bytes stand in a
+/// commit: it imports every port the door links, exports each again, and
+/// its driver asks `git.head` before answering the gate allow, so a law
+/// can hold a run inside that one host call. The door audits the bytes
+/// of a component ask before it compiles them, so the asks carry the
+/// binary and not the text; the source stands beside it at
+/// `service_laws/probe.wat`, for the reader of the fixture alone.
+const PROBE: &[u8] = include_bytes!("service_laws/probe.wasm");
 
 /// The gate's allow, as the probe's driver answers it.
 const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
@@ -176,7 +180,7 @@ fn law_ask(plugin: &str, key: u64) -> Ask {
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         CTX.to_string(),
-        PROBE.as_bytes().to_vec(),
+        PROBE.to_vec(),
     );
     a.key = key;
     a.id = 1;
@@ -744,7 +748,7 @@ fn a_grant_the_door_cannot_name_comes_back_refused_keyed_to_its_ask() {
         vec![Grant::Live(0)],
         30_000,
         CTX.to_string(),
-        PROBE.as_bytes().to_vec(),
+        PROBE.to_vec(),
     );
     a.key = 43;
     a.id = 1;
@@ -1084,7 +1088,7 @@ fn an_ask_that_cannot_be_encoded_ends_at_once() {
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         "c".repeat(1 << 20),
-        PROBE.as_bytes().to_vec(),
+        PROBE.to_vec(),
     );
     a.key = 40;
     a.id = 1;
@@ -1186,4 +1190,40 @@ fn an_over_cap_ask_ends_at_once_not_after_its_wait() {
     release.go();
     let (first, _seen) = held.join().expect("the held ask ends");
     assert!(first.is_ok(), "the held run ended {first:?}");
+}
+
+/// Part 1.1's audit stands before the door compiles a component ask's
+/// bytes, as it stands before every other compile of plugin bytes: the
+/// door's loader is not one that merely tries what the wire carries. The
+/// empty core module is the tell: wasmtime compiles it, and the run
+/// could then fail only at the drive, so an ending that names the audit
+/// proves the audit ran before the compile. And text is no exception:
+/// wasmtime reads WAT too, which the header check of the one audit has
+/// never allowed a plugin.
+#[test]
+fn the_door_audits_a_component_ask_before_it_compiles_the_bytes() {
+    let (_service, path, _keep) = open_door(
+        Operator::new(1).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let mut a = Ask::new(
+        "law".to_string(),
+        vec![Grant::Product],
+        30_000,
+        CTX.to_string(),
+        b"\0asm\x01\0\0\0".to_vec(),
+    );
+    a.key = 11;
+    a.id = 1;
+    let (answer, _seen) = ask_the_door(&path, &a, vec![], &release, Duration::from_secs(30));
+    let Err(Stopped::Ended(Ended::Failed(why))) = answer else {
+        panic!("an unaudited module read otherwise: {answer:?}");
+    };
+    assert!(
+        why.contains("the plugin's gate module is refused by the audit")
+            && why.contains("a core module where the adapter's component stands"),
+        "the door did not audit before it compiled: {why}"
+    );
 }
