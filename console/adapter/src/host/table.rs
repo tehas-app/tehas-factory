@@ -282,7 +282,8 @@ impl Table {
                 .cloned()
                 .collect();
             let routed = Routed {
-                credential: credential_of(m.credential),
+                credential: credential_of(m.credential)
+                    .map_err(|why| format!("{}: {why}", routes::ROUTES))?,
                 writes: m.writes,
                 routes,
             };
@@ -423,11 +424,18 @@ fn kind_of(t: operations::OperationType) -> Kind {
     }
 }
 
-fn credential_of(c: routes::Credential) -> Credential {
+fn credential_of(c: routes::Credential) -> Result<Credential, String> {
     match c {
-        routes::Credential::Factory => Credential::Factory,
-        routes::Credential::Person => Credential::Person,
-        routes::Credential::None => Credential::None,
+        routes::Credential::Factory => Ok(Credential::Factory),
+        routes::Credential::Person => Ok(Credential::Person),
+        routes::Credential::None => Ok(Credential::None),
+        // The App's own credential and the one taken from an earlier
+        // answer belong to the credential ports: the last trusted hop
+        // signs and proves them (DS1 3.6). No port gate begins a call
+        // with either, so a table that asks one is refused here.
+        routes::Credential::App | routes::Credential::Taken => {
+            Err("a method of the credential ports: the credential ports answer it".to_string())
+        }
     }
 }
 

@@ -52,7 +52,8 @@ passed=$(grep -oE -- '--build-arg=[A-Z0-9_]+=' "$T_ROOT/host/sandbox/build.sh" |
   grep -vx TEHAS_BASE | LC_ALL=C sort -u)
 t_eq "$passed" "$base_args"
 for arg in $base_args; do
-  [ "$arg" = TEHAS_UID ] || [ "$arg" = GITHUB_SHA ] || grep -q "^$arg=" "$T_ROOT/host/versions.env" ||
+  # TOOLS_FROM names a stage or the ready made tools, no version.
+  [ "$arg" = TEHAS_UID ] || [ "$arg" = GITHUB_SHA ] || [ "$arg" = TOOLS_FROM ] || grep -q "^$arg=" "$T_ROOT/host/versions.env" ||
     t_bad "$arg is not in versions.env"
 done
 # pi-rukas's own recipe is read for the floor of the pi version.
@@ -70,9 +71,13 @@ t_eq "$(grep -c 'rm -rf /var/lib/apt/lists/\*; sleep 30; ' "$recipe")" 3
 
 t_case "the base is built from pinned inputs: images by digest, downloads checked before they run"
 recipe=$T_ROOT/host/sandbox/base.Dockerfile
-froms=$(grep -E '^FROM ' "$recipe")
+# Two stages pull no image: the tools alone (from scratch), and the stage
+# that names where the tools come from, a stage above or the release's.
+froms=$(grep -E '^FROM ' "$recipe" | grep -vxF -e 'FROM scratch AS cargo-tools-out' -e 'FROM ${TOOLS_FROM} AS tools')
 t_eq "$(printf '%s\n' "$froms" | grep -cvE '^FROM [^ ]+@sha256:[0-9a-f]{64}( AS [a-z-]+)?$')" 0
 t_eq "$(printf '%s\n' "$froms" | wc -l)" 2
+t_eq "$(grep -cE '^FROM ' "$recipe")" 4
+t_contains "$(cat "$recipe")" "ARG TOOLS_FROM=cargo-tools-out"
 # No download goes straight into a shell, and no tool is taken at its newest.
 t_eq "$(grep -cE '\| *(ba)?sh\b|@latest|sh\.rustup\.rs|deb\.nodesource|bun\.sh/install' "$recipe")" 0
 # Every file it fetches is checked against a pinned sum.
@@ -85,6 +90,33 @@ reset
 t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$(t_calls docker)" "--build-context=npm=$home/sandbox/../npm -"
+
+t_case "the base takes vipune and oo ready made when the release carries both, and compiles them otherwise"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+tool() { # <name> <what it answers>: a ready made tool as install.sh puts it
+  mkdir -p "$home/libexec/tools"
+  printf '#!/bin/sh\necho "%s"\n' "$2" >"$home/libexec/tools/$1"
+  chmod 755 "$home/libexec/tools/$1"
+}
+pinned_vipune=$(sed -n 's/^VIPUNE_VERSION=//p' "$T_ROOT/host/versions.env")
+pinned_oo=$(sed -n 's/^OO_VERSION=//p' "$T_ROOT/host/versions.env")
+tool vipune "vipune $pinned_vipune"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+tool oo "oo $pinned_oo"
+reset
+t_run "$build"
+t_eq "$t_rc" 0
+t_contains "$(t_calls docker)" "--build-arg=TOOLS_FROM=prebuilt-tools --build-context=prebuilt-tools=$home/sandbox/../lib/../libexec/tools --build-context=npm="
+# An older release's tools, left behind: the base compiles both.
+tool oo "oo 0.0.1"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+rm -rf "$home/libexec/tools"
 
 t_case "tehas's node has a prefix of its own, and pi and the npm tools run it whatever node is first on PATH (#2607)"
 recipe=$(cat "$T_ROOT/host/sandbox/base.Dockerfile")

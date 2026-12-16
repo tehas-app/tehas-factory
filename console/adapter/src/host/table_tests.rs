@@ -1861,6 +1861,25 @@ fn the_credential_gate_holds_the_changes_delta_reads_unsent_as_it_holds_a_positi
     }
 }
 
+/// The two credential words of the credential ports: `app` is the App's
+/// own credential and `taken` the one taken from an earlier answer, each
+/// signed and proved by the last trusted hop (DS1 3.6). The routes
+/// schema admits both, but no port gate begins a call with either, so a
+/// table whose method asks one is refused at the load.
+#[test]
+fn a_method_of_the_credential_ports_is_refused_by_the_gate() {
+    let (table, ops) = sample();
+    for word in ["app", "taken"] {
+        let asked = table.replace(
+            "\"credential\": \"none\", \"writes\"",
+            &format!("\"credential\": \"{word}\", \"writes\""),
+        );
+        assert_ne!(asked, table, "{word}: the methods carry the word");
+        let why = refused(&asked, &ops);
+        assert!(why.contains("credential ports"), "{word}: {why}");
+    }
+}
+
 /// The laws' account reads of the fit (tehas-app/tehas-factory#4889):
 /// the two admitted account reads, the refusals that stay around them, and
 /// the credential law's three reads, each route, request and refusal word

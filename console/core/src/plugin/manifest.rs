@@ -1401,7 +1401,10 @@ fn read_at(
         }
     }
     // The git root reaches one of the origins the manifest already
-    // names: no new door through a word in a block.
+    // names: no new door through a word in a block. The pages of the
+    // reach are held to the same rule: a page is the entry's, so its
+    // host is one of the manifest's own (H21), and a build cannot
+    // carry a person, with their consent, to another site.
     if let Some(a) = &adapter {
         if let Some(g) = &a.git_root {
             let host = git_host(g).expect("the git root of a host");
@@ -1411,6 +1414,39 @@ fn read_at(
                     .is_some_and(|u| u.split('/').next().unwrap_or(u).eq_ignore_ascii_case(host))
             }) {
                 out.say("adapter.git_root: its host names no origin of the manifest");
+            }
+        }
+        if let Some(r) = &a.reach {
+            for row in &r.exact {
+                let Some(p) = &row.pages else {
+                    continue;
+                };
+                for page in [
+                    p.sign_in.as_ref(),
+                    p.new_app.as_ref(),
+                    p.new_app_group.as_ref(),
+                    p.install.as_ref(),
+                    p.app.as_ref(),
+                    p.app_group.as_ref(),
+                    p.home.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !origins.iter().any(|o| {
+                        o.url.strip_prefix("https://").is_some_and(|u| {
+                            u.split('/')
+                                .next()
+                                .unwrap_or(u)
+                                .eq_ignore_ascii_case(&page.origin)
+                        })
+                    }) {
+                        out.say(format!(
+                            "adapter.reach: the page of {} names no origin of the manifest",
+                            page.origin
+                        ));
+                    }
+                }
             }
         }
     }
@@ -4120,6 +4156,40 @@ mod tests {
         );
         let plain = reads(&adapter());
         assert_eq!(plain.adapter.expect("the block").reach, None);
+    }
+
+    /// The pages of the reach are held to the manifest's origins, as
+    /// the git root is (H21): a page is the entry's, so a build cannot
+    /// carry a person, with their consent, to another site.
+    #[test]
+    fn a_page_is_the_entrys_own_host() {
+        let with = |host: &str| {
+            let mut b: Map<String, Value> = serde_json::from_str(&declared_block()).unwrap();
+            let mut r: Value = serde_json::from_str(ADAPTER_REACH).unwrap();
+            r["exact"][0]["pages"] = json!({"sign-in": {
+                "origin": host,
+                "path": "/login",
+                "query": {"state": "{state}"}
+            }});
+            b.insert("reach".into(), r);
+            set(&adapter(), "adapter", Value::Object(b))
+        };
+        let m = reads(&with("api.example.com"));
+        assert!(
+            m.adapter
+                .expect("the block")
+                .reach
+                .expect("the reach")
+                .exact[0]
+                .pages
+                .is_some(),
+            "the entry's own host is held"
+        );
+        let why = refuses(&with("other.example"), "names no origin");
+        assert!(
+            why.iter().any(|w| w.starts_with("adapter.reach:")),
+            "{why:?}"
+        );
     }
 
     /// Each declared field is refused by its own name when it breaks

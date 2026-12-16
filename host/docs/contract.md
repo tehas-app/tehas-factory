@@ -2083,9 +2083,10 @@ and no `building` mark.
   each plugin's origin are another feature, still being built:
   [adapter-egress](#adapter-egress).
 - The worlds `tehas:adapter` and `tehas:plugin`, and
-  `api/adapter/shapes-2.0.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
-  number of the plugin specification, 2.0.0, through 2.x: it is the
-  specification's number, not the release's.
+  `api/adapter/shapes-3.0.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
+  number of their specification, not the release's. The plugin's world is
+  2.0.0 through 2.x; the adapter's world became 3.0.0 in the first
+  interface pass of 2.2, with the socket's PROTOCOL_V 2.
 - A release installs its program `tehas-adapter` beside the console; an
   install from a checkout leaves it out. The health file's `checks.adapter`
   is `{on, installed}`, with `reason` when it is not installed. The
