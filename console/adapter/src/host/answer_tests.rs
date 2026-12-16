@@ -23,7 +23,6 @@
 //! answer. A rest answer is no persisted read: it passes unwalked, as
 //! it did before the check existed.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -32,7 +31,7 @@ use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::blobs::Given;
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
-use tehas_ports::{AnswerIdentity, AnswerRoot, At};
+use tehas_ports::At;
 
 use super::table_tests::{given, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO};
 use super::{
@@ -41,62 +40,12 @@ use super::{
 };
 use crate::egress::config::mint::{read, Word};
 
-/// The reach's words each law reads an answer with: the provider's
-/// field names, given to the walk as data. The walk holds none of its
-/// own, so a law that wants a word the reach does not name takes the
-/// fixture and leaves it out.
+/// The reach's words each law reads an answer with: the very set the
+/// host hands the walk, taken from it so the two can never drift. The
+/// walk holds no words of its own, so a law that wants a word the reach
+/// does not name takes the set and leaves it out.
 pub(super) fn answers() -> tehas_ports::Answers {
-    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
-    let mut roots: BTreeMap<String, AnswerRoot> = BTreeMap::new();
-    roots.insert("repository".to_string(), AnswerRoot::Own);
-    roots.insert("search".to_string(), AnswerRoot::Found);
-    roots.insert("viewer".to_string(), AnswerRoot::This);
-    roots.insert("nodes".to_string(), AnswerRoot::Ids);
-    tehas_ports::Answers {
-        data: "data".to_string(),
-        roots,
-        identity: AnswerIdentity {
-            at: words(&["repository", "baseRepository"]),
-            number: "databaseId".to_string(),
-            name: "nameWithOwner".to_string(),
-        },
-        references: words(&[
-            "closingIssuesReferences",
-            "closers",
-            "closedByPullRequestsReferences",
-            "blockedBy",
-            "subIssues",
-            "parent",
-            "source",
-            "closer",
-            "blockingIssue",
-        ]),
-        accounts: words(&[
-            "author",
-            "editor",
-            "actor",
-            "assignee",
-            "assignees",
-            "mergedBy",
-            "tagger",
-        ]),
-        account_keys: words(&["__typename", "login", "databaseId", "date"]),
-        self_keys: words(&["login", "databaseId", "__typename"]),
-        stub_keys: words(&[
-            "__typename",
-            "number",
-            "state",
-            "merged",
-            "url",
-            "repository",
-            "baseRepository",
-        ]),
-        bare_keys: words(&["__typename", "oid"]),
-        connection: words(&["totalCount", "pageInfo", "nodes"]),
-        items: "nodes".to_string(),
-        linked: Vec::new(),
-        cut: Some("closedByPullRequestsReferences".to_string()),
-    }
+    super::shipped_answers()
 }
 
 /// A request's URL and body, as the wire was handed them.
@@ -385,25 +334,34 @@ fn a_reference_the_reach_does_not_name_walks_as_content() {
 }
 
 /// A connection carrying its count, its page window and its nodes walks
-/// as a connection: the window is words the walk reads as a key of the
+/// as a connection: the walk reads the window as a key of the
 /// connection and nothing else, as the eight list reads of the corpus's
 /// subissues answer them. A reach that does not name the window holds
-/// the whole read instead.
+/// the whole read instead. The answer is built from the words of the
+/// set the host hands, the window named by the middle word of its
+/// connection list, so no provider word is written twice.
 #[test]
 fn a_connection_of_subissues_with_its_page_window_walks() {
+    let a = answers();
+    let (count, window, items) = (
+        a.connection[0].clone(),
+        a.connection[1].clone(),
+        a.connection[2].clone(),
+    );
     let node = r#"{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
-    let window = r#"{"totalCount":1,"pageInfo":{"hasNextPage":true,"endCursor":"abc"},"nodes":}"#;
-    let answer = anchored("subIssues", &format!(r#"{window}[{node}]"#));
-    match checked_persisted_answer(answer.as_bytes(), Some(REPO), Some(&answers())) {
+    let under =
+        format!(r#"{{"{count}":1,"{window}":{{"seen":true,"cursor":"abc"}},"{items}":[{node}]}}"#);
+    let answer = anchored("subIssues", &under);
+    match checked_persisted_answer(answer.as_bytes(), Some(REPO), Some(&a)) {
         Checked::Pass => {}
         other => panic!(
             "the page window held a list read of the corpus: {}",
             checked_kind(&other)
         ),
     }
-    let mut a = answers();
-    a.connection.retain(|k| k != "pageInfo");
-    let why = refused_persisted_answer(answer.as_bytes(), Some(REPO), Some(&a))
+    let mut b = answers();
+    b.connection.retain(|k| *k != window);
+    let why = refused_persisted_answer(answer.as_bytes(), Some(REPO), Some(&b))
         .expect("a window the reach does not name passed as a key");
     assert!(why.contains("cannot be proved"), "{why}");
 }
