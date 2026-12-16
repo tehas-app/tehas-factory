@@ -25,7 +25,6 @@ use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 use tehas_ports::fake::{FakeSite, World as FakeWorld};
-pub use tehas_ports::fake::{Fault, Op, TicketsOp}; // laws fault the site with these
 use tehas_ports::Relation;
 
 #[path = "../docker_args/mod.rs"]
@@ -1302,7 +1301,7 @@ impl World {
         // the judged read refuses a label whose pin names another id.
         self.home_file(
             Home::new(&self.home).state(State::LabelPins),
-            &format!("{ready}\tLA_{ready}\n"),
+            format!("{ready}\tLA_{ready}\n"),
         );
     }
 

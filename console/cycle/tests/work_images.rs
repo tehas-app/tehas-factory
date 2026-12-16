@@ -6,9 +6,10 @@ mod work;
 use std::fs;
 use std::path::Path;
 use tehas_core::testing::{install_gh_shim, DOCKER_BIN};
+use tehas_ports::fake::{Fault, Op, TicketsOp};
 use work::{
-    count_of, has, lacks, security_of, timeline_call, unknown_options, Fault, Op, TicketsOp, World,
-    A, DOCKER_OPTS, F, GIF, JPG, PNG, RUNNER, WANT, WEBP,
+    count_of, has, lacks, security_of, timeline_call, unknown_options, World, A, DOCKER_OPTS, F,
+    GIF, JPG, PNG, RUNNER, WANT, WEBP,
 };
 
 fn world(name: &str) -> World {
