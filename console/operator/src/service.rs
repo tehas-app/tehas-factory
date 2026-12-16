@@ -690,9 +690,9 @@ impl Service {
             crate::wasi::add_wasi(&mut imports, sink.clone()).map_err(failed)?;
             wasi = Some(sink);
         }
-        // The module engine answers only the modules of this ask; a
-        // compiled component carries none, and its loads and programs are
-        // refused by name.
+        // The module engine answers only the modules of this ask: the
+        // gate read them at the pin and the asker carried them, script
+        // hook or component alike. Any other name is refused.
         let entries = Entries::of(&ask.modules);
         module::add_wasm(&mut imports, entries.clone()).map_err(failed)?;
         module::add_run(&mut imports, entries).map_err(failed)?;
