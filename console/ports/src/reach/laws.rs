@@ -78,6 +78,8 @@ fn exact_search() -> Exact {
         credential: Class::Person,
         search: Some(true),
         methods: words(&["depot.seek"]),
+at: None,        answer: None,        app: None,        grants: None,        needs: None,        pages: None,        form: None,
+
     }
 }
 
@@ -88,6 +90,7 @@ fn exact_marks() -> Exact {
         Var {
             ty: "word".to_string(),
             source: Source::Instance,
+            after: None,
         },
     );
     vars.insert(
@@ -95,6 +98,7 @@ fn exact_marks() -> Exact {
         Var {
             ty: "word".to_string(),
             source: Source::Instance,
+            after: None,
         },
     );
     Exact {
@@ -107,6 +111,8 @@ fn exact_marks() -> Exact {
         credential: Class::Factory,
         search: None,
         methods: words(&["depot.marks"]),
+at: None,        answer: None,        app: None,        grants: None,        needs: None,        pages: None,        form: None,
+
     }
 }
 
@@ -312,6 +318,7 @@ fn an_exact_row_holds_no_free_text() {
         Var {
             ty: "text(50)".to_string(),
             source: Source::Argument,
+            after: None,
         },
     );
     r.exact[1].path = "/v9/yards/{owner}/sheds/{name}/marks/{title}".to_string();
@@ -532,6 +539,8 @@ fn class_word(c: Class) -> &'static str {
         Class::Factory => "factory",
         Class::Person => "person",
         Class::None => "none",
+        Class::App => "app",
+        Class::Taken => "taken",
     }
 }
 
