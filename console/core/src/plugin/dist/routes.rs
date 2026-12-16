@@ -94,11 +94,17 @@ pub struct Origin {
 }
 
 words! {
-    /// Whose token a call carries: the factory's, the person's, or none.
+    /// Whose token a call carries: the factory's, the person's, none, or
+    /// one of the credential ports': the App's own, which only the last
+    /// trusted hop signs, and the one taken from an earlier answer of
+    /// the same call (DS1 3.2). The host's port gate carries none of the
+    /// last two: the credential ports answer those rows.
     pub enum Credential, read as CredentialWord in "lowercase" {
         Factory,
         Person,
         None,
+        App,
+        Taken,
     }
 }
 
@@ -825,7 +831,7 @@ mod tests {
             ("/routes", json!([])),
             ("/origins/0/id", json!("Api")),
             ("/origins/0/host", json!("api.example.com:443")),
-            ("/origins/0/credential", json!("app")),
+            ("/origins/0/credential", json!("nobody")),
             ("/routes/0/operation", json!("9issues.get")),
             ("/routes/0/operation", json!("issues-get")),
             ("/routes/0/type", json!("query")),
@@ -841,7 +847,7 @@ mod tests {
             ("/routes/0/variables/0/name", json!("Owner")),
             ("/routes/0/variables/0/source", json!("env")),
             ("/methods", json!([])),
-            ("/methods/tickets.extras/credential", json!("app")),
+            ("/methods/tickets.extras/credential", json!("nobody")),
             ("/methods/tickets.extras/writes", json!(-1)),
             ("/methods/tickets.extras/writes", json!(1u64 << 32)),
             ("/methods/tickets.extras/writes", json!("0")),
@@ -888,6 +894,26 @@ mod tests {
                 refused(t.to_string().as_bytes()).is_some(),
                 "the reader took {at}"
             );
+        }
+        // The credential ports' own words: the App's and the taken one,
+        // read alike by the schema and the reader.
+        for word in ["app", "taken"] {
+            for at in [
+                "/origins/0/credential",
+                "/methods/tickets.extras/credential",
+            ] {
+                let mut t = sample.clone();
+                set(&mut t, at, json!(word));
+                assert!(
+                    fits(&t, &schema),
+                    "the schema refuses the credential {word}"
+                );
+                assert_eq!(
+                    refused(t.to_string().as_bytes()),
+                    None,
+                    "the reader refuses the credential {word}"
+                );
+            }
         }
         for at in [
             "/routes/0/method",
