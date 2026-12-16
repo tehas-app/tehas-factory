@@ -2575,8 +2575,11 @@ Two things run there:
   starts with `choo-choore-` or `epic-express-` on `[self-hosted, speedlane]`,
   with its full gate. Every other pull request into main or a `release/`
   branch runs on `[self-hosted, tehas]` with only the checks the change can
-  affect, and every push to them runs the full gate where it always has. A
-  pull request onto another branch runs no gate.
+  affect, and every push to them runs the full gate where it always has,
+  except the squash of a batch whose own pull request passed the full gate on
+  the same tree: the `seen` job of `verify.yml` (`scripts/seen-tree.sh`) shows
+  that run and the push runs the gate no second time. A pull request onto
+  another branch runs no gate.
 
 ### How a release is gated and tagged
 

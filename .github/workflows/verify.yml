@@ -6,7 +6,8 @@
 # An ordinary pull request into a gated branch runs scripts/verify.sh --changed
 # against its base, and a pull request whose head branch starts with a release
 # batch prefix, choo-choore- or epic-express-, runs the full gate, as every
-# push does.
+# push does, unless the push is the squash of such a batch whose pull request
+# passed it on the same tree (the seen job below).
 # refactor/coding-standard-v2 is where 2.0 is made
 # (docs/plans/2026-11-21-coding-standard-v2.md), gated the same way, and v2.1
 # is where 2.1 is made beside the 2.0 line, as v22_riphub is for 2.2. A pull request onto any other branch, such as a release
@@ -35,7 +36,46 @@ concurrency:
   group: verify-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # A push that is the squash of a release batch whose own pull request passed
+  # the whole gate on the same tree does not run the gate a second time
+  # (scripts/seen-tree.sh says when). It only reads the API, on a hosted
+  # runner, and anything it cannot show leaves the verify job to run.
+  seen:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # A seen that fails, even to start, leaves the workflow run's result to
+    # the gate: its no answer runs the gate. Its own check still shows the
+    # failure.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      passed: ${{ steps.seen.outputs.passed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: a tree that passed the whole gate already
+        id: seen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          # Only a yes from a script that ended well skips the gate; anything
+          # else is a no, and the step itself never fails.
+          passed=false
+          if scripts/seen-tree.sh "$REPO" "$SHA" "$BRANCH" | tee "$RUNNER_TEMP/seen" &&
+            grep -qx 'passed=true' "$RUNNER_TEMP/seen"; then
+            passed=true
+          fi
+          echo "passed=$passed" >>"$GITHUB_OUTPUT"
   verify:
+    needs: seen
     # tehas-runner, the organization's own runner: it holds cargo (the
     # RUST_VERSION of host/versions.env), bash, git, jq and Docker, and gives
     # the job no sudo. A passing run took 7 to 15 minutes on a hosted runner.
@@ -45,7 +85,9 @@ jobs:
     # choo-choore- or epic-express-, runs on the release gate's reserved fast
     # runners [self-hosted, speedlane] (host/docs/operating.md). The branch,
     # not the title and not a label: the batches' pull requests carry neither.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # It runs after seen, which a pull request skips, unless seen showed the
+    # tree passed already.
+    if: ${{ !cancelled() && needs.seen.outputs.passed != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
     timeout-minutes: 45
     # The runners keep their checkout between jobs, and a pull request's code
