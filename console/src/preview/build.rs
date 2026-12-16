@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use tehas_ports::Access;
 
 const RECIPE: &str = "preview/Dockerfile";
 const BUILD_LIMIT: u64 = 900;
@@ -184,7 +185,7 @@ impl Preview {
 
     /// The product checkout knows the address and how to sign in to it. Read
     /// on every build, so a repository that moved is followed here too.
-    fn origin(&self) -> String {
+    fn origin(&self, host: &mut super::Host) -> Option<String> {
         let out = Command::new("git")
             .arg("-C")
             .arg(&self.work_repo)
@@ -193,10 +194,14 @@ impl Preview {
             .stderr(Stdio::null())
             .output();
         match out {
-            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-                .trim_end_matches('\n')
-                .to_string(),
-            _ => format!("https://github.com/{}.git", self.repo),
+            Ok(out) if out.status.success() => {
+                let url = String::from_utf8_lossy(&out.stdout);
+                Some(url.trim_end_matches('\n').to_string())
+            }
+            _ => match host.as_mut()?.remote(Access::Fetch) {
+                Ok(remote) => Some(remote.url.as_str().to_string()),
+                Err(_) => None,
+            },
         }
     }
 
@@ -333,7 +338,7 @@ impl Preview {
         answer.unwrap_or_default().trim_end_matches('\n') == "true 0"
     }
 
-    pub(super) fn build(&self, n: &str, main_branch: &str) {
+    pub(super) fn build(&self, host: &mut super::Host, n: &str, main_branch: &str) {
         let log = self.logs.join(format!("preview-{n}.log"));
         let retry = self.root.join(n).join(".retry");
         let who = if n == MAIN {
@@ -341,7 +346,8 @@ impl Preview {
         } else {
             format!("#{n}")
         };
-        if !self.clone_follows(&self.origin()) {
+        let url = self.origin(host);
+        if !url.is_some_and(|url| self.clone_follows(&url)) {
             return;
         }
         let _ = File::create(&log);
