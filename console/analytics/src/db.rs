@@ -42,6 +42,24 @@ const OPEN_RETRY: Duration = Duration::from_millis(50);
 /// their own waits and busy timeouts through [`open_inner`].
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How often a waiting connection asks again. SQLite's own timeout backs
+/// off to 100 ms between tries, so among writers that keep the lock busy
+/// the one that has waited longest can lose every turn until its timeout is
+/// gone; the state store's write path asks every millisecond for that
+/// reason (`store/src/db.rs`), and the opener's connection asks on the same
+/// schedule.
+const BUSY_POLL: Duration = Duration::from_millis(1);
+
+/// The wait a write makes for the database's lock past SQLite's own one:
+/// the open's wait and its retry gap, for the same reason and with the same
+/// contract. The write path of the state store waits its `BUSY_TIMEOUT`
+/// inside every statement and answers `busy` when that is gone; this
+/// program's open waits `OPEN_WAIT` on one holder's silent step, restarting
+/// whenever the file moves. A write is given that tolerance too, so an
+/// event is lost on a busy host only when a holder is silent for a whole
+/// wait.
+const WRITE_WAIT: Duration = OPEN_WAIT;
+
 pub const EVENTS: [&str; 7] = [
     "ready", "started", "ended", "awaiting", "merged", "closed", "stopped",
 ];
@@ -231,6 +249,48 @@ fn wait_with_progress<T, E, P: PartialEq>(
     }
 }
 
+/// Runs one write of the opener, waiting out the database's lock: SQLite's
+/// own wait first (the handler [`try_open`] installs), and while it ends
+/// busy the write is tried again every [`OPEN_RETRY`] as long as the file
+/// moves, so a holder that commits releases the write into its place. A
+/// holder silent for a whole `wait` ends it with the words of the write:
+/// `what` names what waited, and the words say for how long. Every write
+/// this program makes is one transaction or one idempotent statement, so
+/// trying one again cannot leave a row twice or half a row at all.
+pub(crate) fn write_retry<T>(
+    file: &Path,
+    what: &str,
+    wait: Duration,
+    mut work: impl FnMut() -> rusqlite::Result<T>,
+) -> Result<T, String> {
+    wait_with_progress(
+        || progress(file),
+        wait,
+        || match work() {
+            Ok(v) => Wait::Done(Ok(v)),
+            Err(e) if is_busy(&e) => Wait::Busy(Some(format!("{e}"))),
+            Err(e) => Wait::Done(Err(format!("{e}"))),
+        },
+        |last| {
+            let last = last.unwrap_or_else(|| "the database is locked".to_string());
+            format!(
+                "{last}: the write of {what} waited for the lock about {} with no movement in the file",
+                wait_text(wait)
+            )
+        },
+    )
+}
+
+/// [`write_retry`] with the bound a program of the host gives its writes:
+/// [`WRITE_WAIT`].
+pub(crate) fn write<T>(
+    file: &Path,
+    what: &str,
+    work: impl FnMut() -> rusqlite::Result<T>,
+) -> Result<T, String> {
+    write_retry(file, what, WRITE_WAIT, work)
+}
+
 /// A wait as its errors name it: whole seconds as they are; a part of a
 /// second as that part, digits kept to the last one that moves, so no
 /// positive wait reads as no time.
@@ -324,6 +384,28 @@ pub(crate) fn progress(file: &Path) -> [(Option<u64>, Option<u128>); 3] {
     ]
 }
 
+/// The busy handler of the opener's connection: wait `limit` for a lock,
+/// asking again every [`BUSY_POLL`]. `tries` is 0 when a wait begins, which
+/// is when its clock starts. The state store's write path waits this way
+/// (`store/src/db.rs`), and a statement of the open, and a write after the
+/// open, then meet a lock on the same schedule the store meets its own.
+fn wait_for_lock(tries: i32, limit: Duration) -> bool {
+    thread_local! {
+        static SINCE: std::cell::Cell<Option<Instant>> = const {
+            std::cell::Cell::new(None)
+        };
+    }
+    let now = Instant::now();
+    if tries == 0 {
+        SINCE.set(Some(now));
+    }
+    if now.duration_since(SINCE.get().unwrap_or(now)) >= limit {
+        return false;
+    }
+    std::thread::sleep(BUSY_POLL);
+    true
+}
+
 /// One open of the file under the turn. `stamp` says the holder is at
 /// work: it is called at each step of the open that may run long, so a
 /// queue behind this holder survives its whole open while each of its
@@ -350,7 +432,8 @@ fn try_open(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(classify)?;
-    conn.busy_timeout(busy).map_err(classify)?;
+    conn.busy_handler(Some(move |tries: i32| wait_for_lock(tries, busy)))
+        .map_err(classify)?;
     stamp();
     let check: String = conn
         .query_row("PRAGMA quick_check", [], |r| r.get(0))
