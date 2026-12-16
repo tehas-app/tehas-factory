@@ -226,15 +226,13 @@
 //! and the verb's home holds `tehas-adapter` in its libexec directory,
 //! where install.sh puts it. The units give it where the plugin part is
 //! installed (`bootstrap.sh plugins <user>` writes the drop in); elsewhere
-//! they give none and the verbs read GitHub directly, as in 2.0. Where they
-//! do, the ports come over the
-//! cycle caller's own socket
+//! they give none. A verb whose preflight kept no site opens no handle,
+//! and its steps stop with the words they already have for it. The ports
+//! come over the cycle caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
 //! unreadable stops the command there, with no request of its own sent and
-//! no write handle asked anywhere. Otherwise, and in a test or lab build
-//! that keeps the gh stub, a verb takes the direct path: the GitHub site of
-//! the repository, made with the gh of its PATH.
+//! no write handle asked anywhere.
 //!
 //! cycle and report <issue> read $TEHAS_HOME, TEHAS_REPO and TEHAS_WORK_DIR
 //! from the environment, as tehas_load leaves them, what after reads, and
@@ -540,18 +538,18 @@ fn stop(why: &str) -> ! {
 }
 
 /// The site the operator's adapter gave at the verb's preflight, kept for
-/// the process on the adapter branch. The wiring below opens every handle
-/// from this one site rather than building a `GitHubSite`, so the answer of
-/// the one realm question serves them all instead of a connection and a
-/// realm question per handle. A test of the served path puts its own site
-/// here, under `ADAPTER_TEST` with the assertions that depend on it.
+/// the process. The wiring below opens every handle from this one site,
+/// so the answer of the one realm question serves them all instead of a
+/// connection and a realm question per handle. A test of the served path
+/// puts its own site here, under `ADAPTER_TEST` with the assertions that
+/// depend on it.
 static OPERATOR: std::sync::Mutex<Option<Arc<dyn tehas_ports::Site>>> = std::sync::Mutex::new(None);
 
 /// The cycle caller's site over the socket directory the operator gives in
 /// the environment (10.6, `Socket::Cycle`). The realm question is the
 /// preflight, asked on the bare connection before any handle opens: `Err`
 /// names a host that is down, silent or unreadable. Its writes are pinned
-/// by the id on record under `home`, as the direct site's are (#3437).
+/// by the id on record under `home` (#3437).
 fn adapter_site(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: &Path,
@@ -560,8 +558,8 @@ fn adapter_site(
         lookup,
         tehas_adapter_api::sockets::Socket::Cycle,
         tehas_github::project_pin(home),
-        // The bot id on record, as the in tree site reads it: the host
-        // reads the factory's own account by it.
+        // The bot id on record: the host reads the factory's own account
+        // by it.
         tehas_core::accounts::bot(home).1,
         cycle_lender(lookup),
     )
@@ -617,42 +615,30 @@ fn served() -> bool {
 }
 
 /// The site the wiring opens its handles on: the operator's, when the
-/// verb's preflight reached it, and the direct `GitHubSite` of the
-/// repository otherwise. The adapter branch builds no site of its own and
+/// verb's preflight kept it. The wiring builds no site of its own and
 /// hands no runner: the operator runs the gh it holds, under the bounds it
-/// serves, so the caller's bound and the relay's token go unused there.
-fn ports_site(built_in: impl FnOnce() -> tehas_github::GitHubSite) -> Arc<dyn tehas_ports::Site> {
+/// serves, so the caller's bound and the relay's token go unused there. A
+/// run whose preflight kept none gets the one refused outcome: its steps
+/// stop with the words they already have for a handle that cannot be made.
+fn ports_site() -> tehas_ports::Got<Arc<dyn tehas_ports::Site>> {
     match OPERATOR.lock().unwrap().clone() {
-        Some(site) => site,
-        None => Arc::new(built_in()),
+        Some(site) => Ok(site),
+        None => Err(tehas_ports::Outcome::Refused(
+            tehas_ports::Refusal::Unsupported,
+        )),
     }
 }
 
-/// The relay's blueprints write handle, from the GitHub adapter's site,
-/// acting as the factory's account. The gh it runs is the relay's own, with
-/// the token the relay asked for this request: the site is handed that
-/// runner and holds no token of its own. On the adapter branch the
+/// The relay's blueprints write handle, from the operator's site. The
 /// operator's adapter answers the handle and the runner is never asked for:
 /// no token of the relay crosses the socket.
 fn writes(
-    home: &Path,
-    repo: &str,
-    gh: Box<dyn tehas_core::forge::GhRunner>,
+    _home: &Path,
+    _repo: &str,
+    _gh: Box<dyn tehas_core::forge::GhRunner>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let (login, id) = tehas_core::accounts::bot(home);
-    let runner = std::sync::Mutex::new(Some(gh));
-    let site =
-        ports_site(|| {
-            let make: tehas_github::MakeRunner =
-                Arc::new(move |_| {
-                    runner.lock().ok().and_then(|mut r| r.take()).ok_or(
-                        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported),
-                    )
-                });
-            tehas_github::GitHubSite::new(repo, &login, id, make)
-                .with_pin(tehas_github::project_pin(home))
-        });
+    let site = ports_site()?;
     let writes: Box<dyn tehas_ports::BlueprintWrites> =
         site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("relay"))?;
     Ok(writes)
@@ -668,32 +654,16 @@ fn finish_host(path: &str) -> Result<finish::Live, String> {
     finish::Live::on_path(path, served())
 }
 
-/// What a finish asks of the code host, from the GitHub adapter's site acting
-/// as the factory's account, its gh the host's own under the finish's bound.
-/// On the adapter branch the handles come from the operator's site
-/// instead, and the finish's bound is the operator's to keep.
+/// What a finish asks of the code host, from the operator's site acting as
+/// the factory's account; the finish's bound is the operator's to keep. The
+/// run's own accounts, the ids under --home, count the open pull requests.
 fn finish_ports(
     home: &Path,
-    repo: &str,
     accounts: tehas_core::accounts::Accounts,
 ) -> tehas_ports::Got<finish::Ports> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let (login, id) = tehas_core::accounts::bot(home);
-    let site = ports_site(|| {
-        let make: tehas_github::MakeRunner = Arc::new(move |_| {
-            let mut b =
-                tehas_core::forge::Bounded::new(tehas_github::host_gh(), finish::cmd::BOUND);
-            b.grace = finish::cmd::GRACE;
-            Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
-        });
-        // The list of open pull requests is vouched by the run's own
-        // accounts, the ids under --home, never by TEHAS_HOME's. The
-        // accounts and the bot's id are the run's own facts either way:
-        // they count the open pull requests on both branches.
-        tehas_github::GitHubSite::new(repo, &login, id, make)
-            .with_accounts(accounts.clone())
-            .with_pin(tehas_github::project_pin(home))
-    });
+    let id = tehas_core::accounts::bot(home).1;
+    let site = ports_site()?;
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
         code_host: site.code_host(&by, c)?,
@@ -703,38 +673,16 @@ fn finish_ports(
     })
 }
 
-/// The GitHub adapter's site on `repo`, knowing the factory's account by the
-/// bot's recorded id, its gh the host's own under `bound` and `grace`. The
-/// host's gh takes the factory's token itself: the site is handed a runner
-/// and holds none. The direct maker, which the wiring uses where the adapter
-/// host is not installed, its socket directory is not given, or a test
-/// keeps the gh stub.
-fn host_site(
-    home: &Path,
-    repo: &str,
-    bound: Duration,
-    grace: Duration,
-) -> tehas_github::GitHubSite {
-    let (login, id) = tehas_core::accounts::bot(home);
-    let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), bound);
-        b.grace = grace;
-        Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
-    });
-    tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(tehas_github::project_pin(home))
-}
-
-/// The handles a cycle's report writes through, from the GitHub adapter, its
-/// gh the host's own under the report's bound. On the adapter branch
-/// they come from the operator's site instead, under the bounds it serves.
+/// The handles a cycle's report writes through, from the operator's site,
+/// under the bounds it serves.
 fn handles(
-    home: &Path,
-    repo: &str,
-    bound: Duration,
-    grace: Duration,
+    _home: &Path,
+    _repo: &str,
+    _bound: Duration,
+    _grace: Duration,
 ) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let site = ports_site(|| host_site(home, repo, bound, grace));
+    let site = ports_site()?;
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("report"));
     let writes: Box<dyn tehas_ports::Writes> = if tehas_core::read_only::on() {
         Box::new(tehas_ports::ReadOnly)
@@ -1036,7 +984,7 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
         Ok(host) => host,
         Err(e) => fail(e),
     };
-    let mut ports = match finish_ports(&plan.home, &plan.repo, accounts) {
+    let mut ports = match finish_ports(&plan.home, accounts) {
         Ok(p) => p,
         Err(e) => fail(format!("the code host gives no handle: {}", e.line())),
     };
@@ -1254,8 +1202,7 @@ mod tests {
         dir
     }
 
-    /// A runner of gh that runs none: the relay's handle of the built-in
-    /// site is handed one, and the adapter branch must never ask for it.
+    /// A runner of gh that runs none: the wiring never asks for it.
     struct NoRun;
 
     impl GhRunner for NoRun {
@@ -1487,11 +1434,39 @@ mod tests {
         preflight(&found, &home).expect("the direct path needs no adapter");
         // The one question the environment was asked was the stub: the
         // direct path looks for no socket directory of the operator,
-        // and keeps no site: the wiring builds its own.
+        // and keeps no site: the wiring opens no handle.
         assert_eq!(*ASKED.lock().unwrap(), vec![stub.to_string()]);
         assert!(super::OPERATOR.lock().unwrap().is_none());
-        // So the verbs take the built-in path: gh and the app's token.
+        // So the verbs take the direct path: the gh of their PATH.
         assert!(!super::served());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The wiring builds no site of its own: a run whose preflight kept
+    /// none opens no handle, and each wiring answers with the one refusal
+    /// its steps already stop on.
+    #[test]
+    fn the_wiring_opens_no_handle_without_a_kept_site() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("nosite");
+        let got = [
+            writes(&home, REPO, Box::new(NoRun)).map(|_| ()),
+            handles(
+                &home,
+                REPO,
+                std::time::Duration::from_secs(30),
+                std::time::Duration::from_secs(5),
+            )
+            .map(|_| ()),
+            finish_ports(&home, accounts()).map(|_| ()),
+        ];
+        for o in got {
+            let Err(e) = o else {
+                panic!("a handle opened over no socket");
+            };
+            assert_eq!(e.line(), "refused: not supported here", "{e:?}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1524,7 +1499,7 @@ mod tests {
         // So the verbs write through it, and the start holds no app GH_TOKEN.
         assert!(super::served());
         let home = temp("home");
-        let mut ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
+        let mut ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
         assert!(ports.code_host.facts().is_ok(), "the read crossed");
         ports
             .writes
@@ -1717,7 +1692,7 @@ mod tests {
             inner: held,
         }));
         let home = temp("home");
-        let _ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
+        let _ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
         let _relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
         let _report = handles(
             &home,

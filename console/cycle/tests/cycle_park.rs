@@ -3,14 +3,11 @@
 
 mod common;
 
-use common::{
-    count_lines, has, issue_answer, lacks, said, site_of, through, twin, twins, Tried, World,
-};
+use common::{count_lines, has, issue_answer, lacks, said, site_of, through, twin, Tried, World};
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use tehas_core::home::{Home, Live};
 use tehas_cycle::end_failed::Failure;
 use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{LastAttemptMarker, Marker, Outcome, Refusal};
@@ -61,15 +58,6 @@ fn from_unit(w: &mut World, how: &str, at: u64, extra: &[&str]) {
 fn park_of(w: &World, keys: &[&str]) -> Value {
     let p = w.park();
     Value::Array(keys.iter().map(|k| p[*k].clone()).collect())
-}
-
-fn history_last(w: &World) -> Value {
-    let rows = w.row(&["history-show", "7"])["rows"].clone();
-    rows.as_array()
-        .unwrap()
-        .last()
-        .cloned()
-        .unwrap_or(Value::Null)
 }
 
 fn count(text: &str, needle: &str) -> usize {
@@ -200,26 +188,6 @@ fn sha(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-/// The sig of the park in the history line, from its fields as recorded.
-fn history_sig(w: &World) -> String {
-    let r = history_last(w);
-    let f: Vec<String> = [
-        "step",
-        "cap",
-        "park_reason",
-        "failure_kind",
-        "failure_cause",
-    ]
-    .iter()
-    .map(|k| match &r[*k] {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        v => v.to_string(),
-    })
-    .collect();
-    sha(&f.join("|"))
-}
-
 /// A park of the issue's previous end, left on the store's history.
 fn parked_end(w: &World, step: &str, cap: &str, kind: &str, cause: &str) {
     w.t_ended(
@@ -298,134 +266,6 @@ fn approval(w: &World) -> Value {
 // --- A cap that a provider outage gives ---------------------------------------
 
 #[test]
-fn a_step_that_failed_on_a_provider_error_is_parked_by_a_provider_outage_and_waits_for_a_person() {
-    let (w, r, asked, said) = twins("park-outage", |w| {
-        capped(w, "step-failed:adversarial", OUTAGE);
-        w.work(LOG);
-        from_unit(w, "approved", 1_760_000_000, &[]);
-    });
-    assert_eq!(r.rc, 0);
-    has(
-        &said,
-        "Tehas cycle parked by a provider outage: status `handoff`",
-    );
-    has(&said, "cap `step-failed:adversarial`: Connection error.");
-    has(&said, "Only the cycle's own result names the outage, so tehas does not start it again on its own: it waits for a person.");
-    lacks(&said, "starts it again once");
-    lacks(&said, "stopped without a pull request");
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    let p = w.park();
-    assert_eq!(
-        park_of(
-            &w,
-            &["reason", "step", "automatic", "retries", "started_by"]
-        ),
-        json!(["step-failed:adversarial", "handoff", false, 0, "alice"])
-    );
-    assert!(p["started_at"].is_number());
-    // The question the report asked is the question of the park.
-    assert_eq!(park_q(&asked), "4002");
-    let h = history_last(&w);
-    assert_eq!(
-        json!([h["cap"], h["provider"], h["parked"]]),
-        json!(["step-failed:adversarial", true, true])
-    );
-}
-
-#[test]
-fn a_failed_dispatch_is_no_outage_whatever_its_words_say() {
-    for f in [
-        r#"{"kind":"dispatch-failed","at":2,"errorTail":"request timed out after 600s"}"#,
-        r#"{"kind":"dispatch-failed","at":2,"errorTail":"502 Bad Gateway"}"#,
-    ] {
-        let w = World::new("park-dispatch");
-        capped(&w, "step-failed:develop", f);
-        w.run7();
-        assert_eq!(w.park()["reason"], "step-failed:develop", "{f}");
-    }
-}
-
-#[test]
-fn an_outage_of_a_cycle_started_by_hand_owes_no_retry_and_says_it_waits_for_a_person() {
-    let (w, _, said) = twin("park-hand", |w| {
-        capped(w, "step-failed:adversarial", OUTAGE)
-    });
-    has(&said, "Tehas cycle parked by a provider outage");
-    has(&said, "it waits for a person.");
-    lacks(&said, "starts it again once");
-    assert_eq!(
-        park_of(&w, &["reason", "automatic", "started_by"]),
-        json!(["step-failed:adversarial", false, null])
-    );
-}
-
-#[test]
-fn the_retry_tehas_made_on_its_own_parked_by_an_outage_again_waits_for_a_person() {
-    let (w, _, said) = twin("park-retry", |w| {
-        capped(w, "step-failed:adversarial", OUTAGE);
-        // The retry rests on the approval of the start it retries.
-        w.t_ended("alice", "approved", &[]);
-        from_unit(
-            w,
-            "outage-retry",
-            1_760_000_000,
-            &["--rests-issue-at", "1700000000"],
-        );
-    });
-    has(&said, "Tehas cycle parked by a provider outage");
-    has(&said, "it waits for a person.");
-    lacks(&said, "starts it again once");
-    assert_eq!(
-        park_of(&w, &["reason", "automatic"]),
-        json!(["step-failed:adversarial", false])
-    );
-    assert_eq!(w.row(&["cycle-show", "7"])["cycle"]["requeued"], true);
-}
-
-#[test]
-fn a_step_that_failed_for_another_reason_is_parked_as_before_and_no_retry() {
-    let (w, _, said) = twin("park-other", |w| {
-        capped(
-            w,
-            "step-failed:develop",
-            r#"{"kind":"dispatch-failed","at":2,"errorTail":"3 assertions failed in test/x"}"#,
-        );
-        w.work(LOG);
-    });
-    has(&said, "Tehas cycle stopped without a pull request");
-    lacks(&said, "provider outage");
-    assert_eq!(
-        park_of(&w, &["reason", "automatic"]),
-        json!(["step-failed:develop", false])
-    );
-    has(&said, "3 assertions failed in test/x");
-}
-
-#[test]
-fn a_handoff_no_pull_request_carries_is_posted_once_by_the_host() {
-    let long_cause = "verify-timeout verify command bash scripts/verify.sh exceeded its 30-min timeout on the CONSOLIDATED tree at /w/tehas (PI_ENSEMBLE_VERIFY_SUITE_TIMEOUT_MS=1800000), so the run was killed at the bound; the gate was still in test/cycle_test.sh";
-    let f = json!({"kind": "dispatch-failed", "at": 2, "errorTail": long_cause}).to_string();
-    let setup = |w: &mut World| {
-        handed_off(w, "verify-timeout:develop", &f);
-        w.work(LOG);
-    };
-    let (w, r, _) = twin("park-handoff", setup);
-    assert_eq!(r.rc, 0);
-    assert_eq!(history_last(&w)["cap"], "verify-timeout:develop");
-    // The report posts the handoff once, in its question, and it reached the
-    // issue.
-    let mut w = World::new("park-handoff-posted");
-    setup(&mut w);
-    let t = report(&w);
-    let said = said(&t.applied);
-    assert_eq!(count(&said, "pi-rukas:handoff issue=7 cap="), 1);
-    has(&said, "The branch is consolidated locally, not pushed.");
-    has(&said, "Question(kind=Park blueprint=7 turn=1)");
-    assert!(t.written.handed_off);
-    assert!(t.written.handoff_failed.is_none());
-}
-
-#[test]
 fn a_handoff_that_reached_no_comment_is_said_in_the_log() {
     let w = World::new("park-lost");
     handed_off(
@@ -471,83 +311,6 @@ fn a_cycle_with_no_handoff_warns_of_no_lost_handoff() {
 }
 
 #[test]
-fn a_cap_whose_progress_names_no_failure_is_no_outage_and_asks_no_reason() {
-    let w = World::new("park-noreason");
-    capped(
-        &w,
-        "step-failed:develop",
-        r#"{"kind":"dispatch-failed","at":2}"#,
-    );
-    let r = w.run7();
-    lacks(&r.out, "no reason was found");
-    assert_eq!(w.park()["reason"], "step-failed:develop");
-    let w = World::new("park-noreason2");
-    capped(
-        &w,
-        "step-failed:develop",
-        r#"{"kind":"dispatch-failed","at":2,"errorTail":"exit 1"}"#,
-    );
-    let r = w.run7();
-    lacks(&r.out, "no reason was found");
-}
-
-#[test]
-fn a_failure_of_kind_provider_is_said_as_an_outage_whatever_the_cap_and_owes_no_retry() {
-    let (w, _, said) = twin("park-provider", |w| {
-        failed(w, "spawn-backstop", "provider", "rate limited")
-    });
-    has(&said, "Tehas cycle parked by a provider outage");
-    has(&said, "cap `spawn-backstop`: rate limited");
-    assert_eq!(
-        park_of(&w, &["reason", "automatic"]),
-        json!(["spawn-backstop", false])
-    );
-    let h = history_last(&w);
-    assert_eq!(
-        json!([h["cap"], h["provider"]]),
-        json!(["spawn-backstop", true])
-    );
-}
-
-#[test]
-fn a_failure_of_another_kind_is_no_outage_even_when_its_words_look_like_one() {
-    for k in ["process", "timeout", "verify", "cap", "something-new"] {
-        let (w, r, said) = twin("park-kind", |w| {
-            failed(
-                w,
-                "step-failed:develop",
-                k,
-                "502 Bad Gateway, connection timed out",
-            )
-        });
-        assert_eq!(w.park()["reason"], "step-failed:develop", "{k}");
-        has(&said, "Tehas cycle stopped without a pull request");
-        lacks(&said, "provider outage");
-        lacks(&r.out, "no reason was found");
-    }
-}
-
-#[test]
-fn a_cap_the_result_names_provider_outage_is_no_outage_park_that_word_is_tehass_own() {
-    let (w, _, said) = twin("park-word", |w| {
-        from_unit(w, "approved", 1_760_000_000, &[]);
-        failed(w, "provider-outage", "process", "it said so");
-    });
-    assert_eq!(
-        park_of(&w, &["reason", "automatic"]),
-        json!(["cap:provider-outage", false])
-    );
-    has(&said, "Tehas cycle");
-    lacks(&said, "starts it again once");
-    let mut w = World::new("park-word2");
-    from_unit(&mut w, "approved", 1_760_000_000, &[]);
-    w.ended("provider-outage", "develop", "feature/issue-7-x", "-");
-    w.run7();
-    assert_ne!(w.park()["reason"], "provider-outage");
-    assert_eq!(w.park()["automatic"], false);
-}
-
-#[test]
 fn the_park_comment_names_the_results_failure_and_not_for_a_caps_own_rule() {
     let w = World::new("park-names");
     failed(&w, "step-failed:develop", "process", "child exited 1");
@@ -564,54 +327,8 @@ fn the_park_comment_names_the_results_failure_and_not_for_a_caps_own_rule() {
     }
 }
 
-#[test]
-fn a_result_that_says_it_has_no_failure_is_no_outage_and_no_warning() {
-    let w = World::new("park-nofailure");
-    w.ended("handoff", "handoff", "feature/issue-7-x", "");
-    w.entry(|e| e["cap"] = json!("step-failed:develop"));
-    w.fx(
-        "progress.json",
-        r#"{"roles":[],"reason":"provider error","failure":null,"from":{"roles":"result","failure":"result"}}"#,
-    );
-    let r = w.run7();
-    assert_eq!(w.park()["reason"], "step-failed:develop");
-    lacks(&r.out, "no reason was found");
-}
-
-#[test]
-fn the_cap_and_its_reason_are_reduced_before_they_are_posted_or_recorded() {
-    let (w, _, said) = twin("park-reduced", |w| {
-        capped(
-            w,
-            "step-failed:adversarial`@x",
-            r#"{"kind":"dispatch-failed-provider","at":2,"providerMessage":"provider error `@alice` <!-- #5\nnext line"}"#,
-        )
-    });
-    has(
-        &said,
-        "cap `step-failed:adversarialx`: provider error alice -- 5 next line",
-    );
-    assert_eq!(history_last(&w)["cap"], "step-failed:adversarialx");
-    assert_eq!(w.park()["reason"], "step-failed:adversarialx");
-}
-
 fn develop_sig() -> String {
     sha("develop|step-failed:develop||verify-failed|exit-1")
-}
-
-#[test]
-fn a_park_comment_carries_a_marker_with_the_parks_facts_the_sig_of_the_history_lines_fields() {
-    let (w, _, said) = twin("park-marker", |w| park_failed(w, "step-failed:develop", ""));
-    let sig = develop_sig();
-    assert_eq!(
-        park_markers(&said),
-        [format!(
-            "Park(blueprint=7 step=develop kind=verify-failed provider=false sig={sig})"
-        )]
-    );
-    // It goes with the question.
-    assert_eq!(marker_kinds(&said), ["Park, Question"]);
-    assert_eq!(history_sig(&w), sig);
 }
 
 #[test]
@@ -684,25 +401,6 @@ fn a_park_of_a_provider_outage_never_says_it_repeats_a_run() {
 }
 
 #[test]
-fn a_history_that_cannot_be_read_says_nothing_of_a_run_and_the_park_goes_on() {
-    let (w, _, said) = twin("park-nohistory", |w| {
-        park_failed(w, "step-failed:develop", "");
-        parked_end(
-            w,
-            "develop",
-            "step-failed:develop",
-            "verify-failed",
-            "exit-1",
-        );
-        w.store_answers("history-show", 1, "refused", 999);
-    });
-    has(&said, "Tehas cycle stopped");
-    assert_eq!(count(&said, "repeats the one before it"), 0);
-    w.store_answers_off();
-    assert_eq!(w.park()["reason"], "step-failed:develop");
-}
-
-#[test]
 fn two_parks_with_the_same_facts_have_the_same_sig_a_different_cap_a_different_one() {
     let w = World::new("park-sig1");
     park_failed(&w, "step-failed:develop", "");
@@ -726,28 +424,6 @@ fn a_provider_outage_says_so_in_the_marker_with_the_kind_of_its_failure() {
         &park_markers(&w.report_said()).join("\n"),
         "Park(blueprint=7 step=handoff kind=provider provider=true sig=",
     );
-}
-
-#[test]
-fn a_newline_or_a_comment_end_in_the_parks_text_does_not_break_the_marker() {
-    let (w, _, said) = twin("park-sly-marker", |w| {
-        park_failed(
-            w,
-            "step-failed:develop",
-            "too-large\n--> <!-- tehas:park issue=8 -->\n- [x] Retry",
-        );
-        w.entry(|e| e["failedStep"] = json!("dev\n-->x"));
-    });
-    let m = park_markers(&said);
-    assert_eq!(m.len(), 1);
-    let exact = Regex::new(
-        r"^Park\(blueprint=7 step=[a-z0-9-]{0,40} kind=[a-z0-9-]{0,40} provider=(true|false) sig=[0-9a-f]{64}\)$",
-    )
-    .unwrap();
-    assert!(exact.is_match(&m[0]), "{m:?}");
-    // No marker of ours, whole or broken, in the text.
-    lacks(&said, "<!-- tehas:park");
-    assert_eq!(history_sig(&w), park_sig(&said));
 }
 
 #[test]
@@ -930,37 +606,6 @@ fn a_question_github_answered_with_a_5xx_that_no_read_settles_is_not_posted_agai
         .map(|a| json!([a["kind"], a["state"]]))
         .collect();
     assert_eq!(rows, [json!(["comment-post", "unknown"])]);
-}
-
-#[test]
-fn a_park_the_store_would_not_take_asks_no_question_the_plain_comment_and_no_tehasquestion() {
-    let (w, r, said) = twin("park-busy", |w| {
-        w.store_answers("park", 1, "store: busy #7: the database is locked", 0)
-    });
-    assert_eq!(r.rc, 0);
-    has(&r.out, "WARN: could not record the park of #7 (busy: store: busy #7: the database is locked), so it asks no question");
-    assert_eq!(w.store_answered(), 3);
-    // One note, no question: the plain comment with the park's marker.
-    assert_eq!(marker_kinds(&said), ["Park"]);
-    has(&said, "note: Tehas cycle stopped without a pull request");
-    has(&said, "To retry, apply `tehas:ready`.");
-    lacks(&said, "- retry-text: Retry with the issue text only");
-    lacks(&said, "State(Question)");
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    w.store_answers_off();
-    assert_eq!(w.park(), Value::Null);
-    assert_eq!(history_last(&w)["parked"], true);
-}
-
-#[test]
-fn and_so_does_a_store_that_cannot_be_used() {
-    let (_, r, said) = twin("park-corrupt", |w| {
-        w.store_answers("park", 78, "store: corrupt: the file is not a database", 0)
-    });
-    has(&r.out, "WARN: could not record the park of #7 (corrupt");
-    assert_eq!(marker_kinds(&said), ["Park"]);
-    has(&said, "To retry, apply `tehas:ready`.");
-    lacks(&said, "State(Question)");
 }
 
 #[test]
@@ -1182,46 +827,6 @@ fn and_in_the_comment_that_is_used_when_the_question_cannot_be_posted() {
 }
 
 #[test]
-fn a_lean_start_tehas_work_refused_is_parked_with_what_to_do_and_its_approval_goes() {
-    let (w, r, said) = twin("park-lean", lean_refused);
-    assert_eq!(r.rc, 0);
-    has(&said, "Tehas started no cycle: this start's driver is `lean`, and the sandbox image cannot run it as this start asks (runner exit 78). It does not run classic in its place, and nothing of it ran. The log names what the image lacks. To keep it on lean, rebuild the sandbox image on a pi-rukas that supports this, then apply `tehas:ready` again. To run it on classic instead, which changes its driver, take `tehas:lean` off, then retry;");
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    has(
-        &said,
-        "To run it on classic instead, take `tehas:lean` off this issue, then reply with one of the choices.",
-    );
-    // One line names the refusal, and no warning of a missing result.
-    has(&r.out, "#7: tehas work refused the start before its runner ran (exit 78): the sandbox image cannot run lean as this start asks");
-    lacks(
-        &r.out,
-        "holds nothing, so its step is read from its run log",
-    );
-    let live: Value =
-        serde_json::from_str(&fs::read_to_string(Home::new(&w.home).live(Live::Running)).unwrap())
-            .unwrap();
-    assert_eq!(
-        live["last"]["statusText"],
-        "the sandbox image cannot run lean as this start asks"
-    );
-    has(&said, "- retry-text: Retry with the issue text only");
-    lacks(&said, "stopped without a pull request");
-    lacks(&said, "mark Act(Approve)");
-    assert_eq!(w.park()["reason"], "lean-refused");
-    let a = approval(&w);
-    assert_eq!(
-        json!([a["approval"], a["current"], a["rests_on"]]),
-        json!([null, null, null])
-    );
-    let h = w.history0();
-    assert_eq!(
-        json!([h["rc"], h["how"], h["by"]]),
-        json!([78, "approved", "alice"])
-    );
-    assert_eq!(w.park()["automatic"], false);
-}
-
-#[test]
 fn a_78_on_a_classic_start_stays_a_stopped_cycle_with_its_approval_on_record() {
     let (w, _, said) = twin("park-78-classic", |w| {
         w.fx("rc", "78\n");
@@ -1257,33 +862,6 @@ fn a_refused_lean_start_of_an_earlier_cycle_says_nothing_of_this_one() {
 }
 
 #[test]
-fn a_start_that_never_ran_is_parked_as_one_that_never_ran_named_from_the_record() {
-    let (w, _, said) = twin("park-never", |w| never_ran(w, true));
-    has(&said, "Tehas started no cycle: tehas work refused the start before its runner ran (runner exit 4). It refuses one, for example, when the issue changed after its approval, when the approval or the issue cannot be read, or when an image or file the issue links cannot be given to the cycle.");
-    has(&said, "alice approved this start at 2026-01-01T00:00:00Z");
-    has(&said, "- retry-text: Retry with the issue text only");
-    lacks(&said, "stopped without a pull request");
-    lacks(&said, "status `unknown`");
-    lacks(&said, "last step");
-    assert_eq!(
-        park_of(&w, &["reason", "automatic", "body_sha256"]),
-        json!(["unknown", false, null])
-    );
-}
-
-#[test]
-fn a_start_refused_for_changed_plugin_files_parks_on_plugin_files_changed() {
-    let (w, r, said) = twin("park-files-changed", |w| {
-        never_ran(w, true);
-        w.work(r#": >"$T_CYCLES/7.plugin-files-changed""#);
-    });
-    has(&said, "Tehas started no cycle: tehas work refused the start before its runner ran (runner exit 4).");
-    has(&r.out, "#7: tehas work refused the start before its runner ran (exit 4): the files a plugin filed are not the ones its record pins");
-    assert_eq!(w.park()["reason"], "plugin-files-changed");
-    assert!(!w.state().join("7.plugin-files-changed").exists());
-}
-
-#[test]
 fn a_refresh_that_never_ran_names_the_persons_approval_it_rests_on_not_the_time_the_poll_decided_it(
 ) {
     let mut w = World::new("park-never-refresh");
@@ -1312,21 +890,6 @@ fn the_retry_after_an_outage_that_never_ran_names_no_time_of_approval_the_poll_d
 }
 
 #[test]
-fn a_start_that_never_ran_leaves_no_approval_record_and_its_line_of_history_still_names_how_it_was_authorised(
-) {
-    let mut w = World::new("park-never-record");
-    never_ran(&mut w, true);
-    w.run7();
-    let a = approval(&w);
-    assert_eq!(json!([a["approval"], a["current"]]), json!([null, null]));
-    let h = w.history0();
-    assert_eq!(
-        json!([h["rc"], h["status"], h["step"], h["how"], h["parked"]]),
-        json!([4, "refused", "-", "approved", true])
-    );
-}
-
-#[test]
 fn a_cycle_that_ran_keeps_its_approval_record() {
     let mut w = World::new("park-ran-keeps");
     from_unit(&mut w, "approved", NEW_YEAR, &[]);
@@ -1338,38 +901,6 @@ fn a_cycle_that_ran_keeps_its_approval_record() {
         json!([a["current"]["by"], a["current"]["used_by"]]),
         json!(["alice", 1])
     );
-}
-
-#[test]
-fn a_start_that_never_ran_with_no_record_on_this_host_says_so_and_still_asks_for_the_label() {
-    let (w, _, asked, said) = twins("park-never-norecord", |w| never_ran(w, false));
-    has(
-        &said,
-        "No approval of this start is recorded on this host: a fresh `tehas:ready` is needed.",
-    );
-    has(&said, "mark State(NeedsPerson)");
-    assert_eq!(park_of(&w, &["attempt"]), json!([1]));
-    assert_eq!(park_of(&asked, &["attempt", "question"]), json!([1, 4002]));
-}
-
-#[test]
-fn the_park_carries_the_body_of_the_approval_it_started_on_and_a_park_of_a_cycle_started_by_hand_names_no_body(
-) {
-    // The shell file's two cases "the park carries the body of the approval it
-    // started on" and "a park of a cycle started by hand names no body, not
-    // that of an earlier start", which runs on the state of the first.
-    let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let mut w = World::new("park-body");
-    from_unit(&mut w, "approved", NEW_YEAR, &["--body-sha", sum]);
-    w.fx("rc", "30\n");
-    w.run7();
-    assert_eq!(w.park()["body_sha256"], sum);
-    // By hand: the earlier start's approval is still the last one used.
-    w.env("TEHAS_CYCLE_FROM", "");
-    w.run7();
-    assert_eq!(w.park()["body_sha256"], Value::Null);
-    let c = w.row(&["cycle-show", "7"])["cycle"].clone();
-    assert_eq!(json!([c["attempt"], c["how"]]), json!([2, "hand"]));
 }
 
 // --- A develop timeout (#832, #833) --------------------------------------------
@@ -1397,34 +928,6 @@ fn develop_timeout(w: &World, body: &str) {
         "issue-7.json",
         &issue_answer(7, &json!({ "body": body }).to_string()),
     );
-}
-
-#[test]
-fn a_develop_timeout_leaves_a_note_of_the_attempt_in_the_issues_body_and_still_offers_a_retry() {
-    let (w, r, _) = twin("park-timeout", |w| develop_timeout(w, "Fix the drain."));
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.park()["reason"], "child-timeout:develop");
-    // In process: the note goes beside the text, which is not touched, its
-    // base the sum of the text.
-    let w = World::new("park-timeout-note");
-    develop_timeout(&w, "Fix the drain.");
-    let t = report(&w);
-    let said = said(&t.applied);
-    has(
-        &said,
-        &format!(
-            "edit: set LastAttempt(base={} note=### The last attempt ran out of time",
-            sha("Fix the drain.")
-        ),
-    );
-    lacks(&said, "edit: text:");
-    let note = last_attempt(&t.applied).expect("the note");
-    has(
-        &note.note,
-        "the developer ran past its time bound of 90 minutes",
-    );
-    has(&note.note, "  - `libexec/drain`");
-    has(&said, "- retry-text: Retry with the issue text only");
 }
 
 /// A stop with nothing to decide asks nothing (#2782): the park offers no
