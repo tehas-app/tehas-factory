@@ -4,13 +4,16 @@ use crate::common::SESSIONS_SHAPE;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
+use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
+use tehas_ports::fake::{FakeSite, World};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tehas-mcp");
 const K1: &str = "abcdefghijklmnopqrstuvwxyz012345";
@@ -24,6 +27,47 @@ fn fixture(name: &str) -> String {
         .join(name)
         .display()
         .to_string()
+}
+
+/// The provider a spawned server is served with: the ports' fake on the
+/// server's own caller socket, in a home whose libexec holds `tehas-adapter`
+/// and whose environment names the socket directory. It is what the host's
+/// own units give the server on a host, so the server reads its ports from
+/// the served fake and runs no program of a provider. Dropped with the
+/// server it stands beside.
+struct Provider {
+    _served: Served,
+    _home: TestDir,
+    sock: (&'static str, PathBuf),
+}
+
+impl Provider {
+    fn new(name: &str) -> Provider {
+        let world = World::new().named("acme/widget");
+        let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the fake serves");
+        let home = TestDir::new(&format!("mcp-{name}-home"));
+        std::fs::create_dir_all(home.join("libexec")).unwrap();
+        std::fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
+        let (var, dir) = served.env();
+        let sock = (var, dir.to_path_buf());
+        Provider {
+            _served: served,
+            _home: home,
+            sock,
+        }
+    }
+
+    /// The settings a spawned server needs to reach this provider: its socket
+    /// directory and home, the adapter named on, and the two settings that
+    /// could take the server off the served provider named off too, so no
+    /// setting of the run's environment reaches the child.
+    fn give(&self, c: &mut Command) {
+        c.env(self.sock.0, &self.sock.1)
+            .env("TEHAS_HOME", self._home.path())
+            .env(tehas_core::features::TEST_VAR, "adapter")
+            .env_remove("TEHAS_ADAPTER")
+            .env_remove("TEHAS_ADAPTER_UPSTREAM");
+    }
 }
 
 fn run_once(keys: Option<&str>, args: &[&str]) -> (i32, String) {
@@ -60,11 +104,12 @@ fn the_outsource_flag_is_an_unknown_argument() {
 /// of one of the two must not inherit the other from the environment of the
 /// run, so both are named every time.
 fn run_once_with(keys: Option<&str>, dashboard: Option<&str>, args: &[&str]) -> (i32, String) {
+    let provider = Provider::new("run");
     let mut c = Command::new(BIN);
     c.args(args)
-        .env("TEHAS_TEST_GH_STUB", "1")
         .env_remove("TEHAS_MCP_KEYS")
         .env_remove("TEHAS_MCP_DASHBOARD_KEYS");
+    provider.give(&mut c);
     if let Some(k) = keys {
         c.env("TEHAS_MCP_KEYS", k);
     }
@@ -83,6 +128,9 @@ struct Server {
     port: u16,
     log: BufReader<ChildStderr>,
     first: String,
+    // Kept alive beside the child: the served fake the server reads its
+    // ports from, and the home that installs the adapter host.
+    _provider: Provider,
 }
 
 impl Server {
@@ -124,6 +172,7 @@ impl Server {
         dashboard: Option<&str>,
         set: Option<(&str, &str)>,
     ) -> Self {
+        let provider = Provider::new("server");
         let mut command = Command::new(BIN);
         command
             .args([
@@ -140,8 +189,8 @@ impl Server {
             ])
             .args(extra)
             .env("TEHAS_MCP_KEYS", keys)
-            .env("TEHAS_TEST_GH_STUB", "1")
             .stderr(Stdio::piped());
+        provider.give(&mut command);
         // The second list, when the test has one. Both settings are named to
         // the child every time, so a server of one list never inherits the
         // other from the environment of the run.
@@ -172,6 +221,7 @@ impl Server {
             port,
             log,
             first,
+            _provider: provider,
         }
     }
 
@@ -1249,7 +1299,9 @@ fn the_events_answer_hides_each_line_of_a_secret_value() {
 
 #[test]
 fn a_bad_line_of_sums_is_78_and_not_printed() {
-    let out = Command::new(BIN)
+    let provider = Provider::new("mask");
+    let mut command = Command::new(BIN);
+    command
         .args([
             "--live",
             "/x",
@@ -1263,10 +1315,9 @@ fn a_bad_line_of_sums_is_78_and_not_printed() {
             "v1",
         ])
         .env("TEHAS_MCP_KEYS", K1)
-        .env("TEHAS_MCP_MASK", "secretword 9:zz")
-        .env("TEHAS_TEST_GH_STUB", "1")
-        .output()
-        .unwrap();
+        .env("TEHAS_MCP_MASK", "secretword 9:zz");
+    provider.give(&mut command);
+    let out = command.output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(78), "{err}");
     assert!(err.contains("TEHAS_MCP_MASK"), "{err}");
