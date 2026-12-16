@@ -21,7 +21,8 @@ use tehas_ports::{At, Filter, Site};
 
 use super::sent_tests::common::{component, full, shim, temp, Kind, C};
 use super::table_tests::{
-    given, held, loaded, operations_file, persisted, sample, table_file, Op, ENDPOINT, REPO,
+    corpus_reach, given, held, loaded, operations_file, persisted, sample, table_file, Op,
+    ENDPOINT, REPO,
 };
 use super::{
     instance, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table, COMPONENT_PIN,
@@ -145,7 +146,14 @@ fn the_gates_repository_is_the_instances() {
     let route = persisted("SearchCount", &[("q", "text(255)", "argument")]);
     let table = table_file(&[route], &[("tickets.count", &["SearchCount"])]);
     let ops = operations_file(&[Op::of("SearchCount")]);
-    let t = Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("loads");
+    let t = Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        Some(&corpus_reach()),
+        Some(REPO),
+    )
+    .expect("loads");
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);
     for (q, sends) in [
@@ -185,7 +193,10 @@ fn a_refused_table_holds_the_adapter_with_its_reason() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
-    let open = || Runtime::open_for(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    let open = || {
+        Runtime::open_for(&wasm, "p", "i", &[], Some(REPO), Some(corpus_reach()))
+            .expect("the engine starts")
+    };
     let rt = open();
     assert_eq!(rt.held(), None);
     assert!(rt.table.is_none(), "no table is installed");
@@ -221,7 +232,10 @@ fn a_table_file_that_is_a_link_or_past_its_cap_holds_the_adapter() {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
-    let open = || Runtime::open_for(&wasm, "p", "i", &[], Some(REPO)).expect("the engine starts");
+    let open = || {
+        Runtime::open_for(&wasm, "p", "i", &[], Some(REPO), Some(corpus_reach()))
+            .expect("the engine starts")
+    };
     fs::create_dir_all(dir.0.join("dist")).expect("dist is made");
     let (table, ops) = sample();
     let routes = dir.0.join("dist/routes.json");
@@ -261,7 +275,14 @@ fn what_is_table() -> Table {
     );
     let table = table_file(&[route], &[("tickets.what_is", &["BoardOnePull"])]);
     let ops = operations_file(&[Op::of("BoardOnePull")]);
-    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+    Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        Some(&corpus_reach()),
+        Some(REPO),
+    )
+    .expect("the table loads")
 }
 
 /// A call through the real shim begins the gate with its port method's
@@ -329,7 +350,10 @@ fn a_host_without_tehas_repo_holds_the_adapter_with_its_reason() {
     let (table, ops) = sample();
     fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
     fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
-    let open = |repo| Runtime::open_for(&wasm, "p", "i", &[], repo).expect("the engine starts");
+    let open = |repo| {
+        Runtime::open_for(&wasm, "p", "i", &[], repo, Some(corpus_reach()))
+            .expect("the engine starts")
+    };
     for (repo, reason) in [
         (None, "TEHAS_REPO is not set"),
         (Some("widgets"), "TEHAS_REPO widgets is not owner/name"),
@@ -400,8 +424,18 @@ fn the_routes_file_of_the_vetted_hash_loads() {
     fs::write(dir.0.join("dist/routes.json"), &table).expect("written");
     fs::write(dir.0.join("dist/operations.json"), &ops).expect("written");
     let sha = tehas_core::sum::sha256_hex(table.as_bytes());
-    let rt = Runtime::open_held(&wasm, "p", "i", &[], Some(REPO), Held::Hash(sha))
-        .expect("the engine starts");
+    let rt = Runtime::open_held(
+        &wasm,
+        "p",
+        "i",
+        &[],
+        Some(REPO),
+        Held::Hash {
+            sha,
+            reach: Some(corpus_reach()),
+        },
+    )
+    .expect("the engine starts");
     assert_eq!(rt.held(), None);
     assert!(rt.table.is_some(), "the table of the vetted hash is loaded");
 }
@@ -420,6 +454,12 @@ fn pinned_release(wasm_sha: &str, routes_sha: &str) -> (String, Vec<u8>) {
         .expect("the entry is an object");
     entry["routes_sha256"] = serde_json::json!(routes_sha);
     entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(wasm_sha);
+    // The entry holds the reach the host loads the table under and the
+    // gate judges its calls against: the laws' own reach.
+    entry.insert(
+        "reach".to_string(),
+        serde_json::to_value(corpus_reach()).expect("the reach writes"),
+    );
     (pin, all.to_string().into_bytes())
 }
 
@@ -604,7 +644,7 @@ fn a_release_host_with_no_routes_file_loads_a_component_off_the_pin() {
 #[test]
 fn the_release_gives_the_host_a_routes_hash() {
     let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
-    let sha = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, &pinned.component)
+    let (sha, _) = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, &pinned.component)
         .expect("the release's pin and entry stand together");
     assert_eq!(sha.len(), 64, "{sha}");
     assert!(
@@ -855,7 +895,7 @@ fn a_revoked_default_entry_falls_back_and_none_left_holds_the_adapter() {
     // A revoked newer sibling: the release's own entry is the newest
     // that is not revoked, and it gives the host its routes hash.
     let siblings = entries_with_sibling(&"f".repeat(40), "2026-12-20T00:00:00Z", "revoked");
-    let sha = release_routes_sha256(COMPONENT_PIN, &siblings, &pinned.component)
+    let (sha, _) = release_routes_sha256(COMPONENT_PIN, &siblings, &pinned.component)
         .expect("the newest entry that is not revoked runs");
     assert_eq!(sha.len(), 64, "{sha}");
     // With none left, the hold names the cause.
@@ -886,7 +926,7 @@ fn an_expired_default_list_keeps_the_routes_hash_of_its_entry() {
         .expect("the entry gives a routes hash")
         .to_string();
     all["entries"][0]["expires"] = serde_json::json!("2020-01-01T00:00:00Z");
-    let sha = release_routes_sha256(
+    let (sha, _) = release_routes_sha256(
         COMPONENT_PIN,
         &all.to_string().into_bytes(),
         &pinned.component,

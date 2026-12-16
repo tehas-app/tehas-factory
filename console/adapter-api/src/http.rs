@@ -7,21 +7,32 @@
 //! sending keep their cap (`Limits::unsent`): past it each is answered
 //! `cut`, and only the first of those is recorded, as held.
 //!
-//! On a graphql route the adapter sends no document and no variable: its
-//! body is one JSON object of an `operation`, the name of a persisted
-//! operation one of the call's routes sends, and `variables`, an empty
-//! object. The host sends the text it holds for that name with every
-//! variable filled, the repository from the instance and the others from
-//! the port call's typed arguments, each held to its type first, and
+//! The gate judges every call against the grant's reach: the roots and
+//! exact rows the adapter may reach, the one persisted document, the
+//! search rule and the authored shape it writes back to, all said once in
+//! tehas's words by `tehas_ports::Reach`. A grant of no reach keeps those
+//! rules inert: no reach, no rows, no endpoint, no search and no authored
+//! write to hold.
+//!
+//! On a graphql route the adapter sends no document: its body is one JSON
+//! object of an `operation`, the name of a persisted operation one of the
+//! call's routes sends, and `variables`: the adapter's own typed
+//! variables, each name of the operation's that the reach lets it give,
+//! every other variable filled by the host. The host sends the text it
+//! holds for that name with every variable filled, the repository from
+//! the instance, the others from the port call's typed arguments or the
+//! adapter's given values, each held to its declared type first, and
 //! refuses any other body before its first byte: a batch, a document, a
-//! name the call does not send, a variable of any name, or a search
-//! string that asks more than the instance's repository. A body past the
-//! adapter's own cap, or the cap of every route it may name, is refused
-//! before it is read. A route of no persisted operation never sends to
-//! the GraphQL endpoint, and a request or a redirect onto a REST search
-//! is held to the same search rule: its `q` names the instance's
-//! repository once. A gate of no repository begins no call with a
-//! search route.
+//! name the call does not send, a variable the adapter may not give, a
+//! value outside its type, or a search string that asks more than the
+//! instance's repository. A body past the adapter's own cap, or the cap
+//! of every route it may name, is refused before it is read. A route of
+//! no persisted operation never sends to the GraphQL endpoint, and a
+//! request or a redirect onto a REST search is held to the reach's own
+//! search rule: its key names the instance's repository once. A gate of
+//! no repository begins no call with a search route, and a call that
+//! edits an authored document on a reach that holds no authored row never
+//! begins.
 //!
 //! The gate holds a comment write to what GitHub answered, not to what
 //! the adapter claims. During the call that edits a comment it records,
@@ -73,12 +84,12 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use tehas_ports::{Sent, Token};
+use tehas_ports::{Authored, Reach, Search, Sent, Token};
 use url::Url;
 
 use crate::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use crate::bindings::tehas::adapter::outcome as w;
-use grant::{Body, Call, Credential, Grant, Limits, Route, Type, Var};
+use grant::{adapter_ok, writes, Body, Call, Credential, Grant, Limits, Route, Type, Var};
 use wire::{Cause, Decision, Fault, Keys, Outgoing, Record, Stamp, Wire};
 
 /// The request gate of one adapter instance, for one pass.
@@ -160,23 +171,6 @@ struct Author {
     bot: bool,
 }
 
-/// A comment answer, read as the typed shape it is: the comment's own id
-/// and, where GitHub names an author, that account's id and type (a
-/// ghost account names none). The gate reads no other field, and makes
-/// no untyped value of the body.
-#[derive(serde::Deserialize)]
-struct CommentBody {
-    id: u64,
-    user: Option<CommentAuthor>,
-}
-
-#[derive(serde::Deserialize)]
-struct CommentAuthor {
-    id: u64,
-    #[serde(rename = "type")]
-    kind: String,
-}
-
 /// Every route of the call in flight that names one request's filled
 /// path, by index, and the class they share: the class the request is
 /// charged as, whichever route the adapter asked by name. `begin` refuses
@@ -246,34 +240,34 @@ struct Built {
 
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];
 
-/// The two plain segments that say a filled path is a comment's: the
-/// shape ends in these words and a canonical id. The gate's own knowledge
-/// of the supplier, as the search rule's and the endpoint's are, and the
-/// one place the shape is written.
-const COMMENT_WORDS: [&str; 2] = ["issues", "comments"];
-
-/// The port method whose comment write the gate holds to the author
-/// GitHub's answer named. The name is the shim's own entry, which the
+/// The port method whose comment write the gate holds to the author the
+/// supplier's answer named. The name is the shim's own entry, which the
 /// host hands the gate as the call begins, never a word of the plugin.
 const EDIT_COMMENT: &str = "blueprint-writes.edit_comment";
 
 /// The most bytes of the adapter's body on a graphql route: an
-/// operation's name and an empty object, read before any route's cap.
-const ADAPTER_BODY: usize = 256;
+/// operation's name and its typed variables, read before any route's cap.
+const ADAPTER_BODY: usize = 4096;
 
 /// The graphql route of `routes` a request's `body` names, and the body
 /// the host sends for it: the route's operation, its text and name, and
 /// every variable the route fills. The adapter's body is one JSON object
-/// of `operation`, a string, and `variables`, an empty object. `Body` for
-/// any other: none, an array (a batch), a document, a field besides those
-/// two, `variables` left out or holding any variable; for an argument not
-/// of its type; or for a search string ([`searched`]) that is not
-/// [`one_repository`] of `repository`, or with no repository. `Route` for
-/// a name no route of `routes` sends.
+/// of `operation`, a string, and `variables`: its own typed variables,
+/// each name the reach lets the adapter give of `op` and `reach`, each
+/// value of the declared type before any effect. `Body` for any other:
+/// none, an array (a batch), a document, a field besides those two,
+/// `variables` left out, a name that is no variable the adapter may give
+/// (which the reach's own rule [`adapter_ok`] holds, the rule the route
+/// table read by `persisted_ok`); a required variable left out; an
+/// argument not of its type; or for a search string (the reach's search
+/// rule `search`) that is not one of its `one_repository` of
+/// `repository`, or with no repository. `Route` for a name no route of
+/// `routes` sends.
 fn operation_body<'a>(
     mut routes: impl Iterator<Item = &'a Route>,
     body: Option<&[u8]>,
     repository: Option<&str>,
+    reach: Option<&Reach>,
 ) -> Result<(&'a Route, Vec<u8>), Rule> {
     use serde_json::Value;
     let Some(Value::Object(mut top)) = body.and_then(|b| serde_json::from_slice(b).ok()) else {
@@ -282,12 +276,12 @@ fn operation_body<'a>(
     let Some(Value::String(name)) = top.remove("operation") else {
         return Err(Rule::Body);
     };
-    // The host fills every variable: the adapter's object is empty, and
-    // never left out.
+    // The host fills every variable the adapter may not give: its object
+    // holds its own alone, and is never left out.
     let Some(Value::Object(given)) = top.remove("variables") else {
         return Err(Rule::Body);
     };
-    if !given.is_empty() || !top.is_empty() {
+    if !top.is_empty() {
         return Err(Rule::Body);
     }
     let Some((r, op)) = routes.find_map(|r| {
@@ -301,6 +295,17 @@ fn operation_body<'a>(
     let Some(searches) = &op.searches else {
         return Err(Rule::Body);
     };
+    // Every given name is a variable of the operation the reach lets the
+    // adapter give, judged by the same rule the grant's half holds.
+    for k in given.keys() {
+        let adapter = match r.vars.iter().find(|(n, _)| n == k).map(|(_, v)| v) {
+            Some(Var::Adapter(ty)) | Some(Var::Adapters(ty)) => adapter_ok(op, reach, k, *ty),
+            _ => false,
+        };
+        if !adapter {
+            return Err(Rule::Body);
+        }
+    }
     let typed = |v: &str, ty: Type| {
         if !rules::typed(v, ty) {
             return Err(Rule::Body);
@@ -310,6 +315,17 @@ fn operation_body<'a>(
             Type::Bool => Value::Bool(v == "true"),
             _ => Value::String(v.to_string()),
         })
+    };
+    // A value the adapter gives, of the type the route holds: a number, a
+    // truth or text, each of its type before it is filled into the body.
+    let given_of = |v: &Value, ty: Type| -> Result<Value, Rule> {
+        let text = match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) if ty == Type::Number => n.to_string(),
+            Value::Bool(b) if ty == Type::Bool => b.to_string(),
+            _ => return Err(Rule::Body),
+        };
+        typed(&text, ty)
     };
     let mut vars = serde_json::Map::new();
     for (k, v) in &r.vars {
@@ -323,13 +339,37 @@ fn operation_body<'a>(
                     .map(|v| typed(v, *ty))
                     .collect::<Result<_, _>>()?,
             ),
-            Var::Intent(_) | Var::Adapter(_) => return Err(Rule::Body),
+            Var::Intent(_) => return Err(Rule::Body),
+            Var::Adapter(ty) | Var::Adapters(ty) => {
+                let list = matches!(v, Var::Adapters(_));
+                match given.get(k.as_str()) {
+                    Some(x) if list => {
+                        let items = x.as_array().ok_or(Rule::Body)?;
+                        Value::Array(
+                            items
+                                .iter()
+                                .map(|x| given_of(x, *ty))
+                                .collect::<Result<_, _>>()?,
+                        )
+                    }
+                    Some(x) => given_of(x, *ty)?,
+                    None => {
+                        let required = op.variables.iter().any(|(n, t)| n == k && t.ends_with('!'));
+                        if required {
+                            return Err(Rule::Body);
+                        }
+                        Value::Null
+                    }
+                }
+            }
         };
         vars.insert(k.clone(), value);
     }
+    let search = reach.and_then(|r| r.search.as_ref());
     for k in searches {
         match (vars.get(k), repository) {
-            (Some(Value::String(q)), Some(repo)) if one_repository(q, repo) => {}
+            (Some(Value::String(q)), Some(repo))
+                if search.is_some_and(|s| s.one_repository(q, repo)) => {}
             _ => return Err(Rule::Body),
         }
     }
@@ -343,23 +383,23 @@ fn operation_body<'a>(
         .map_err(|_| Rule::Body)
 }
 
-include!("http/search_rule.rs");
-
 // The fuzz bodies (#3352) drive the two readers of a graphql route as the
-// gate calls them: the body reader and the search rule. Under the default
-// build both stay private to this module, as they were.
+// gate calls them: the body reader and the search rule, on the reach's
+// own words. Under the default build both stay private to this module,
+// as they were.
 #[cfg(any(feature = "fuzzing", test))]
 pub(crate) fn fuzz_operation_body<'a>(
     routes: impl Iterator<Item = &'a Route>,
     body: Option<&[u8]>,
     repository: Option<&str>,
+    reach: Option<&Reach>,
 ) -> Result<(&'a Route, Vec<u8>), Rule> {
-    operation_body(routes, body, repository)
+    operation_body(routes, body, repository, reach)
 }
 
 #[cfg(any(feature = "fuzzing", test))]
-pub(crate) fn fuzz_one_repository(q: &str, repo: &str) -> bool {
-    one_repository(q, repo)
+pub(crate) fn fuzz_one_repository(search: &Search, q: &str, repo: &str) -> bool {
+    search.one_repository(q, repo)
 }
 
 /// The segments of `path`, each percent-decoded, lossily, in lowercase.
@@ -390,29 +430,68 @@ fn plain_segments(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `path` is the GraphQL endpoint: its last segment, decoded,
-/// names it. Only a persisted operation's route sends there.
-fn documents(path: &str) -> bool {
-    plain_segments(path.trim_end_matches('/'))
-        .last()
-        .is_some_and(|s| names(s, "graphql"))
+/// Whether a path segment, decoded, is `word` in any case, or starts so
+/// before a character no name holds: `search;x` is a search's segment.
+fn names(s: &str, word: &str) -> bool {
+    s.get(..word.len())
+        .is_some_and(|h| h.eq_ignore_ascii_case(word))
+        && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The comment id of a filled `path` of the comment shape: Some(Ok(n))
-/// where its segments end in the two comment words and a canonical
-/// decimal id, Some(Err(())) where they end in the words and a segment
-/// that is no such id, and None where the shape is another's. A trailing
-/// slash reads as absent, and a segment reads percent-decoded and in any
-/// case, as the supplier may serve either spelling: a write cannot reach
-/// the comment by a verb, a case or an escape the rule does not see.
-fn comment_of(path: &str) -> Option<Result<u64, ()>> {
+/// The word of the GraphQL endpoint, as the reach's persisted document
+/// spells its path's last segment. None where the reach names no
+/// document, which leaves the endpoint unnamed.
+fn endpoint_word(reach: Option<&Reach>) -> Option<String> {
+    Some(
+        reach?
+            .persisted
+            .as_ref()?
+            .path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|w| !w.is_empty())?
+            .to_string(),
+    )
+}
+
+/// Whether `path` is the GraphQL endpoint: its last segment, decoded,
+/// names the reach's persisted document. Only a persisted operation's
+/// route sends there, and a gate of no reach names no endpoint.
+fn documents(reach: Option<&Reach>, path: &str) -> bool {
+    let Some(word) = endpoint_word(reach) else {
+        return false;
+    };
+    plain_segments(path.trim_end_matches('/'))
+        .last()
+        .is_some_and(|s| names(s, &word))
+}
+
+/// The comment id of a filled `path` of the authored shape `authored`
+/// holds: Some(Ok(n)) where its segments end in the two words before the
+/// authored path's id variable and a canonical decimal id, Some(Err(()))
+/// where they end in the words and a segment that is no such id, and
+/// None where the shape is another's, or the reach holds no authored
+/// row. A trailing slash reads as absent, and a segment reads
+/// percent-decoded and in any case, as the supplier may serve either
+/// spelling: a write cannot reach the comment by a verb, a case or an
+/// escape the rule does not see.
+fn comment_of(authored: Option<&Authored>, path: &str) -> Option<Result<u64, ()>> {
+    let a = authored?;
+    let words: Vec<&str> = a
+        .path
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if words.len() < 3 || !words.last()?.starts_with('{') {
+        return None;
+    }
     let segs = plain_segments(path.trim_end_matches('/'));
     let n = segs.len();
     if n < 3
-        || !segs[n - 3..n - 1]
-            .iter()
-            .map(String::as_str)
-            .eq(COMMENT_WORDS)
+        || !names(&segs[n - 3], words[words.len() - 3])
+        || !names(&segs[n - 2], words[words.len() - 2])
     {
         return None;
     }
@@ -436,14 +515,20 @@ fn comment_of(path: &str) -> Option<Result<u64, ()>> {
 /// of one that read no author, is refused. The read's last segment is
 /// the id, compared as a number; the write's own spelling is held
 /// canonical by [`comment_of`] alone.
-fn author_rule(f: &InFlight, method: &str, origin: &str, path: &str) -> Option<Rule> {
-    let written = comment_of(path)?;
+fn author_rule(
+    f: &InFlight,
+    authored: Option<&Authored>,
+    method: &str,
+    origin: &str,
+    path: &str,
+) -> Option<Rule> {
+    let written = comment_of(authored, path)?;
     if method == "GET" || method == "HEAD" {
         return None;
     }
     let segs = plain_segments(path.trim_end_matches('/'));
     let held = f.call.method == EDIT_COMMENT
-        && method == "PATCH"
+        && authored.is_some_and(|a| method == a.write)
         && written.is_ok_and(|n| {
             f.edit.as_ref().is_some_and(|e| {
                 e.bot.is_some_and(|bot| {
@@ -461,50 +546,61 @@ fn author_rule(f: &InFlight, method: &str, origin: &str, path: &str) -> Option<R
     (!held).then_some(Rule::Route)
 }
 
-/// Whether a route of `call` searches: its path reaches a search, or its
-/// operation's text has one.
-fn searches(call: &Call) -> bool {
+/// Whether a route of `call` searches: its path reaches a search of the
+/// reach's, or its operation's text has one.
+fn searches(call: &Call, reach: Option<&Reach>) -> bool {
+    let search = reach.and_then(|r| r.search.as_ref());
     call.routes.iter().any(|r| {
-        searching(&r.path)
+        searching(search, &r.path)
             || r.persisted
                 .as_ref()
-                .is_some_and(|o| o.searches.as_ref().is_none_or(|s| !s.is_empty()))
+                .is_some_and(|o| o.searches.as_ref().is_some_and(|s| !s.is_empty()))
     })
 }
 
-/// Whether `path` reaches a search: a segment, decoded, names `search`.
-fn searching(path: &str) -> bool {
-    plain_segments(path).iter().any(|s| names(s, "search"))
+/// Whether `path` reaches a search: a segment, decoded, names the
+/// reach's search field. A reach with no search names none.
+fn searching(search: Option<&Search>, path: &str) -> bool {
+    let Some(field) = search.and_then(|s| s.field.as_deref()) else {
+        return false;
+    };
+    plain_segments(path).iter().any(|s| names(s, field))
 }
 
-/// Whether a search may take query key `key` of type `ty`: `q`, which
-/// the search rule holds, one of the two words of a search's order,
-/// `sort` and `order`, of a text the request rule holds to the order's
-/// own words, or a key of no free text that is no other form of `q`,
-/// such as `Q` or `q[]`.
-fn search_key(key: &str, ty: grant::Type) -> bool {
-    key == "q"
-        || ((key == "sort" || key == "order") && matches!(ty, grant::Type::Text(_)))
+/// Whether a search of `search` may take query key `key` of type `ty`:
+/// the search's own key, which the search rule holds, one of the words
+/// of a search's order, of a text the request rule holds to the order's
+/// own words, or a key of no free text that is no other form of the
+/// search key, such as `Q` or `q[]`.
+fn search_key(search: &Search, key: &str, ty: grant::Type) -> bool {
+    search.key.as_deref() == Some(key)
+        || (search
+            .order
+            .as_ref()
+            .is_some_and(|o| o.keys().any(|k| k == key))
+            && matches!(ty, grant::Type::Text(_)))
         || !(matches!(ty, grant::Type::Text(_))
-            || key.eq_ignore_ascii_case("q")
+            || search
+                .key
+                .as_deref()
+                .is_some_and(|q| key.eq_ignore_ascii_case(q))
             || key.contains(['[', ']']))
 }
 
 /// Whether the value `v` of a search's order word `key` is one of that
-/// word's own words: the search may order by the time it was made or
-/// last changed, and up or down.
-fn order_holds(key: &str, v: &str) -> bool {
-    match key {
-        "sort" => v == "created" || v == "updated",
-        _ => v == "asc" || v == "desc",
-    }
+/// word's own words, as the reach's search holds them.
+fn order_holds(search: &Search, key: &str, v: &str) -> bool {
+    search
+        .order
+        .as_ref()
+        .is_some_and(|o| o.get(key).is_some_and(|w| w.iter().any(|x| x == v)))
 }
 
 /// Why a request on `route`, at its filled `path` with `query`, would
 /// carry a document or a search past the search rule: `Route` for the
 /// GraphQL endpoint on a route of no persisted operation; `Query` for a
 /// search on a gate of no `repository`, that asks no `q`, whose `q` is
-/// not [`one_repository`] of it, whose order word is none of its words,
+/// not one of its `one_repository`, whose order word is none of its words,
 /// or that takes another key [`search_key`] refuses. A search always
 /// names a repository: its `q` must be present and hold the instance's
 /// name alone, so the search of the world, which names none, is refused
@@ -512,29 +608,35 @@ fn order_holds(key: &str, v: &str) -> bool {
 /// before it.
 fn unheld(
     repository: Option<&str>,
+    reach: Option<&Reach>,
     route: &Route,
     path: &str,
     query: &[(String, String)],
 ) -> Option<Rule> {
-    if route.persisted.is_none() && documents(path) {
+    if route.persisted.is_none() && documents(reach, path) {
         return Some(Rule::Route);
     }
-    if !searching(path) {
+    let search = reach.and_then(|r| r.search.as_ref());
+    if !searching(search, path) {
         return None;
     }
+    // `searching` held, so the reach names this search.
+    let s = search?;
     let Some(repo) = repository else {
         return Some(Rule::Query);
     };
     let asked = query
         .iter()
-        .any(|(k, v)| k == "q" && one_repository(v, repo));
+        .any(|(k, v)| s.key.as_deref() == Some(k.as_str()) && s.one_repository(v, repo));
     let held = asked
         && query.iter().all(|(k, v)| {
             let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
             match ty {
-                _ if k == "q" => one_repository(v, repo),
-                Some(ty) if k == "sort" || k == "order" => search_key(k, ty) && order_holds(k, v),
-                Some(ty) => search_key(k, ty),
+                _ if s.key.as_deref() == Some(k.as_str()) => s.one_repository(v, repo),
+                Some(ty) if s.order.as_ref().is_some_and(|o| o.contains_key(k)) => {
+                    search_key(s, k, ty) && order_holds(s, k, v)
+                }
+                Some(ty) => search_key(s, k, ty),
                 None => false,
             }
         });
@@ -542,14 +644,25 @@ fn unheld(
 }
 
 /// Whether a variable is named like a repository's locator, case and `_`
-/// aside: `owner`, `name`, `nameWithOwner`, or a name that starts `repo`.
-fn locator(key: &str) -> bool {
-    let key: String = key
-        .chars()
-        .filter(|c| *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect();
-    matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
+/// aside: `owner`, `name`, `nameWithOwner`, or a name that starts `repo`,
+/// beside the words the reach names beside them.
+fn locator(reach: Option<&Reach>, key: &str) -> bool {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let key = fold(key);
+    if matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo") {
+        return true;
+    }
+    reach.is_some_and(|r| {
+        r.locators.iter().any(|w| {
+            let w = fold(w);
+            !w.is_empty() && (key == w || key.starts_with(&w))
+        })
+    })
 }
 
 impl<W: Wire, K: Keys> Gate<W, K> {
@@ -608,9 +721,19 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             return Err(Begin::Late);
         }
         call.check(&self.grant).map_err(Begin::Invalid)?;
-        if self.repository.is_none() && searches(&call) {
+        let reach = self.grant.reach();
+        if self.repository.is_none() && searches(&call, reach) {
             return Err(Begin::Invalid(format!(
                 "{}: a search route on a gate of no repository",
+                call.method
+            )));
+        }
+        if reach.is_some()
+            && call.method == EDIT_COMMENT
+            && !reach.is_some_and(|r| r.authored.is_some())
+        {
+            return Err(Begin::Invalid(format!(
+                "{}: no authored row to hold the edit to",
                 call.method
             )));
         }
@@ -733,7 +856,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 }
                 let routes = f.call.routes.iter().filter(named);
                 let repository = self.repository.as_deref();
-                match operation_body(routes, req.body.as_deref(), repository) {
+                match operation_body(routes, req.body.as_deref(), repository, self.grant.reach()) {
                     Ok((route, body)) => (route, Some(body)),
                     Err(rule) => return refused(rule),
                 }
@@ -745,6 +868,20 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         if !rules::path_ok(&path) {
             return refused(Rule::Path);
         }
+        // The reach's exact rows: a write row holds its body whole, and
+        // no byte of one comes from the adapter.
+        if req.body.is_some()
+            && self.grant.reach().is_some_and(|reach| {
+                reach.exact.iter().any(|row| {
+                    row.origin == req.origin
+                        && row.method == req.method
+                        && writes(&row.method)
+                        && rules::overlap(&row.path, &path)
+                })
+            })
+        {
+            return refused(Rule::Body);
+        }
         for (n, (k, v)) in req.query.iter().enumerate() {
             let ty = route.query.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
             let twice = req.query[..n].iter().any(|(j, _)| j == k);
@@ -752,7 +889,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return refused(Rule::Query);
             }
         }
-        if let Some(rule) = unheld(self.repository.as_deref(), route, &path, &req.query) {
+        if let Some(rule) = unheld(
+            self.repository.as_deref(),
+            self.grant.reach(),
+            route,
+            &path,
+            &req.query,
+        ) {
             return refused(rule);
         }
         for (n, (k, v)) in req.headers.iter().enumerate() {
@@ -775,7 +918,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         };
         // A comment write is the gate's own rule, held before the call's
         // writes are spent: nothing of a refused one leaves the host.
-        if let Some(rule) = author_rule(f, &req.method, &req.origin, &path) {
+        if let Some(rule) = author_rule(
+            f,
+            self.grant.reach().and_then(|r| r.authored.as_ref()),
+            &req.method,
+            &req.origin,
+            &path,
+        ) {
             return refused(rule);
         }
         if hit.held(f) {
@@ -1136,7 +1285,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let filled = hit.routes.iter().map(|i| &f.call.routes[*i]).any(|r| {
             rules::fits(&r.path, &r.vars, next.path())
                 && rules::query_ok(&r.query, &query)
-                && unheld(self.repository.as_deref(), r, next.path(), &query).is_none()
+                && unheld(
+                    self.repository.as_deref(),
+                    self.grant.reach(),
+                    r,
+                    next.path(),
+                    &query,
+                )
+                .is_none()
         });
         let ok = next.scheme() == "https"
             && next.username().is_empty()
@@ -1270,26 +1426,40 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             return;
         };
         let path = url.path();
-        let Some(Ok(n)) = comment_of(path) else {
+        let authored = self.grant.reach().and_then(|r| r.authored.as_ref());
+        let Some(Ok(n)) = comment_of(authored, path) else {
             return;
         };
         if n != named {
             return;
         }
-        let Ok(answer) = serde_json::from_slice::<CommentBody>(body) else {
+        let (Some(a), Ok(answer)) = (authored, serde_json::from_slice::<serde_json::Value>(body))
+        else {
             return;
         };
-        let Some(user) = answer.user.filter(|_| answer.id == n) else {
+        // The answer, read at the fields the authored row names: the id
+        // of the document, and the id and kind of its author. The gate
+        // reads no other field.
+        let at = |path: &[String]| -> Option<&serde_json::Value> {
+            let mut cur = &answer;
+            for w in path {
+                cur = cur.get(w)?;
+            }
+            Some(cur)
+        };
+        let own = at(&a.id).and_then(|v| v.as_u64()).is_some_and(|v| v == n);
+        let bot = match (a.kind.as_deref(), a.own.as_deref()) {
+            (Some(k), Some(word)) => at(k).and_then(|v| v.as_str()) == Some(word),
+            _ => false,
+        };
+        let Some(id) = at(&a.author).and_then(|v| v.as_u64()).filter(|_| own) else {
             return;
         };
         edit.read = Some(Read {
             origin: from.to_string(),
             segs: plain_segments(path.trim_end_matches('/')),
             id: n,
-            author: Author {
-                id: user.id,
-                bot: user.kind == "Bot",
-            },
+            author: Author { id, bot },
         });
     }
 
@@ -1400,6 +1570,66 @@ mod tests {
         }
     }
 
+    /// The reach these tests read: the search words and the authored
+    /// shape, as a vetted entry holds them.
+    fn reach() -> tehas_ports::Reach {
+        tehas_ports::Reach {
+            roots: vec![tehas_ports::Root {
+                origin: "api".to_string(),
+                path: "/workspaces/{owner}/{name}".to_string(),
+                barred: vec![],
+            }],
+            locators: vec![],
+            exact: vec![],
+            chosen: vec![tehas_ports::Chosen {
+                method: "PATCH".to_string(),
+                path: "/x/y/issues/comments/{id}".to_string(),
+            }],
+            persisted: Some(tehas_ports::Persisted {
+                origin: "api".to_string(),
+                path: "/gql".to_string(),
+            }),
+            search: Some(tehas_ports::Search {
+                scope: "repo".to_string(),
+                plain: vec!["is".to_string(), "label".to_string()],
+                dated: vec![],
+                refused: vec![],
+                field: Some("search".to_string()),
+                argument: Some("query".to_string()),
+                key: Some("q".to_string()),
+                order: None,
+            }),
+            authored: Some(tehas_ports::Authored {
+                path: "/x/y/issues/comments/{id}".to_string(),
+                write: "PATCH".to_string(),
+                id: vec!["id".to_string()],
+                author: vec!["user".to_string(), "id".to_string()],
+                kind: Some(vec!["user".to_string(), "type".to_string()]),
+                own: Some("Bot".to_string()),
+            }),
+            answers: Some(tehas_ports::Answers {
+                data: "data".to_string(),
+                roots: Default::default(),
+                identity: tehas_ports::AnswerIdentity {
+                    at: vec!["id".to_string()],
+                    number: "number".to_string(),
+                    name: "name".to_string(),
+                },
+                references: vec![],
+                accounts: vec!["user".to_string()],
+                account_keys: vec![],
+                self_keys: vec![],
+                stub_keys: vec![],
+                bare_keys: vec![],
+                connection: vec![],
+                items: "nodes".to_string(),
+                linked: vec![],
+                cut: None,
+            }),
+            headers: Default::default(),
+        }
+    }
+
     fn in_flight(reserved: u32, made: u32) -> InFlight {
         InFlight {
             call: Call {
@@ -1445,14 +1675,20 @@ mod tests {
                     name: "S".to_string(),
                     kind: grant::Kind::Query,
                     text: text.to_string(),
-                    searches: searched(text),
+                    searches: None,
                     variables: Vec::new(),
                 }),
             };
             let body = br#"{"operation":"S","variables":{}}"#;
             let repository = Some("acme/widgets");
             assert_eq!(
-                operation_body([&route].into_iter(), Some(body), repository).map(|_| ()),
+                operation_body(
+                    [&route].into_iter(),
+                    Some(body),
+                    repository,
+                    Some(&reach()),
+                )
+                .map(|_| ()),
                 Err(Rule::Body),
                 "{text:?}"
             );
@@ -1483,7 +1719,7 @@ mod tests {
     #[test]
     fn a_comment_write_of_a_no_edit_call_is_refused_by_the_author_rule() {
         let mut f = in_flight(1, 0);
-        let path = format!("/x/y/{}/{}/9", COMMENT_WORDS[0], COMMENT_WORDS[1]);
+        let path = "/x/y/issues/comments/9".to_string();
         f.edit = Some(Edit {
             named: Some(9),
             bot: Some(NonZeroU64::new(4_711).expect("a number")),
@@ -1498,7 +1734,7 @@ mod tests {
             }),
         });
         assert_eq!(
-            author_rule(&f, "PATCH", "api", &path),
+            author_rule(&f, reach().authored.as_ref(), "PATCH", "api", &path),
             Some(Rule::Route),
             "the record of an edit call holds no write of another method",
         );

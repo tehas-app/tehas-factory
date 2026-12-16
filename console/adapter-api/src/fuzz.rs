@@ -650,6 +650,42 @@ impl Keys for NoKeys {
 /// The most bytes of one text or body the two operation readers take.
 const TEXT_MAX: usize = 64 * 1024;
 
+/// The search rule of the reach these readers make their operations of:
+/// the words a vetted entry holds for the origin, so the readers judge
+/// what the gate judges, on one reach and not a copy.
+fn fixture_search() -> tehas_ports::Search {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    tehas_ports::Search {
+        scope: "repo".to_string(),
+        plain: words(&["is", "label", "sort", "in", "state", "no"]),
+        dated: words(&["closed", "created", "updated"]),
+        refused: vec![],
+        field: Some("search".to_string()),
+        argument: Some("query".to_string()),
+        key: Some("q".to_string()),
+        order: None,
+    }
+}
+
+/// The reach of the two readers: its search alone is read.
+fn fixture_reach() -> tehas_ports::Reach {
+    tehas_ports::Reach {
+        roots: vec![tehas_ports::Root {
+            origin: "api".to_string(),
+            path: "/workspaces/{owner}/{name}".to_string(),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![],
+        chosen: vec![],
+        persisted: None,
+        search: Some(fixture_search()),
+        authored: None,
+        answers: None,
+        headers: Default::default(),
+    }
+}
+
 /// The one operation's name mode A reads every text as defining, and the
 /// fixed route's persisted operation's name besides.
 const OP_NAME: &str = "Op";
@@ -693,7 +729,7 @@ fn read_operation(text: &str, kind: Kind) {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let Ok(op) = Operation::new(OP_NAME, kind, &sum, text) else {
+    let Ok(op) = Operation::new(OP_NAME, kind, &sum, text, &fixture_search()) else {
         return;
     };
     assert_eq!(op.name, OP_NAME, "{text:?} kept another name");
@@ -710,7 +746,13 @@ fn read_operation(text: &str, kind: Kind) {
     // `query Op ($1x: String!) { a }` is kept with the variable `1x`. It
     // is not claimed here either way; the seed digit-named-variable.gql
     // stands as one.
-    for name in op.variables.iter().chain(searches.iter()) {
+    for (name, _) in op.variables.iter() {
+        assert!(
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "{name:?} is no word of the reader's own taking in {text:?}",
+        );
+    }
+    for name in searches.iter() {
         assert!(
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
             "{name:?} is no word of the reader's own taking in {text:?}",
@@ -859,7 +901,7 @@ fn search_route() -> Route {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let op = Operation::new(OP_NAME, Kind::Query, &sum, SEARCH_TEXT)
+    let op = Operation::new(OP_NAME, Kind::Query, &sum, SEARCH_TEXT, &fixture_search())
         .expect("the fixed search operation is one");
     Route {
         origin: "api".to_string(),
@@ -896,7 +938,12 @@ fn read_body_bytes(bytes: &[u8]) {
         }
         _ => false,
     });
-    match fuzz_operation_body([&route].into_iter(), Some(bytes), Some(REPOSITORY)) {
+    match fuzz_operation_body(
+        [&route].into_iter(),
+        Some(bytes),
+        Some(REPOSITORY),
+        Some(&fixture_reach()),
+    ) {
         Ok((r, out)) => {
             assert!(
                 alone,
@@ -932,7 +979,7 @@ fn read_body_bytes(bytes: &[u8]) {
                     .and_then(|v| v.as_str())
                     .expect("a search variable filled from the instance");
                 assert!(
-                    fuzz_one_repository(given, REPOSITORY),
+                    fuzz_one_repository(&fixture_search(), given, REPOSITORY),
                     "the search variable {name:?} asks more than one repository: {given:?}",
                 );
             }
@@ -965,7 +1012,7 @@ pub fn adapter_search(bytes: &[u8]) {
 /// repository in any case; a term of no `:` that opens with a quote is a
 /// closed phrase.
 fn holds_one_repository(query: &str, repo: &str) {
-    let held = fuzz_one_repository(query, repo);
+    let held = fuzz_one_repository(&fixture_search(), query, repo);
     if !held {
         return;
     }

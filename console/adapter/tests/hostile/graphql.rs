@@ -19,7 +19,9 @@ use tehas_adapter_api::http::Begin;
 
 use super::supplier::{attack, fine, A};
 use super::Host;
-use super::{begin, chain, graphql, operation, persisted_route, read_route, try_begin, Plan};
+use super::{
+    begin, chain, graphql, operation, persisted_route, read_route, search_rule, try_begin, Plan,
+};
 
 /// The one query the kit routes: the host fills its single `owner`
 /// variable from the instance.
@@ -27,7 +29,7 @@ const VIEW: &str = "query View($owner: String!) { repository(owner: $owner) { id
 
 fn kit_chain() -> super::Chain {
     let f = attack(A, vec![fine()]);
-    let op = operation("View", Kind::Query, VIEW).expect("a query operation");
+    let op = operation("View", Kind::Query, VIEW, &search_rule()).expect("a query operation");
     let mut c = chain(f, Plan::default());
     begin(
         &mut c,
@@ -98,7 +100,7 @@ fn variables_the_adapter_filled_are_refused_before_the_wire() {
 fn a_mutation_on_a_read_route_never_begins() {
     let text =
         "mutation Add($owner: String!) { addStar(input: {subjectId: \"x\"}) { clientMutationId } }";
-    let op = operation("Add", Kind::Mutation, text).expect("a mutation operation");
+    let op = operation("Add", Kind::Mutation, text, &search_rule()).expect("a mutation operation");
     let f = attack(A, vec![fine()]);
     let mut c = chain(f, Plan::default());
     assert!(matches!(
@@ -119,7 +121,7 @@ fn a_mutation_on_a_read_route_never_begins() {
 #[test]
 fn a_two_operation_document_is_no_operation() {
     let text = "query A { a } query B { b }";
-    assert!(operation("A", Kind::Query, text).is_err());
+    assert!(operation("A", Kind::Query, text, &search_rule()).is_err());
     let f = attack(A, vec![fine()]);
     let mut c = chain(f, Plan::default());
     assert!(matches!(
