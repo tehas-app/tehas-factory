@@ -107,6 +107,52 @@ fn rukas_caps_needs_a_file_and_is_made_absolute() {
 }
 
 #[test]
+fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
+    let a = args(&["--pre", "alpha", "--branch", "v22_riphub"]);
+    assert_eq!(a.branch.as_deref(), Some("v22_riphub"));
+    assert_eq!(
+        args(&["--pre", "beta", "--branch", "v22_riphub"])
+            .branch
+            .as_deref(),
+        Some("v22_riphub")
+    );
+    assert_eq!(args(&[]).branch, None);
+    let refused = Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    assert_eq!(
+        parse(
+            &s(&["--pre", "rc", "--branch", "v22_riphub"]),
+            Path::new("/")
+        ),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--pre", "alpha", "--branch", "feature"]), Path::new("/")),
+        Err("--branch takes v22_riphub alone, the branch the release workflow takes an alpha or a beta from".into())
+    );
+    for bad in [
+        &["--branch"][..],
+        &["--pre", "alpha", "--branch", "--dry-run"][..],
+    ] {
+        assert_eq!(
+            parse(&s(bad), Path::new("/")),
+            Err("--branch needs a branch name".into())
+        );
+    }
+}
+
+#[test]
+fn the_head_of_a_named_branch_is_its_own_line() {
+    let text = "aaa1\trefs/heads/v22_riphub\nbbb2\trefs/heads/v22_riphub-old\n";
+    assert_eq!(branch_head(text, "v22_riphub"), Some("aaa1".into()));
+    assert_eq!(branch_head(text, "v22"), None);
+    assert_eq!(branch_head("", "v22_riphub"), None);
+}
+
+#[test]
 fn the_remote_head_names_the_branch_and_its_commit() {
     let text = "ref: refs/heads/main\tHEAD\n0123abc\tHEAD\n";
     assert_eq!(remote_head(text), Some(("main".into(), "0123abc".into())));

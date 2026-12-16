@@ -96,7 +96,7 @@
 #                               [--no-verify] [--dry-run] [--remote <name>]
 #                               [--rukas-caps <file>] [--no-pins]
 #                               [--local-gate] [--gate-wait <minutes>]
-#                               [--pre alpha|beta|rc]
+#                               [--pre alpha|beta|rc] [--branch <name>]
 #   --patch      the default: v0.7.6 becomes v0.7.7
 #   --minor      v0.7.6 becomes v0.8.0
 #   --major      v0.7.6 becomes v1.0.0
@@ -121,6 +121,10 @@
 #   --rukas-caps the --capabilities answer of that pi-rukas, from a file,
 #                instead of asking its image
 #   --no-pins    tag without moving the pinned tools
+#   --branch     tag the head of that branch of the remote instead of its
+#                default branch: an alpha and a beta only, and v22_riphub
+#                only, the one the release workflow takes; the gate runs there and a changelog pull request goes
+#                into it. The release workflow holds an rc and a final to main
 #
 # The head must carry api/plugins-default and api/plugins-blessed, and both
 # must parse: the release carries each inside its signed tarball, and a
