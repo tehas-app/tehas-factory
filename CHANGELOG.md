@@ -19,6 +19,34 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.4 (2026-12-16)
+
+The fourth alpha of the 2.2 line. The adapter reads its recorded answers off the plugin's corpus, the cycle program and the console wiring answer through the operator's site, and the interface pass leaves eighteen uncalled methods behind. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The corpus file and the recorded answers the adapter host reads move out of the built-in code host (tehas-app/tehas-factory#5318).
+- Every call is judged against the reach, each adapter variable against its declared type (tehas-app/tehas-factory#5319).
+- The console wiring takes its answers from the operator's site (tehas-app/tehas-factory#5314).
+- The cycle program runs on the plugin's answers alone (tehas-app/tehas-factory#5311).
+- The factory's copy of the route table carries the three reach words (tehas-app/tehas-factory#5321).
+- The core account login forms go provider neutral (tehas-app/tehas-factory#5323).
+- The direct wire when no upstream is named (tehas-app/tehas-factory#5316).
+- The interface pass: eighteen uncalled methods leave, the adapter world becomes 3.0.0 (tehas-app/tehas-factory#5329).
+- Same-tree skip for the checks (tehas-app/tehas-factory#5307).
+- Release sandbox tools (tehas-app/tehas-factory#5308).
+- Front and poll laws read the site and the store as the host does (tehas-app/tehas-factory#5331).
+- The verify gate keeps its test scratch short enough for a socket (tehas-app/tehas-factory#5333).
+
+### Known issues
+
+- The verify run at this head names twelve code host laws red, all twelve standing on the factory cut ledger, each returning with the unit that moves its read onto the plugin's answers.
+- Where no site handle answers, the read of an issue for its images refuses, so tehas work, tehas plan and tehas dev start nothing on such a host (tehas-app/tehas-factory#5262).
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.4), since latest never points at a pre-release.
+
 ## v2.2.0-alpha.3 (2026-12-16)
 
 The third alpha of the 2.2 line. The GitHub code moves out of the factory into the GitHub plugin, and the parts that now go through the plugin refuse until the plugin serves them. For test hosts only: interfaces may still change between alphas.
