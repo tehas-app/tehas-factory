@@ -52,7 +52,10 @@ const LAWS_PATHS: &str = include_str!("../../tests/fixtures/laws-paths.json");
 
 /// The laws' shape named `key`, the instance's words filled in.
 pub(super) fn laws_doc(key: &str) -> String {
-    laws_shapes()[key]
+    static SHAPES: OnceLock<serde_json::Value> = OnceLock::new();
+    let shapes = SHAPES
+        .get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"));
+    shapes[key]
         .as_str()
         .expect("the laws' shapes name the key")
         .replace("{%OWNER%}", OWNER)
@@ -62,14 +65,12 @@ pub(super) fn laws_doc(key: &str) -> String {
 /// One plain word of the laws' shapes, unfilled: the laws hold it as
 /// their own text, not the instance's.
 pub(super) fn laws_word(key: &str) -> &'static str {
-    laws_shapes()[key]
+    static SHAPES: OnceLock<serde_json::Value> = OnceLock::new();
+    let shapes = SHAPES
+        .get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"));
+    shapes[key]
         .as_str()
         .expect("the laws' shapes name the key")
-}
-
-fn laws_shapes() -> &'static serde_json::Value {
-    static SHAPES: OnceLock<serde_json::Value> = OnceLock::new();
-    SHAPES.get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"))
 }
 
 /// Every operation of the laws' list, by the sha256 the list gives it:
