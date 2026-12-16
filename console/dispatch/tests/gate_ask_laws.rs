@@ -1650,9 +1650,10 @@ fn a_plugin_recorded_off_gates_nothing_and_its_code_is_never_sent() {
     );
 }
 
-/// The asks run within the poll's own bound: past it, the ask that did not
-/// run ends as the no answer it would have become — the Late one, holding —
-/// and the door is never met with what could not be asked in time.
+/// The poll's own bound covers the whole step, the reading of the pins
+/// first of all: a tick that arrives with its bound already spent reads
+/// no pin, asks nothing of the door, and holds every start of the tick.
+/// Nothing is let through on a reading the poll did not finish.
 #[test]
 fn past_the_polls_own_bound_the_unasked_hold_and_the_door_is_never_met() {
     let door = a_door("budget-over", Script::Bytes(ALLOW));
@@ -1675,10 +1676,9 @@ fn past_the_polls_own_bound_the_unasked_hold_and_the_door_is_never_met() {
     for h in &step.held {
         assert_eq!(
             h.text,
-            Gated::Unavailable(NoAnswer::Late)
-                .text(PLUGIN)
-                .expect("a held text"),
-            "the ask that did not run ends as the Late no answer it would have become"
+            "the gate cannot read the bound of the poll's own tick: \
+             the tick spent its bound while the gated plugins were read",
+            "the bound spent before the pins were read holds with the bound named"
         );
     }
     assert_eq!(
@@ -1687,8 +1687,9 @@ fn past_the_polls_own_bound_the_unasked_hold_and_the_door_is_never_met() {
         "an ask the bound forestalled never meets the door"
     );
     assert!(
-        x.ran_any(&format!("cat-file blob {COMMIT}:tehas-plugin.json")),
-        "the gating reads ran; it is the asking the bound stopped"
+        !x.ran_any(&format!("cat-file blob {COMMIT}:tehas-plugin.json")),
+        "a tick already past its bound reads no pin at all: {:?}",
+        x.ran
     );
     assert!(
         !x.ran_any(&format!("cat-file blob {COMMIT}:{ENTRY}")),
@@ -1706,10 +1707,13 @@ fn the_bound_running_out_midway_holds_only_the_asks_that_never_went() {
     let mut x = a_fake(&manifest_timed(true, 30));
     let home = TestDir::new("budget-midway");
     let calls = Cell::new(0u32);
+    // The tick spends its bound as the asks run, not before them: the
+    // bound is intact for the pins' reading and the first ask's own
+    // reckoning, and spent from the second ask on.
     let clock = || {
         let n = calls.get();
         calls.set(n + 1);
-        if n == 0 {
+        if n < 2 {
             Duration::ZERO
         } else {
             Duration::from_secs(2_000)
@@ -3020,4 +3024,214 @@ fn a_manifest_naming_the_hook_holds_every_start_when_the_plugin_is_not_ready() {
     assert_eq!(step.held.len(), 1, "not ready at the pin holds");
     assert_eq!(step.held[0].plugin, PLUGIN);
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// An empty JavaScript file is a legal module: the joiner reads a
+/// zero-byte file as the empty program, so the gate carries it whole,
+/// asks for no blob of it, and the start proceeds. Holding a plugin
+/// because one of its imports is empty would hold every gated start
+/// of that plugin forever over a harmless no-op.
+#[test]
+fn an_empty_javascript_import_is_carried_whole_without_its_bytes_being_read() {
+    let door = a_door("hook-js-empty", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before = "import \"./empty.js\";\nexport function run(ctx) { return ctx; }\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/empty.js"),
+        size(""),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "an empty import is a read of no bytes, not a missing file"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(
+        asks[0].code,
+        Code::Script {
+            entry: "dist/hook/before.js".to_string(),
+            files: vec![
+                ("dist/hook/before.js".to_string(), before.to_string()),
+                ("dist/hook/empty.js".to_string(), String::new()),
+            ],
+        },
+        "the ask carries the empty file as the empty text"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/hook/empty.js")),
+        "a file known empty is never asked for bytes: {:?}",
+        x.ran
+    );
+}
+
+/// The fetch's own checks of a pin are gate git like every other read:
+/// the object probe and the kept-ref probe run under `timeout` too, so
+/// a repository wedged on a lock cannot stand in the way of every
+/// gated start on the host. The wrapper is of the read path's own
+/// shape: `timeout 30` before the git words.
+#[test]
+fn the_checks_of_the_fetch_run_under_the_time_bound() {
+    let door = a_door("probe-timeout", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
+    x.on(
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        ok(""),
+    );
+    let home = TestDir::new("probe-timeout-home");
+    served(home.path(), PLUGIN);
+    fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+        .expect("no record of the fetch yet");
+    let _step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(
+        x.ran.iter().any(|l| l.starts_with("timeout 30 git ")
+            && l.contains(&format!("cat-file -e {COMMIT}"))),
+        "the commit check runs under its timeout: {:?}",
+        x.ran
+    );
+    assert!(
+        x.ran.iter().any(|l| l.starts_with("timeout 30 git ")
+            && l.contains(&format!(
+                "rev-parse --verify --quiet {}",
+                fetch::keep_ref(COMMIT)
+            ))),
+        "the kept-ref check runs under its timeout: {:?}",
+        x.ran
+    );
+}
+
+/// The fetch's record is read under a bound of its own: a `state.json`
+/// grown past it is refused at its size, never buffered, and the start
+/// holds with the bound named. The size rule of the git reads reaches
+/// the host's own files too.
+#[test]
+fn a_state_over_its_bound_holds_the_start_and_names_the_bound() {
+    let door = a_door("state-bound", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-bound-home");
+    served(home.path(), PLUGIN);
+    let fat = format!(
+        "{}{}",
+        State::new(Word::Ready, COMMIT).json(),
+        " ".repeat(2 << 20)
+    );
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        fat,
+    )
+    .expect("the fat state stands");
+    let step = the_gate_env(
+        vec![start(7)],
+        home.path(),
+        &door,
+        true,
+        &[],
+        &mut x,
+        &no_elapsed,
+    );
+    assert!(step.proceed.is_empty(), "a state past its bound is no answer");
+    assert_eq!(step.held.len(), 1, "the oversized state holds");
+    assert!(
+        step.held[0].text.contains("over its bound"),
+        "the hold names the bound: {}",
+        step.held[0].text
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The tick's bound covers the reading as it covers the ask: once the
+/// poll has spent its bound, the walk of a script answers nothing, the
+/// start holds as the failed no answer, and no further file is even
+/// asked for its size. One gated plugin's many files cannot stretch
+/// the tick past its bound for every other start on the host.
+#[test]
+fn the_reading_of_a_script_ends_when_the_tick_spent_its_bound() {
+    use std::cell::Cell;
+    use std::time::Duration;
+    let door = a_door("hook-js-late", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking("dist/hook/before.js", None));
+    let before = "import \"./words.js\";\nimport \"./extra.js\";\nexport function run(ctx) { return ctx; }\n";
+    let words = "export const a = 1;\n";
+    let extra = "export const b = 2;\n";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/before.js"),
+        size(before),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/before.js"),
+        ok(before),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/words.js"),
+        size(words),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/words.js"),
+        ok(words),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/extra.js"),
+        size(extra),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/extra.js"),
+        ok(extra),
+    );
+    let home = TestDir::new("hook-js-late-home");
+    served(home.path(), PLUGIN);
+    // The tick gives its first five clock readings to the pins' reading,
+    // the ask's admission, the deadline and the first two files; the
+    // third file's reading finds the bound spent.
+    let calls = Cell::new(0usize);
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[],
+        &mut x,
+        &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() > 5 {
+                Duration::from_secs(2000)
+            } else {
+                Duration::ZERO
+            }
+        },
+    );
+    assert!(step.proceed.is_empty(), "a script cut by the bound starts nothing");
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 7,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(NoAnswer::Failed)
+                .text(PLUGIN)
+                .expect("a held text"),
+        }],
+        "the cut script holds as the failed no answer"
+    );
+    assert_eq!(door.connects.load(Ordering::SeqCst), 0, "a cut script asks the door nothing");
+    assert!(
+        !x.ran_any(&format!("cat-file -s {COMMIT}:dist/hook/extra.js")),
+        "the file past the bound is not even asked for its size: {:?}",
+        x.ran
+    );
 }

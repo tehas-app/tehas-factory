@@ -113,6 +113,30 @@ const COMPONENT_MAX: usize = 16 << 20;
 /// shape — `timeout` with the wait before the command (msg 5382).
 const READ_WAIT: &str = "30";
 
+/// The bound on one host file of a plugin read by the gate. `state.json`
+/// and `enablement.json` are written by the updater and are small; the
+/// size is asked before the bytes, so a file grown past the bound by any
+/// hand is refused without its bytes filling the poll's memory.
+const HOST_FILE_MAX: u64 = 1 << 20;
+
+/// A host file, read whole within its bound: `Ok(None)` when it is
+/// cleanly not there, `Err` when it is there and unreadable, too big or
+/// unread — never a default, never an unbounded read.
+fn read_bounded(path: &Path) -> Result<Option<String>, String> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("it could not be read: {e}")),
+        Ok(md) if md.len() > HOST_FILE_MAX => return Err("it is over its bound".to_string()),
+        Ok(_) => {}
+    }
+    match fs::read_to_string(path) {
+        Ok(text) if (text.len() as u64) <= HOST_FILE_MAX => Ok(Some(text)),
+        Ok(_) => Err("it is over its bound".to_string()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("it could not be read: {e}")),
+    }
+}
+
 /// A start the gate holds: the action it stood on, the issue, the plugin
 /// whose answer is wanted, and the text the held book carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,6 +398,20 @@ pub fn poll_the_gate_with(
     let mut gated: Vec<(Pin, Manifest, Grants)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     for pin in pins {
+        // The tick's bound covers the reading of the pins too: past it
+        // the poll reads no further and holds every start of the tick,
+        // never letting one pass whose pins it did not finish reading.
+        if clock() >= POLL_BUDGET {
+            return held_all(
+                &starts,
+                "the bound of the poll's own tick",
+                "",
+                "the tick spent its bound while the gated plugins were read",
+                skipped,
+                home,
+                &entries,
+            );
+        }
         if off.iter().any(|name| name == &pin.name) {
             skipped.push(format!("{}: kept off on {PLUGINS_OFF_VAR}", pin.name));
             continue;
@@ -382,8 +420,7 @@ pub fn poll_the_gate_with(
         // record, none readable, and a record of off each serve nothing,
         // so their hook code runs nowhere and the gate holds no start for
         // the want of an answer it would never ask.
-        let record =
-            fs::read_to_string(home.join("plugins").join(&pin.name).join("enablement.json")).ok();
+        let record = read_bounded(&home.join("plugins").join(&pin.name).join("enablement.json")).ok().flatten();
         if !enablement::serves(record) {
             skipped.push(format!("{}: the instance serves it not", pin.name));
             continue;
@@ -504,6 +541,7 @@ pub fn poll_the_gate_with(
                                 issue: *issue,
                                 now,
                                 left,
+                                clock,
                             },
                         )
                     };
@@ -605,12 +643,12 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
     // the new commit nor a record of another commit says anything was
     // fetched here. A record that cannot be read or parsed is no answer.
     let state_path = home.join("plugins").join(&pin.name).join("state.json");
-    match fs::read_to_string(&state_path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
+    match read_bounded(&state_path) {
         Err(e) => {
             return Err(format!("the record of the fetch could not be read: {e}"));
         }
-        Ok(text) => {
+        Ok(None) => {}
+        Ok(Some(text)) => {
             let state = State::read(&text)
                 .ok_or_else(|| "its state.json is no state: run tehas update".to_string())?;
             let evidence = state.commit == pin.commit
@@ -639,13 +677,10 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
     // object, with words or without. Words on a silent answer, another
     // code, or no code at all is the check going blind, which opens no
     // window.
-    let cmd = Cmd::git(
-        Git::Local,
-        fetch::git(
-            &repo.display().to_string(),
-            &["cat-file", "-e", &pin.commit],
-        ),
-    );
+    // Under `timeout` like every other gate git: a repository wedged on
+    // a lock answers in silence forever otherwise, and this check sits
+    // on the path of every gated start.
+    let cmd = git_read(&repo.display().to_string(), &["cat-file", "-e", &pin.commit]);
     let Done { exit, err, .. } = x.run(&cmd);
     if exit == Some(0) {
         return Ok(true);
@@ -661,17 +696,14 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
     // reads even when the objects themselves cannot. With the ref
     // standing the pin was fetched, however clean the check of the
     // commit was about the object.
-    let cmd = Cmd::git(
-        Git::Local,
-        fetch::git(
-            &repo.display().to_string(),
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &fetch::keep_ref(&pin.commit),
-            ],
-        ),
+    let cmd = git_read(
+        &repo.display().to_string(),
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &fetch::keep_ref(&pin.commit),
+        ],
     );
     let Done { exit, err, .. } = x.run(&cmd);
     if exit == Some(0) {
@@ -696,8 +728,11 @@ fn ready_at_pin(home: &Path, get: &dyn Fn(&str) -> String, pin: &Pin) -> Result<
     if grants.commit != pin.commit {
         return Err("the grants are not for the pin".to_string());
     }
-    let text = fs::read_to_string(home.join("plugins").join(&pin.name).join("state.json"))
-        .map_err(|_| "it is unbuilt at its pin: run tehas update".to_string())?;
+    let text = match read_bounded(&home.join("plugins").join(&pin.name).join("state.json")) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Err("it is unbuilt at its pin: run tehas update".to_string()),
+        Err(why) => return Err(format!("its state.json is not readable: {why}")),
+    };
     let state = State::read(&text).ok_or("its state.json is no state: run tehas update")?;
     if state.commit != pin.commit {
         return Err("its state is of another commit: run tehas update".to_string());
@@ -741,8 +776,15 @@ fn blob(home: &Path, x: &mut dyn Exec, pin: &Pin, path: &str, max: usize) -> Opt
         return None;
     }
     let size = String::from_utf8(out).ok()?.trim().parse::<usize>().ok()?;
-    if size == 0 || size > max {
+    if size > max {
         return None;
+    }
+    if size == 0 {
+        // An empty file is legal bytes: the joiner reads a zero-byte
+        // module as the empty program, and an empty module is refused
+        // by the audit on its own. Its bytes are nothing, so no blob
+        // read is asked; the refusal of an oversized one still is.
+        return Some(Vec::new());
     }
     let Done { ok, out, .. } = x.run(&git_read(&repo, &["cat-file", "blob", &spec]));
     if !ok || out.is_empty() || out.len() > max {
@@ -761,6 +803,7 @@ struct AskOf<'a> {
     issue: u64,
     now: i64,
     left: Duration,
+    clock: &'a dyn Fn() -> Duration,
 }
 
 /// The one ask of the door for one issue on one gated plugin: the plugin's
@@ -784,6 +827,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         issue,
         now,
         left,
+        clock,
     } = a;
     let Some(sock) = sock else {
         return Gated::Unavailable(NoAnswer::Down);
@@ -816,7 +860,16 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         let reads: RefCell<HashMap<String, Option<Vec<u8>>>> = RefCell::new(HashMap::new());
         let bytes_left = RefCell::new(COMPONENT_MAX);
         let runner = RefCell::new(&mut *x);
+        // The tick's bound covers the reading as it covers the ask:
+        // past the deadline every read answers nothing, so the walk or
+        // the module set ends as the failed no answer and the start
+        // holds. Each read is timed; this keeps their worst case from
+        // stacking into hours for one plugin, the F3 tightening.
+        let deadline = clock().saturating_add(left);
         let read_bytes = |path: &str, each: usize| -> Option<Vec<u8>> {
+            if clock() >= deadline {
+                return None;
+            }
             if let Some(seen) = reads.borrow().get(path) {
                 return seen.clone();
             }
