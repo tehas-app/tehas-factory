@@ -2073,9 +2073,16 @@ mod tests {
         // levels deep. A listing that kept a descriptor per level
         // would hold 1500 at once and starve the process of them; the
         // port reads each directory whole before entering any child,
-        // so a few stand open at a time.
+        // so a few stand open at a time. Only descriptors that point
+        // into this test's own tree are counted: sibling tests running
+        // in parallel hold descriptors of their own, and those are not
+        // the listing's to answer for.
         let keep = tempfile::tempdir().expect("a place for the run");
-        let out = keep.path().join("once/out");
+        let root = keep
+            .path()
+            .canonicalize()
+            .expect("the run's place is there");
+        let out = root.join("once/out");
         fs::create_dir_all(&out).expect("the run's out");
         let mut chain = out.clone();
         for _ in 0..1500 {
@@ -2084,13 +2091,17 @@ mod tests {
         fs::create_dir_all(&chain).expect("the deep chain");
         fs::write(chain.join("bottom"), b"deep").expect("a file at the bottom");
         let mut files = port(Roots::new(out));
-        let base = open_descriptors();
+        let base = open_descriptors(&root);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (s, p) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&peak));
+        let (s, p, r) = (
+            std::sync::Arc::clone(&stop),
+            std::sync::Arc::clone(&peak),
+            root.clone(),
+        );
         let poller = std::thread::spawn(move || {
             while !s.load(std::sync::atomic::Ordering::Relaxed) {
-                p.fetch_max(open_descriptors(), std::sync::atomic::Ordering::Relaxed);
+                p.fetch_max(open_descriptors(&r), std::sync::atomic::Ordering::Relaxed);
                 std::thread::sleep(std::time::Duration::from_micros(50));
             }
         });
@@ -2106,10 +2117,18 @@ mod tests {
         assert!(held <= 64, "the listing held {held} descriptors at once");
     }
 
-    fn open_descriptors() -> usize {
+    // Descriptors pointing into `root`, the test's own tree. A listing
+    // that leaked one per level would still be counted here, so the law
+    // stays real; a sibling test's descriptor is not.
+    fn open_descriptors(root: &Path) -> usize {
         fs::read_dir("/proc/self/fd")
-            .map(|read| read.count())
             .expect("the process says how many descriptors stand open")
+            .flatten()
+            .filter(|entry| match fs::read_link(entry.path()) {
+                Ok(target) => target.starts_with(root),
+                Err(_) => false,
+            })
+            .count()
     }
 
     #[test]
