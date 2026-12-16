@@ -78,7 +78,7 @@ pub fn component_max_of(text: &str) -> Option<usize> {
     let bytes = text.parse::<usize>().ok()?;
     ((COMPONENT_MAX_MIN..=COMPONENT_MAX_MAX).contains(&bytes)
         && bytes.is_multiple_of(COMPONENT_MAX_MIN))
-        .then_some(bytes)
+    .then_some(bytes)
 }
 
 /// The most files of a script one ask carries.
