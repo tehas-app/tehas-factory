@@ -585,6 +585,51 @@ fn a_fence_closed_by_a_line_with_words_stays_open_and_is_refused() {
         .is_empty());
 }
 
+#[test]
+fn the_park_question_of_a_handed_back_text_with_an_open_fence_reads_whole() {
+    // The park's comment of tehas-factory#4678: the driver's text ends
+    // inside an open fence. Assembly closes it before the markers go in,
+    // so the whole reads; the same text unclosed is what this refuses.
+    use tehas_core::question::{q_parts, q_render, Kind};
+    let out = serde_json::json!({
+        "text": "The build stopped here:\n```rust\nfn x()",
+        "marker": "",
+        "park": "",
+        "retry": true,
+    });
+    let rendered = q_render(Kind::Park, ITEM, 1, &out, "");
+    let mut typed = ParkMarker::new(no(ITEM), sha('a'));
+    typed.step = MarkerWord::new("develop").unwrap();
+    typed.kind = MarkerWord::new("tooling").unwrap();
+    typed.provider = true;
+    let (text, markers) = q_parts(&rendered, Kind::Park, ITEM, 1, Some(typed.clone())).unwrap();
+    let want = [Marker::Park(typed), question(QuestionKind::Park, 1)];
+    assert_eq!(markers, want);
+    let body = write(&text, &markers, item()).expect("the assembled whole reads");
+    let back = read(&body, item());
+    assert_eq!(back.text, text);
+    assert_eq!(back.markers, want);
+    // Without the closing line the writing path refuses the same text:
+    // the markers after the open fence would read as code.
+    assert_eq!(
+        write(
+            "The build stopped here:\n```rust\nfn x()",
+            &[question(QuestionKind::Park, 1)],
+            item()
+        ),
+        Err(Outcome::Refused(Refusal::Invalid))
+    );
+    // The fallback note of such a park: the text the park's comment
+    // assembly holds, its usage's open fence closed, with the park's
+    // marker beside it. The reader takes the whole.
+    let note = "Stopped. To retry, apply `tehas:ready`.\n\nIt stopped here:\n```sh\nmake test\n```";
+    let marker = park("develop", "tooling", false);
+    let body = write(note, std::slice::from_ref(&marker), item()).expect("the note reads whole");
+    let back = read(&body, item());
+    assert_eq!(back.text, note);
+    assert_eq!(back.markers, [marker]);
+}
+
 // After the second read.
 
 #[test]

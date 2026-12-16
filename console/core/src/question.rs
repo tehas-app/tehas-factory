@@ -350,6 +350,75 @@ pub fn q_clean(text: &str, max: usize) -> String {
     cut.trim_end_matches('\n').to_string()
 }
 
+/// The line's text past at most three leading spaces, when they are few
+/// enough for a fence line: what the open and close of a fence are read by.
+fn fence_body(line: &str) -> Option<&str> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    (indent <= 3).then(|| &line[indent..])
+}
+
+/// The fence a line opens: three or more backticks or tildes at the line's
+/// first character past its spaces, and no backtick in a backtick fence's
+/// words after the run. As `tehas_github::markers` reads one, the one rule
+/// the writing path refuses by.
+fn opens_fence(line: &str) -> Option<(u8, usize)> {
+    let t = fence_body(line)?;
+    let c = *t
+        .as_bytes()
+        .first()
+        .filter(|c| **c == b'`' || **c == b'~')?;
+    let n = t.bytes().take_while(|b| *b == c).count();
+    (n >= 3 && (c == b'~' || !t[n..].contains('`'))).then_some((c, n))
+}
+
+/// Whether `line` closes a fence opened by `n` of `c`: the same character,
+/// at least as many, at most three spaces before them, nothing but spaces
+/// and tabs after the run.
+fn closes_fence(line: &str, c: u8, n: usize) -> bool {
+    fence_body(line).is_some_and(|t| {
+        let run = t.bytes().take_while(|b| *b == c).count();
+        run >= n && t[run..].bytes().all(|b| b == b' ' || b == b'\t')
+    })
+}
+
+/// The fence the text's lines leave open: the opening character and run of
+/// the line that opened it, when no later line closes it. Read line by
+/// line, as the marker readers read them, over `\n` line ends.
+fn open_fence(text: &str) -> Option<(u8, usize)> {
+    let mut open: Option<(u8, usize)> = None;
+    for line in text.split('\n') {
+        match open {
+            Some((c, n)) if closes_fence(line, c, n) => open = None,
+            Some(_) => {}
+            None => open = opens_fence(line),
+        }
+    }
+    open
+}
+
+/// A handed-back text whose last lines leave a code fence open, closed: a
+/// line of the opening character, at least as many, alone after the text.
+/// The writing path refuses a whole whose fence stays open
+/// (`tehas_github::markers::write`): the markers after it would read as
+/// code, and a parked issue would wait for an answer nobody can give.
+/// Closing the fence where the text ends keeps the markers outside it and
+/// every other byte of the text where it was. A text whose fences all
+/// close is returned as it is. A line end here is `\n`: the caller's text
+/// came through [`q_clean`], which takes the `\r` out.
+pub fn close_open_fence(text: &str) -> String {
+    let Some((c, n)) = open_fence(text) else {
+        return text.to_string();
+    };
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for _ in 0..n {
+        out.push(char::from(c));
+    }
+    out
+}
+
 /// Which question: a planning turn's or a park's. Each ends in its own boxes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -402,7 +471,9 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
         if is_handoff_marker(marker, issue) {
             b += &format!("{marker}\n");
         }
-        b += &format!("{}\n\n", q_clean(s(out, "/text"), 40000));
+        // What the cut leaves open is closed here, before the boxes and
+        // the markers go in after it.
+        b += &format!("{}\n\n", close_open_fence(&q_clean(s(out, "/text"), 40000)));
     }
     if out.get("question").is_some_and(|q| !q.is_null()) {
         b += &format!("{}\n\n", q_clean(s(out, "/question/question"), 4000));
@@ -902,6 +973,60 @@ mod tests {
         assert_eq!(q_clean("@\u{2060}alice", 100), "@\u{200b}alice");
         assert_eq!(q_clean("<\u{200f}!--", 100), r"<\!--");
         assert_eq!(q_clean("a\tb", 100), "a\tb");
+    }
+
+    #[test]
+    fn close_open_fence_closes_only_what_stands_open() {
+        // The cut of q_clean can leave a fence open; the closer is the
+        // opener's own character and run, alone on a line of its own.
+        assert_eq!(
+            close_open_fence("Look:\n```rust\nfn x()"),
+            "Look:\n```rust\nfn x()\n```"
+        );
+        assert_eq!(close_open_fence("````\n```"), "````\n```\n````");
+        assert_eq!(close_open_fence("~~~ sh\nmake"), "~~~ sh\nmake\n~~~");
+        assert_eq!(close_open_fence("```"), "```\n```");
+        // A fence closed by a shorter run stays open: the closer takes the
+        // opener's run, not the last line's.
+        assert_eq!(close_open_fence("````\nx\n```"), "````\nx\n```\n````");
+        // A text whose fences all close is returned byte for byte: the
+        // run that closes is read by, a fence indented four spaces opens
+        // nothing, a tilde fence takes backticks in its words.
+        for closed in [
+            "",
+            "a\n```rust\nfn x()\n```",
+            "```\nx\n````",
+            "~~~``\na\n~~~",
+            "a\n    ```",
+            "   ```\nx\n   ```",
+        ] {
+            assert_eq!(close_open_fence(closed), closed, "{closed:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_fence_in_a_park_text_still_delivers_its_question() {
+        // A park whose handed-back text ends inside an open fence: the
+        // fence is closed where the text ends, so the boxes and the
+        // markers that follow it stand outside and read.
+        let out = json!({"text": "It stopped here:\n```rust\nfn x()",
+            "question": null, "retry": true});
+        let body = q_render(Kind::Park, 7, 2, &out, "");
+        let after = body
+            .split_once("fn x()\n")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        assert_eq!(after, "```");
+        // The whole stands with no fence open: the asking line of the
+        // boxes reads, and the question's parts come apart whole.
+        assert_eq!(open_fence(&body), None);
+        assert!(body.lines().any(|l| l == ASK_PARK));
+        let (text, markers) = q_parts(&body, Kind::Park, 7, 2, None).unwrap();
+        assert_eq!(markers.len(), 1);
+        assert!(text.contains(ASK_PARK));
     }
 
     #[test]
