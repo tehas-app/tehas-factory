@@ -126,6 +126,8 @@ mod verdict;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::io::{self, Read};
+use tehas_core::grammar::commit_id;
+use tehas_ports::{ChangeDigest, Relation};
 
 /// The run's decision about one pull request.
 #[derive(Debug, PartialEq)]
@@ -276,6 +278,30 @@ impl<'de> Deserialize<'de> for Pull {
 }
 
 impl Pull {
+    /// The row of one change's digest, for the choice and pull.json.
+    pub(super) fn of_change(d: &ChangeDigest, repo: &str) -> Pull {
+        let sha = d.head_commit.as_str().to_ascii_lowercase();
+        let author = d.author.as_ref();
+        let ours = HeadRepo::Named(repo.to_string());
+        let association = match d.author_relation {
+            Some(Relation::Owner) => Association::Said("OWNER".to_string()),
+            Some(Relation::Member) => Association::Said("MEMBER".to_string()),
+            Some(Relation::Collaborator) => Association::Said("COLLABORATOR".to_string()),
+            Some(_) => Association::Said("OUTSIDE".to_string()),
+            None => Association::None,
+        };
+        Pull {
+            number: Some(d.no.get()),
+            sha: commit_id(&sha).then_some(sha),
+            repo: if d.from_fork { HeadRepo::Gone } else { ours },
+            login: author.map_or("", |a| a.login.as_str()).to_string(),
+            association,
+            seen: d.updated.secs().to_string(),
+            title: Title::Text(d.title.clone()),
+            url: Value::String(d.link.as_str().to_string()).to_string(),
+        }
+    }
+
     /// The title pull.json holds, cut at 180 characters: "" for none, and
     /// None for a title that is not text.
     fn title(&self) -> Option<String> {

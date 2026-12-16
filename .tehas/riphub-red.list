@@ -27,3 +27,14 @@ console/dispatch dispatch_refresh
 console/dispatch dispatch_room
 console/dispatch dispatch_slots
 console/dispatch dispatch_sweep_locks
+# F-L15: the preview run reads its list, its head and its remote from the served code host; the named preview laws stand red until the preview fixtures answer the served reads (cure owner l5-fac-prog, follow-up tehas-app/tehas-factory#5192).
+console preview_authors
+console preview_build
+console preview_main
+console preview_network
+console preview_notice
+console preview_notice_errors
+console preview_remove
+console preview_settle
+console preview_sweep
+console preview_sweep_names
