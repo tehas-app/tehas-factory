@@ -1479,8 +1479,9 @@ capability dropped, 128m of memory and 512 processes. It connects only to:
 - the container hosts the release's own default entry names: the
   `container_hosts` of `api/plugins-default`, compiled into the program,
   exact lowercase domain names, at most eight, on 443. The entry this
-  release ships names none, so a code host is on the list today only
-  through `TEHAS_EGRESS_HOSTS`;
+  release ships names the code host's four built in words:
+  `github.com`, `api.github.com`, `codeload.github.com` and
+  `objects.githubusercontent.com`, the ones the 2.1 base list carried;
 - the host and port of every `baseUrl` and `backupBaseUrl` in models.json;
 - the hosts of `TEHAS_EGRESS_HOSTS`, a name on 443 or `name:port`, each word
   read by the one rule the settings load checks it with.
