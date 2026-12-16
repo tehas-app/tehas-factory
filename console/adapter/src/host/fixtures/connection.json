@@ -1,4 +1,0 @@
-{
-  "comment": "The keys of a connection around a list of nodes, and of a count of them, as the persisted corpus answers them. The host's answer check and its corpus laws read this one table, so the words are named once and the answer check holds no copy: the keys are data it is given, not keys it writes. A key outside this list is no connection, and a connection may carry any of these keys.",
-  "keys": ["totalCount", "pageInfo", "nodes"]
-}

@@ -368,8 +368,7 @@ pub struct Given {
 }
 
 impl Given {
-    /// The handles the no cycle comment is a note through where the
-    /// operator's adapter serves them; none says it by gh.
+    /// The handles the no cycle comment is a note through, where the adapter serves them.
     pub fn notes(&self) -> Option<crate::apply::HandlesOf> {
         self.served.then_some(self.handles)
     }
@@ -494,21 +493,11 @@ fn app_token(console: &str, words: &[&str]) -> Option<String> {
     (!token.is_empty()).then_some(token)
 }
 
-/// The host's token and the cycle's: GH_TOKEN is the app's and the cycle token
-/// is the app's narrowed one (#1814). Where the operator's adapter serves the
-/// ports it makes the host's writes, so the start holds no GH_TOKEN.
-fn github_token(console: &str, served: bool) -> i32 {
+/// The cycle's token: the app's narrowed one. The adapter's host makes the writes.
+fn github_token(console: &str) -> i32 {
     // Before any thread: the process is still single-threaded.
     std::env::remove_var(sandbox::CYCLE_TOKEN);
-    if served {
-        std::env::remove_var("GH_TOKEN");
-    } else {
-        let Some(token) = app_token(console, &[]) else {
-            eprintln!("tehas work: no GitHub token for the app");
-            return 1;
-        };
-        std::env::set_var("GH_TOKEN", token);
-    }
+    std::env::remove_var("GH_TOKEN");
     let Some(token) = app_token(console, &["--cycle"]) else {
         eprintln!("{}", no_cycle_token(mint_path()));
         return 1;
@@ -655,48 +644,16 @@ fn comments_refused(why: &str) -> String {
     format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply {READY}.", disarm(why))
 }
 
-/// A comment on the issue, bounded. Its failure is said, never a stop.
+/// The comment on the issue: one note through the tickets port, said on failure.
 fn comment(f: &Files, body: &str) {
-    say(f, body, Path::new("gh"));
-}
-
-/// [`comment`] with the gh of the built-in path named. Where the operator's
-/// adapter serves the ports it is a note through the tickets port instead.
-fn say(f: &Files, body: &str, gh: &Path) {
-    let issue = f.issue;
-    let done = if f.served {
-        noted(f, body)
-    } else {
-        gh_comment(f, body, gh)
-    };
-    if !done {
-        eprintln!("tehas work: the comment on #{issue} failed");
+    if !noted(f, body) {
+        eprintln!("tehas work: the comment on #{} failed", f.issue);
     }
 }
 
 fn noted(f: &Files, body: &str) -> bool {
     let repo = env("TEHAS_REPO");
     start::note(f.home, f.handles, f.issue, &repo, f.text_wait, body)
-}
-
-fn gh_comment(f: &Files, body: &str, gh: &Path) -> bool {
-    let issue = f.issue;
-    let done = Command::new("timeout")
-        .args(["-k", "10", &f.text_wait.to_string()])
-        .arg(gh)
-        .args(["issue", "comment"])
-        .args([
-            &issue.to_string(),
-            "--repo",
-            &env("TEHAS_REPO"),
-            "--body",
-            body,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    done.is_ok_and(|s| s.success())
 }
 
 /// Whether an allowed account approved the text the start works on: yes,
@@ -747,8 +704,6 @@ struct Files<'a> {
     ids: &'a std::collections::BTreeMap<String, u64>,
     /// The handles the issue is read through when no answer was kept.
     handles: crate::apply::HandlesOf,
-    /// The operator's adapter serves the ports: its comments are notes.
-    served: bool,
 }
 
 /// The issue's images and filed files, fetched before the workspace: a start that
@@ -1017,7 +972,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     } else {
         Default::default()
     };
-    let rc = github_token(&console, g.served);
+    let rc = github_token(&console);
     if rc != 0 {
         return rc;
     }
@@ -1058,7 +1013,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         wait: text_wait,
         served: g.served,
     };
-    let answer = match start::text(home, &text, g.handles, None) {
+    let answer = match start::text(home, &text, g.handles) {
         Ok(Some(f)) => {
             left.0.push(f.clone());
             let read = fs::read(&f).unwrap_or_default();
@@ -1097,7 +1052,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             text_wait,
             ids: &ids,
             handles: g.handles,
-            served: g.served,
         };
         image_opts = match comments_alone(&f) {
             Ok(o) => o,
@@ -1115,7 +1069,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             text_wait,
             ids: &ids,
             handles: g.handles,
-            served: g.served,
         };
         image_opts = match fetch(&f, &answer, &g.console) {
             Ok(o) => o,
@@ -1533,52 +1486,31 @@ pub(crate) mod tests {
             .contains("the cycle ended"));
     }
 
-    /// A start's refusal comment on #7: through the ticket port where the
-    /// operator's adapter serves it, with a gh that records and fails
-    /// never run; through that gh otherwise.
+    /// A start's refusal comment on #7: one note through the ticket port.
     #[test]
     fn a_served_refusal_comment_is_a_note_through_the_port_and_runs_no_gh() {
         let d = tehas_core::testdir::TestDir::new("work-comment-served");
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let ids = Default::default();
-        for served in [true, false] {
-            let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
-            crate::apply::world::set(&w);
-            let f = Files {
-                home: d.path(),
-                issue: 7,
-                record: "",
-                dir: &d.join("images"),
-                inside: "/in",
-                kept: &d.join("kept.json"),
-                text_wait: 5,
-                ids: &ids,
-                handles: crate::apply::world::handles,
-                served,
-            };
-            say(&f, "Tehas started no cycle: why.", &gh);
-            let notes: Vec<_> = w
-                .wrote()
-                .into_iter()
-                .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }))
-                .collect();
-            if served {
-                assert_eq!(notes.len(), 1, "the note went through the port");
-                assert!(
-                    !log.exists(),
-                    "gh ran: {}",
-                    fs::read_to_string(&log).unwrap()
-                );
-            } else {
-                assert!(notes.is_empty(), "the built-in path wrote through the port");
-                assert!(fs::read_to_string(&log)
-                    .unwrap()
-                    .contains("issue comment 7"));
-            }
-        }
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+        crate::apply::world::set(&w);
+        let f = Files {
+            home: d.path(),
+            issue: 7,
+            record: "",
+            dir: &d.join("images"),
+            inside: "/in",
+            kept: &d.join("kept.json"),
+            text_wait: 5,
+            ids: &ids,
+            handles: crate::apply::world::handles,
+        };
+        comment(&f, "Tehas started no cycle: why.");
+        let notes: Vec<_> = w
+            .wrote()
+            .into_iter()
+            .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }))
+            .collect();
+        assert_eq!(notes.len(), 1, "the note went through the port");
     }
 
     /// The cases that set the process's GH_TOKEN: one at a time, on
@@ -1601,16 +1533,11 @@ pub(crate) mod tests {
         env_mutex()
     }
 
-    /// A served start's refusal comment the port does not take, refused or
-    /// lost to a fault of the site, is said and never falls back to gh.
+    /// A refusal comment the port does not take, by refusal or fault, is said and writes nothing.
     #[test]
     fn a_served_refusal_comment_the_port_does_not_take_runs_no_gh() {
         use tehas_ports::fake::{Fault, Op, TicketsOp};
         let d = tehas_core::testdir::TestDir::new("work-comment-refused");
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let ids = Default::default();
         let no = Fault::Refused(tehas_ports::Refusal::Unsupported);
         for fault in [no, Fault::Server { applied: false }] {
@@ -1626,11 +1553,9 @@ pub(crate) mod tests {
                 text_wait: 5,
                 ids: &ids,
                 handles: crate::apply::world::handles,
-                served: true,
             };
-            say(&f, "Tehas started no cycle: why.", &gh);
+            comment(&f, "Tehas started no cycle: why.");
             assert!(w.wrote().is_empty(), "{fault:?}");
-            assert!(!log.exists(), "{fault:?}: gh ran");
         }
     }
 
@@ -1658,7 +1583,7 @@ pub(crate) mod tests {
         tehas_core::testing::write_exe(d.join("libexec/attach"), attach).unwrap();
         let console = console.to_string_lossy().into_owned();
         std::env::set_var("GH_TOKEN", "ghs_inherited");
-        assert_eq!(github_token(&console, true), 0);
+        assert_eq!(github_token(&console), 0);
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
         crate::apply::world::set(&w);
         let ids = Default::default();
@@ -1672,7 +1597,6 @@ pub(crate) mod tests {
             text_wait: 5,
             ids: &ids,
             handles: crate::apply::world::handles,
-            served: true,
         };
         let answer = r#"{"body":"See https://github.com/user-attachments/assets/1"}"#;
         let got = fetch(&f, answer, &console);
@@ -1700,9 +1624,7 @@ pub(crate) mod tests {
         assert_eq!(bodies, vec![want]);
     }
 
-    /// A served start asks the app for the cycle's narrowed token alone and
-    /// holds no GH_TOKEN of the app's, not even one it inherited; a start
-    /// on the built-in path holds both.
+    /// The start asks the app for the cycle's narrowed token and holds no GH_TOKEN.
     #[test]
     fn a_served_start_holds_no_app_token_and_keeps_the_cycle_token() {
         let _held = tokens();
@@ -1719,23 +1641,12 @@ pub(crate) mod tests {
         .unwrap();
         let console = console.to_string_lossy().into_owned();
         let var = |k: &str| std::env::var(k).ok();
-        for served in [true, false] {
-            let _ = fs::remove_file(&asked);
-            std::env::set_var("GH_TOKEN", "ghs_inherited");
-            assert_eq!(github_token(&console, served), 0);
-            assert_eq!(var(sandbox::CYCLE_TOKEN).as_deref(), Some("ghs_cycle"));
-            let asks = fs::read_to_string(&asked).unwrap();
-            if served {
-                assert_eq!(var("GH_TOKEN"), None);
-                assert_eq!(asks, "tehasbot github-token --cycle\n");
-            } else {
-                assert_eq!(var("GH_TOKEN").as_deref(), Some("ghs_app"));
-                assert_eq!(
-                    asks,
-                    "tehasbot github-token\ntehasbot github-token --cycle\n"
-                );
-            }
-        }
+        std::env::set_var("GH_TOKEN", "ghs_inherited");
+        assert_eq!(github_token(&console), 0);
+        assert_eq!(var(sandbox::CYCLE_TOKEN).as_deref(), Some("ghs_cycle"));
+        assert_eq!(var("GH_TOKEN"), None);
+        let asks = fs::read_to_string(&asked).unwrap();
+        assert_eq!(asks, "tehasbot github-token --cycle\n");
         std::env::remove_var("GH_TOKEN");
         std::env::remove_var(sandbox::CYCLE_TOKEN);
     }
@@ -1796,11 +1707,7 @@ pub(crate) mod tests {
     /// read whole: the child is `the_child_asks_for_the_cycle_token`,
     /// nothing without the marker. `asked` is what the token command
     /// saw, in the child's own environment.
-    fn start_in_child(
-        console: &Path,
-        served: bool,
-        upstream: Option<&str>,
-    ) -> (i32, String, String) {
+    fn start_in_child(console: &Path, upstream: Option<&str>) -> (i32, String, String) {
         let d = tehas_core::testdir::TestDir::new("work-start-child");
         let said = d.join("said");
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1811,7 +1718,6 @@ pub(crate) mod tests {
         ])
         .env("TEHAS_WORK_LAW_CHILD", console)
         .env("TEHAS_WORK_LAW_OUT", &said)
-        .env("TEHAS_WORK_LAW_SERVED", if served { "1" } else { "0" })
         .env_remove(sandbox::CYCLE_TOKEN)
         .env_remove("GH_TOKEN")
         .env_remove("TEHAS_ADAPTER_UPSTREAM")
@@ -1833,8 +1739,7 @@ pub(crate) mod tests {
             Ok(c) if !c.is_empty() => c,
             _ => return,
         };
-        let served = std::env::var("TEHAS_WORK_LAW_SERVED").is_ok_and(|v| v == "1");
-        let rc = github_token(&console, served);
+        let rc = github_token(&console);
         let out = std::env::var("TEHAS_WORK_LAW_OUT").unwrap_or_default();
         let token = std::env::var(sandbox::CYCLE_TOKEN).unwrap_or_default();
         let _ = std::fs::write(&out, format!("token={token}"));
@@ -1843,7 +1748,8 @@ pub(crate) mod tests {
 
     /// A cycle whose upstream mint fails does not start: `github_token`
     /// says 1, holds no cycle token, and its line names the path the
-    /// token was asked along. Direct, the same line names the app.
+    /// token was asked along. With no upstream named, the same line
+    /// names the app.
     #[test]
     fn a_failed_upstream_mint_names_the_upstream_and_starts_no_cycle() {
         let _held = tokens();
@@ -1854,13 +1760,12 @@ pub(crate) mod tests {
             "#!/bin/sh\ncase \"$*\" in *--cycle*) exit 1 ;; esac\necho ghs_app\n",
         )
         .unwrap();
-        let (rc, err, said) = start_in_child(&console, true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&console, Some(UPSTREAM));
         assert_eq!(rc, 1, "the start went through a failed mint");
         assert!(err.contains("no cycle token from the upstream"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");
-        // Direct, the same failed ask names the app.
-        let (rc, err, said) = start_in_child(&console, false, None);
-        assert_eq!(rc, 1, "the direct start went through a failed mint");
+        let (rc, err, said) = start_in_child(&console, None);
+        assert_eq!(rc, 1, "the start went through a failed mint");
         assert!(err.contains("no cycle token from the app"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");
     }
@@ -1894,7 +1799,7 @@ pub(crate) mod tests {
         let console = d.join("console");
         // A good mint starts the cycle with the token it printed, and
         // the served start asked the cycle alone.
-        let (rc, _err, said) = start_in_child(&console, true, Some(UPSTREAM));
+        let (rc, _err, said) = start_in_child(&console, Some(UPSTREAM));
         assert_eq!(rc, 0, "the good upstream mint did not start the cycle");
         assert_eq!(said, "token=ghs_up");
         let asks = fs::read_to_string(&asked).unwrap();
@@ -1904,14 +1809,14 @@ pub(crate) mod tests {
         );
         // Held off, the line names the path the token was asked along.
         fs::write(&fail, "").unwrap();
-        let (rc, err, said) = start_in_child(&console, true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&console, Some(UPSTREAM));
         assert_eq!(rc, 1, "a held-off mint started the cycle");
         assert!(err.contains("no cycle token from the upstream"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");
         fs::remove_file(&fail).unwrap();
         // The very same console refuses the cycle ask with no upstream
         // named: the path matters, and the line says the app.
-        let (rc, err, _said) = start_in_child(&console, true, None);
+        let (rc, err, _said) = start_in_child(&console, None);
         assert_eq!(rc, 1, "a cycle started where no path mints the token");
         assert!(err.contains("no cycle token from the app"), "{err}");
     }
@@ -1968,7 +1873,7 @@ pub(crate) mod tests {
         .unwrap();
         // The start, along the upstream, makes its ask of the same
         // command and words the renewer will chain to.
-        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), Some(UPSTREAM));
         assert_eq!(rc, 0, "the start asked another way: {err}");
         assert_eq!(said, "token=ghs_up");
         std::env::set_var("TEHAS_ADAPTER_UPSTREAM", UPSTREAM);
@@ -2000,7 +1905,7 @@ pub(crate) mod tests {
         );
         // Held off, the same path names itself in the start's refusal.
         fs::write(&fail, "").unwrap();
-        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), Some(UPSTREAM));
         assert_eq!(rc, 1, "a held-off mint started the cycle");
         assert!(err.contains("no cycle token from the upstream"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");
