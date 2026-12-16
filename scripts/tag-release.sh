@@ -11,7 +11,13 @@
 # or else its Unreleased section, has a "### Changes" heading and an
 # "### Adopter action" heading, each with at least one line under it, the
 # lines of its changelog fragments (changelog.d/*.md) counted: an Adopter
-# action of "None." over no changes is a page that describes nothing. Only
+# action of "None." over no changes is a page that describes nothing. The
+# section must also be small enough to publish: the release workflow hands
+# the notes to jq as one argument, which Linux refuses above 131071 bytes,
+# and GitHub takes at most 125000 characters, so a section of 120000 bytes
+# or more is refused before the tag, the dry run included; a prerelease
+# whose page is what is new since the tag before it is not refused for a
+# large Unreleased. Only
 # the collection of those fragments, the naming of a release's section and
 # the move of the pinned tools below edit CHANGELOG.md.
 #
@@ -90,7 +96,7 @@
 #                               [--no-verify] [--dry-run] [--remote <name>]
 #                               [--rukas-caps <file>] [--no-pins]
 #                               [--local-gate] [--gate-wait <minutes>]
-#                               [--pre alpha|beta|rc]
+#                               [--pre alpha|beta|rc] [--branch <name>]
 #   --patch      the default: v0.7.6 becomes v0.7.7
 #   --minor      v0.7.6 becomes v0.8.0
 #   --major      v0.7.6 becomes v1.0.0
@@ -115,6 +121,10 @@
 #   --rukas-caps the --capabilities answer of that pi-rukas, from a file,
 #                instead of asking its image
 #   --no-pins    tag without moving the pinned tools
+#   --branch     tag the head of that branch of the remote instead of its
+#                default branch: an alpha and a beta only, and v22_riphub
+#                only, the one the release workflow takes; the gate runs there and a changelog pull request goes
+#                into it. The release workflow holds an rc and a final to main
 #
 # The head must carry api/plugins-default and api/plugins-blessed, and both
 # must parse: the release carries each inside its signed tarball, and a

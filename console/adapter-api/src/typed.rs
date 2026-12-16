@@ -13,6 +13,7 @@ use std::fmt;
 use serde::de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tehas_ports as p;
 
 use crate::frame::Item;
 
@@ -127,6 +128,25 @@ pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Item, String> {
 pub fn decode<T: DeserializeOwned>(item: &Item) -> Result<T, String> {
     let json = serde_json::to_value(item).map_err(|e| e.to_string())?;
     serde_json::from_value(json).map_err(|e| e.to_string())
+}
+
+/// A caller's name read back as the ports' `Caller`, a `&'static str`:
+/// each name is kept once, and at most 64 of them, so a peer that
+/// names a new caller on every call holds a bounded few bytes. Past
+/// that, and for an empty name or one over 64 bytes, the caller is
+/// `"caller"`.
+pub fn caller(name: &str) -> p::Caller {
+    static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = names.iter().find(|n| **n == name) {
+        return p::Caller::new(known);
+    }
+    if names.len() >= 64 || name.is_empty() || name.len() > 64 {
+        return p::Caller::new("caller");
+    }
+    let kept: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.push(kept);
+    p::Caller::new(kept)
 }
 
 #[cfg(test)]

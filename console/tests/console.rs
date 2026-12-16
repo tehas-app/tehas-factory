@@ -172,6 +172,13 @@ fn more_transcripts_than_the_process_may_open_are_all_shown() {
     );
     let today = runs.join(day("today"));
     fs::create_dir_all(&today).unwrap();
+    // Taken before the first file is written: a busy disk can need more than
+    // the five seconds for the hundred, and the console shows no older file.
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 5;
     let count = 100;
     for n in 0..count {
         fs::write(
@@ -180,11 +187,6 @@ fn more_transcripts_than_the_process_may_open_are_all_shown() {
         )
         .unwrap();
     }
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        - 5;
     let mut console = Stopped(
         Command::new("bash")
             .args(["-c", "ulimit -n 30 && exec \"$0\" \"$@\"", CONSOLE])
