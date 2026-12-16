@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 use tehas_core::testing::{install_gh_shim, DOCKER_BIN};
 use work::{
-    count_of, has, lacks, security_of, timeline_call, unknown_options, World, A, DOCKER_OPTS, F,
-    GIF, JPG, PNG, RUNNER, WANT, WEBP,
+    count_of, has, lacks, security_of, timeline_call, unknown_options, Fault, Op, TicketsOp, World,
+    A, DOCKER_OPTS, F, GIF, JPG, PNG, RUNNER, WANT, WEBP,
 };
 
 fn world(name: &str) -> World {
@@ -147,6 +147,15 @@ fn a_setting_that_is_not_0_or_1_starts_nothing_and_asks_nobody() {
 /// A start with images on, of an issue that links each kind GitHub keeps and
 /// some it does not.
 fn many(name: &str) -> World {
+    many_run(name, false)
+}
+
+/// `many`, and the start's notes go to the site rather than the gh stub.
+fn many_written(name: &str) -> World {
+    many_run(name, true)
+}
+
+fn many_run(name: &str, written: bool) -> World {
     let w = world(name);
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
@@ -168,6 +177,9 @@ and https://example.com/not-ours.png"
         "",
         "",
     );
+    if written {
+        w.writes_to_site();
+    }
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     w
@@ -247,13 +259,13 @@ fn the_token_goes_to_github_com_on_standard_input_never_on_the_command_line() {
 
 #[test]
 fn the_issue_is_told_how_many_images_the_cycle_was_given_and_what_was_left_out() {
-    let w = many("images-told");
+    let w = many_written("images-told");
     has(
-        &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas gave this cycle 4 images from the issue text.",
+        &w.notes(),
+        "Tehas gave this cycle 4 images from the issue text.",
     );
     has(
-        &w.gh(),
+        &w.notes(),
         &format!("- {F}/23/all.zip: Not a png, jpg, webp or gif image."),
     );
 }
@@ -284,13 +296,14 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown_and
     w.images_on(&[]);
     w.reads_image("0");
     one_png(&w, "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert!(w.after("-v").contains(&images_mount(&w)));
     assert_eq!(image_vars(&w), vec![images_var(&w)]);
-    lacks(&w.gh(), "Tehas gave this cycle");
+    lacks(&w.notes(), "Tehas gave this cycle");
     has(
-        &w.gh(),
+        &w.notes(),
         "Tehas fetched 1 image from the issue text and mounted it read-only in the container of this cycle. The pi-rukas in the sandbox image does not read them, so no agent was shown one.",
     );
 }
@@ -301,11 +314,12 @@ fn a_sandbox_image_that_says_nothing_is_not_claimed_to_have_shown_the_images() {
     w.images_on(&[]);
     w.reads_image("none");
     one_png(&w, "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
-    lacks(&w.gh(), "Tehas gave this cycle");
+    lacks(&w.notes(), "Tehas gave this cycle");
     has(
-        &w.gh(),
+        &w.notes(),
         &format!(
             "The sandbox image does not say whether its pi-rukas reads them: rebuild it with {}/sandbox/build.sh, which records the answer.",
             w.home.display()
@@ -319,11 +333,12 @@ fn a_sandbox_image_that_reads_them_is_said_to_have_given_them() {
     w.images_on(&[]);
     w.reads_image("1");
     one_png(&w, "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
-        &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas gave this cycle 1 image from the issue text.",
+        &w.notes(),
+        "Tehas gave this cycle 1 image from the issue text.",
     );
 }
 
@@ -420,7 +435,9 @@ fn events_that_cannot_be_read_start_no_cycle_exit_4_said_on_the_issue() {
     let w = world("images-events-fail");
     w.images_on(&[]);
     w.issue_is(&format!("![shot]({A}/1111)"), "NONE", "");
-    w.fx("events-fail", "");
+    w.ready_marked("author");
+    w.writes_to_site();
+    w.site_refuses(Op::Tickets(TicketsOp::History), Fault::Cut);
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
     has(
@@ -430,8 +447,8 @@ fn events_that_cannot_be_read_start_no_cycle_exit_4_said_on_the_issue() {
     assert_eq!(docker_runs(&w), 0);
     assert_eq!(w.calls("curl"), "");
     has(
-        &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas started no cycle: the issue's label events could not be read",
+        &w.notes(),
+        "Tehas started no cycle: the issue's label events could not be read",
     );
 }
 
@@ -482,6 +499,7 @@ fn an_image_that_cannot_be_fetched_curl_rc_starts_no_cycle_exit_4_said_on_the_is
         w.net(&format!("{A}/2222"), PNG);
         w.net_rc(&format!("{A}/2222"), rc);
         w.issue_is(&format!("![a]({A}/1111) ![b]({A}/2222)"), "", "");
+        w.writes_to_site();
         let r = w.work7();
         assert_eq!(r.rc, 4, "curl {rc}: {}", r.out);
         has(
@@ -491,10 +509,8 @@ fn an_image_that_cannot_be_fetched_curl_rc_starts_no_cycle_exit_4_said_on_the_is
         assert_eq!(docker_runs(&w), 0);
         assert!(!w.imgs.exists() && !w.ws.exists());
         has(
-            &w.gh(),
-            &format!(
-                "issue comment 7 --repo acme/widget --body Tehas started no cycle: {A}/2222 could not be fetched"
-            ),
+            &w.notes(),
+            &format!("Tehas started no cycle: {A}/2222 could not be fetched"),
         );
     }
 }

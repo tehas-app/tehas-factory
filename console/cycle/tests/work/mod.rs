@@ -25,6 +25,7 @@ use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 use tehas_ports::fake::{FakeSite, World as FakeWorld};
+pub use tehas_ports::fake::{Fault, Op, TicketsOp}; // laws fault the site with these
 use tehas_ports::Relation;
 
 #[path = "../docker_args/mod.rs"]
@@ -584,6 +585,9 @@ struct Site {
     served: RefCell<Vec<Served>>,
     /// Whether a law recorded an issue: the switch of the served branch.
     on: Cell<bool>,
+    /// Calls the served site answers with a fault, as the laws of the
+    /// served read fault the fake (console/attach, the `Faulty` wrapper).
+    faults: RefCell<Vec<(tehas_ports::fake::Op, tehas_ports::fake::Fault)>>,
 }
 
 impl Site {
@@ -592,6 +596,7 @@ impl Site {
             world: FakeWorld::new(),
             served: RefCell::new(vec![]),
             on: Cell::new(false),
+            faults: RefCell::new(vec![]),
         }
     }
 }
@@ -1203,7 +1208,17 @@ impl World {
             // for its images as the tickets port of this fake answers it
             // (the served read of console/attach/src/take.rs).
             let world = self.site.world.clone();
-            let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+            let faults = self.site.faults.borrow().clone();
+            let site: Arc<dyn tehas_ports::Site> = if faults.is_empty() {
+                Arc::new(FakeSite::new(&world))
+            } else {
+                let mut faulty = tehas_ports::fake::Faulty::new(FakeSite::new(&world));
+                for (op, fault) in faults {
+                    faulty = faulty.on(op, fault);
+                }
+                Arc::new(faulty)
+            };
+            let served = Served::temp(site).expect("the sockets bind");
             let (name, dir) = served.env();
             let dir = dir.to_path_buf();
             self.site.served.borrow_mut().push(served);
@@ -1255,6 +1270,61 @@ impl World {
     /// The gh calls.
     pub fn gh(&self) -> String {
         self.calls("gh")
+    }
+
+    /// The runs take the operator's ports rather than the gh on the PATH:
+    /// this clears the test's gh stub, so a run whose site is on (issue_is)
+    /// keeps its site through the preflight (tehas-cycle/src/main.rs) and
+    /// its writes reach the fake, where `notes` reads them.
+    pub fn writes_to_site(&self) {
+        self.env("TEHAS_TEST_GH_STUB", "");
+    }
+
+    /// The served site answers calls of `op` with `fault`, as the laws of
+    /// the served read fault the fake (console/attach/src/take_tests.rs):
+    /// a law whose stub once refused a read faults the port that answers
+    /// that read instead.
+    pub fn site_refuses(&self, op: tehas_ports::fake::Op, fault: tehas_ports::fake::Fault) {
+        self.site.faults.borrow_mut().push((op, fault));
+    }
+
+    /// Carry the ready mark on the site's #7 too, with its label event:
+    /// where a law's judged read must resolve the label before it weighs
+    /// the history (console/src/label.rs, `Credit::Not(Why::LabelGone)`),
+    /// a law seeds it here.
+    pub fn ready_marked(&self, login: &str) {
+        let ready = tehas_core::credit::GrantLabel::Ready.name();
+        let mark = tehas_ports::Mark::Project(
+            tehas_ports::MarkName::new(ready).expect("the ready label names a mark"),
+        );
+        self.site.world.clone().ticket(7, |t| t.marked(mark, login));
+        // The pin on record holds the id the fake mints for that name:
+        // the judged read refuses a label whose pin names another id.
+        self.home_file(
+            Home::new(&self.home).state(State::LabelPins),
+            &format!("{ready}\tLA_{ready}\n"),
+        );
+    }
+
+    /// The bodies of the notes the site took on issue 7, oldest first: the
+    /// comments a start said, recorded as writes of the tickets port on the
+    /// fake (console/attach, the served read). A law that used to read a
+    /// comment out of the gh calls reads its words here.
+    pub fn notes(&self) -> String {
+        self.site
+            .world
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                tehas_ports::Write::TicketNote {
+                    ticket: tehas_ports::TicketKey::Number(n),
+                    body: tehas_ports::Body::Text(t),
+                    ..
+                } if n.get() == 7 => Some(t),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+            .join("\n")
     }
 
     /// The calls are forgotten, the count of gh calls with them.
@@ -1474,6 +1544,7 @@ impl World {
         // The evidence of the installed adapter host: the program every
         // release install leaves in the home's libexec
         // (tehas_core::features::adapter_installed_in).
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);

@@ -1,8 +1,6 @@
 # Red test targets of the alpha stage, per package. The list only shrinks;
 # it is empty at the first beta. One line per package and test target:
 # <package directory> <space> <test target name>.
-# F-NH1a: the four development-suite laws that read an issue's images stand red on the line, proven red at the base commit; they follow the image read's own cure (cure owner l2-chain, carried with the interface passes).
-console dev
 # Unit F-M1 (tehas-app/tehas-factory#5080) cut these dispatch test targets with
 # the wiring they watched; the laws they spoke about come back through the
 # return unit F-M1t (tehas-app/tehas-factory#5342). Cure owner: l5-fac-prog.
