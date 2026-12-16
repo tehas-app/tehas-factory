@@ -393,10 +393,12 @@ fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) 
     match entry {
         Some(e) if !e.held => {
             data.owner(e.bot);
+            data.stranger(e.bare);
             data.bounded(end, Some((e.method, &|name: &str| e.value(name))));
         }
         _ => {
             data.owner(None);
+            data.stranger(false);
             data.bounded(end, None);
         }
     }
@@ -413,7 +415,11 @@ fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) 
 /// one it makes none of (a window, a depth, a mark, an intent, a rev)
 /// gives no value, so a route that needs one is left out of
 /// the call and its request is refused, as one off the call's routes is.
-/// A held entry names no method: the call begins with no route.
+/// A held entry names no method: the call begins with no route. An entry
+/// of a stranger's handle is bare: its call begins with no credential
+/// and no writes (`Given::stranger`), whatever the port method named;
+/// the handle stamps it so as its calls enter.
+#[derive(Clone)]
 struct Entry {
     method: &'static str,
     values: Vec<(&'static str, Vec<String>)>,
@@ -422,6 +428,8 @@ struct Entry {
     /// the gate holds that call's write to the author GitHub named for
     /// the comment the entry names (`Given::owner`).
     bot: Option<NonZeroU64>,
+    /// The handle the entry enters on was opened by a stranger.
+    bare: bool,
 }
 
 impl Entry {
@@ -431,6 +439,7 @@ impl Entry {
             values,
             held: false,
             bot: None,
+            bare: false,
         }
     }
 
@@ -698,6 +707,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 refused: Cell::new(0),
                 bot: self.bot.bot_id(),
                 ours: matches!(by, Actor::Ours(_)),
+                bare: matches!(by, Actor::Anonymous),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
@@ -947,6 +957,9 @@ struct Handle<T: 'static> {
     bot: Option<NonZeroU64>,
     /// The handle was opened by the factory's own actor.
     ours: bool,
+    /// The handle was opened by no one: a stranger's calls enter bare,
+    /// with no credential and no writes (`Given::stranger`).
+    bare: bool,
 }
 
 /// What a pinned write handle compares: the project's id the instance has
@@ -1077,8 +1090,14 @@ impl<T: Given + Send + 'static> Handle<T> {
         entry: Option<&Entry>,
         call: Call<'_, T, W>,
     ) -> Result<Result<W, w::Outcome>, Fault> {
+        // The handle's actor decides the entry as it enters: a
+        // stranger's calls are bare, whatever the port method named.
+        let stamped = entry.map(|e| Entry {
+            bare: self.bare,
+            ..e.clone()
+        });
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, entry);
+        bound_pass(&mut pass, self.until, stamped.as_ref());
         let Pass { store, world, .. } = &mut *pass;
         call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
@@ -4220,8 +4239,8 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        cap, own_comment, refuse_remote, remote_authority, remote_holds, secs, Outcome, Refusal,
-        MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
+        bound_data, cap, own_comment, refuse_remote, remote_authority, remote_holds, secs, Entry,
+        Outcome, Refusal, MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
     };
     use std::num::NonZeroU64;
     use tehas_ports as p;
@@ -4580,6 +4599,82 @@ mod laws {
                 "git@good.example:o/%40%5Bevil.example%5D",
                 "git@good.example:o/p%",
             ],
+        );
+    }
+
+    /// The data that keeps what the shim told it, in the order it was
+    /// told: the laws of the entry's arming read the record.
+    #[derive(Default)]
+    struct Told {
+        files: crate::blobs::Files,
+        record: Vec<(&'static str, String)>,
+    }
+
+    impl crate::blobs::Given for Told {
+        fn files(&mut self) -> &mut crate::blobs::Files {
+            &mut self.files
+        }
+        fn bounded(
+            &mut self,
+            _end: p::At,
+            call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>,
+        ) {
+            self.record
+                .push(("bounded", call.map(|(m, _)| m).unwrap_or("<none>").to_string()));
+        }
+        fn owner(&mut self, bot: Option<NonZeroU64>) {
+            self.record.push(("owner", format!("{bot:?}")));
+        }
+        fn stranger(&mut self, bare: bool) {
+            self.record.push(("stranger", bare.to_string()));
+        }
+    }
+
+    /// The shim, which knows the actor, says to the data whether the
+    /// entry comes on a stranger's handle, before it names the call:
+    /// true for a stranger's entry, false for a known one, and false
+    /// again where no entry enters, so no mark outlives its handle.
+    #[test]
+    fn a_strangers_entry_is_told_to_the_data_before_the_call_is_named() {
+        let mut d = Told::default();
+        let entry = Entry {
+            bare: true,
+            ..Entry::of("tickets.read", Vec::new())
+        };
+        bound_data(&mut d, None, Some(&entry));
+        let told: Vec<(&str, &str)> = d
+            .record
+            .iter()
+            .map(|(n, v)| (*n, v.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [("owner", "None"), ("stranger", "true"), ("bounded", "tickets.read")],
+            "a stranger's entry is told before the call is named"
+        );
+        let mut d = Told::default();
+        bound_data(&mut d, None, Some(&Entry::of("tickets.read", Vec::new())));
+        let told: Vec<(&str, &str)> = d
+            .record
+            .iter()
+            .map(|(n, v)| (*n, v.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [("owner", "None"), ("stranger", "false"), ("bounded", "tickets.read")],
+            "a known handle's entry says false"
+        );
+        let mut d = Told::default();
+        bound_data(&mut d, None, None);
+        let told: Vec<(&str, &str)> = d
+            .record
+            .iter()
+            .map(|(n, v)| (*n, v.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [("owner", "None"), ("stranger", "false"), ("bounded", "<none>")],
+            "no entry resets the mark, so none outlives its handle"
         );
     }
 }

@@ -296,6 +296,14 @@ pub struct Data {
     /// The upstream path's cause the log told last: a line is written
     /// only when it changes.
     told: Option<Cause>,
+    /// The pass answers a stranger's handle: every call of it begins
+    /// with no credential and no writes, as the shim says when it arms
+    /// the entry (`Given::stranger`).
+    stranger: bool,
+    /// The call the last entry began the gate with, as the gate got it:
+    /// the laws of the stranger's call read it.
+    #[cfg(test)]
+    last: Option<Call>,
 }
 
 /// The call an entry begins the gate with where the route table routes
@@ -382,6 +390,9 @@ impl Data {
             table,
             late: false,
             told: None,
+            stranger: false,
+            #[cfg(test)]
+            last: None,
         })
     }
 
@@ -402,9 +413,21 @@ impl Data {
             .and_then(|(_, args)| args("id"))
             .filter(|v| v.len() == 1)
             .map(|mut v| v.remove(0));
-        let call = method
+        let mut call = method
             .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
             .unwrap_or_else(|| self.call.clone());
+        if self.stranger {
+            // A stranger reads public pages with no credential and
+            // writes nothing, whatever call the table named: the gate
+            // sends a hop of no credential bare, and a call of no
+            // writes holds every write.
+            call.credential = Credential::None;
+            call.writes = 0;
+        }
+        #[cfg(test)]
+        {
+            self.last = Some(call.clone());
+        }
         let begun = self.gate.begin(call, instant_of(end), None);
         self.late = matches!(begun, Err(Begin::Late));
         if method.is_some() {
@@ -559,6 +582,13 @@ impl Given for Data {
     /// comment write to the author GitHub's answer named.
     fn owner(&mut self, bot: Option<std::num::NonZeroU64>) {
         self.owner = bot;
+    }
+
+    /// The shim says whether the handle the entry comes on is a
+    /// stranger's: every call of it then begins with no credential and
+    /// no writes, whatever call the table named (`Data::enter`).
+    fn stranger(&mut self, bare: bool) {
+        self.stranger = bare;
     }
 
     fn made_request(&self) -> bool {
@@ -1238,6 +1268,56 @@ mod tests {
             !d.gate.wire().upstream(),
             "no upstream, the pass gets the direct wire, which dials none of the refused addresses"
         );
+    }
+
+    /// A stranger's call begins bare and writes nothing: the shim says
+    /// the handle is a stranger's, and the call the table named enters
+    /// with no credential and no writes, whatever it named. The mark
+    /// rides the handle alone: the next entry of a known handle begins
+    /// as its table named.
+    #[test]
+    fn a_strangers_call_begins_bare_and_writes_nothing() {
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
+        // The call a table would have begun: the factory's credential,
+        // and writes of its own.
+        d.call = Call {
+            method: "adapter.test".to_string(),
+            credential: Credential::Factory,
+            routes: Vec::new(),
+            writes: 3,
+        };
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.clone().expect("a call began");
+        assert_eq!(begun.credential, Credential::Factory, "as it was named");
+        assert_eq!(begun.writes, 3, "as it was named");
+        // The same entry on a stranger's handle.
+        d.stranger(true);
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.clone().expect("a call began");
+        assert_eq!(
+            begun.credential,
+            Credential::None,
+            "a stranger's call carries no credential"
+        );
+        assert_eq!(begun.writes, 0, "a stranger's call writes nothing");
+        // The mark does not outlive the stranger's entry.
+        d.stranger(false);
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.expect("a call began");
+        assert_eq!(
+            begun.credential,
+            Credential::Factory,
+            "a known handle's call begins as its table named"
+        );
+        assert_eq!(begun.writes, 3);
     }
 
     /// A wire that answers as its script says, and sends nothing.
