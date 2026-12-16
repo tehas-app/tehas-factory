@@ -12,8 +12,36 @@ use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind, Links,
     Mark, MarkId, Mergeable, PersonKey, ProjectId, ProjectName, Realm, Release, RepoPath, Scope,
-    Secret, SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
+    Secret, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
 };
+
+/// A status tehas posts on a commit, as a plugin's hook does. The fake's
+/// own: the ports no longer carry a status write. `link` is the one
+/// `web-link` a port takes: shown beside the status, never called.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Status {
+    /// Its name. The newest status of a name on a commit wins.
+    pub name: String,
+    /// Its state.
+    pub state: StatusState,
+    /// One line about it.
+    pub about: String,
+    /// A link shown beside it, never called.
+    pub link: Option<crate::WebLink>,
+}
+
+/// The state of a status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StatusState {
+    /// Not finished.
+    Pending,
+    /// Passed.
+    Passed,
+    /// Failed.
+    Failed,
+    /// Ended in error.
+    Errored,
+}
 
 /// The login of the factory's own account in a `World`.
 pub const FACTORY: &str = "factory";
@@ -670,6 +698,21 @@ impl World {
             .retain(|(c, x)| !(c == at && x.name == status.name));
         s.statuses.push((at.clone(), status));
         drop(s);
+        self
+    }
+
+    /// The notes of the release of `tag`, as a person edits them on the
+    /// site. No such release: nothing changes.
+    pub fn release_notes(self, tag: &str, notes: &str) -> Self {
+        let tag = TagName::new(tag).expect("a tag");
+        if let Some(r) = self
+            .lock()
+            .releases
+            .iter_mut()
+            .find(|r| r.release.tag == tag)
+        {
+            r.release.notes = notes.to_string();
+        }
         self
     }
 

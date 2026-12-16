@@ -15,18 +15,17 @@ use crate::{
     health, Access, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
     BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
-    Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
-    CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
-    HappenedKind, HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark,
-    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow,
-    NewBlueprint, NewChange, NewRelease, NewTicket, OpenWork, Outcome, Part, Passing, Pool,
-    PortName, Posted, Priority, ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal,
-    Release, ReleaseId, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope,
-    Secret, Sent, SignInCode, SignInState, Site, SiteId, Standing, Status, Step, StepPart, Sum,
-    Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Whose,
-    Window, WithCloser, Within, WorkItem,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite, Cites,
+    CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId,
+    Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, HealthState,
+    Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark, MarkHeld, MarkSpec,
+    Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange,
+    NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectName, Proposal,
+    ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev,
+    ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, SiteId, Standing,
+    Step, StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread, WebLink, Whole,
+    Whose, Window, WithCloser, Within, WorkItem,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -62,8 +61,6 @@ pub enum TicketsOp {
     ClosedSince,
     /// `Tickets::recent`.
     Recent,
-    /// `Tickets::recently_closed`.
-    RecentlyClosed,
     /// `Tickets::count`.
     Count,
     /// `Tickets::search`.
@@ -78,10 +75,6 @@ pub enum TicketsOp {
     Marks,
     /// `Tickets::targets`.
     Targets,
-    /// `Tickets::members`.
-    Members,
-    /// `Tickets::changed`.
-    Changed,
     /// `Tickets::delta`.
     Delta,
     /// `TicketWrites::apply`.
@@ -104,12 +97,8 @@ pub enum TicketsOp {
     File,
     /// `TicketWrites::edit`.
     Edit,
-    /// `TicketWrites::reopen`.
-    Reopen,
     /// `TicketWrites::set_kind`.
     SetKind,
-    /// `TicketWrites::set_priority`.
-    SetPriority,
     /// `TicketWrites::wait_on`.
     WaitOn,
     /// `TicketWrites::stop_waiting`.
@@ -118,8 +107,6 @@ pub enum TicketsOp {
     Assign,
     /// `TicketWrites::add_part`.
     AddPart,
-    /// `TicketWrites::remove_part`.
-    RemovePart,
     /// `TicketWrites::new_target`.
     NewTarget,
     /// `TicketWrites::edit_target`.
@@ -141,20 +128,14 @@ pub enum BlueprintsOp {
     CommentsById,
     /// `Blueprints::body_edits`.
     BodyEdits,
-    /// `Blueprints::comment_edits`.
-    CommentEdits,
     /// `Blueprints::body_edits_of`.
     BodyEditsOf,
-    /// `Blueprints::comment_edits_of`.
-    CommentEditsOf,
     /// `Blueprints::search`.
     Search,
     /// `Blueprints::attachments`.
     Attachments,
     /// `Blueprints::fetch`.
     Fetch,
-    /// `Blueprints::changed`.
-    Changed,
     /// `Blueprints::delta`.
     Delta,
     /// `BlueprintWrites::open`.
@@ -165,8 +146,6 @@ pub enum BlueprintsOp {
     Comment,
     /// `BlueprintWrites::edit_comment`.
     EditComment,
-    /// `BlueprintWrites::close`.
-    Close,
 }
 
 /// A method of the code host port, reads and writes.
@@ -176,8 +155,6 @@ pub enum CodeHostOp {
     Facts,
     /// `CodeHost::branch`.
     Branch,
-    /// `CodeHost::compare`.
-    Compare,
     /// `CodeHost::file`.
     File,
     /// `CodeHost::changes`.
@@ -216,8 +193,6 @@ pub enum CodeHostOp {
     Download,
     /// `CodeHost::archive`.
     Archive,
-    /// `CodeHost::changed`.
-    Changed,
     /// `CodeHost::delta`.
     Delta,
     /// `CodeHost::remote`.
@@ -240,14 +215,6 @@ pub enum CodeHostOp {
     Propose,
     /// `CodeHostWrites::tag`.
     Tag,
-    /// `CodeHostWrites::set_status`.
-    SetStatus,
-    /// `CodeHostWrites::new_release`.
-    NewRelease,
-    /// `CodeHostWrites::upload`.
-    Upload,
-    /// `CodeHostWrites::publish_release`.
-    PublishRelease,
 }
 
 /// A method of identity.
@@ -257,12 +224,8 @@ pub enum IdentityOp {
     Me,
     /// `Identity::standing`.
     Standing,
-    /// `Identity::account`.
-    Account,
     /// `Identity::account_by_login`.
     AccountByLogin,
-    /// `Identity::is_organisation`.
-    IsOrganisation,
     /// `Identity::assignable`.
     Assignable,
     /// `Identity::token`.
@@ -336,18 +299,15 @@ impl Op {
                     | T::Note
                     | T::File
                     | T::Edit
-                    | T::Reopen
                     | T::SetKind
-                    | T::SetPriority
                     | T::WaitOn
                     | T::StopWaiting
                     | T::Assign
                     | T::AddPart
-                    | T::RemovePart
                     | T::NewTarget
                     | T::EditTarget
                     | T::SetTarget,
-            ) | Op::Blueprints(B::Open | B::Edit | B::Comment | B::EditComment | B::Close)
+            ) | Op::Blueprints(B::Open | B::Edit | B::Comment | B::EditComment)
                 | Op::CodeHost(
                     C::OpenChange
                         | C::EditChange
@@ -357,11 +317,7 @@ impl Op {
                         | C::CloseChange
                         | C::Merge
                         | C::Propose
-                        | C::Tag
-                        | C::SetStatus
-                        | C::NewRelease
-                        | C::Upload
-                        | C::PublishRelease,
+                        | C::Tag,
                 )
         )
     }
@@ -1086,11 +1042,6 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
         self.call(Op::Tickets(T::Recent), Err, |h| h.recent(filter, first))
     }
-    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        self.call(Op::Tickets(T::RecentlyClosed), Err, |h| {
-            h.recently_closed(first)
-        })
-    }
     fn count(&mut self, filter: &Filter) -> Got<u64> {
         self.call(Op::Tickets(T::Count), Err, |h| h.count(filter))
     }
@@ -1172,12 +1123,6 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.call(Op::Tickets(T::Targets), Err, |h| h.targets(bound))
     }
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.call(Op::Tickets(T::Members), Err, |h| h.members(target, bound))
-    }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.call(Op::Tickets(T::Changed), Err, |h| h.changed(since))
-    }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         self.call(Op::Tickets(T::Delta), Err, |h| h.delta(from, bound))
     }
@@ -1252,14 +1197,8 @@ impl<H: TicketWrites + ?Sized> TicketWrites for Wrap<H> {
             h.edit(key, title, text, markers, since)
         })
     }
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        self.call(Op::Tickets(T::Reopen), Err, |h| h.reopen(key))
-    }
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
         self.call(Op::Tickets(T::SetKind), Err, |h| h.set_kind(key, kind))
-    }
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        self.call(Op::Tickets(T::SetPriority), Err, |h| h.set_priority(key, p))
     }
     fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
         self.call(Op::Tickets(T::WaitOn), Err, |h| h.wait_on(key, on))
@@ -1274,11 +1213,6 @@ impl<H: TicketWrites + ?Sized> TicketWrites for Wrap<H> {
     }
     fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
         self.call(Op::Tickets(T::AddPart), Err, |h| h.add_part(parent, child))
-    }
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        self.call(Op::Tickets(T::RemovePart), Err, |h| {
-            h.remove_part(parent, child)
-        })
     }
     fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
         self.call(Op::Tickets(T::NewTarget), Err, |h| h.new_target(title, due))
@@ -1317,11 +1251,6 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
             h.body_edits(no, bound)
         })
     }
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        self.call(Op::Blueprints(B::CommentEdits), Err, |h| {
-            h.comment_edits(id, bound)
-        })
-    }
     /// The whole call goes to the inner handle, so an adapter's batch is
     /// kept; a fault fails each item.
     fn body_edits_of(
@@ -1344,16 +1273,6 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
             h.body_edits_together(nos, bound)
         })
     }
-    fn comment_edits_of(
-        &mut self,
-        ids: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        let fail = |o: Outcome| ids.iter().map(|i| (i.clone(), Err(o.clone()))).collect();
-        self.call(Op::Blueprints(B::CommentEditsOf), fail, |h| {
-            h.comment_edits_of(ids, bound)
-        })
-    }
     fn search(
         &mut self,
         words: &str,
@@ -1373,9 +1292,6 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
     }
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
         self.call(Op::Blueprints(B::Fetch), Err, |h| h.fetch(a, limit, into))
-    }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.call(Op::Blueprints(B::Changed), Err, |h| h.changed(since))
     }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
         self.call(Op::Blueprints(B::Delta), Err, |h| h.delta(from, bound))
@@ -1419,9 +1335,6 @@ impl<H: BlueprintWrites + ?Sized> BlueprintWrites for Wrap<H> {
             h.edit_comment(id, body, markers, since)
         })
     }
-    fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
-        self.call(Op::Blueprints(B::Close), Err, |h| h.close(no, done))
-    }
 }
 
 impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
@@ -1430,9 +1343,6 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
     }
     fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
         self.call(Op::CodeHost(C::Branch), Err, |h| h.branch(name))
-    }
-    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
-        self.call(Op::CodeHost(C::Compare), Err, |h| h.compare(base, head))
     }
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
         self.call(Op::CodeHost(C::File), Err, |h| h.file(path, at, limit))
@@ -1509,9 +1419,6 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
             h.archive(at, limit, into)
         })
     }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.call(Op::CodeHost(C::Changed), Err, |h| h.changed(since))
-    }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
         self.call(Op::CodeHost(C::Delta), Err, |h| h.delta(from, bound))
     }
@@ -1578,30 +1485,6 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
     fn tag(&mut self, name: &TagName, at: &CommitId) -> Did {
         self.call(Op::CodeHost(C::Tag), Err, |h| h.tag(name, at))
     }
-    fn set_status(&mut self, at: &CommitId, status: &Status) -> Did {
-        self.call(Op::CodeHost(C::SetStatus), Err, |h| {
-            h.set_status(at, status)
-        })
-    }
-    fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>> {
-        self.call(Op::CodeHost(C::NewRelease), Err, |h| h.new_release(new))
-    }
-    fn upload(
-        &mut self,
-        release: &ReleaseId,
-        name: &FileName,
-        file: &Sum,
-        files: &dyn Blobs,
-    ) -> Did {
-        self.call(Op::CodeHost(C::Upload), Err, |h| {
-            h.upload(release, name, file, files)
-        })
-    }
-    fn publish_release(&mut self, release: &ReleaseId) -> Did {
-        self.call(Op::CodeHost(C::PublishRelease), Err, |h| {
-            h.publish_release(release)
-        })
-    }
 }
 
 impl<H: Identity + ?Sized> Identity for Wrap<H> {
@@ -1611,17 +1494,9 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
     fn standing(&mut self, who: &AccountId) -> Got<Standing> {
         self.call(Op::Identity(IdentityOp::Standing), Err, |h| h.standing(who))
     }
-    fn account(&mut self, who: &AccountId) -> Got<crate::Account> {
-        self.call(Op::Identity(IdentityOp::Account), Err, |h| h.account(who))
-    }
     fn account_by_login(&mut self, login: &Login) -> Got<crate::Account> {
         self.call(Op::Identity(IdentityOp::AccountByLogin), Err, |h| {
             h.account_by_login(login)
-        })
-    }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.call(Op::Identity(IdentityOp::IsOrganisation), Err, |h| {
-            h.is_organisation(name)
         })
     }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {

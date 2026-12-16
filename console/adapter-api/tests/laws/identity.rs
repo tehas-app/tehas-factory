@@ -109,17 +109,12 @@ fn every_answer_of_the_fake_crosses_as_itself() {
     assert_eq!(through.me(), direct.me());
     for who in [&id, &nobody] {
         assert_eq!(through.standing(who), direct.standing(who));
-        assert_eq!(through.account(who), direct.account(who));
         assert_eq!(through.assignable(who), direct.assignable(who));
     }
     for login in [Login::new("alice"), Login::new("no-such-login")] {
         assert_eq!(
             through.account_by_login(&login),
             direct.account_by_login(&login)
-        );
-        assert_eq!(
-            through.is_organisation(&login),
-            direct.is_organisation(&login)
         );
     }
     let state = SignInState::new("state-1");
