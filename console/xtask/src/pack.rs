@@ -601,7 +601,7 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         let Ok(defaults) = fs::read_to_string(at(DEFAULTS)) else {
             return fail(1, format!("{DEFAULTS} is missing from {rd}"));
         };
-        let want = tehas_core::features::release_routes_sha256(&text, defaults.as_bytes(), &hash)
+        let (want, _) = tehas_core::features::release_routes_sha256(&text, defaults.as_bytes(), &hash)
             .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?;
         let Ok(routes) = fs::read(at(&a.routes)) else {
             return fail(1, format!("cannot read {}", a.routes));
