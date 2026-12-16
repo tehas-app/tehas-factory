@@ -176,14 +176,12 @@ fn a_door(name: &str, script: Script) -> Door {
             }
             let Ok(a) = Ask::decode(&body) else { continue };
             thread_asks.lock().expect("the asks").push(a);
-            // The ask's channel rides the same stream behind the frame as
-            // an `SCM_RIGHTS` gift of one byte: the door waits for that
-            // byte before it answers. A door that answered first could
-            // end the connection while the asker's second write was still
-            // on its way, and that write meeting a closed door is the
-            // asker's crash, not the door's silence.
-            let mut gift = [0u8; 1];
-            let _ = stream.read(&mut gift);
+            // The run's channel follows the ask, and the real door takes it
+            // before it answers. A door that ends the connection with it
+            // unread breaks the asker's send, which reads as a crash.
+            if read_exact(&mut stream, &mut [0u8; 1]).is_err() {
+                continue;
+            }
             if silent {
                 // The door keeps the ask: no answer comes.
                 thread::sleep(Duration::from_secs(5));

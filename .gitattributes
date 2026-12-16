@@ -1,0 +1,23 @@
+# @jig:begin generated (do not edit: tehas-jig apply)
+/fuzz/fuzz_targets/adapter_frame.rs linguist-generated
+/fuzz/fuzz_targets/adapter_headers.rs linguist-generated
+/fuzz/fuzz_targets/adapter_origin.rs linguist-generated
+/fuzz/fuzz_targets/adapter_search.rs linguist-generated
+/fuzz/fuzz_targets/adapter_url.rs linguist-generated
+/fuzz/fuzz_targets/day_book.rs linguist-generated
+/fuzz/fuzz_targets/door_ask.rs linguist-generated
+/fuzz/fuzz_targets/door_serve.rs linguist-generated
+/fuzz/fuzz_targets/fs_open.rs linguist-generated
+/fuzz/fuzz_targets/gate_answer.rs linguist-generated
+/fuzz/fuzz_targets/gate_paths.rs linguist-generated
+/fuzz/fuzz_targets/git_show.rs linguist-generated
+/fuzz/fuzz_targets/grant_paths.rs linguist-generated
+/fuzz/fuzz_targets/graphql_operation.rs linguist-generated
+/fuzz/fuzz_targets/log_lines.rs linguist-generated
+/fuzz/fuzz_targets/model_chat.rs linguist-generated
+/fuzz/fuzz_targets/origins.rs linguist-generated
+/fuzz/fuzz_targets/page_js.rs linguist-generated
+/fuzz/fuzz_targets/run_clean.rs linguist-generated
+/fuzz/fuzz_targets/run_module.rs linguist-generated
+/fuzz/fuzz_targets/wasm_load.rs linguist-generated
+# @jig:end generated
