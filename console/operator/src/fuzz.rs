@@ -1072,6 +1072,69 @@ mod corpora {
     #[test]
     fn the_link_join_corpus_joins_or_refuses_with_words() {
         run("link_join", link_join);
+        // The law the seeds are written against: which side of the joiner
+        // each stands on, and the words it must say when it refuses. The
+        // file map mirrors the target's own, so this judges the same join
+        // `link_join` runs.
+        use tehas_core::plugin::dist::link;
+        const ENTRY: &str = "dist/driver/main.js";
+        let seed = |name: &str| -> Vec<u8> {
+            let path = corpus("link_join")
+                .into_iter()
+                .find(|file| file.file_name().is_some_and(|n| n == name))
+                .unwrap_or_else(|| panic!("the link_join corpus must hold {name}"));
+            std::fs::read(&path)
+                .unwrap_or_else(|why| panic!("{} does not read: {why}", path.display()))
+        };
+        let join = |bytes: &[u8]| -> Result<String, String> {
+            let parts: Vec<&[u8]> = bytes.split(|b| *b == 0xFF).collect();
+            let last = parts.len() - 1;
+            let text = |i: usize| -> String {
+                let mut t = String::from_utf8_lossy(parts[i]).into_owned();
+                if i == 0 {
+                    for k in 1..parts.len() {
+                        t.push_str(&format!("import \"./a{k}.js\";\n"));
+                    }
+                } else if last > 1 {
+                    t.push_str(&format!("import \"./a{}.js\";\n", i % last + 1));
+                }
+                t
+            };
+            let file = |path: &str| -> Option<String> {
+                if path == ENTRY {
+                    return Some(text(0));
+                }
+                let i = path
+                    .strip_prefix("dist/driver/a")?
+                    .strip_suffix(".js")?
+                    .parse::<usize>()
+                    .ok()?;
+                (i >= 1 && i <= last).then(|| text(i))
+            };
+            link::link(ENTRY, "tehas:plugin", "2.0.0", &file)
+        };
+        for name in ["unicode-ident.bin", "namespace-world.bin", "chain-256.bin"] {
+            assert!(join(&seed(name)).is_ok(), "{name} must join");
+        }
+        for (name, why) in [
+            ("own-dollar.bin", "tehas$"),
+            ("own-colon-import.bin", "neither tehas nor a file"),
+            ("import-call.bin", "an import()"),
+            ("import-meta.bin", "import.meta"),
+            ("top-await.bin", "an await at the file's top"),
+            ("parse-fail.bin", "does not parse"),
+            ("export-mutation.bin", "assigns again"),
+            ("missing-import.bin", "not in dist/"),
+            ("no-run.bin", "it exports no run"),
+            ("tehas-types.bin", "tehas has no types at run time"),
+            ("chain-257-over.bin", "over 256 files to join"),
+        ] {
+            let got = join(&seed(name)).expect_err(&format!("{name} must be refused"));
+            assert!(
+                got.contains(why),
+                "{name} refused with {got:?}, not naming {why:?}"
+            );
+        }
     }
 
     #[test]

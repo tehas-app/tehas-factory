@@ -1,0 +1,2 @@
+const ünïcode = "日本語のプラグイン";
+export function run(){ return ünïcode; }
