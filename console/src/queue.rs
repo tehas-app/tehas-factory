@@ -848,7 +848,16 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // a bad minute, from the one budget, as the poll's reads are. A second
     // read of the shipped issues, made only when that one did not serve
     // them, takes the plain handle, as their only read did before.
-    let mut handle = crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT, "status");
+    let mut handle =
+        match crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT, "status") {
+            Ok(handle) => handle,
+            // The operator's site refuses: this pass of the snapshot says so and
+            // asks GitHub no other way; the next pass asks the site again.
+            Err(why) => {
+                eprintln!("tehas status: {why}");
+                return;
+            }
+        };
     let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut stale: Vec<&str> = Vec::new();
     let watched = WATCHED.to_vec();
@@ -1075,7 +1084,8 @@ mod tests {
             }
         }
         let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut over = crate::wiring::tickets_over("o/r", Box::new(Kept(kept.clone())), "status");
+        let mut over =
+            crate::wiring::tickets_over("o/r", Box::new(Kept(kept.clone())), "status").unwrap();
         let _ = over.count(&Filter::default());
         let kept = kept.lock().unwrap();
         assert_eq!(kept.len(), 1, "{kept:?}");

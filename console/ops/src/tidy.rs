@@ -78,15 +78,18 @@ struct Labels {
 }
 
 impl Labels {
-    fn of(name: &dyn Fn(&Mark) -> String) -> Labels {
-        Labels {
-            states: STATES
-                .iter()
-                .map(name)
-                .filter(|label| !label.is_empty())
-                .collect(),
-            shipped: name(&shipped::MARK),
+    fn of(name: &dyn Fn(&Mark) -> Result<String, String>) -> Result<Labels, String> {
+        let mut states = Vec::new();
+        for state in STATES.iter() {
+            let label = name(state)?;
+            if !label.is_empty() {
+                states.push(label);
+            }
         }
+        Ok(Labels {
+            states,
+            shipped: name(&shipped::MARK)?,
+        })
     }
 }
 
@@ -117,15 +120,16 @@ Usage:
 
 /// The tickets handle on a repository, asking through the runner given:
 /// the console's main makes it, the one place that names the adapter.
-pub type MakeTickets = dyn Fn(&str, Box<dyn GhRunner>) -> Box<dyn Tickets>;
+pub type MakeTickets = dyn Fn(&str, Box<dyn GhRunner>) -> Result<Box<dyn Tickets>, String>;
 
 /// `name` is a mark as the site spells it: the console's main gives the
-/// adapter's. `word` is the program a run asks with: the console's main gives
-/// the adapter's own word for it.
+/// adapter's. A refusal of the operator's site is a refusal of the run: the
+/// reason is said and no search and no edit follow. `word` is the program a
+/// run asks with: the console's main gives the adapter's own word for it.
 pub fn main(
     given: &[String],
     tickets: &MakeTickets,
-    name: &dyn Fn(&Mark) -> String,
+    name: &dyn Fn(&Mark) -> Result<String, String>,
     word: &str,
 ) -> u8 {
     match given.split_first() {
@@ -137,8 +141,19 @@ pub fn main(
     }
 }
 
-fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String, word: &str) -> u8 {
-    let labels = Labels::of(name);
+fn run(
+    given: &[String],
+    tickets: &MakeTickets,
+    name: &dyn Fn(&Mark) -> Result<String, String>,
+    word: &str,
+) -> u8 {
+    let labels = match Labels::of(name) {
+        Ok(labels) => labels,
+        Err(why) => {
+            eprintln!("console tidy: {why}");
+            return 78;
+        }
+    };
     let dry = match arguments(given) {
         Ok(Some(dry)) => dry,
         Ok(None) => {
@@ -179,14 +194,20 @@ fn run(given: &[String], tickets: &MakeTickets, name: &dyn Fn(&Mark) -> String, 
         token: None,
     };
     let mut gh = bounded();
-    let mut closers = tickets(
+    let mut closers = match tickets(
         &settings.repo,
         Box::new(Retried {
             inner: bounded(),
             budget: Budget::new(),
             sleep: |secs| std::thread::sleep(Duration::from_secs(secs)),
         }),
-    );
+    ) {
+        Ok(closers) => closers,
+        Err(why) => {
+            eprintln!("console tidy: {why}");
+            return 78;
+        }
+    };
     let at = Home::new(&settings.home);
     // A lock that cannot be read is no free lock: the issue waits for a later poll.
     let running = |n: u64| {
@@ -588,29 +609,29 @@ mod tests {
     /// A mark's label as `host/labels.tsv` names it, as GitHub's site spells
     /// it: what the tests' gh is given and answers. `""` for a mark the table
     /// has no row of.
-    fn label(m: &Mark) -> String {
+    fn label(m: &Mark) -> Result<String, String> {
         let word = match m {
             Mark::Act(a) => format!("Act::{a:?}"),
             Mark::State(s) => format!("State::{s:?}"),
             Mark::Choice(c) => format!("Choice::{c:?}"),
             Mark::Epic => "Mark::Epic".to_string(),
-            _ => return String::new(),
+            _ => return Ok(String::new()),
         };
-        THE_TABLE
+        Ok(THE_TABLE
             .lines()
             .find_map(|l| {
                 let cols: Vec<&str> = l.split('\t').collect();
                 (cols.last() == Some(&word.as_str())).then(|| cols[0].to_string())
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     fn labels() -> Labels {
-        Labels::of(&label)
+        Labels::of(&label).unwrap()
     }
 
     fn shipped() -> String {
-        label(&shipped::MARK)
+        label(&shipped::MARK).unwrap()
     }
 
     /// The search's answer for the issues given, each `{"number":n,"state":…,
@@ -632,7 +653,7 @@ mod tests {
 
     /// An issue of the answer carrying the labels of `marks`.
     fn marked(n: u64, state: &str, marks: &[Mark]) -> String {
-        let names: Vec<String> = marks.iter().map(label).collect();
+        let names: Vec<String> = marks.iter().map(|mark| label(mark).unwrap()).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         issue(n, state, &names)
     }
@@ -727,7 +748,7 @@ mod tests {
     /// The labels of marks, a mark with no row of the table as `""`, so the
     /// split names it as not in the table.
     fn names(marks: &[Mark]) -> Vec<String> {
-        marks.iter().map(label).collect()
+        marks.iter().map(|mark| label(mark).unwrap()).collect()
     }
 
     fn states() -> Vec<String> {
@@ -735,7 +756,7 @@ mod tests {
     }
 
     fn kept() -> Vec<String> {
-        KEPT.iter().map(|(mark, _)| label(mark)).collect()
+        KEPT.iter().map(|(mark, _)| label(mark).unwrap()).collect()
     }
 
     fn split(table: &str, states: &[String], kept: &[String]) -> Vec<String> {
@@ -766,7 +787,7 @@ mod tests {
 
     #[test]
     fn a_state_the_table_lost_or_a_name_on_both_sides_is_refused() {
-        let refine = label(&REFINE);
+        let refine = label(&REFINE).unwrap();
         let table: String = THE_TABLE
             .lines()
             .filter(|line| !line.starts_with(&format!("{refine}\t")))
@@ -776,7 +797,7 @@ mod tests {
             split(&table, &states(), &kept()),
             [format!("{refine}: not in the table")]
         );
-        let ready = label(&READY);
+        let ready = label(&READY).unwrap();
         let mut both = kept();
         both.push(ready.clone());
         assert_eq!(
@@ -809,7 +830,7 @@ mod tests {
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].number, 194);
-        assert_eq!(rows[0].off, [label(&AWAITING)]);
+        assert_eq!(rows[0].off, [label(&AWAITING).unwrap()]);
         // It carries the label already, so it is not read for it again.
         assert!(!rows[0].ask);
     }
@@ -820,7 +841,7 @@ mod tests {
             .iter()
             .filter(|m| **m != AWAITING)
             .chain([&Mark::Epic])
-            .map(label)
+            .map(|mark| label(mark).unwrap())
             .collect();
         on.push("bug".to_string());
         let on: Vec<&str> = on.iter().map(String::as_str).collect();
@@ -836,7 +857,7 @@ mod tests {
             marked(10, "closed", &[QUESTION]),
             format!(
                 "{{\"number\":9,\"labels\":[{{\"name\":\"{}\"}}]}}",
-                label(&QUESTION)
+                label(&QUESTION).unwrap()
             ),
         ];
         assert_eq!(rows(&items, 100), Vec::new());
@@ -849,7 +870,7 @@ mod tests {
             "{\"number\":20,\"state\":\"CLOSED\"}".to_string(),
             format!(
                 "{{\"number\":21,\"state\":\"CLOSED\",\"labels\":[\"{}\"]}}",
-                label(&PLAN)
+                label(&PLAN).unwrap()
             ),
         ];
         assert_eq!(rows(&items, 100), Vec::new());
@@ -863,7 +884,7 @@ mod tests {
 
     #[test]
     fn a_name_that_is_no_state_label_is_neither_taken_off_nor_written() {
-        let running = label(&RUNNING);
+        let running = label(&RUNNING).unwrap();
         let items = [format!(
             "{{\"number\":55,\"state\":\"CLOSED\",\"labels\":[{{\"name\":\"{running}\"}},\
              {{\"name\":\"fake\\nWARN: tidy #999: forged line\"}}]}}"
@@ -877,7 +898,7 @@ mod tests {
     fn a_plugin_phase_label_is_never_taken_off_or_searched_for() {
         use tehas_core::label_pins::PLUGIN_PHASE;
         let phase = format!("{PLUGIN_PHASE}x");
-        let state = label(&STATES[0]);
+        let state = label(&STATES[0]).unwrap();
         let shipped = shipped();
         assert!(states().iter().all(|s| !s.starts_with(PLUGIN_PHASE)));
         assert!(!search(&labels()).contains(PLUGIN_PHASE));
@@ -940,7 +961,7 @@ mod tests {
             rows.iter().map(|r| r.ask).collect::<Vec<_>>(),
             [false, true, true]
         );
-        assert_eq!(rows[0].off, [label(&RUNNING)]);
+        assert_eq!(rows[0].off, [label(&RUNNING).unwrap()]);
     }
 
     #[test]
@@ -1057,7 +1078,7 @@ mod tests {
     }
 
     /// A maker of tickets handles for a case that never reaches one.
-    fn no_tickets(_: &str, _: Box<dyn GhRunner>) -> Box<dyn Tickets> {
+    fn no_tickets(_: &str, _: Box<dyn GhRunner>) -> Result<Box<dyn Tickets>, String> {
         unreachable!("the case stops before any read")
     }
 
@@ -1180,7 +1201,11 @@ mod tests {
 
     #[test]
     fn a_merged_closer_earns_the_label_in_the_one_edit_of_the_issue() {
-        let (ready, running, plan) = (label(&READY), label(&RUNNING), label(&PLAN));
+        let (ready, running, plan) = (
+            label(&READY).unwrap(),
+            label(&RUNNING).unwrap(),
+            label(&PLAN).unwrap(),
+        );
         let shipped = shipped();
         let mut gh = Stub::new(&[
             marked(30, "CLOSED", &[READY, RUNNING]),
@@ -1222,7 +1247,7 @@ mod tests {
             .ticket(50, |t| t.closed_by(CloseReason::Done, commit))
             .change(change_of(50), "work/50", |c| c.closes(50).state(merged));
         let site = FakeSite::new(&w);
-        let state = label(&STATES[1]);
+        let state = label(&STATES[1]).unwrap();
         let shipped = shipped();
         let mut gh = Stub::new(&[closed_with(50, &STATES[1])]);
         let (rc, log) = poll(&mut gh, &site, false, &[]);
@@ -1262,7 +1287,7 @@ mod tests {
                 t.closed_by(CloseReason::Done, Closer::Change { no, merged: false })
             })
             .change(change_of(51) + 1, "work/51", |c| c.closes(51).state(merged));
-        let state = label(&STATES[1]);
+        let state = label(&STATES[1]).unwrap();
         let shipped = shipped();
         let mut gh = Stub::new(&[closed_with(51, &STATES[1])]);
         let (rc, log) = poll(&mut gh, &FakeSite::new(&w), false, &[]);
@@ -1283,7 +1308,7 @@ mod tests {
 
     #[test]
     fn a_read_that_found_nothing_is_an_answer_and_says_so_per_issue() {
-        let (question, shipped) = (label(&QUESTION), shipped());
+        let (question, shipped) = (label(&QUESTION).unwrap(), shipped());
         let mut gh = Stub::new(&[closed_with(47, &QUESTION)]);
         let (rc, log) = poll(&mut gh, &closed(&[], &[47]), false, &[]);
         assert_eq!(rc, 0);
@@ -1321,7 +1346,8 @@ mod tests {
                 ": not found, or not visible to this actor",
             ),
         ] {
-            let (question, plan, shipped) = (label(&QUESTION), label(&PLAN), shipped());
+            let (question, plan, shipped) =
+                (label(&QUESTION).unwrap(), label(&PLAN).unwrap(), shipped());
             let mut gh = Stub::new(&[closed_with(40, &QUESTION), closed_with(41, &PLAN)]);
             let (rc, log) = poll(&mut gh, &site, false, &[]);
             assert_eq!(rc, 0);
@@ -1373,7 +1399,7 @@ mod tests {
 
     #[test]
     fn a_read_on_a_bad_minute_is_asked_again_and_says_so_when_it_stays_bad() {
-        let (awaiting, shipped) = (label(&AWAITING), shipped());
+        let (awaiting, shipped) = (label(&AWAITING).unwrap(), shipped());
         let mut gh = Stub::new(&[closed_with(40, &AWAITING)]);
         gh.search_first = Some(Err(": HTTP 502".to_string()));
         let (rc, log) = poll(&mut gh, &closed(&[40], &[]), false, &[]);
@@ -1422,7 +1448,7 @@ mod tests {
             gh.edits()[0],
             format!(
                 "issue edit 12 --repo acme/widget --remove-label {} --add-label {}",
-                label(&STATES[0]),
+                label(&STATES[0]).unwrap(),
                 shipped()
             )
         );
@@ -1437,7 +1463,7 @@ mod tests {
         let edit = |n: u64| {
             format!(
                 "issue edit {n} --repo acme/widget --remove-label {} --add-label {}",
-                label(&STATES[0]),
+                label(&STATES[0]).unwrap(),
                 shipped()
             )
         };
@@ -1447,7 +1473,7 @@ mod tests {
 
     #[test]
     fn a_dry_run_reads_as_a_poll_does_and_edits_nothing() {
-        let (plan, ready, shipped) = (label(&PLAN), label(&READY), shipped());
+        let (plan, ready, shipped) = (label(&PLAN).unwrap(), label(&READY).unwrap(), shipped());
         let mut gh = Stub::new(&[closed_with(194, &PLAN), closed_with(195, &READY)]);
         let site = closed(&[194], &[195]);
         let (rc, log) = poll(&mut gh, &site, true, &[]);
@@ -1467,7 +1493,7 @@ mod tests {
 
     #[test]
     fn an_edit_that_fails_is_logged_and_the_next_issue_is_still_tidied() {
-        let (question, ready) = (label(&QUESTION), label(&READY));
+        let (question, ready) = (label(&QUESTION).unwrap(), label(&READY).unwrap());
         let mut gh = Stub::new(&[closed_with(20, &QUESTION), closed_with(21, &READY)]);
         gh.refuses = vec![20];
         let (rc, log) = poll(&mut gh, &closed(&[], &[20, 21]), false, &[]);

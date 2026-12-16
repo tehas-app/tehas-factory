@@ -455,13 +455,21 @@ mod wiring {
         tehas_github::host_gh()
     }
 
-    fn operator_site(
+    /// The three answers of the operator's site kept apart for the console's
+    /// reads: where no site stands the caller builds the direct handle as
+    /// today, a refusal refuses with the site's own reason and makes no
+    /// runner of gh, and where a site stands it answers the reads, its
+    /// refusal of a port refused too and GitHub asked no other way.
+    fn operator_settle(
         home: Option<&std::path::Path>,
-        pin: &Result<Option<tehas_ports::ProjectId>, String>,
-    ) -> Option<Box<dyn tehas_ports::Site>> {
-        tehas_ops::operator::operator_site_in(&tehas_core::features::env_lookup, home, pin.clone())
-            .ok()
-            .flatten()
+        pin: Result<Option<tehas_ports::ProjectId>, String>,
+    ) -> Settled {
+        settle(
+            &tehas_core::features::env_lookup,
+            home,
+            pin,
+            tehas_ops::operator::operator_site_in,
+        )
     }
 
     /// The instance's home and the project's id on record read there: the
@@ -494,17 +502,26 @@ mod wiring {
         program: &str,
         bound: Duration,
         caller: &'static str,
-    ) -> Box<dyn TicketWrites> {
+    ) -> Result<Box<dyn TicketWrites>, String> {
         use tehas_ports::{Actor, Caller, Scope};
         let (home, pin) = home_pin();
-        if let Some(site) = operator_site(home.as_deref(), &pin) {
-            if let Ok(handle) = site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new(caller)) {
-                return handle;
+        match operator_settle(home.as_deref(), pin.clone()) {
+            // The operator's site answers: the caller's maker of a gh handle
+            // never runs, and a site that serves no writes port is refused,
+            // not asked GitHub another way.
+            Settled::Site(site) => site
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn TicketWrites>)
+                .map_err(|_| "no site serves the ticket writes port".to_string()),
+            // No site answers: the direct handle, made only here.
+            Settled::Direct => {
+                let runner = Box::new(Bounded::new(program, bound));
+                Ok(Box::new(
+                    tehas_github::GitHub::new(repo, runner).with_pin(pin),
+                ))
             }
+            Settled::Refused(why) => Err(why),
         }
-        // No site answers: the direct handle, made only here.
-        let runner = Box::new(Bounded::new(program, bound));
-        Box::new(tehas_github::GitHub::new(repo, runner).with_pin(pin))
     }
 
     /// The handle `console update carry` reads the live pause of the old
@@ -530,15 +547,20 @@ mod wiring {
         repo: &str,
         runner: Runner,
         caller: &'static str,
-    ) -> Box<dyn tehas_ports::Tickets> {
+    ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
         use tehas_ports::{Actor, Caller, Scope};
         let (home, pin) = home_pin();
-        if let Some(site) = operator_site(home.as_deref(), &pin) {
-            if let Ok(handle) = site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller)) {
-                return handle;
-            }
+        match operator_settle(home.as_deref(), pin) {
+            // A standing site that serves no tickets port is refused here,
+            // as the operator module's own reader refuses it: the caller's
+            // runner is no other way to GitHub.
+            Settled::Site(site) => site
+                .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| "no site serves the tickets port".to_string()),
+            Settled::Direct => Ok(plain_tickets(repo, runner)),
+            Settled::Refused(why) => Err(why),
         }
-        plain_tickets(repo, runner)
     }
 
     /// The direct path's read handle over the caller's own runner.
@@ -576,20 +598,28 @@ mod wiring {
         Box<dyn tehas_ports::Blueprints>,
         Box<dyn tehas_ports::BlueprintWrites>,
     )> {
-        use tehas_ports::{Actor, Caller, Scope, Site};
+        use tehas_ports::{Actor, Caller, Outcome, Passing, Scope, Sent, Site};
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
         let pin = tehas_ops::operator::project_pin(home);
-        if let Some(site) = operator_site(Some(home), &pin) {
-            return Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?));
+        match operator_settle(Some(home), pin.clone()) {
+            // The operator's site answers, and its refusal of a port passes
+            // through as it is: the direct build never stands behind it.
+            Settled::Site(site) => Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?)),
+            Settled::Direct => {
+                let (login, id) = tehas_core::accounts::bot(home);
+                let program = program.to_string();
+                let make: tehas_github::MakeRunner = std::sync::Arc::new(move |_| {
+                    Ok(Box::new(Bounded::new(program.clone(), bound))
+                        as Box<dyn tehas_core::forge::GhRunner>)
+                });
+                let site = tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(pin);
+                Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
+            }
+            Settled::Refused(_) => Err(Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            }),
         }
-        let (login, id) = tehas_core::accounts::bot(home);
-        let program = program.to_string();
-        let make: tehas_github::MakeRunner = std::sync::Arc::new(move |_| {
-            Ok(Box::new(Bounded::new(program.clone(), bound))
-                as Box<dyn tehas_core::forge::GhRunner>)
-        });
-        let site = tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(pin);
-        Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
     }
 
     /// The settle of the operator's site, the shape of
@@ -660,8 +690,9 @@ mod wiring {
     /// The preview's one reader of changes, asked on the code-host port:
     /// the site of `repo` acting as the factory, whose bot `home` records,
     /// or the operator's handle where the instance has a site. None when it
-    /// cannot even be wired, which the sweep reads as no answer and keeps
-    /// every preview.
+    /// cannot even be wired or where the operator's site refuses, which the
+    /// sweep reads as no answer and keeps every preview; the direct build
+    /// never stands behind a refusal.
     pub(crate) fn preview_host(
         home: &std::path::Path,
         repo: &str,
@@ -669,14 +700,21 @@ mod wiring {
         use tehas_ports::{Actor, Caller, Scope, Site};
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("preview"));
         let pin = tehas_ops::operator::project_pin(home);
-        if let Some(site) = operator_site(Some(home), &pin) {
-            return site.code_host(&by, c).ok();
-        }
-        let (login, id) = tehas_core::accounts::bot(home);
-        let site =
-            tehas_github::GitHubSite::new(repo, &login, id, gh_make(tehas_core::call::GH_BOUND))
+        match operator_settle(Some(home), pin.clone()) {
+            Settled::Site(site) => site.code_host(&by, c).ok(),
+            Settled::Direct => {
+                let (login, id) = tehas_core::accounts::bot(home);
+                let site = tehas_github::GitHubSite::new(
+                    repo,
+                    &login,
+                    id,
+                    gh_make(tehas_core::call::GH_BOUND),
+                )
                 .with_pin(pin);
-        site.code_host(&by, c).ok()
+                site.code_host(&by, c).ok()
+            }
+            Settled::Refused(_) => None,
+        }
     }
 
     /// The code host handle of `tehas update` on tehas's own release
@@ -990,29 +1028,48 @@ mod wiring {
 
     /// A mark as the site spells it, for a command that writes its label
     /// itself: the tidy's search and edit. The operator's word where the
-    /// instance has a site.
-    pub(crate) fn mark_name(mark: &Mark) -> String {
+    /// instance has a site, and its refusal of the answer is a refusal of
+    /// the write, not the table's word.
+    pub(crate) fn mark_name(mark: &Mark) -> Result<String, String> {
         let (home, pin) = home_pin();
-        if let Some(site) = operator_site(home.as_deref(), &pin) {
-            let word = site.mark_name(mark);
-            if !word.is_empty() {
-                return word;
+        match operator_settle(home.as_deref(), pin) {
+            Settled::Site(site) => {
+                let word = site.mark_name(mark);
+                // The site spells no word of this mark: today's table
+                // answers, as it does where no site stands.
+                Ok(if word.is_empty() {
+                    tehas_github::table::mark_name(mark)
+                } else {
+                    word
+                })
             }
+            Settled::Direct => Ok(tehas_github::table::mark_name(mark)),
+            Settled::Refused(why) => Err(why),
         }
-        tehas_github::table::mark_name(mark)
     }
 
     /// The mark a label name given on a command line is: one of tehas's
     /// words, or a project's own mark, the site's word where the instance
-    /// has one. None for a name no mark can have.
-    pub(crate) fn mark_of(label: &str) -> Option<Mark> {
+    /// has one. None for a name no mark can have; Err where the operator's
+    /// site refuses, which the command says and does nothing else about.
+    pub(crate) fn mark_of(label: &str) -> Result<Option<Mark>, String> {
         use tehas_ports::Marks;
         let (home, pin) = home_pin();
-        if let Some(site) = operator_site(home.as_deref(), &pin) {
-            if let Some(mark) = Marks::open(&*site).word(label) {
-                return Some(mark);
-            }
+        match operator_settle(home.as_deref(), pin) {
+            Settled::Site(site) => match Marks::open(&*site).word(label) {
+                // The site knows no such word: today's rule reads the name,
+                // as it does where no site stands.
+                Some(mark) => Ok(Some(mark)),
+                None => Ok(today_mark(label)),
+            },
+            Settled::Direct => Ok(today_mark(label)),
+            Settled::Refused(why) => Err(why),
         }
+    }
+
+    /// Today's rule for a label name given on a command line: one of
+    /// tehas's own words, or a project's own mark by its name.
+    fn today_mark(label: &str) -> Option<Mark> {
         tehas_github::table::word(label).or_else(|| MarkName::new(label).ok().map(Mark::Project))
     }
 
@@ -1392,7 +1449,7 @@ mod wiring {
             let moved = dir.path().join("calls-moved");
             std::env::set_var("TEHAS_PIN_CALL_LOG", &moved);
             std::env::set_var("TEHAS_PIN_ANSWER", "999");
-            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20), "law");
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20), "law").unwrap();
             assert_eq!(
                 h.mark(&key(7), &Mark::Epic),
                 Err(Outcome::Unread(Unread::Inconsistent))
@@ -1408,7 +1465,7 @@ mod wiring {
             let stood = dir.path().join("calls-stood");
             std::env::set_var("TEHAS_PIN_CALL_LOG", &stood);
             std::env::set_var("TEHAS_PIN_ANSWER", "7001");
-            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20), "law");
+            let mut h = super::tickets(REPO, &asker, Duration::from_secs(20), "law").unwrap();
             assert_eq!(h.mark(&key(7), &Mark::Epic), Ok(()));
             let calls = std::fs::read_to_string(&stood).unwrap_or_default();
             let lines: Vec<&str> = calls.lines().collect();
