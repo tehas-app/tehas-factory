@@ -1107,7 +1107,16 @@ pub(crate) fn issue_read(
     let files = blues
         .as_mut()
         .zip(no)
-        .and_then(|(bp, no)| bp.attachments(no.into()).ok().map(|w| w.into_items()));
+        .and_then(|(bp, no)| {
+            bp.attachments(no.into())
+                .ok()
+                .map(|w| w.into_items())
+                // An answer naming no files says nothing about the links: it
+                // stands as no answer stood, and today's rule reads the body.
+                // The issue is never left saying it links nothing when the
+                // words in it say otherwise.
+                .filter(|held| !held.is_empty())
+        });
     let names = files
         .iter()
         .flatten()
