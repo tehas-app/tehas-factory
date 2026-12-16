@@ -164,7 +164,7 @@ pub(crate) struct Branch<'a> {
 impl<'a> Branch<'a> {
     /// The writes of a run as the command takes them: the settings answered
     /// from the environment, the home and the pin of `wiring::home_pin`, the
-    /// operator's site settled by `tehas_ops::github::operator_site_in` (the
+    /// operator's site settled by `tehas_ops::operator::operator_site_in` (the
     /// one rule the start follows too), today's gh under its bound, and
     /// today's handles, the `wiring::blueprints` of the host's gh shim.
     pub(crate) fn of_the_host(lookup: &'a dyn Fn(&str) -> Option<String>) -> Branch<'a> {
@@ -173,7 +173,7 @@ impl<'a> Branch<'a> {
             lookup,
             home,
             pin,
-            settle: tehas_ops::github::operator_site_in,
+            settle: tehas_ops::operator::operator_site_in,
             run_gh: gh,
             direct: direct_handles,
         }
@@ -1458,7 +1458,7 @@ mod tests {
             lookup: &lookup,
             home: Some(home.clone()),
             pin: Ok(None),
-            settle: tehas_ops::github::operator_site_in,
+            settle: tehas_ops::operator::operator_site_in,
             run_gh: record_gh,
             direct: law_direct_handles,
         };
@@ -1472,7 +1472,8 @@ mod tests {
         );
         // The same words the start's law sees: both take them from the
         // settle the plan shares with the start.
-        let Err(said) = tehas_ops::github::operator_site_in(&lookup, Some(&home), Ok(None)) else {
+        let Err(said) = tehas_ops::operator::operator_site_in(&lookup, Some(&home), Ok(None))
+        else {
             panic!("a blank drop in is refused by name");
         };
         assert!(
@@ -1506,7 +1507,7 @@ mod tests {
             lookup: &lookup,
             home: Some(home.clone()),
             pin: Ok(None),
-            settle: tehas_ops::github::operator_site_in,
+            settle: tehas_ops::operator::operator_site_in,
             run_gh: record_gh,
             direct: law_direct_handles,
         };
