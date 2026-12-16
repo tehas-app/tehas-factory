@@ -418,7 +418,9 @@ pub struct Asked<'a> {
     pub method: &'a str,
     /// The path, as it came.
     pub path: &'a str,
-    /// The query, without its `?`.
+    /// The query, without its `?`, as it came: it is read once through
+    /// the same eyes as the path, so a semicolon or a stray or double
+    /// percent holds the whole request back.
     pub query: Option<&'a str>,
 }
 
@@ -508,7 +510,7 @@ impl Reach {
                     row.method
                 ));
             }
-            if !is_path(&row.path) {
+            if !is_path(&row.path) || row.path.contains('%') {
                 return Err(format!("chosen row {n} has no path it is: {}", row.path));
             }
             check_free_of_roots(self, &row.path, &format!("chosen row {n}"))?;
@@ -638,7 +640,17 @@ impl Reach {
         let Some(path) = dots(&raw) else {
             return Vec::new();
         };
-        let keys: Vec<String> = query_keys(asked.query);
+        let raw_query = asked.query.unwrap_or("");
+        if raw_query.contains(';') {
+            return Vec::new();
+        }
+        let Some(raw_query) = percent(raw_query) else {
+            return Vec::new();
+        };
+        if raw_query.contains('%') || raw_query.contains(';') {
+            return Vec::new();
+        }
+        let keys: Vec<String> = query_keys(Some(raw_query.as_str()));
         let mut out = Vec::new();
         for row in &self.exact {
             if row.origin != asked.origin
@@ -825,10 +837,7 @@ impl Reach {
         for list in [&s.plain, &s.dated] {
             for w in list {
                 let low = w.to_ascii_lowercase();
-                if ["owner", "org", "user", "repo", "account"]
-                    .iter()
-                    .any(|p| low.starts_with(p))
-                {
+                if LOCATORS.iter().any(|p| low.starts_with(p)) {
                     return Err(format!("the search word {w} begins as a locator"));
                 }
             }

@@ -601,6 +601,30 @@ fn a_key_that_names_a_repository_or_an_account_is_no_fit() {
         "an owner key names an account, whatever rides beside it"
     );
     let asked = Asked {
+        query: Some("%6fwner=evil"),
+        ..asked
+    };
+    assert!(
+        !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "an owner spelled in codes names an account too"
+    );
+    let asked = Asked {
+        query: Some("state=open;owner=evil"),
+        ..asked
+    };
+    assert!(
+        !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "a semicolon hiding an owner in a query is refused as it is in a path"
+    );
+    let asked = Asked {
+        query: Some("state=open%3bowner=evil"),
+        ..asked
+    };
+    assert!(
+        !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "a semicolon spelled in codes is refused as it is in a path"
+    );
+    let asked = Asked {
         query: Some("repository=evil/x"),
         ..asked
     };
