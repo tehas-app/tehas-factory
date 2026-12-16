@@ -294,6 +294,23 @@ fn a_file_import_is_refused_by_name() {
     );
 }
 
+/// A host function is never reached by a call its type does not fit.
+/// The door's WASI functions are linked typed, so the link compares the
+/// shape the component declares with the WIT shape the answer carries
+/// before the run begins: a `get-environment` with no answer fails to
+/// link, named, where an untyped answer would take the call and panic
+/// on the result its type has no room for.
+#[test]
+fn a_wrongly_shaped_wasi_import_is_refused_at_the_link() {
+    let words = refused(
+        r#"(component (import "wasi:cli/environment@0.2.12" (instance (export "get-environment" (func)))))"#,
+    );
+    assert!(
+        words.contains("environment"),
+        "the link names the import whose shape it refused: {words}"
+    );
+}
+
 #[test]
 fn a_socket_import_is_refused_by_name() {
     let words = refused(

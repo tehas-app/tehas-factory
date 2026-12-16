@@ -7,6 +7,15 @@
 //! definition to link: a component importing a file or a socket fails
 //! to link, and the link names the import it could not answer.
 //!
+//! Every host function is linked typed, as the engine's own are: its
+//! Rust signature carries the WIT type, and the link compares that with
+//! the shape the component declares before the run begins. A component
+//! that names one of these interfaces with the wrong shape — a
+//! `get-environment` with no answer, say — fails to link and says so;
+//! a host function is never reached by a call its type does not fit.
+//! A typed method gives back the handle the call lent it of itself,
+//! borrows included.
+//!
 //! The output streams reach the run's log the way the null WASI's
 //! `fd_write` does: bytes gather in the run's sink, whole lines go to
 //! the log port, and the log port keeps the line's and the run's caps
@@ -17,15 +26,12 @@
 //! The shapes here are the shapes the probes' guests embed, read from
 //! the fixtures (`tests/wasi_laws.rs`): `wasm-tools component wit` of
 //! the componentize-js and wit-bindgen builds, which prune each
-//! interface to the names the guest calls. A guest that embeds another
-//! shape of one of these interfaces fails to link and says so, exactly
-//! as a guest that imports a file does.
+//! interface to the names the guest calls.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wasmtime::component::types::ComponentFunc;
-use wasmtime::component::{ResourceType, Val};
+use wasmtime::component::{ComponentType, Lower, Resource, ResourceType};
 use wasmtime::StoreContextMut;
 
 use crate::engine::random;
@@ -67,6 +73,29 @@ pub(crate) struct TermIn;
 /// See [`TermIn`].
 pub(crate) struct TermOut;
 
+/// The error a stream's call answers with, the variant the line's WIT
+/// declares: the handle of a `wasi:io/error` for an operation that
+/// failed, or the end of a stream that will take no more. The door
+/// makes one of these only for a write longer than `check-write`
+/// allowed; the shape is compared with the one the component declares,
+/// so the case names here are the names of the WIT.
+#[derive(ComponentType, Lower)]
+#[component(variant)]
+pub(crate) enum StreamError {
+    #[component(name = "last-operation-failed")]
+    LastOperationFailed(Resource<IoError>),
+    #[component(name = "closed")]
+    Closed,
+}
+
+/// The `wasi:clocks/wall-clock` datetime, the fields the WIT names.
+#[derive(ComponentType, Lower)]
+#[component(record)]
+struct DateTime {
+    seconds: u64,
+    nanoseconds: u32,
+}
+
 /// Links every WASI name of [`WASI`] the door answers to the imports of
 /// a run whose data is `T`, gathering the run's output into `sink`. The
 /// sink's whole lines go to the run's log when the driver's call ends
@@ -84,207 +113,197 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
 
     let mut poll = imports.linker_mut().instance(&face("io/poll"))?;
     poll.resource("pollable", ResourceType::host::<Pollable>(), |_, _| Ok(()))?;
-    // The method's own handle arrives as its first parameter and is
-    // lent for the call: the block answers nothing and waits for
-    // nothing, every pollable being already ready.
-    poll.func_new("[method]pollable.block", |mut store, _, params, _| {
-        drop_self(&mut store, params)
-    })?;
-    poll.func_new("poll", |_, _, params, results| {
-        // Nothing a run waits on can block: everything it polls is
-        // ready at once, and a poll of nothing answers nothing.
-        let n = match params.first() {
-            Some(Val::List(handles)) => handles.len(),
-            _ => 0,
-        };
-        results[0] = Val::List((0..n as u32).map(Val::U32).collect());
-        Ok(())
-    })?;
+    // A method's handle is its first parameter and is lent for the
+    // call: the typed link gives it back of itself. The block answers
+    // nothing and waits for nothing, every pollable being already
+    // ready.
+    poll.func_wrap(
+        "[method]pollable.block",
+        |_: StoreContextMut<'_, Run<T>>, (_pollable,): (Resource<Pollable>,)| Ok(()),
+    )?;
+    poll.func_wrap(
+        "poll",
+        |_: StoreContextMut<'_, Run<T>>, (lists,): (Vec<Resource<Pollable>>,)| {
+            // Nothing a run waits on can block: everything it polls is
+            // ready at once. The handles the list lent are given back as
+            // the typed answer returns.
+            let ready = (0..lists.len() as u32).collect::<Vec<u32>>();
+            Ok((ready,))
+        },
+    )?;
 
     let mut error = imports.linker_mut().instance(&face("io/error"))?;
     error.resource("error", ResourceType::host::<IoError>(), |_, _| Ok(()))?;
+    // The one thing a guest can ask of the door's error: its words. The
+    // door makes an error only for a write the stream refused, and this
+    // is what it says of itself.
+    error.func_wrap(
+        "[method]error.to-string",
+        |_: StoreContextMut<'_, Run<T>>, (_err,): (Resource<IoError>,)| {
+            Ok((Some(
+                "the write was longer than check-write answered".to_string(),
+            ),))
+        },
+    )?;
 
     let mut streams = imports.linker_mut().instance(&face("io/streams"))?;
+    // The error stands here as well: the stream-error variant names its
+    // handle, and a guest that prunes the `wasi:io/error` import of its
+    // own still declares the one type the streams' answers carry.
+    streams.resource("error", ResourceType::host::<IoError>(), |_, _| Ok(()))?;
     streams.resource("input-stream", ResourceType::host::<Input>(), |_, _| Ok(()))?;
     streams.resource("output-stream", ResourceType::host::<Output>(), |_, _| {
         Ok(())
     })?;
     // Every read of the input stream answers at its end: the run has no
-    // stdin to fill it. Every write takes its bytes whole into the
-    // sink; the log port keeps the run's caps over them. Each method
-    // gives back the handle the call lent it (`drop_self`), as the
-    // typed host functions do of themselves.
-    let read = end_of_stream::<T>;
-    streams.func_new("[method]input-stream.read", read)?;
-    streams.func_new("[method]input-stream.blocking-read", read)?;
+    // stdin to fill it. The end of the stream is the `closed` case of
+    // its error, not an empty read: a guest reads an empty list as
+    // "none now, ask again" and would ask forever.
+    let read = |_: StoreContextMut<'_, Run<T>>,
+                (_stream, _len): (Resource<Input>, u64)|
+     -> wasmtime::Result<(Result<Vec<u8>, StreamError>,)> {
+        Ok((Err(StreamError::Closed),))
+    };
+    streams.func_wrap("[method]input-stream.read", read)?;
+    streams.func_wrap("[method]input-stream.blocking-read", read)?;
     let made_read = made.clone();
-    streams.func_new(
+    streams.func_wrap(
         "[method]input-stream.subscribe",
-        move |mut store, _, params, results| {
-            drop_self(&mut store, params)?;
-            ready(&mut store, &made_read, results)
-        },
+        move |_: StoreContextMut<'_, Run<T>>, (_stream,): (Resource<Input>,)| ready(&made_read),
     )?;
-    streams.func_new(
+    streams.func_wrap(
         "[method]output-stream.check-write",
-        |mut store, _, params, results| {
-            drop_self(&mut store, params)?;
-            results[0] = Val::Result(Ok(Some(Box::new(Val::U64(CHECK_WRITABLE)))));
-            Ok(())
-        },
+        |_: StoreContextMut<'_, Run<T>>,
+         (_stream,): (Resource<Output>,)|
+         -> wasmtime::Result<(Result<u64, StreamError>,)> { Ok((Ok(CHECK_WRITABLE),)) },
     )?;
     let sink_write = sink.clone();
-    let write =
-        move |mut store: Store<'_, T>, _: ComponentFunc, params: &[Val], results: &mut [Val]| {
-            drop_self(&mut store, params)?;
-            // A write longer than `check-write` answered is refused as
-            // the stream error names it, never taken: the guest was
-            // told how far it might go without blocking, and the host
-            // keeps its word by holding no more than that at once.
-            let len = match params.get(1) {
-                Some(Val::List(plain)) => plain.len(),
-                _ => 0,
-            };
-            if len as u64 > CHECK_WRITABLE {
-                results[0] = stream_error("last-operation-failed", Some("permanent"));
-                return Ok(());
-            }
-            let bytes = match params.get(1) {
-                Some(Val::List(plain)) => plain
-                    .iter()
-                    .map(|b| match b {
-                        Val::U8(byte) => *byte,
-                        _ => 0,
-                    })
-                    .collect::<Vec<u8>>(),
-                _ => Vec::new(),
-            };
-            // What passes the sink's bound is left, the way the log
-            // port leaves what passes the run's total: the write
-            // answers well and the bytes never stand in the host.
-            let _ = module::push(&sink_write, &bytes);
-            // The guest's own shape: `write` answers with no payload, the
-            // sink having taken what it could.
-            results[0] = Val::Result(Ok(None));
-            Ok(())
-        };
-    streams.func_new("[method]output-stream.write", write.clone())?;
-    streams.func_new("[method]output-stream.blocking-write-and-flush", write)?;
-    let flush = flush::<T>;
-    streams.func_new("[method]output-stream.flush", flush)?;
-    streams.func_new("[method]output-stream.blocking-flush", flush)?;
+    let write = move |_: StoreContextMut<'_, Run<T>>,
+                      (_stream, contents): (Resource<Output>, Vec<u8>)|
+          -> wasmtime::Result<(Result<(), StreamError>,)> {
+        // A write longer than `check-write` answered is refused as the
+        // stream error names it, never taken: the guest was told how
+        // far it might go without blocking, and the host keeps its
+        // word by holding no more than that at once.
+        if contents.len() as u64 > CHECK_WRITABLE {
+            // The handle of the door's one error shape: its words are
+            // the `to-string` answer above, the only question a guest
+            // may ask of it.
+            let err = Resource::<IoError>::new_own(1);
+            return Ok((Err(StreamError::LastOperationFailed(err)),));
+        }
+        // What passes the sink's bound is left, the way the log port
+        // leaves what passes the run's total: the write answers well
+        // and the bytes never stand in the host.
+        let _ = module::push(&sink_write, &contents);
+        Ok((Ok(()),))
+    };
+    streams.func_wrap("[method]output-stream.write", write.clone())?;
+    streams.func_wrap("[method]output-stream.blocking-write-and-flush", write)?;
+    let flush = |_: StoreContextMut<'_, Run<T>>,
+                 (_stream,): (Resource<Output>,)|
+     -> wasmtime::Result<(Result<(), StreamError>,)> {
+        // The sink holds no state that waits, so the flush has nothing
+        // left to do.
+        Ok((Ok(()),))
+    };
+    streams.func_wrap("[method]output-stream.flush", flush)?;
+    streams.func_wrap("[method]output-stream.blocking-flush", flush)?;
     let made_write = made.clone();
-    streams.func_new(
+    streams.func_wrap(
         "[method]output-stream.subscribe",
-        move |mut store, _, params, results| {
-            drop_self(&mut store, params)?;
-            ready(&mut store, &made_write, results)
-        },
+        move |_: StoreContextMut<'_, Run<T>>, (_stream,): (Resource<Output>,)| ready(&made_write),
     )?;
 
     let mut clocks = imports
         .linker_mut()
         .instance(&face("clocks/monotonic-clock"))?;
-    clocks.func_wrap("now", |mut store: Store<'_, T>, ()| {
+    clocks.func_wrap("now", |mut store: StoreContextMut<'_, Run<T>>, ()| {
         Ok((store.data_mut().steady(STEP_NS),))
     })?;
-    let no_timers = no_timers::<T>;
-    clocks.func_new("subscribe-instant", no_timers)?;
-    clocks.func_new("subscribe-duration", no_timers)?;
+    for timer in ["subscribe-instant", "subscribe-duration"] {
+        let no_timers = |_: StoreContextMut<'_, Run<T>>,
+                         (when,): (u64,)|
+         -> wasmtime::Result<(Resource<Pollable>,)> {
+            wasmtime::bail!("{NO_TIMERS}: subscribe of a clock at instant {when}")
+        };
+        clocks.func_wrap(timer, no_timers)?;
+    }
     let mut wall = imports.linker_mut().instance(&face("clocks/wall-clock"))?;
-    wall.func_new("now", |_, _, _, results| {
+    wall.func_wrap("now", |_: StoreContextMut<'_, Run<T>>, ()| {
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        results[0] = Val::Record(vec![
-            ("seconds".to_string(), Val::U64(at.as_secs())),
-            ("nanoseconds".to_string(), Val::U32(at.subsec_nanos())),
-        ]);
-        Ok(())
+        Ok((DateTime {
+            seconds: at.as_secs(),
+            nanoseconds: at.subsec_nanos(),
+        },))
     })?;
 
     let mut rng = imports.linker_mut().instance(&face("random/random"))?;
-    rng.func_new("get-random-bytes", |_, _, params, results| {
-        let len = match params.first() {
-            Some(Val::U64(len)) => *len,
-            _ => 0,
-        };
-        if len > crate::engine::RANDOM_MAX {
-            wasmtime::bail!(
-                "{len} random bytes asked at once, over {}",
-                crate::engine::RANDOM_MAX
-            );
-        }
-        let mut bytes = vec![0u8; len as usize];
-        random(&mut bytes)?;
-        results[0] = Val::List(bytes.into_iter().map(Val::U8).collect());
-        Ok(())
-    })?;
-    rng.func_new("get-random-u64", |_, _, _, results| {
+    rng.func_wrap(
+        "get-random-bytes",
+        |_: StoreContextMut<'_, Run<T>>, (len,): (u64,)| {
+            if len > crate::engine::RANDOM_MAX {
+                wasmtime::bail!(
+                    "{len} random bytes asked at once, over {}",
+                    crate::engine::RANDOM_MAX
+                );
+            }
+            let mut bytes = vec![0u8; len as usize];
+            random(&mut bytes)?;
+            Ok((bytes,))
+        },
+    )?;
+    rng.func_wrap("get-random-u64", |_: StoreContextMut<'_, Run<T>>, ()| {
         let mut bytes = [0u8; 8];
         random(&mut bytes)?;
-        results[0] = Val::U64(u64::from_le_bytes(bytes));
-        Ok(())
+        Ok((u64::from_le_bytes(bytes),))
     })?;
 
     // The cli set: one environment of nothing, one exit the run names,
     // and the three standard streams of the run's own.
     let mut env = imports.linker_mut().instance(&face("cli/environment"))?;
-    env.func_new("get-environment", |_, _, _, results| {
-        results[0] = Val::List(Vec::new());
-        Ok(())
+    env.func_wrap("get-environment", |_: StoreContextMut<'_, Run<T>>, ()| {
+        Ok((Vec::<(String, String)>::new(),))
     })?;
-    env.func_new("get-arguments", |_, _, _, results| {
-        results[0] = Val::List(Vec::new());
-        Ok(())
+    env.func_wrap("get-arguments", |_: StoreContextMut<'_, Run<T>>, ()| {
+        Ok((Vec::<String>::new(),))
     })?;
     let mut exit = imports.linker_mut().instance(&face("cli/exit"))?;
-    exit.func_new("exit", |_, _, params, _| {
-        // The code the run ended with, read from its status; the error
-        // ends the run as a Failed the door already names.
-        let code = match params.first() {
-            Some(Val::Result(Err(Some(boxed)))) => match **boxed {
-                Val::U32(code) => code,
-                _ => 0,
-            },
-            Some(Val::Result(Ok(_))) => 0,
-            _ => 0,
-        };
-        Err(wasmtime::format_err!(
-            "the run ended by exit with code {code}"
-        ))
-    })?;
-    exit.func_new("exit-with-code", |_, _, params, _| {
-        let code = match params.first() {
-            Some(Val::U8(code)) => *code,
-            _ => 0,
-        };
-        Err(wasmtime::format_err!(
-            "the run ended by exit with code {code}"
-        ))
-    })?;
+    exit.func_wrap(
+        "exit",
+        |_: StoreContextMut<'_, Run<T>>, (status,): (Result<(), ()>,)| -> wasmtime::Result<()> {
+            // The code the run ended with, read from its status; the error
+            // ends the run as a Failed the door already names.
+            let code = match status {
+                Ok(()) => 0,
+                Err(()) => 1,
+            };
+            Err(wasmtime::format_err!(
+                "the run ended by exit with code {code}"
+            ))
+        },
+    )?;
+    exit.func_wrap(
+        "exit-with-code",
+        |_: StoreContextMut<'_, Run<T>>, (code,): (u8,)| -> wasmtime::Result<()> {
+            Err(wasmtime::format_err!(
+                "the run ended by exit with code {code}"
+            ))
+        },
+    )?;
     let mut stdout = imports.linker_mut().instance(&face("cli/stdout"))?;
-    stdout.func_new("get-stdout", |mut store, _, _, results| {
-        results[0] = Val::Resource(
-            wasmtime::component::Resource::<Output>::new_own(1)
-                .try_into_resource_any(&mut store)?,
-        );
-        Ok(())
+    stdout.func_wrap("get-stdout", |_: StoreContextMut<'_, Run<T>>, ()| {
+        Ok((Resource::<Output>::new_own(1),))
     })?;
     let mut stderr = imports.linker_mut().instance(&face("cli/stderr"))?;
-    stderr.func_new("get-stderr", |mut store, _, _, results| {
-        results[0] = Val::Resource(
-            wasmtime::component::Resource::<Output>::new_own(2)
-                .try_into_resource_any(&mut store)?,
-        );
-        Ok(())
+    stderr.func_wrap("get-stderr", |_: StoreContextMut<'_, Run<T>>, ()| {
+        Ok((Resource::<Output>::new_own(2),))
     })?;
     let mut stdin = imports.linker_mut().instance(&face("cli/stdin"))?;
-    stdin.func_new("get-stdin", |mut store, _, _, results| {
-        results[0] = Val::Resource(
-            wasmtime::component::Resource::<Input>::new_own(1).try_into_resource_any(&mut store)?,
-        );
-        Ok(())
+    stdin.func_wrap("get-stdin", |_: StoreContextMut<'_, Run<T>>, ()| {
+        Ok((Resource::<Input>::new_own(1),))
     })?;
 
     // The terminals: the types stand, and every question about them
@@ -302,97 +321,31 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
         ResourceType::host::<TermOut>(),
         |_, _| Ok(()),
     )?;
-    let mut get = |name: &str, item: &str| -> wasmtime::Result<()> {
-        let mut inst = imports.linker_mut().instance(&face(name))?;
-        inst.func_new(item, |_, _, _, results| {
-            results[0] = Val::Option(None);
-            Ok(())
-        })?;
-        Ok(())
-    };
-    get("cli/terminal-stdin", "get-terminal-stdin")?;
-    get("cli/terminal-stdout", "get-terminal-stdout")?;
-    get("cli/terminal-stderr", "get-terminal-stderr")?;
+    let mut inst = imports.linker_mut().instance(&face("cli/terminal-stdin"))?;
+    inst.func_wrap(
+        "get-terminal-stdin",
+        |_: StoreContextMut<'_, Run<T>>, ()| Ok((None::<Resource<TermIn>>,)),
+    )?;
+    let mut inst = imports
+        .linker_mut()
+        .instance(&face("cli/terminal-stdout"))?;
+    inst.func_wrap(
+        "get-terminal-stdout",
+        |_: StoreContextMut<'_, Run<T>>, ()| Ok((None::<Resource<TermOut>>,)),
+    )?;
+    let mut inst = imports
+        .linker_mut()
+        .instance(&face("cli/terminal-stderr"))?;
+    inst.func_wrap(
+        "get-terminal-stderr",
+        |_: StoreContextMut<'_, Run<T>>, ()| Ok((None::<Resource<TermOut>>,)),
+    )?;
     Ok(())
-}
-
-/// The store of a WASI call: a run's store, of the run's data.
-type Store<'a, T> = StoreContextMut<'a, Run<T>>;
-
-/// A method gives back the handle the call lent it: the dynamic host
-/// functions do by hand what the typed ones do of themselves, or the
-/// call would end with a borrow still held.
-fn drop_self<T: 'static>(store: &mut Store<'_, T>, params: &[Val]) -> wasmtime::Result<()> {
-    if let Some(Val::Resource(any)) = params.first() {
-        any.drop_borrow(store)?;
-    }
-    Ok(())
-}
-
-/// The stream error of a refusal: the `closed` case for a stream that
-/// will take no more, and `last-operation-failed` with the error-code
-/// of the operation that failed.
-fn stream_error(case: &str, code: Option<&str>) -> Val {
-    Val::Result(Err(Some(Box::new(Val::Variant(
-        case.to_string(),
-        code.map(|c| Box::new(Val::Enum(c.to_string()))),
-    )))))
-}
-
-/// A read of the input stream, answered at its end.
-fn end_of_stream<T: 'static>(
-    mut store: Store<'_, T>,
-    _: ComponentFunc,
-    params: &[Val],
-    results: &mut [Val],
-) -> wasmtime::Result<()> {
-    drop_self(&mut store, params)?;
-    // The end of the stream is the `closed` case of its error, not an
-    // empty read: a guest reads an empty list as "none now, ask again"
-    // and would ask forever.
-    results[0] = stream_error("closed", None);
-    Ok(())
-}
-
-/// A flush of an output stream: the sink holds no state that waits, so
-/// the flush has nothing left to do.
-fn flush<T: 'static>(
-    mut store: Store<'_, T>,
-    _: ComponentFunc,
-    params: &[Val],
-    results: &mut [Val],
-) -> wasmtime::Result<()> {
-    drop_self(&mut store, params)?;
-    results[0] = Val::Result(Ok(None));
-    Ok(())
-}
-
-/// A subscribe of the clocks: refused by name, as the engine's are.
-fn no_timers<T: 'static>(
-    _: Store<'_, T>,
-    _: ComponentFunc,
-    params: &[Val],
-    _: &mut [Val],
-) -> wasmtime::Result<()> {
-    let when = match params.first() {
-        Some(Val::U64(when)) => *when,
-        _ => 0,
-    };
-    Err(wasmtime::format_err!(
-        "{NO_TIMERS}: subscribe of a clock at instant {when}"
-    ))
 }
 
 /// The own handle of a pollable made now: every pollable is ready, so
 /// nothing but its number is kept.
-fn ready<T: 'static>(
-    store: &mut Store<'_, T>,
-    made: &AtomicU32,
-    results: &mut [Val],
-) -> wasmtime::Result<()> {
+fn ready(made: &AtomicU32) -> wasmtime::Result<(Resource<Pollable>,)> {
     let rep = made.fetch_add(1, Ordering::Relaxed);
-    results[0] = Val::Resource(
-        wasmtime::component::Resource::<Pollable>::new_own(rep).try_into_resource_any(store)?,
-    );
-    Ok(())
+    Ok((Resource::<Pollable>::new_own(rep),))
 }

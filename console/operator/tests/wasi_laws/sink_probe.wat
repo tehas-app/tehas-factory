@@ -14,35 +14,21 @@
 ;;           once each; the run answers `ok` whatever the sink left.
 
 (component
-  (import "wasi:io/streams@0.2.12" (instance $streams
-    (type $code0
-      (enum
-        "access-denied"
-        "would-block"
-        "invalid-json"
-        "invalid-data"
-        "integrity"
-        "concurrent-stream-access"
-        "implementation-defined"
-        "temporary"
-        "permanent"
-        "bad-descriptor"
-        "invalid-flags"
-        "not-supported"
-        "not-connected"
-        "destination-disabled"
-        "destination-unreachable"
-        "connection-aborted"
-        "connection-refused"
-        "connection-reset"
-        "unknown"))
-    (export "error-code" (type $code (eq $code0)))
-    (type $se0 (variant (case "last-operation-failed" $code) (case "closed")))
-    (export "stream-error" (type $se (eq $se0)))
-    (export "output-stream" (type $out (sub resource)))
-    (export "[method]output-stream.write"
-      (func (param "self" (borrow $out)) (param "contents" (list u8))
-        (result (result (error $se)))))))
+  (import "wasi:io/error@0.2.12" (instance $ioerror
+    (export "error" (type $err0 (sub resource)))))
+  (alias export $ioerror "error" (type $err))
+  (type $ty-streams
+    (instance
+      (alias outer 1 $err (type $errA))
+      (export "error" (type $errE (eq $errA)))
+      (type $errOwn (own $errE))
+      (type $se0 (variant (case "last-operation-failed" $errOwn) (case "closed")))
+      (export "stream-error" (type $se (eq $se0)))
+      (export "output-stream" (type $out (sub resource)))
+      (export "[method]output-stream.write"
+        (func (param "self" (borrow $out)) (param "contents" (list u8))
+          (result (result (error $se)))))))
+  (import "wasi:io/streams@0.2.12" (instance $streams (type $ty-streams)))
   (alias export $streams "output-stream" (type $stream))
 
   (import "wasi:cli/stdout@0.2.12" (instance $stdout
