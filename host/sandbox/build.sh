@@ -179,8 +179,23 @@ fi
 # values in front of them, like the instance layer's below, so they join neither
 # count of test/build_test.sh: test/sandbox_build_test.sh checks this recipe's.
 # The npm trees pinned beside versions.env are a second context, named npm.
+# vipune and oo come ready made when the installed release carries them
+# (libexec/tools, built once by release.yml, installed by install.sh) and both
+# answer the versions versions.env pins; the base then compiles neither.
+# Otherwise, an older release's left behind among them, it compiles both.
 clone=${TEHAS_HOME:-$HOME/tehas}/repos/pi-rukas
 base=$base_repo:sha-${head:0:12}-uid$uid
+ready=$lib/../libexec/tools
+answers() { "$@" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1; }
+tools=()
+# vipune is asked with a scratch store, never the host's own.
+scratch=$(mktemp -d)
+if [ -x "$ready/vipune" ] && [ -x "$ready/oo" ] &&
+  [ "$(answers "$ready/vipune" version --db-path "$scratch/v.db")" = "$VIPUNE_VERSION" ] &&
+  [ "$(answers "$ready/oo" --version)" = "$OO_VERSION" ]; then
+  tools=("--build-arg=TOOLS_FROM=prebuilt-tools" "--build-context=prebuilt-tools=$ready")
+fi
+rm -rf "$scratch"
 if ! why=$("$console" rukas fetch "$clone" "$head" 2>&1); then
   echo "build: $why" >&2
   exit 1
@@ -206,6 +221,7 @@ if ! git -C "$clone" archive --add-file="$base_recipe" "$head" |
     "--build-arg=CTX7_LOCK_SHA256=$CTX7_LOCK_SHA256" \
     "--build-arg=PARALLEL_CLI_VERSION=$PARALLEL_CLI_VERSION" \
     "--build-arg=PARALLEL_CLI_LOCK_SHA256=$PARALLEL_CLI_LOCK_SHA256" \
+    "${tools[@]}" \
     "--build-context=npm=$here/../npm" -; then
   echo "build: the base $base did not build from $clone at $head" >&2
   exit 1

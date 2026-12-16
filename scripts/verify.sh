@@ -103,14 +103,19 @@ tmp=$(mktemp -d) || exit 1
 # another (a tmpfs runner), so the tests link the built programs and never
 # copy them: under $HOME, or beside the build, whichever is on its file
 # system with a path short enough for the 108 bytes of a socket's path.
+# The whole candidate must fit, not the base alone: the shell tests append
+# their tail, the socks join and the door socket, so a candidate over 48
+# gives its room back and the next base is tried. When none fits, the
+# scratch stays the short temporary directory one.
 work=$tmp
 built=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/console/target}
 if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
   for base in "${HOME:-}" "$(dirname "$built")"; do
     [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] &&
       [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
-    work=$(mktemp -d "$base/.tv.XXXXXX") || work=$tmp
-    break
+    cand=$(mktemp -d "$base/.tv.XXXXXX") || break
+    if [ "${#cand}" -le 48 ]; then work=$cand; break; fi
+    rmdir "$cand"
   done
 fi
 # The two long steps run side by side, each in a process group of its own, so

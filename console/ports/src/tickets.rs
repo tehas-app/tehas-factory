@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::mark::unknown_tag;
 use crate::{
-    unknown, Account, AccountId, Applied, At, Body, Bound, ChangeDigest, ChangeNo, ChangeToken,
-    Cites, Closed, Comment, CommentId, CommitId, Cursor, Depth, Did, Edit, Got, Item, ItemName,
-    Kind, Mark, MarkId, MarkName, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, Outcome,
-    Posted, Priority, ProjectName, Ref, Relation, Reports, Revision, StableId, TargetId, TicketKey,
-    Took, WebLink, Whole, Window, Within,
+    unknown, Account, AccountId, Applied, At, Body, Bound, ChangeDigest, ChangeNo, Cites, Closed,
+    Comment, CommentId, CommitId, Cursor, Depth, Did, Edit, Got, Item, ItemName, Kind, Mark,
+    MarkId, MarkName, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, Outcome, Posted,
+    Priority, ProjectName, Ref, Relation, Reports, Revision, StableId, TargetId, TicketKey, Took,
+    WebLink, Whole, Window, Within,
 };
 
 /// Whether a ticket is open, and why it closed.
@@ -711,10 +711,6 @@ pub trait Tickets: Reports + Cites {
     /// `list`'s: a snapshot reads the tickets that moved last without
     /// listing every one, so it never ends `unread` of `cut` on a big project.
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>>;
-    /// The newest `first` closed tickets, with `more`, newest `updated`
-    /// first as in `recent`: a page now, the rest later, never
-    /// `unread` of `cut`.
-    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>>;
     /// How many tickets the filter takes, as the site counts them: the
     /// figure keeps rising past any list's bound. `refused` of `unsupported`
     /// for a filter the site's count cannot express; `unread` of `inconsistent`
@@ -806,11 +802,6 @@ pub trait Tickets: Reports + Cites {
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>>;
     /// The project's targets, open and closed, whole.
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>>;
-    /// The tickets of a target, in list order.
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>>;
-    /// Has anything changed since this token. Free on a site that answers
-    /// conditional requests or pushes events.
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
     /// Tickets and notes changed since the cursor, with their text and
     /// close, each list oldest first. `bound` counts both lists together.
     /// Past it, a page of the first changes with `more`, and a `next` that
@@ -904,12 +895,8 @@ pub trait TicketWrites: Tickets {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink>;
-    /// Open a closed ticket again.
-    fn reopen(&mut self, key: &TicketKey) -> Did;
     /// Set the ticket's type, or take it off.
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did;
-    /// Set the ticket's priority.
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did;
     /// `key` waits on `on`, a ticket or, where the site lets a ticket wait on
     /// one, a change. `refused` of `cycle` when the site sees a loop; `refused`
     /// of `unsupported` for a change on a site that cannot hold it.
@@ -922,8 +909,6 @@ pub trait TicketWrites: Tickets {
     fn assign(&mut self, key: &TicketKey, who: &AccountId) -> Did;
     /// Make `child` a part of `parent`.
     fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did;
-    /// Take `child` out of `parent`'s parts.
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did;
     /// Make a target. As with `file`, a target that was made is a success,
     /// whatever the site dropped from it.
     fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId>;

@@ -670,7 +670,6 @@ fn every_write(w: &World) -> Vec<Write> {
             ticket: t.clone(),
             reason: CloseReason::Done,
         },
-        Write::Reopen { ticket: t.clone() },
         Write::TicketNote {
             ticket: t.clone(),
             body: text("note"),
@@ -697,10 +696,6 @@ fn every_write(w: &World) -> Vec<Write> {
             ticket: t.clone(),
             kind: None,
         },
-        Write::SetPriority {
-            ticket: t.clone(),
-            priority: Priority::Urgent,
-        },
         Write::WaitOn {
             ticket: t.clone(),
             on: item.clone(),
@@ -714,10 +709,6 @@ fn every_write(w: &World) -> Vec<Write> {
             who: AccountId::new("42"),
         },
         Write::AddPart {
-            parent: t.clone(),
-            child: w.key(3),
-        },
-        Write::RemovePart {
             parent: t.clone(),
             child: w.key(3),
         },
@@ -762,10 +753,6 @@ fn every_write(w: &World) -> Vec<Write> {
             markers: edit.clone(),
             since: rev,
         },
-        Write::CloseBlueprint {
-            no: blueprint,
-            done: true,
-        },
         Write::OpenChange(new_change.clone()),
         Write::EditChange {
             no: change,
@@ -803,30 +790,6 @@ fn every_write(w: &World) -> Vec<Write> {
         Write::Tag {
             name: tag.clone(),
             at: commit.clone(),
-        },
-        Write::SetStatus {
-            at: commit,
-            status: Status {
-                name: "tehas".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        Write::NewRelease(NewRelease {
-            tag,
-            title: "2.0.0".into(),
-            notes: text("notes"),
-            draft: true,
-            prerelease: false,
-        }),
-        Write::Upload {
-            release: ReleaseId::new("r"),
-            name: FileName::new("tehas.tar.gz").unwrap(),
-            file: file_sum(),
-        },
-        Write::PublishRelease {
-            release: ReleaseId::new("r"),
         },
     ]
 }

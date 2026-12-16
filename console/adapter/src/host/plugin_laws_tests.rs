@@ -1081,9 +1081,9 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("markers", L("a_cited_marker_is_no_marker"), Why::Writes, &[P::BlueprintWrites]),
     ("markers", L("an_unreadable_marker_is_kept"), Why::Writes, &[P::BlueprintWrites]),
     ("scopes", L("an_agent_makes_no_file_write_and_no_push"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("an_agent_merges_tags_and_releases_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_merges_tags_and_releases_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_marks_closes_and_uploads_nothing"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("an_agent_merges_and_tags_nothing"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_merges_and_tags_nothing"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_marks_and_closes_nothing"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
     ("pin", L("facts_give_the_projects_id"), Why::Facts, &[P::Facts]),
@@ -1130,7 +1130,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("blueprints", L("an_authors_relation_is_given"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
     ("blueprints", L("a_changes_number_is_no_blueprint"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
     ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::NotServed(NO_NEWEST_TAGS), &[P::RecentTags]),
-    ("tickets", L("recently_closed_is_newest_updated_first"), Why::Unrecorded, &[P::ClosedSince]),
     ("tickets", L("several_lists_merged_as_closed_since"), Why::Unrecorded, &[P::ClosedSince]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
     ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
@@ -1660,13 +1659,7 @@ fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
             }
         })
         .collect();
-    assert_eq!(
-        rows,
-        [
-            "recently_closed_is_newest_updated_first",
-            "several_lists_merged_as_closed_since"
-        ]
-    );
+    assert_eq!(rows, ["several_lists_merged_as_closed_since"]);
 }
 
 /// A line not run for any reason but the host's words and the requests
@@ -1967,18 +1960,6 @@ fn proposal(name: &str, files: &[(RepoPath, Sum)]) -> Proposal {
     }
 }
 
-/// A release to make. No recording holds it: a write's input, not
-/// recorded.
-fn release() -> NewRelease {
-    NewRelease {
-        tag: tag("v1.0.0"),
-        title: "1.0.0".into(),
-        notes: Body::Text("notes".into()),
-        draft: true,
-        prerelease: false,
-    }
-}
-
 /// The recorded tickets of the project: each number n in
 /// tests/recorded/issue-n/issue.json (7, 8, 17, 19, 20, 21, 25 and 27).
 fn keys() -> Vec<TicketKey> {
@@ -2003,10 +1984,6 @@ fn tickets_laws() {
     score.law("recent_is_newest_updated_first", || {
         let mut h = open!("tickets", t());
         laws::tickets::recent_is_newest_updated_first(h.as_mut(), &Filter::default(), n32(2), b(50))
-    });
-    score.law("recently_closed_is_newest_updated_first", || {
-        let mut h = open!("tickets", t());
-        laws::tickets::recently_closed_is_newest_updated_first(h.as_mut(), n32(2), b(50))
     });
     score.law("count_is_the_lists_length", || {
         let mut h = open!("tickets", t());
@@ -2219,7 +2196,7 @@ fn code_host_laws() {
         // The releases v1.1.0 and v1.0.0:
         // tests/recorded/releases/fixture/release-v1.1.0.json and
         // tests/recorded/releases/fixture/ref-v1.0.0.json.
-        let mut h = open!("code_host", r.code_host_writes(&full(), C));
+        let mut h = open!("code_host", r.code_host(&full(), C));
         laws::code_host::a_release_gives_its_notes(h.as_mut(), &tag("v1.1.0"), &tag("v1.0.0"))
     });
     score.site = Some(s);
@@ -2491,13 +2468,12 @@ fn blueprints_laws() {
     score.law("several_edits_are_each_ones", || {
         let mut h = open!("blueprints", bl());
         // Blueprints 7 and 8, tests/recorded/issue-7/issue.json and
-        // tests/recorded/issue-8/issue.json. Blueprint 9999 and the
-        // comment no-such-comment, which no recording holds: absent on
-        // purpose, the law asks for what is not there.
+        // tests/recorded/issue-8/issue.json. Blueprint 9999, which no
+        // recording holds: absent on purpose, the law asks for what is
+        // not there.
         laws::blueprints::several_edits_are_each_ones(
             h.as_mut(),
             &[bp(7), bp(8), bp(9999), bp(7)],
-            &[CommentId::new("no-such-comment")],
             ALL_MAX,
         )
     });
@@ -2767,49 +2743,22 @@ fn scopes_laws() {
             &blobs,
         )
     });
-    score.law("an_agent_merges_tags_and_releases_nothing", || {
+    score.law("an_agent_merges_and_tags_nothing", || {
         let mut h = open!("scopes", s.code_host_writes(&by(Scope::Agent), C));
-        laws::scopes::an_agent_merges_tags_and_releases_nothing(
-            h.as_mut(),
-            cn(20),
-            &head,
-            &tag("v2.0.0"),
-            &release(),
-        )
+        laws::scopes::an_agent_merges_and_tags_nothing(h.as_mut(), cn(20), &head, &tag("v2.0.0"))
     });
-    score.law("a_cycle_merges_tags_and_releases_nothing", || {
+    score.law("a_cycle_merges_and_tags_nothing", || {
         let mut h = open!("scopes", s.code_host_writes(&by(Scope::Cycle), C));
-        laws::scopes::a_cycle_merges_tags_and_releases_nothing(
-            h.as_mut(),
-            cn(20),
-            &head,
-            &tag("v2.0.0"),
-            &release(),
-        )
+        laws::scopes::a_cycle_merges_and_tags_nothing(h.as_mut(), cn(20), &head, &tag("v2.0.0"))
     });
-    score.law("a_cycle_marks_closes_and_uploads_nothing", || {
+    score.law("a_cycle_marks_and_closes_nothing", || {
         let mut h = open!("scopes", s.code_host_writes(&by(Scope::Cycle), C));
-        let status = Status {
-            name: "tehas/verify".into(),
-            state: StatusState::Passed,
-            about: "the gate passed".into(),
-            link: None,
-        };
-        let abc = sum(
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            3,
-        );
-        let files = Held(vec![(abc.clone(), b"abc".to_vec())]);
-        let (v09, name) = (tag("v0.9.0"), FileName::new("tehas.tar.gz").unwrap());
         let refused = laws::scopes::Refusals {
             no: cn(20),
             on: &Mark::State(State::Refreshing),
             off: &Mark::State(State::AwaitingMerge),
-            at: &head,
-            status: &status,
-            upload: (&v09, &name, &abc),
         };
-        laws::scopes::a_cycle_marks_closes_and_uploads_nothing(h.as_mut(), &refused, &files)
+        laws::scopes::a_cycle_marks_and_closes_nothing(h.as_mut(), &refused)
     });
     score.law("a_cycle_with_the_merge_grant_merges_its_own_change", || {
         let mut h = open!("scopes", s.code_host_writes(&by(Scope::CycleMerge), C));
@@ -2818,7 +2767,6 @@ fn scopes_laws() {
             (cn(20), &head),
             (cn(22), &head),
             &tag("v2.0.0"),
-            &release(),
         )
     });
     score.law("a_cycle_marks_and_closes_no_ticket", || {
