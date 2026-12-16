@@ -70,8 +70,9 @@ use crate::rundirs::RunDirs;
 /// door re-exports it so the asker and the laws keep one reading of
 /// it beside the peer check and the run wiring the door keeps here.
 pub use tehas_core::plugin::door::{
-    read_answer, read_answer_at, write_ask, write_frame, Answer, Ask, Bad, Code, Stopped,
-    COMPONENT_MAX, CTX_MAX, DOOR_REFUSALS, GRANTS_MAX, NAME_MAX, PATH_MAX, REFUSALS,
+    read_answer, read_answer_at, write_ask, write_frame, Answer, Ask, Bad, Code, ModuleBytes,
+    Stopped, COMPONENT_MAX, CTX_MAX, DOOR_REFUSALS, GRANTS_MAX, MODULES_MAX, MODULE_BYTES_MAX,
+    NAME_MAX, PATH_MAX, REFUSALS,
 };
 
 /// How long the door waits for a peer to write its whole ask before it

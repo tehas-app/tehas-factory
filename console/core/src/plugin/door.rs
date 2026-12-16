@@ -49,6 +49,13 @@ pub const COMPONENT_MAX: usize = 16 << 20;
 /// The most files of a script one ask carries.
 pub const FILES_MAX: usize = 1024;
 
+/// The most modules one ask carries: the run's module budget of part 1.1,
+/// so an ask never carries more than a run could load.
+pub const MODULES_MAX: usize = 16;
+
+/// The largest one module's bytes: part 1.1 holds each module to 8 MiB.
+pub const MODULE_BYTES_MAX: usize = 8 << 20;
+
 /// The longest plugin name and grant word.
 pub const NAME_MAX: usize = 64;
 
@@ -305,6 +312,26 @@ pub struct Ask {
     pub given: Option<PathBuf>,
     /// What the run runs.
     pub code: Code,
+    /// The core modules the manifest lists, which the ask carries:
+    /// `wasm.load` answers a module only for a name carried here, and
+    /// `run.module` runs only a program carried here. A compiled
+    /// component's ask carries none: a component loads no other module.
+    pub modules: Vec<ModuleBytes>,
+}
+
+/// One core module the ask carries: the name the manifest gives it, and
+/// its bytes. The operator reads no repository: `wasm.load` and
+/// `run.module` answer only the modules the ask carried, so a JavaScript
+/// plugin can run what its manifest lists (part 1.1). The gate reads
+/// these at the pinned commit and draws their bytes from the same budget
+/// as the script, so an ask never holds more than the door could carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleBytes {
+    /// The name the manifest's `wasm` table gives the module.
+    pub name: String,
+    /// The module's bytes: [`MODULE_BYTES_MAX`] at most, and the ask's
+    /// modules together [`COMPONENT_MAX`] at most.
+    pub bytes: Vec<u8>,
 }
 
 /// The code of one run.
@@ -405,6 +432,7 @@ impl Ask {
             live: None,
             given: None,
             code: code.into(),
+            modules: Vec::new(),
         }
     }
 
@@ -430,6 +458,19 @@ impl Ask {
         opt_path(&mut body, self.live.as_deref())?;
         opt_path(&mut body, self.given.as_deref())?;
         self.code.encode(&mut body)?;
+        // The modules ride whole: the count is read against its cap and
+        // every size against its cap and what the total leaves, before
+        // a byte of any of them is taken.
+        if self.modules.len() > MODULES_MAX {
+            return Err(DOOR_REFUSALS[0]);
+        }
+        body.extend_from_slice(&(self.modules.len() as u16).to_le_bytes());
+        let mut left = COMPONENT_MAX;
+        for module in &self.modules {
+            bounded(&mut body, &module.name, NAME_MAX)?;
+            bounded32(&mut body, &module.bytes, MODULE_BYTES_MAX.min(left))?;
+            left -= module.bytes.len();
+        }
         Ok(frame(KIND_ASK, self.key, self.id, &body))
     }
 
@@ -453,6 +494,15 @@ impl Ask {
         let live = r.path()?;
         let given = r.path()?;
         let code = Code::decode(&mut r)?;
+        let count = r.count(MODULES_MAX)?;
+        let mut modules = Vec::with_capacity(count);
+        let mut left = COMPONENT_MAX;
+        for _ in 0..count {
+            let name = r.text(NAME_MAX)?;
+            let bytes = r.bytes(MODULE_BYTES_MAX.min(left))?;
+            left -= bytes.len();
+            modules.push(ModuleBytes { name, bytes });
+        }
         if !r.at_end() {
             return Err(DOOR_REFUSALS[0]);
         }
@@ -468,6 +518,7 @@ impl Ask {
             live,
             given,
             code,
+            modules,
         })
     }
 }
@@ -968,7 +1019,8 @@ pub fn ask(
 mod tests {
     use super::{
         ask, connect, door_sock_path, gate_of, read_answer, read_head, write_ask, Answer, Ask,
-        Cause, Ended, Stopped, DOOR_SOCKET, KIND_ASK,
+        Cause, Code, Ended, ModuleBytes, Stopped, COMPONENT_MAX, DOOR_SOCKET, HEAD_LEN, KIND_ASK,
+        MODULES_MAX, MODULE_BYTES_MAX,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -1019,6 +1071,149 @@ mod tests {
         let (key, id, answer) = read_answer(&mut asker).expect("the answer reads");
         assert_eq!((key, id), (42, 1), "the answer does not echo its ask");
         assert_eq!(answer, Answer::Returned(b"answer".to_vec()));
+    }
+
+    /// The modules of an ask ride whole (part 1.1, #3298): the operator
+    /// reads no repository, so what the gate read at the pin is what the
+    /// run can load. An ask with modules writes and reads back the same
+    /// ask, the modules among it.
+    #[test]
+    fn the_ask_carries_its_modules_whole() {
+        let mut a = law_ask(42);
+        a.code = Code::Script {
+            entry: "dist/hook/before.js".to_string(),
+            files: vec![(
+                "dist/hook/before.js".to_string(),
+                "export function run() {}".to_string(),
+            )],
+        };
+        a.modules = vec![
+            ModuleBytes {
+                name: "score".to_string(),
+                bytes: b"(module)".to_vec(),
+            },
+            ModuleBytes {
+                name: "map".to_string(),
+                bytes: vec![0u8; 4096],
+            },
+        ];
+        let frame = a.encode().expect("an ask with modules frames");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask reads back");
+        assert_eq!(back.modules, a.modules, "the modules rode wrong");
+        assert_eq!(back.code, a.code, "the script rode wrong beside them");
+    }
+
+    /// Every over-cap shape of the modules is refused on the way out:
+    /// more modules than the run could load, one module past its own
+    /// bytes, and a set that fits each alone but not within the total
+    /// the door could carry.
+    #[test]
+    fn an_ask_past_the_module_caps_is_refused() {
+        let mut a = law_ask(1);
+        a.modules = (0..=MODULES_MAX)
+            .map(|at| ModuleBytes {
+                name: at.to_string(),
+                bytes: vec![0u8],
+            })
+            .collect();
+        assert!(
+            a.encode().is_err(),
+            "more than {MODULES_MAX} modules is no ask"
+        );
+        let mut a = law_ask(1);
+        a.modules = vec![ModuleBytes {
+            name: "big".to_string(),
+            bytes: vec![0u8; MODULE_BYTES_MAX + 1],
+        }];
+        assert!(
+            a.encode().is_err(),
+            "one module past {MODULE_BYTES_MAX} bytes is no ask"
+        );
+        // Each module fits its own bound; together they pass what the door
+        // could ever carry: the total is checked as the bytes are written.
+        let mut a = law_ask(1);
+        a.modules = (0..MODULES_MAX)
+            .map(|at| ModuleBytes {
+                name: at.to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            })
+            .collect();
+        assert!(
+            a.encode().is_err(),
+            "a module total past {COMPONENT_MAX} bytes is no ask"
+        );
+        // The bounds themselves fit: two modules of eight MiB each, and
+        // nothing further.
+        let mut a = law_ask(1);
+        a.modules = vec![
+            ModuleBytes {
+                name: "one".to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            },
+            ModuleBytes {
+                name: "two".to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            },
+        ];
+        assert!(
+            a.encode().is_ok(),
+            "two modules of the own bound must fit the total"
+        );
+    }
+
+    /// The same caps hold on the way in, before anything is allocated:
+    /// a claimed count past the cap and a claimed length past the module
+    /// bound or past what the total leaves are refused with the bytes
+    /// never taken.
+    #[test]
+    fn a_module_frame_past_its_caps_is_refused_before_it_allocates() {
+        // A frame of no modules ends with its zero count: the laws build
+        // on that head and append the shape they speak of.
+        let head = |a: &Ask| -> Vec<u8> {
+            let mut body = a.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+            body.truncate(body.len() - 2);
+            body
+        };
+        let text = |s: &str| -> Vec<u8> {
+            let mut out = (s.len() as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(s.as_bytes());
+            out
+        };
+        let a = law_ask(1);
+        let mut body = head(&a);
+        body.extend_from_slice(&((MODULES_MAX + 1) as u16).to_le_bytes());
+        assert!(
+            Ask::decode(&body).is_err(),
+            "a count past {MODULES_MAX} is refused before anything is reserved"
+        );
+        // One module claiming more than its own bound, with the body
+        // carrying no such bytes: the length is read against the cap,
+        // not the other way around.
+        let mut body = head(&a);
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&text("one"));
+        body.extend_from_slice(&((MODULE_BYTES_MAX + 1) as u32).to_le_bytes());
+        assert!(
+            Ask::decode(&body).is_err(),
+            "one module past {MODULE_BYTES_MAX} bytes is refused on the way in"
+        );
+        // Two modules that pass their own bounds but not the shared one:
+        // each fits 8 MiB, and the third name cannot draw from an empty
+        // total.
+        let mut body = head(&a);
+        body.extend_from_slice(&3u16.to_le_bytes());
+        for _ in 0..2 {
+            body.extend_from_slice(&text("m"));
+            body.extend_from_slice(&((MODULE_BYTES_MAX) as u32).to_le_bytes());
+            body.extend_from_slice(&vec![0u8; MODULE_BYTES_MAX]);
+        }
+        body.extend_from_slice(&text("last"));
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.push(0);
+        assert!(
+            Ask::decode(&body).is_err(),
+            "a set past the {COMPONENT_MAX} total is refused as the third is read"
+        );
     }
 
     /// Every way a door's ask ends with no answer names its way, and none
