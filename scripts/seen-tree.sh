@@ -46,8 +46,11 @@ api=${TEHAS_GITHUB_API:-${GITHUB_API_URL:-}}
 }
 api=$api/repos/$repo
 get() {
-  curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer ${GH_TOKEN:-}" \
-    -H "Accept: application/vnd.github+json" "$api/$1"
+  # The token rides the header stream, never the arguments: the read-only
+  # job token must not stand in a process table line (AGENTS.md rule 10).
+  printf 'Authorization: Bearer %s\n' "${GH_TOKEN:-}" |
+    curl -fsS --retry 3 --max-time 30 -H @- \
+      -H "Accept: application/vnd.github+json" "$api/$1"
 }
 not() {
   echo "passed=false"

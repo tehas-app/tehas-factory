@@ -95,4 +95,12 @@ t_case "a wrong call is refused"
 t_run "'$T_ROOT/scripts/seen-tree.sh' o/r SQ"
 t_eq "$t_rc" 64
 
+t_case "no argument of curl carries the token"
+world
+t_run "GH_TOKEN=tok-sentinel-4f3d $seen"
+t_eq "$t_rc" 0
+calls=$(t_calls curl)
+t_lacks "$calls" "tok-sentinel-4f3d"
+t_lacks "$calls" "Bearer"
+
 t_done
