@@ -366,10 +366,14 @@ struct Load {
     busy_fails: AtomicUsize,
     /// The two facts the starved-holder case and the retried askings wait
     /// on, in one lock and count variable, when the load runs against a
-    /// held lock, and the token one retried asking holds while it asks, so
-    /// the asking again of the wave is begun one at a time rather than by
-    /// eight at once. The load case above passes None and runs on unheard.
-    release: Option<(Mutex<Release>, Condvar, Mutex<()>)>,
+    /// held lock, and the queue and waker of the turn every call of that
+    /// load takes while it asks, first asking and asking again alike: one
+    /// call stands in the store at a time, served in arrival order, so no
+    /// sibling of the wave can sit the write lock past the bound while a
+    /// call waits and none can be starved out of its turn, and the only
+    /// lock past the bound is the one the case itself holds and releases
+    /// (#4752). The load case above passes None and runs on unheard.
+    release: Option<(Mutex<Release>, Condvar, Mutex<Turn>, Condvar)>,
     /// The bound a child store waits for the write lock, asked of a child
     /// before the load starts rather than copied from a constant this file
     /// would have to keep in step: it is what a retried busy must have
@@ -382,6 +386,14 @@ struct Load {
     /// bound: a number says a starved writer of the load held the lock, zero
     /// says the store sat busy with no writer in it, which is a finding.
     wins: AtomicUsize,
+    /// Calls of the load standing in the store right now, and the most that
+    /// stood there together. The held load takes its token before the first
+    /// ask, so the starved case pins the most to one: the determinism of
+    /// that case rests on no two calls of the load meeting the store at
+    /// once, and a call begun outside the token is the fault of #4752
+    /// returning.
+    in_store: AtomicUsize,
+    met_together: AtomicUsize,
 }
 
 /// The two facts of a held lock, measured rather than assumed: a busy
@@ -396,6 +408,32 @@ struct Release {
     gone: bool,
 }
 
+/// The queue of calls waiting their turn to hold the store to itself: the
+/// next ticket to hand out, and the one being served. Served strictly in
+/// ticket order, so a call of the load is never passed over: a plain lock
+/// let the thread that had just let go take the store again while a
+/// starved sibling stayed blocked, and under load one call could go on
+/// asking while others never got a turn.
+struct Turn {
+    next: usize,
+    serving: usize,
+}
+
+/// The store held to one call of the load: the turn is let go, and the
+/// next in line is woken, when the guard drops, at the end of the call.
+struct StoreTurn {
+    solo: &'static Mutex<Turn>,
+    waker: &'static Condvar,
+}
+
+impl Drop for StoreTurn {
+    fn drop(&mut self) {
+        let mut turn = self.solo.lock().unwrap_or_else(|e| e.into_inner());
+        turn.serving += 1;
+        self.waker.notify_all();
+    }
+}
+
 impl Load {
     /// A load, leaked to `'static`: the threads outlive the scope that
     /// names them, as the pieces did before they were one struct.
@@ -403,10 +441,13 @@ impl Load {
         Self::held(home, None)
     }
 
-    /// A load whose retried askings wait for a held lock to be let go and
-    /// are then begun one at a time: the starved-holder case passes the
-    /// triple, and no one else does.
-    fn held(home: &Path, release: Option<(Mutex<Release>, Condvar, Mutex<()>)>) -> &'static Load {
+    /// A load whose every call takes its turn to hold the store to
+    /// itself, and whose retried askings wait for a held lock to be let
+    /// go: the starved-holder case passes the queue, and no one else does.
+    fn held(
+        home: &Path,
+        release: Option<(Mutex<Release>, Condvar, Mutex<Turn>, Condvar)>,
+    ) -> &'static Load {
         Box::leak(Box::new(Load {
             home: home.to_path_buf(),
             end: Instant::now() + LOAD,
@@ -418,6 +459,8 @@ impl Load {
             write_bound: child_write_bound(home),
             asks: AtomicUsize::new(0),
             wins: AtomicUsize::new(0),
+            in_store: AtomicUsize::new(0),
+            met_together: AtomicUsize::new(0),
         }))
     }
 
@@ -442,7 +485,7 @@ impl Load {
     /// that never gets its turn, or a store that reads wrong: the floor,
     /// the rows and the check decide those.
     fn process(
-        &self,
+        self: &'static Load,
         writer: bool,
         who: impl Fn(usize) -> String,
         args: impl Fn(usize) -> Vec<String>,
@@ -451,6 +494,35 @@ impl Load {
         let mut failed = Vec::new();
         let mut n = 0;
         while load_goes_on(self.end, self.starved, &self.short) {
+            // The held load holds the store to itself for a whole call:
+            // the turn is taken before the first ask, not only before the
+            // asking again, so one call of the load stands in the store at
+            // a time and no sibling can sit the write lock past the bound
+            // while a call waits. Turns are served in arrival order, so a
+            // call is never passed over, and `STARVED` bounds the wait for
+            // one's turn so a sibling that died holding it reads as this
+            // panic rather than as a hang (#4752). A load with no held
+            // lock runs unheard, as it always did.
+            let _alone = match &self.release {
+                Some((_, _, solo, waker)) => {
+                    let mut turn = solo.lock().unwrap_or_else(|e| e.into_inner());
+                    let mine = turn.next;
+                    turn.next += 1;
+                    let queue_began = Instant::now();
+                    while turn.serving != mine {
+                        let (held, _timed_out) = waker.wait_timeout(turn, RELEASE_POLL).unwrap();
+                        turn = held;
+                        if queue_began.elapsed() >= STARVED {
+                            panic!(
+                                "call {mine} of the load never got its turn in {STARVED:?}: \
+                                 a sibling died mid-call holding it"
+                            );
+                        }
+                    }
+                    Some(StoreTurn { solo, waker })
+                }
+                None => None,
+            };
             let a = args(n);
             let refs: Vec<&str> = a.iter().map(String::as_str).collect();
             self.asks.fetch_add(1, Ordering::SeqCst);
@@ -461,6 +533,8 @@ impl Load {
             // (met_lock) carry the truth of the child's own waiting; this
             // only rejects the busy that came in milliseconds, and
             // BUSY_ROOM bounds the notes that pass.
+            let together = self.in_store.fetch_add(1, Ordering::SeqCst) + 1;
+            self.met_together.fetch_max(together, Ordering::SeqCst);
             let began = Instant::now();
             let asked = run(&self.home, &refs);
             let asked_waits = met_lock(&asked);
@@ -480,35 +554,26 @@ impl Load {
                 self.note(&who(n), &a, &asked, asked_waits, true);
                 let w_before = self.wins.load(Ordering::SeqCst);
                 let gate_began = Instant::now();
-                let _alone = match &self.release {
-                    Some((lock, cvar, solo)) => {
-                        {
-                            let mut release = lock.lock().unwrap();
-                            if !release.noticed {
-                                release.noticed = true;
-                                cvar.notify_all();
-                            }
-                            // The asking again may meet only a lock free of
-                            // the holder: stand here until the case says it
-                            // is gone, `STARVED` bounding the wait so a case
-                            // that never releases reads as its own failure,
-                            // not a hang.
-                            let began = Instant::now();
-                            while !release.gone && began.elapsed() < STARVED {
-                                let (held, _timed_out) =
-                                    cvar.wait_timeout(release, RELEASE_POLL).unwrap();
-                                release = held;
-                            }
-                        }
-                        // And it is begun one at a time: a retried asking
-                        // holds this token while it asks, so the wave of
-                        // retried askings walks through the store alone,
-                        // with no sibling that can sit the write lock past
-                        // its bound while it waits.
-                        Some(solo.lock().unwrap_or_else(|e| e.into_inner()))
+                if let Some((lock, cvar, _turn, _waker)) = &self.release {
+                    let mut release = lock.lock().unwrap();
+                    if !release.noticed {
+                        release.noticed = true;
+                        cvar.notify_all();
                     }
-                    None => None,
-                };
+                    // The asking again may meet only a lock free of the
+                    // holder: stand here until the case says it is gone,
+                    // `STARVED` bounding the wait so a case that never
+                    // releases reads as its own failure, not a hang. The
+                    // turn was taken before the first ask, so this call
+                    // still holds the store to itself while it waits and
+                    // then asks again: no sibling sits the write lock past
+                    // its bound while it waits (#4752).
+                    let began = Instant::now();
+                    while !release.gone && began.elapsed() < STARVED {
+                        let (held, _timed_out) = cvar.wait_timeout(release, RELEASE_POLL).unwrap();
+                        release = held;
+                    }
+                }
                 let gate_waited = gate_began.elapsed();
                 let retry_began = Instant::now();
                 let retry_out = run(&self.home, &refs);
@@ -544,6 +609,7 @@ impl Load {
                     said(&out)
                 ));
             }
+            self.in_store.fetch_sub(1, Ordering::SeqCst);
             n += 1;
         }
         (done, failed)
@@ -776,22 +842,24 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
     // together.
     // The holder lets go on the load's own note of a busy answer that waited
     // the full bound, woken as the note is counted, so no sleep and no poll
-    // of the clock stands between the answer and the release. The asking
-    // again of such an answer stands at the load's gate until the case says
-    // the held lock is gone, and is then begun one at a time on a token, so
-    // it meets only a lock free of the holder and no sibling of the wave
-    // that can sit the write lock past the bound while it waits. Every call
-    // that meets the
-    // holder answers `busy` to its bound, is asked again, and gets through
-    // once the holder lets go. What the case shows is the load's recovery
-    // from a starved holder; a store that is the trouble rather than a
-    // starved holder is named by the busy bound of the case above, not
-    // proven away here.
+    // of the clock stands between the answer and the release. Every call of
+    // the load, first asking and asking again alike, is begun one at a time
+    // on the load's turn, served in arrival order, and holds it until its
+    // answer is judged: no sibling of the wave stands in the store beside
+    // it, so no sibling can sit the write lock past the bound while a call
+    // waits, and no call is starved out of its turn. The asking
+    // again of a busy answer stands at the load's gate until the case says
+    // the held lock is gone, and meets only a store idle but for a call of
+    // its own. Every call that meets the holder answers `busy` to its
+    // bound, is asked again, and gets through once the holder lets go. What
+    // the case shows is the load's recovery from a starved holder; a store
+    // that is the trouble rather than a starved holder is named by the busy
+    // bound of the case above, not proven away here.
     let home = home("starved");
-    // The facts the release and the retried askings wait on, with the token
-    // that begins the askings one at a time, given to the load before it
-    // starts: the store is still idle, so the load can ask a child for the
-    // bound.
+    // The facts the release and the retried askings wait on, with the
+    // queue and waker of the turn that lets one call of the load hold the
+    // store to itself at a time, given to the load before it starts: the
+    // store is still idle, so the load can ask a child for the bound.
     let load = Load::held(
         &home,
         Some((
@@ -800,7 +868,11 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
                 gone: false,
             }),
             Condvar::new(),
-            Mutex::new(()),
+            Mutex::new(Turn {
+                next: 0,
+                serving: 0,
+            }),
+            Condvar::new(),
         )),
     );
     let holder = Connection::open(db(&home)).unwrap();
@@ -824,7 +896,7 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
     // never gave the load a turn reads differently from a store that did not
     // sit its bound, and the panic names how many calls were asked.
     let began = Instant::now();
-    let (lock, cvar, _solo) = load
+    let (lock, cvar, _turn, _waker) = load
         .release
         .as_ref()
         .expect("the starved load has a release pair");
@@ -864,6 +936,19 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
         failed.truncate(10);
         failed.join("\n")
     });
+    // The determinism of the case rests on the token: one call of the load
+    // stood in the store at a time, so the only write lock past a bound was
+    // the holder's, which the case itself let go. A number above one says
+    // a call was begun outside the token, which is how the starved sibling
+    // of #4752 came to sit the lock against a retried asking.
+    let together = load.met_together.load(Ordering::SeqCst);
+    assert_eq!(
+        (together, load.in_store.load(Ordering::SeqCst)),
+        (1, 0),
+        "{} calls of the load stood in the store together, {} stand there now",
+        together,
+        load.in_store.load(Ordering::SeqCst),
+    );
     assert!(
         busy > 0,
         "the held lock met no busy answer: the case proved nothing"
@@ -1159,6 +1244,24 @@ fn the_asking_again_of_a_busy_answer_waits_until_the_held_lock_is_gone() {
     assert!(
         road.contains(&gate),
         "an asking again is begun without first hearing that the held lock is gone"
+    );
+}
+
+#[test]
+fn the_load_of_the_held_lock_case_holds_the_store_to_itself_for_every_call() {
+    // The contention fault of #4752: on a runner starved of turns, a call
+    // begun outside the load's token met the write lock another call of
+    // the same wave sat past the bound, answered busy, was asked again the
+    // one time the load's policy allows, and failed there. The token must
+    // be taken before the first ask, not only before the asking again, so
+    // one call of the held load stands in the store at a time and the only
+    // lock past the bound is the one the case itself holds and releases.
+    let src = this_file();
+    let road = region(&src, "fn process(", "let retried = writer");
+    assert!(
+        road.contains("solo.lock()"),
+        "the first asking of a call is begun before the token is taken, so \
+         a call of the held load can stand in the store beside its siblings"
     );
 }
 
