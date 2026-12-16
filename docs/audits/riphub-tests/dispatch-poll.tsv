@@ -1,0 +1,9 @@
+# The test moves' ledger for console/dispatch/tests/dispatch_poll.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/dispatch/tests/dispatch_poll.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+A bad minute is retried three times	dispatch_poll.rs:410	8			
+The words of the token never appear in what is printed	dispatch_poll.rs:359	14			
+A 403 that names nothing is a bad minute	dispatch_poll.rs:407	9			

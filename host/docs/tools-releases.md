@@ -350,6 +350,7 @@ beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
 | `api/plugins-default`, `api/plugins-blessed` | the release's default vetted entries and its blessed list, which a chain run reads from a release alone |
 | `libexec/engine/engine.wasm`, `libexec/engine/engine.wasm.wit` | the plugin engine and its WIT listing, as `api/engine/pin` names them |
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
+| `libexec/adapter/dist/routes.json`, `libexec/adapter/dist/operations.json` | the adapter's route table and its persisted operations, which the host reads beside the component; the pack carries all three from the one checked plugin package and refuses a table whose hash is not the `routes_sha256` of the default entry of the pinned component |
 
 The one signature covers every file of the tarball. The tarball holds files
 and directories only, under one top directory, so `tehas update` and the

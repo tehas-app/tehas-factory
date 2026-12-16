@@ -86,8 +86,8 @@ tree=$T/rel/tehas-v9.9.9
 
 t_case "a release's programs are installed as they are, and cargo is not asked"
 pack_tree --analytics "$build/analytics" --mcp "$build/mcp" --store "$build/store" --attach "$build/attach"
-# The adapter host and its component, put where the pack puts them: no fixture matches the pin.
-mkdir -p "$tree/libexec/adapter" && echo wasm >"$tree/libexec/adapter/adapter.wasm" && echo host >"$tree/libexec/tehas-adapter" && chmod 755 "$tree/libexec/tehas-adapter"
+# The adapter host and the three files beside it, put where the pack puts them.
+mkdir -p "$tree/libexec/adapter/dist" && echo wasm >"$tree/libexec/adapter/adapter.wasm" && echo routes >"$tree/libexec/adapter/dist/routes.json" && echo ops >"$tree/libexec/adapter/dist/operations.json" && echo host >"$tree/libexec/tehas-adapter" && chmod 755 "$tree/libexec/tehas-adapter"
 fresh
 instance
 t_run "'$tree/install.sh'"
@@ -97,7 +97,7 @@ t_eq "$(cmp -s "$build/analytics" "$th/libexec/analytics" && echo same)" same
 t_eq "$(cmp -s "$build/mcp" "$th/libexec/tehas-mcp" && echo same)" same
 t_eq "$(cmp -s "$build/attach" "$th/libexec/attach" && echo same)" same
 t_eq "$(cmp -s "$T/bin/store" "$th/libexec/store" && echo same)" same
-t_eq "$(cat "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm"; stat -c %a "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm")" "host"$'\n'"wasm"$'\n'755$'\n'644
+t_eq "$(cat "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm" "$th/libexec/adapter/dist/routes.json" "$th/libexec/adapter/dist/operations.json"; stat -c %a "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm" "$th/libexec/adapter/dist/routes.json" "$th/libexec/adapter/dist/operations.json")" "host"$'\n'"wasm"$'\n'"routes"$'\n'"ops"$'\n'755$'\n'644$'\n'644$'\n'644
 # The store is run with the release's tag and the commit of its COMMIT file.
 t_eq "$(t_calls store)" "init --version v9.9.9 --commit $T_COMMIT --instance instance --repo acme/widget --say"$'\n'"project-pin --show" # labels reads the pin of its write handle
 t_eq "$(cat "$th/libexec/console.stamp")" "release $(sha256sum <"$build/console" | cut -d' ' -f1)"

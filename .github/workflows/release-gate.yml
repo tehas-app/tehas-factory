@@ -173,13 +173,15 @@ jobs:
         run: |
           # The same comparison scripts/pack-release.sh makes through its pack
           # (console/xtask/src/pack.rs): the asset is the one the pin names, the
-          # component inside it is the one the pin names, and xtask
-          # adapter-component holds that component to the world in api/adapter.
-          # The gate makes it on every gated commit, proofs or no proofs: a cut
-          # whose pin is not of the world fails the gate here and never reaches
-          # pack. The asset is public, as in the component job of release.yml,
-          # so the download carries no credential, and its sum is checked
-          # before anything is unpacked.
+          # component inside it is the one the pin names, the route table and
+          # the operations beside it in the package are the ones the default
+          # entry of the pinned component names and read as the host reads
+          # them, and xtask adapter-component holds that component to the world
+          # in api/adapter. The gate makes it on every gated commit, proofs or
+          # no proofs: a cut whose pin is not of the world fails the gate here
+          # and never reaches pack. The asset is public, as in the component
+          # job of release.yml, so the download carries no credential, and its
+          # sum is checked before anything is unpacked.
           pin=api/adapter/component.pin
           tag=$(sed -n 's/^tag=//p' "$pin")
           asset=$(sed -n 's/^asset-sha256=//p' "$pin")
@@ -192,10 +194,11 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
             "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
           echo "$asset  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json
           echo "$component  $dir/dist/wasm/adapter.wasm" | sha256sum -c -
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
-            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm"
+            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm" \
+            --routes "$dir/dist/routes.json" --operations "$dir/dist/operations.json"
       - name: the sandbox base and image, built by host/sandbox/build.sh
         run: |
           . host/versions.env

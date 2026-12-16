@@ -20,6 +20,10 @@ use super::{is_action_id, is_ask_shape, is_key, is_name, json_shown, params, sho
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
+// The shapes of an adapter's declared fields, owned by the vetted
+// entry's reader so the manifest and the entry hold them once.
+use super::vetted::{git_host, is_container_host, is_docs, is_git_root, is_token_prefix};
+
 /// The largest manifest read.
 pub const BYTES_MAX: usize = 65536;
 pub const LABEL_MAX: usize = 24;
@@ -321,6 +325,18 @@ pub struct Adapter {
     pub ports: Vec<String>,
     /// The kind of credential the adapter needs. Never a credential.
     pub credential: String,
+    /// The provider knowledge, said once: the host refuses the whole
+    /// reach when one law breaks. The vetted entry holds the same bytes.
+    pub reach: Option<tehas_ports::Reach>,
+    /// The address of the adapter's own manual page.
+    pub docs: Option<String>,
+    /// The one address git may reach. Its host is one of the manifest's
+    /// origins.
+    pub git_root: Option<String>,
+    /// The hosts a container may reach, each a lowercase domain.
+    pub container_hosts: Option<Vec<String>>,
+    /// The shapes of the adapter's tokens.
+    pub token_shapes: Option<Vec<crate::plugin::vetted::TokenShape>>,
 }
 
 /// A tool: a run of the plugin's image the chats it names may call. 1.x
@@ -1384,6 +1400,20 @@ fn read_at(
             }
         }
     }
+    // The git root reaches one of the origins the manifest already
+    // names: no new door through a word in a block.
+    if let Some(a) = &adapter {
+        if let Some(g) = &a.git_root {
+            let host = git_host(g).expect("the git root of a host");
+            if !origins.iter().any(|o| {
+                o.url
+                    .strip_prefix("https://")
+                    .is_some_and(|u| u.split('/').next().unwrap_or(u).eq_ignore_ascii_case(host))
+            }) {
+                out.say("adapter.git_root: its host names no origin of the manifest");
+            }
+        }
+    }
 
     if !out.0.is_empty() {
         return Err(out.0);
@@ -2036,7 +2066,18 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
     };
     closed(
         o,
-        &["world", "component", "realms", "ports", "credential"],
+        &[
+            "world",
+            "component",
+            "realms",
+            "ports",
+            "credential",
+            "reach",
+            "docs",
+            "git_root",
+            "container_hosts",
+            "token_shapes",
+        ],
         "adapter.",
         out,
     );
@@ -2071,12 +2112,117 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
         }
         other => other,
     };
+    // The declared fields, each optional here: the vetting tool copies
+    // them to the entry, where the host requires what it runs by.
+    let reach = match o.get("reach") {
+        None => None,
+        Some(v) => match serde_json::from_value::<tehas_ports::Reach>(v.clone()) {
+            Err(e) => {
+                out.say(format!(
+                    "adapter.reach: it does not read: {}",
+                    shown(&e.to_string(), false)
+                ));
+                None
+            }
+            Ok(r) => {
+                if let Err(why) = r.check() {
+                    out.say(format!("adapter.reach: {why}"));
+                }
+                Some(r)
+            }
+        },
+    };
+    let docs = match o.get("docs") {
+        None => None,
+        Some(v) => line(v, "adapter.docs", 256, out).filter(|s| {
+            let ok = is_docs(s);
+            if !ok {
+                out.say(
+                    "adapter.docs: expected an https address with no query, fragment or user info",
+                );
+            }
+            ok
+        }),
+    };
+    let git_root = match o.get("git_root") {
+        None => None,
+        Some(v) => line(v, "adapter.git_root", 128, out).filter(|s| {
+            let ok = is_git_root(s);
+            if !ok {
+                out.say("adapter.git_root: expected an https host of a name and a trailing /");
+            }
+            ok
+        }),
+    };
+    let container_hosts = match o.get("container_hosts") {
+        None => None,
+        Some(Value::Array(list)) => {
+            let mut got: Vec<String> = Vec::new();
+            let mut whole = true;
+            if list.is_empty() {
+                out.say("adapter.container_hosts: names at least one host");
+                whole = false;
+            }
+            if list.len() > 8 {
+                out.say("adapter.container_hosts: at most 8");
+                whole = false;
+            }
+            for v in list {
+                match v.as_str() {
+                    Some(s) if is_container_host(s) => got.push(s.to_string()),
+                    _ => {
+                        out.say("adapter.container_hosts: expected a lower-case domain");
+                        whole = false;
+                    }
+                }
+            }
+            if whole {
+                Some(got)
+            } else {
+                None
+            }
+        }
+        Some(_) => {
+            out.say("adapter.container_hosts: expected a list of hosts");
+            None
+        }
+    };
+    let token_shapes = match o.get("token_shapes") {
+        None => None,
+        Some(v) => {
+            match serde_json::from_value::<Vec<crate::plugin::vetted::TokenShape>>(v.clone()) {
+                Err(e) => {
+                    out.say(format!(
+                        "adapter.token_shapes: they do not read: {}",
+                        shown(&e.to_string(), false)
+                    ));
+                    None
+                }
+                Ok(shapes) => {
+                    let ok = !shapes.is_empty()
+                        && shapes.len() <= 16
+                        && shapes
+                            .iter()
+                            .all(|s| is_token_prefix(&s.prefix) && (10..=64).contains(&s.least));
+                    if !ok {
+                        out.say("adapter.token_shapes: a shape is out of its bounds");
+                    }
+                    ok.then_some(shapes)
+                }
+            }
+        }
+    };
     Some(Adapter {
         world: world?,
         component: component?,
         realms: realms?,
         ports: ports?,
         credential: credential?,
+        reach,
+        docs,
+        git_root,
+        container_hosts,
+        token_shapes,
     })
 }
 
@@ -3921,7 +4067,129 @@ mod tests {
                 realms: [Realm::Issues].to_vec(),
                 ports: ["p".into()].to_vec(),
                 credential: "github".into(),
+                reach: None,
+                docs: None,
+                git_root: None,
+                container_hosts: None,
+                token_shapes: None,
             })
+        );
+    }
+
+    /// The reach, one shape for the manifest and the entry, in the
+    /// words of a fixture depot of yards and sheds.
+    const ADAPTER_REACH: &str = r#"{"roots":[{"origin":"depot","path":"/v9/yards/{owner}/sheds/{name}","barred":["yards"]}],"exact":[{"origin":"depot","method":"GET","path":"/v9/seek","vars":{},"keys":{"q":"text(2000)"},"body":null,"credential":"person","search":true,"methods":["depot.seek"]}],"persisted":{"origin":"depot","path":"/v9/ask"},"search":{"scope":"shed","plain":["is"],"dated":["closed"],"refused":["org"],"key":"q"},"answers":{"data":"note","roots":{"note":"own"},"identity":{"at":["at"],"number":"no","name":"who"},"references":[],"accounts":[],"account_keys":[],"self_keys":[],"stub_keys":[],"bare_keys":[],"connection":[],"items":"nodes","linked":[]}}"#;
+
+    /// An adapter's block that declares every field it may declare, as
+    /// its own JSON text.
+    fn declared_block() -> String {
+        let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+        b.insert("reach".into(), serde_json::from_str(ADAPTER_REACH).unwrap());
+        b.insert("docs".into(), json!("https://docs.example/adapter"));
+        b.insert("git_root".into(), json!("https://api.example.com/"));
+        b.insert("container_hosts".into(), json!(["depot.example"]));
+        b.insert(
+            "token_shapes".into(),
+            json!([{"prefix": "fix_", "rest": "base64url", "least": 20}]),
+        );
+        Value::Object(b).to_string()
+    }
+
+    fn declared() -> String {
+        set(&adapter(), "adapter", declared_block())
+    }
+
+    /// The declared fields read, and read as none when the block names
+    /// none.
+    #[test]
+    fn the_adapter_declares_its_reach_and_its_words() {
+        let m = reads(&declared());
+        let a = m.adapter.expect("the block");
+        let reach = a.reach.expect("the reach");
+        assert_eq!(reach.roots[0].path, "/v9/yards/{owner}/sheds/{name}");
+        assert_eq!(a.docs.as_deref(), Some("https://docs.example/adapter"));
+        assert_eq!(a.git_root.as_deref(), Some("https://api.example.com/"));
+        assert_eq!(a.container_hosts, Some(vec!["depot.example".to_string()]));
+        assert_eq!(
+            a.token_shapes,
+            Some(vec![crate::plugin::vetted::TokenShape {
+                prefix: "fix_".to_string(),
+                rest: crate::plugin::vetted::TokenRest::Base64Url,
+                least: 20,
+            }])
+        );
+        let plain = reads(&adapter());
+        assert_eq!(plain.adapter.expect("the block").reach, None);
+    }
+
+    /// Each declared field is refused by its own name when it breaks
+    /// its own bounds, and a reach that breaks a law is refused whole.
+    #[test]
+    fn a_broken_declaration_is_refused() {
+        let with = |key: &str, v: Value| {
+            let mut b: Map<String, Value> = serde_json::from_str(&declared_block()).unwrap();
+            b.insert(key.into(), v);
+            set(&adapter(), "adapter", Value::Object(b))
+        };
+        refuses(&with("reach", json!({"roots": []})), "adapter.reach");
+        refuses(
+            &with(
+                "reach",
+                json!({"roots": [{"origin": "depot", "path": "/v9/yards/{owner}", "barred": []}]}),
+            ),
+            "adapter.reach",
+        );
+        refuses(
+            &with(
+                "reach",
+                json!({"roots": [{"origin": "depot", "path": "/v9/yards/{owner}/sheds/{name}", "barred": []}], "extra": 1}),
+            ),
+            "adapter.reach",
+        );
+        refuses(&with("docs", json!("http://docs.example/")), "adapter.docs");
+        refuses(
+            &with("docs", json!("https://docs.example/?q=1")),
+            "adapter.docs",
+        );
+        for bad in [
+            "https://api.example.com/; rm -rf /tmp",
+            "https://api.example.com",
+            "https://api.example.com/$(id)",
+        ] {
+            refuses(&with("git_root", json!(bad)), "adapter.git_root");
+        }
+        refuses(
+            &with("git_root", json!("https://evil.example/")),
+            "adapter.git_root",
+        );
+        refuses(
+            &with("container_hosts", json!(["localhost"])),
+            "adapter.container_hosts",
+        );
+        refuses(
+            &with("container_hosts", json!(["Depot.example"])),
+            "adapter.container_hosts",
+        );
+        refuses(
+            &with(
+                "token_shapes",
+                json!([{"prefix": "fi", "rest": "base64url", "least": 20}]),
+            ),
+            "adapter.token_shapes",
+        );
+        refuses(
+            &with(
+                "token_shapes",
+                json!([{"prefix": "fix_", "rest": "hex", "least": 20}]),
+            ),
+            "adapter.token_shapes",
+        );
+        refuses(
+            &with(
+                "token_shapes",
+                json!([{"prefix": "fix_", "rest": "base64url", "least": 9}]),
+            ),
+            "adapter.token_shapes",
         );
     }
 
