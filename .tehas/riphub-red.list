@@ -2,3 +2,4 @@
 # it is empty at the first beta. One line per package and test target:
 # <package directory> <space> <test target name>.
 console/dispatch dispatch_checkout
+console dev
