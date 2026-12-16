@@ -36,11 +36,6 @@
 //! src/preview.rs, and whether the previews' network keeps the host out, see
 //! ops/src/edge.rs.
 //!
-//!   console pins check|move --root <dir> ...
-//!
-//! The release's move of the pinned tools to the newest minor and patch of
-//! their major, see ops/src/pins/mod.rs.
-//!
 //!   console plan update|descriptor ...
 //!
 //! What a planning turn says and does on the host, see src/plan.rs; `tehas
@@ -169,7 +164,7 @@
 //! output cannot be written, 2 usage.
 
 use tehas_ops::{
-    account, clean, disk, edge, forge, freeze, github, health, holds, host_message, ids, mcp, pins,
+    account, clean, disk, edge, forge, freeze, github, health, holds, host_message, ids, mcp,
     rukas, sandbox, settings, setup, shipped, slice, stop, store, tidy, update,
 };
 mod answer;
@@ -666,18 +661,6 @@ mod wiring {
         }
     }
 
-    /// The gh of the release read: the host's, handed the release read's own
-    /// token when the instance has one (`github::release_token`, Contents
-    /// read on TEHAS_RELEASE_REPO alone), so it asks the host's token of
-    /// none of its calls.
-    fn release_gh(bound: Duration, token: Option<String>) -> tehas_github::MakeRunner {
-        std::sync::Arc::new(move |_| {
-            let mut runner = Bounded::new(host_gh(), bound);
-            runner.token.clone_from(&token);
-            Ok(Box::new(runner) as Box<dyn tehas_core::forge::GhRunner>)
-        })
-    }
-
     /// The runner maker of one bound's calls on `gh`: the one place of this
     /// wiring the program's own reads name that program, so a caller asks
     /// for a bound and never names it.
@@ -717,293 +700,6 @@ mod wiring {
         }
     }
 
-    /// The code host handle of `tehas update` on tehas's own release
-    /// project `repo`, a site of its own (Decided 23), acting as `by`:
-    /// `Actor::Ours(Scope::Read)` asks through the gh the host finds, which
-    /// acts as the factory's App where host/env.sh is loaded, each call in
-    /// `bound`; `Actor::Anonymous` through curl with no
-    /// credential, its budget kept in the home's ledger and its reads
-    /// together held to `bound` by the site's deadline. No account of that
-    /// project is the factory's.
-    pub(crate) fn releases(
-        by: &tehas_ports::Actor,
-        repo: &str,
-        bound: Duration,
-    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
-        releases_as(by, repo, bound, "update")
-    }
-
-    /// The code host handle of the status platform read on tehas's own
-    /// release project: the same site as `releases`, its own caller.
-    pub(crate) fn platform_releases(
-        by: &tehas_ports::Actor,
-        repo: &str,
-        bound: Duration,
-    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
-        releases_as(by, repo, bound, "platform")
-    }
-
-    fn releases_as(
-        by: &tehas_ports::Actor,
-        repo: &str,
-        bound: Duration,
-        caller: &'static str,
-    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
-        use tehas_ports::{Actor, Caller, Site};
-        let caller = Caller::new(caller);
-        if *by != Actor::Anonymous {
-            let make = release_gh(bound, tehas_ops::github::release_token());
-            let site = tehas_github::GitHubSite::new(repo, "", None, make);
-            return site.code_host(by, caller);
-        }
-        let site = tehas_github::GitHubSite::new(repo, "", None, gh_make(bound));
-        anonymous(site, caller, false, Some(bound))
-    }
-
-    /// The code host handle of `console pins` for the public project `repo`
-    /// (`owner/name`), for its releases and tags: no credential and no gh
-    /// to run. Its budget is kept in the home's ledger when a home is set,
-    /// and, when none is, in a fresh private place of its own under the
-    /// system's temp directory that the run removes when it ends, so a
-    /// release run needs no home to move the pins. The runner source
-    /// refuses, since an anonymous handle runs no gh.
-    pub(crate) fn anon_code_host(
-        repo: &str,
-    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
-        use tehas_ports::{Caller, Outcome, Refusal};
-        let make: tehas_github::MakeRunner =
-            std::sync::Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
-        let site = tehas_github::GitHubSite::new(repo, "", None, make);
-        anonymous(site, Caller::new("pins"), true, None)
-    }
-
-    /// The anonymous code host handle of a site's project: curl, a ledger
-    /// and a notice sink. With no home set it refuses, which is the guard
-    /// the update and platform callers lean on: no home, no handle. A
-    /// caller that needs only a throwaway place for its budget passes
-    /// `scratch`, and the ledger is then kept in a fresh private directory
-    /// under the system's temp dir that goes away with the handle. A
-    /// caller with a `bound` of its own has it as the site's deadline, so
-    /// its reads together stay inside it, as its gh's calls do; with none
-    /// each request has curl's own bound (tehas-app/tehas-factory#4427).
-    fn anonymous(
-        site: tehas_github::GitHubSite,
-        caller: tehas_ports::Caller,
-        scratch: bool,
-        bound: Option<Duration>,
-    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
-        use std::sync::Arc;
-        use tehas_ports::{Actor, At, Outcome, Refusal, Site};
-        let ledger: Arc<dyn tehas_ports::Ledger> = match tehas_core::home::Home::from_env() {
-            Some(home) => Arc::new(tehas_core::ledger::FileLedger::new(&home)),
-            None if !scratch => return Err(Outcome::Refused(Refusal::Unsupported)),
-            None => Arc::new(
-                ScratchLedger::fresh().map_err(|_| Outcome::Refused(Refusal::Unsupported))?,
-            ),
-        };
-        let site = site.with_anonymous_curl(curl(), ledger, Arc::new(JournalNotices));
-        let Some(bound) = bound else {
-            return site.code_host(&Actor::Anonymous, caller);
-        };
-        let secs = i64::try_from(bound.as_secs()).unwrap_or(i64::MAX);
-        let until = At::new(tehas_core::time::now().saturating_add(secs));
-        site.until(until).code_host(&Actor::Anonymous, caller)
-    }
-
-    /// The file ledger of a place of its own that goes away with it: the
-    /// pins budget place when no home is set. Its directory is made afresh
-    /// for every handle, so no name exists for another account to plant
-    /// anything at, and its `state/` is made too, so the ledger is up from
-    /// the first read. The whole directory is removed when the handle
-    /// drops, so a run leaves nothing behind.
-    struct ScratchLedger {
-        ledger: tehas_core::ledger::FileLedger,
-        dir: std::path::PathBuf,
-    }
-
-    impl ScratchLedger {
-        /// A fresh private directory under the system's temp dir with its
-        /// `state/` made inside, mode 700. Making it fails when anything
-        /// already holds the name, which is what O_EXCL does for a file: a
-        /// name won here belongs to this run alone, so nothing could have
-        /// been planted in it. A name already held is dropped rather than
-        /// cleared, since it is not this run's to touch. The mode is only
-        /// ever narrowed by the umask, never widened, so another account
-        /// can never enter the place.
-        fn fresh() -> std::io::Result<ScratchLedger> {
-            use std::fs;
-            use std::os::unix::fs::DirBuilderExt;
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let base = std::env::temp_dir();
-            let me = std::process::id();
-            // The name is not a secret, it does not need to be: making the
-            // directory fails when anything already holds the name, so a
-            // held name is passed over and the next one tried. A place is
-            // never opened where this run did not make it.
-            for _ in 0..32u32 {
-                let number = NEXT.fetch_add(1, Ordering::Relaxed);
-                let dir = base.join(format!("tehas-pins-ledger-{me}-{number}"));
-                match fs::DirBuilder::new().mode(0o700).create(&dir) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(e),
-                }
-                let home = tehas_core::home::Home::new(&dir);
-                let state = home.state_dir();
-                if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&state) {
-                    let _ = fs::remove_dir_all(&dir);
-                    return Err(e);
-                }
-                return Ok(ScratchLedger {
-                    ledger: tehas_core::ledger::FileLedger::new(&home),
-                    dir,
-                });
-            }
-            Err(std::io::Error::other(
-                "no private place is free for the pins budget",
-            ))
-        }
-    }
-
-    impl Drop for ScratchLedger {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    impl tehas_ports::Ledger for ScratchLedger {
-        fn budget(
-            &self,
-            host: &tehas_ports::HostId,
-            holder: &tehas_ports::Holder,
-            pool: tehas_ports::Pool,
-        ) -> Result<Option<tehas_ports::Budget>, tehas_ports::LedgerDown> {
-            self.ledger.budget(host, holder, pool)
-        }
-
-        fn put_budget(
-            &self,
-            host: &tehas_ports::HostId,
-            holder: &tehas_ports::Holder,
-            pool: tehas_ports::Pool,
-            b: tehas_ports::Budget,
-        ) -> Result<(), tehas_ports::LedgerDown> {
-            self.ledger.put_budget(host, holder, pool, b)
-        }
-
-        fn health(
-            &self,
-            host: &tehas_ports::HostId,
-            whose: &tehas_ports::Whose,
-        ) -> Result<tehas_ports::HealthState, tehas_ports::LedgerDown> {
-            self.ledger.health(host, whose)
-        }
-
-        fn swap_health(
-            &self,
-            host: &tehas_ports::HostId,
-            whose: &tehas_ports::Whose,
-            expect: &tehas_ports::HealthState,
-            new: &tehas_ports::HealthState,
-        ) -> Result<bool, tehas_ports::LedgerDown> {
-            self.ledger.swap_health(host, whose, expect, new)
-        }
-
-        fn failed(
-            &self,
-            host: &tehas_ports::HostId,
-            f: tehas_ports::Failure,
-            keep: u32,
-        ) -> Result<(), tehas_ports::LedgerDown> {
-            self.ledger.failed(host, f, keep)
-        }
-
-        fn failures(
-            &self,
-            host: &tehas_ports::HostId,
-            since: tehas_ports::At,
-        ) -> Result<Vec<tehas_ports::Failure>, tehas_ports::LedgerDown> {
-            self.ledger.failures(host, since)
-        }
-    }
-
-    /// The `Notices` of the anonymous reads: each is written to stderr in
-    /// plain words, where the unit's journal keeps it. The anonymous
-    /// reader's health notices have no other home on a host yet.
-    struct JournalNotices;
-
-    impl tehas_ports::Notices for JournalNotices {
-        fn notice(&self, n: tehas_ports::Notice) {
-            use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "tehas: {}", notice_words(&n));
-        }
-    }
-
-    /// One notice as one plain line, in the order its fields read: the
-    /// host, the realm that saw it, who it is about, what changed, and
-    /// when it was seen. No debug shapes: a person reads this line in the
-    /// unit's journal.
-    fn notice_words(n: &tehas_ports::Notice) -> String {
-        use tehas_ports::{Health, Passing, Pool, Realm, Whose};
-        let realm = match n.realm {
-            Realm::CodeHost => "code host",
-            Realm::Issues => "issues",
-            Realm::Tickets => "tickets",
-        };
-        let whose = match &n.whose {
-            Whose::Host => "the host".to_string(),
-            Whose::Holder(_) => "a holder".to_string(),
-            Whose::Pool(_, pool) => format!(
-                "the {} pool",
-                match pool {
-                    Pool::Calls => "calls",
-                    Pool::Priced => "priced",
-                    Pool::Search => "search",
-                    Pool::Writes => "writes",
-                    _ => "unknown",
-                }
-            ),
-        };
-        let state = match &n.what {
-            Health::Unavailable(why) => format!(
-                "is out ({})",
-                match why {
-                    Passing::Timeout => "it took too long",
-                    Passing::Unreachable => "it could not be reached",
-                    Passing::Server => "the site failed",
-                    Passing::Broken => "a check run failed",
-                }
-            ),
-            Health::Spent { until, .. } => {
-                format!("is spent until {}", until.secs())
-            }
-            Health::SignedOut => "is signed out".to_string(),
-            Health::Recovered => "is healthy again".to_string(),
-            Health::LedgerDown => {
-                "cannot be checked: the ledger is down, so a change may be told twice".to_string()
-            }
-            Health::TokenNotDropped => {
-                "keeps a refused token: it could not be dropped, so it may be read until it expires"
-                    .to_string()
-            }
-            _ => "reports a state this copy does not know".to_string(),
-        };
-        format!(
-            "{} ({}): {whose} {state}, seen at {}",
-            n.host.as_str(),
-            realm,
-            n.at.secs()
-        )
-    }
-
-    /// curl as the operator's PATH finds it, as gh is found, else as the
-    /// adapter finds it: in /usr/bin or /bin. It runs with the adapter's
-    /// own environment either way.
-    fn curl() -> tehas_github::Curl {
-        curl_on_path().map_or_else(tehas_github::Curl::new, tehas_github::Curl::at)
-    }
-
     fn curl_on_path() -> Option<std::path::PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
@@ -1012,7 +708,8 @@ mod wiring {
     }
 
     /// Who a person's token is: the login GitHub's `GET /user` names, asked
-    /// through the adapter's authorised curl, found as [`curl`] finds it.
+    /// through the adapter's authorised curl, found as [`curl_on_path`]
+    /// finds it.
     /// None for a repository that is not `owner/name`.
     pub(crate) fn token_login(repo: &str) -> Option<Box<crate::login_token::Whose>> {
         use tehas_github::Trade;
@@ -1081,303 +778,6 @@ mod wiring {
 
     #[cfg(test)]
     mod tests {
-        use super::notice_words;
-        use tehas_ports::{
-            At, Budget, Health, HealthState, Holder, HolderId, HostId, Ledger, Notice, Passing,
-            Pool, Realm, Whose,
-        };
-
-        fn notice(whose: Whose, what: Health) -> Notice {
-            Notice::new(
-                HostId::new("github.com"),
-                whose,
-                Realm::CodeHost,
-                what,
-                At::new(1795530000),
-            )
-        }
-
-        fn caller() -> Holder {
-            Holder::Anonymous(HolderId::new("caller"))
-        }
-
-        /// One line per state, in plain words: the journal is read by a
-        /// person, not a debugger.
-        #[test]
-        fn notices_are_written_in_plain_words() {
-            let host = Whose::Host;
-            assert_eq!(
-                notice_words(&notice(host.clone(), Health::Unavailable(Passing::Server))),
-                "github.com (code host): the host is out (the site failed), seen at 1795530000"
-            );
-            assert_eq!(
-                notice_words(&notice(host.clone(), Health::Unavailable(Passing::Timeout))),
-                "github.com (code host): the host is out (it took too long), seen at 1795530000"
-            );
-            assert_eq!(
-                notice_words(&notice(
-                    Whose::Pool(caller(), Pool::Calls),
-                    Health::Spent {
-                        pool: Pool::Calls,
-                        until: At::new(1795531000),
-                    },
-                )),
-                "github.com (code host): the calls pool is spent until 1795531000, seen at 1795530000"
-            );
-            assert_eq!(
-                notice_words(&notice(host.clone(), Health::Recovered)),
-                "github.com (code host): the host is healthy again, seen at 1795530000"
-            );
-            for (realm, word) in [(Realm::Issues, "issues"), (Realm::Tickets, "tickets")] {
-                let mut n = notice(host.clone(), Health::Recovered);
-                n.realm = realm;
-                assert_eq!(
-                    notice_words(&n),
-                    format!("github.com ({word}): the host is healthy again, seen at 1795530000")
-                );
-            }
-            assert_eq!(
-                notice_words(&notice(host.clone(), Health::LedgerDown)),
-                "github.com (code host): the host cannot be checked: the ledger is down, so a change may be told twice, seen at 1795530000"
-            );
-            assert_eq!(
-                notice_words(&notice(
-                    Whose::Holder(Holder::Ours(HolderId::new("ours"))),
-                    Health::SignedOut
-                )),
-                "github.com (code host): a holder is signed out, seen at 1795530000"
-            );
-            assert_eq!(
-                notice_words(&notice(
-                    Whose::Holder(caller()),
-                    Health::Unavailable(Passing::Unreachable)
-                )),
-                "github.com (code host): a holder is out (it could not be reached), seen at 1795530000"
-            );
-            assert_eq!(
-                notice_words(&notice(
-                    Whose::Holder(caller()),
-                    Health::Unavailable(Passing::Broken)
-                )),
-                "github.com (code host): a holder is out (a check run failed), seen at 1795530000"
-            );
-            assert_eq!(
-                notice_words(&notice(
-                    Whose::Holder(caller()),
-                    Health::TokenNotDropped
-                )),
-                "github.com (code host): a holder keeps a refused token: it could not be dropped, so it may be read until it expires, seen at 1795530000"
-            );
-            for state in [
-                Health::Unavailable(Passing::Timeout),
-                Health::Unavailable(Passing::Server),
-                Health::SignedOut,
-                Health::Recovered,
-                Health::LedgerDown,
-                Health::TokenNotDropped,
-                Health::Unknown(tehas_ports::Word::Health),
-            ] {
-                let line = notice_words(&notice(Whose::Holder(caller()), state));
-                assert!(!line.contains('{') && !line.contains('"'), "{line}");
-            }
-        }
-
-        /// `console pins` makes a working anonymous handle even with no home
-        /// set: the pins caller gives its budget a place of its own, so a
-        /// release run needs no home to move the pins. The home is taken
-        /// away in the environment of a child of this test binary, as the
-        /// plan's shim test does: a process-wide unset in the parallel run
-        /// would race any other test that reads TEHAS_HOME.
-        #[test]
-        fn pins_wiring_makes_a_handle_without_a_home() {
-            let ran = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "wiring::tests::the_child_pins_wiring_makes_a_handle",
-                ])
-                .env("TEHAS_PINS_LEDGER_CHILD", "1")
-                .env_remove("TEHAS_HOME")
-                .output()
-                .unwrap();
-            // stdout pins that the filter matched a test at all: 0 passed is a
-            // green run of nothing.
-            let out = String::from_utf8_lossy(&ran.stdout);
-            assert!(
-                ran.status.success() && out.contains("1 passed"),
-                "the child did not pass: {out}{}",
-                String::from_utf8_lossy(&ran.stderr)
-            );
-        }
-
-        #[test]
-        fn the_child_pins_wiring_makes_a_handle() {
-            // Only the parent above runs it with the marker; alone it is nothing.
-            if std::env::var("TEHAS_PINS_LEDGER_CHILD").is_err() {
-                return;
-            }
-            assert!(
-                std::env::var_os("TEHAS_HOME").is_none(),
-                "the child must run with no home set"
-            );
-            assert!(
-                super::anon_code_host("cli/cli").is_ok(),
-                "the pins wiring refused with no home set"
-            );
-            // The budget ledger of a pins place is up, not merely built: on a
-            // clean scratch place the health reads answer Healthy rather than
-            // say the ledger is down, a budget round trip keeps its value, and
-            // the whole place is gone once the handle drops.
-            let place = super::ScratchLedger::fresh().expect("a fresh private place for a budget");
-            let dir = place.dir.clone();
-            assert!(dir.is_dir(), "the place is not a directory");
-            let home = tehas_core::home::Home::new(&dir);
-            assert!(home.state_dir().is_dir(), "the place has no state");
-            let host = HostId::new("github.com");
-            let holder = Holder::Anonymous(HolderId::new("pins"));
-            assert_eq!(
-                place.health(&host, &Whose::Host),
-                Ok(HealthState::Healthy),
-                "the pins budget ledger is down"
-            );
-            assert_eq!(place.budget(&host, &holder, Pool::Calls), Ok(None));
-            let budget = Budget::new(59, At::new(1795531000));
-            assert_eq!(
-                place.put_budget(&host, &holder, Pool::Calls, budget),
-                Ok(())
-            );
-            assert_eq!(
-                place.budget(&host, &holder, Pool::Calls),
-                Ok(Some(budget)),
-                "the pins budget did not stay kept"
-            );
-            drop(place);
-            assert!(!dir.exists(), "the pins place was left behind");
-        }
-
-        /// The update path still refuses with no home set: it passes no
-        /// place of its own, so the guard that no home means no handle
-        /// still holds for it and for the platform caller beside it. The
-        /// home is taken away in the environment of a child, as above.
-        #[test]
-        fn update_wiring_refuses_without_a_home() {
-            let ran = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "wiring::tests::the_child_update_refuses_without_a_home",
-                ])
-                .env("TEHAS_UPDATE_REFUSAL_CHILD", "1")
-                .env_remove("TEHAS_HOME")
-                .output()
-                .unwrap();
-            // stdout pins that the filter matched a test at all: 0 passed is a
-            // green run of nothing.
-            let out = String::from_utf8_lossy(&ran.stdout);
-            assert!(
-                ran.status.success() && out.contains("1 passed"),
-                "the child did not pass: {out}{}",
-                String::from_utf8_lossy(&ran.stderr)
-            );
-        }
-
-        #[test]
-        fn the_child_update_refuses_without_a_home() {
-            // Only the parent above runs it with the marker; alone it is nothing.
-            if std::env::var("TEHAS_UPDATE_REFUSAL_CHILD").is_err() {
-                return;
-            }
-            assert!(
-                std::env::var_os("TEHAS_HOME").is_none(),
-                "the child must run with no home set"
-            );
-            use tehas_ports::{Actor, Outcome, Refusal};
-            let got = super::releases(
-                &Actor::Anonymous,
-                "cli/cli",
-                std::time::Duration::from_secs(10),
-            );
-            assert!(
-                matches!(got, Err(Outcome::Refused(Refusal::Unsupported))),
-                "the update path made a handle with no home set"
-            );
-        }
-
-        /// The anonymous reads of `tehas update` and of the platform read
-        /// stay inside the bound each caller gives, 60 seconds, through
-        /// the site's deadline, so a stalled host holds neither past it;
-        /// the pins read has no deadline and keeps its 120 seconds a page
-        /// (tehas-app/tehas-factory#4427). A stub curl on the PATH keeps
-        /// each call's `--max-time`; the home and the PATH go into the
-        /// environment of a child of this test binary, as above.
-        #[test]
-        fn update_and_platform_hold_their_anonymous_reads_to_their_bound() {
-            let place = std::env::temp_dir().join(format!(
-                "tehas-anon-bound-{}-{}",
-                std::process::id(),
-                tehas_core::time::now()
-            ));
-            let bin = place.join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            std::fs::create_dir_all(place.join("home/state")).unwrap();
-            let kept = place.join("max-times");
-            let stub = format!(
-                "#!/bin/sh\nwas=\nfor a in \"$@\"; do [ \"$was\" = --max-time ] && \
-                 printf '%s\\n' \"$a\" >> '{}'; was=$a; done\n\
-                 printf 'HTTP/2 200 \\r\\n\\r\\n[]'\n",
-                kept.display()
-            );
-            let program = bin.join("curl");
-            std::fs::write(&program, stub).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let path = format!(
-                "{}:{}",
-                bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            );
-            let ran = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "wiring::tests::the_child_reads_anonymously_within_each_bound",
-                ])
-                .env("TEHAS_ANON_BOUND_CHILD", "1")
-                .env("TEHAS_HOME", place.join("home"))
-                .env("PATH", path)
-                .output()
-                .unwrap();
-            let out = String::from_utf8_lossy(&ran.stdout);
-            let times = std::fs::read_to_string(&kept).unwrap_or_default();
-            let _ = std::fs::remove_dir_all(&place);
-            assert!(
-                ran.status.success() && out.contains("1 passed"),
-                "the child did not pass: {out}{}",
-                String::from_utf8_lossy(&ran.stderr)
-            );
-            let times: Vec<u64> = times.lines().map(|t| t.parse().unwrap()).collect();
-            assert_eq!(times.len(), 3, "{times:?}");
-            for (t, whose) in times[..2].iter().zip(["update", "platform"]) {
-                assert!((1..=60).contains(t), "the {whose} read was given {t} s");
-            }
-            assert_eq!(times[2], 120, "the pins read");
-        }
-
-        #[test]
-        fn the_child_reads_anonymously_within_each_bound() {
-            // Only the parent above runs it with the marker; alone it is nothing.
-            if std::env::var("TEHAS_ANON_BOUND_CHILD").is_err() {
-                return;
-            }
-            use std::num::NonZeroU32;
-            use tehas_ports::{Actor, ALL_MAX};
-            let bound = std::time::Duration::from_secs(60);
-            let mut update = super::releases(&Actor::Anonymous, "o/r", bound).unwrap();
-            assert!(update.releases(ALL_MAX).is_ok(), "the update read");
-            let mut platform = super::platform_releases(&Actor::Anonymous, "o/r", bound).unwrap();
-            let first = NonZeroU32::new(5).unwrap();
-            assert!(platform.recent_releases(first).is_ok(), "the platform read");
-            let mut pins = super::anon_code_host("o/r").unwrap();
-            assert!(pins.releases(ALL_MAX).is_ok(), "the pins read");
-        }
-
         /// The console's one ticket write handle carries the pin of the id
         /// on record (#3437): through `tickets`, a write of a repository
         /// that answers another id is refused before anything is sent, and
@@ -1486,24 +886,31 @@ mod wiring {
     }
 }
 
+/// The release reads of tehas's own release project stand with no served
+/// answer: the read stops with the refusal the anonymous road already
+/// gave when it could wire no handle, in its own words. A follow-up unit
+/// brings the read back on a served port.
+fn no_releases(
+    _by: &tehas_ports::Actor,
+    _repo: &str,
+    _bound: Duration,
+) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+    Err(tehas_ports::Outcome::Refused(
+        tehas_ports::Refusal::Unsupported,
+    ))
+}
+
 /// One asset of the newest release of `repo`, asked without a credential:
-/// the signed vetted list and its bundle ride a public release, so no
-/// token is needed and none is sent. The console's wiring brings the code
-/// host, as ops names none of its own.
-fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, String> {
-    let mut host = wiring::anon_code_host(repo).map_err(|o| o.line().to_string())?;
-    let release = host
-        .latest_release()
-        .map_err(|o| o.line().to_string())?
-        .ok_or_else(|| "the repository has no release".to_string())?;
-    let file = tehas_ports::FileName::new(name).map_err(|_| "not a file name".to_string())?;
-    // A list is a few kilobytes and its bundle the size of a certificate
-    // chain: one megabyte is far above both, and far below anything that
-    // is no list.
-    let mut bytes: Vec<u8> = Vec::new();
-    host.download(&release.tag, &file, 1 << 20, &mut bytes)
-        .map_err(|o| o.line().to_string())?;
-    Ok(bytes)
+/// the signed vetted list and its bundle ride a public release. The
+/// anonymous read on another project stands with no served answer now, so
+/// the fetch stops with the refusal the road already gave when it could
+/// wire no handle.
+fn vetted_asset(_repo: &str, _name: &str) -> Result<Vec<u8>, String> {
+    Err(
+        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported)
+            .line()
+            .to_string(),
+    )
 }
 
 /// Whether a fetched list and bundle stand for the release's allowed
@@ -1580,9 +987,6 @@ fn main() -> ExitCode {
                     wiring::host_gh(),
                 ))
             }
-            Some("pins") => {
-                return ExitCode::from(pins::main(&given[1..], &wiring::anon_code_host))
-            }
             Some("plan") => return ExitCode::from(plan::main(&given[1..])),
             Some("tehas") => return ExitCode::from(commands::tehas(&given[1..])),
             Some("tehasbot") => return ExitCode::from(commands::tehasbot(&given[1..])),
@@ -1590,7 +994,7 @@ fn main() -> ExitCode {
             Some("update") => {
                 return ExitCode::from(update::main(
                     &given[1..],
-                    &wiring::releases,
+                    &no_releases,
                     &wiring::carry_tickets,
                     &vetted_asset,
                     &vetted_check,
