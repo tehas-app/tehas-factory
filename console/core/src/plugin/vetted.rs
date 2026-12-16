@@ -610,7 +610,9 @@ pub fn default_reach_is_kept(entry: &Entry) -> Result<(), String> {
     let Some(reach) = entry.reach.as_ref() else {
         return Ok(());
     };
-    reach.check().map_err(|why| format!("its reach is refused, {why}"))?;
+    reach
+        .check()
+        .map_err(|why| format!("its reach is refused, {why}"))?;
     if reach.persisted.is_some() && !entry.operations.as_ref().is_some_and(|o| !o.is_empty()) {
         return Err("it persists a document with no operations named".to_string());
     }
