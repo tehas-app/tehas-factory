@@ -661,6 +661,15 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
             host: "crates.io".to_string(),
             credential: true,
         }]),
+        label: None,
+        operations: None,
+        reach: None,
+        docs: None,
+        git_root: None,
+        container_hosts: None,
+        kit_sha256: None,
+        kit_names: None,
+        token_shapes: None,
         grants: vec![],
         policy: adapter_world(),
         tests: "passed".to_string(),
@@ -2702,6 +2711,22 @@ fn full_list() -> VettedList {
                     host: "api.example.com".to_string(),
                     credential: true,
                 }]),
+                label: Some("Fixture".to_string()),
+                operations: Some(BTreeMap::from([(
+                    "open_shed".to_string(),
+                    HASH.to_string(),
+                )])),
+                reach: Some(fixture_reach()),
+                docs: Some("https://docs.example/adapter".to_string()),
+                git_root: Some("https://api.example.com/".to_string()),
+                container_hosts: Some(vec!["depot.example".to_string()]),
+                kit_sha256: Some(HASH.to_string()),
+                kit_names: Some(vec!["fixture-kit".to_string()]),
+                token_shapes: Some(vec![TokenShape {
+                    prefix: "fix_".to_string(),
+                    rest: TokenRest::Base64Url,
+                    least: 20,
+                }]),
                 grants: vec!["view".to_string()],
                 policy: adapter_world(),
                 tests: "passed".to_string(),
@@ -2712,6 +2737,103 @@ fn full_list() -> VettedList {
                 refusal: Some("kept for the record".to_string()),
             }),
         }],
+    }
+}
+
+/// The fixture reach: one depot origin, the root of its yards and
+/// sheds, the row a search reads, the document it keeps and the words
+/// that read it. The same shape the ports' laws hold, as the entry
+/// holds it.
+fn fixture_reach() -> tehas_ports::Reach {
+    use tehas_ports::{
+        AnswerIdentity, AnswerRoot, Answers, Authored, Chosen, Class, Exact, Headers, Persisted,
+        Reach, Root, Search, Source, Var,
+    };
+    let w = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let mut roots_map = BTreeMap::new();
+    roots_map.insert("note".to_string(), AnswerRoot::Own);
+    let mut order = BTreeMap::new();
+    order.insert("order".to_string(), w(&["asc", "desc"]));
+    order.insert("sort".to_string(), w(&["created-asc", "updated-desc"]));
+    let mut vars = BTreeMap::new();
+    vars.insert(
+        "term".to_string(),
+        Var {
+            ty: "text(200)".to_string(),
+            source: Source::Argument,
+        },
+    );
+    let mut keys = BTreeMap::new();
+    keys.insert("q".to_string(), "text(2000)".to_string());
+    keys.insert("sort".to_string(), "text(16)".to_string());
+    Reach {
+        roots: vec![Root {
+            origin: "depot".to_string(),
+            path: "/v9/yards/{owner}/sheds/{name}".to_string(),
+            barred: w(&["yards"]),
+        }],
+        locators: w(&["shedName"]),
+        exact: vec![Exact {
+            origin: "depot".to_string(),
+            method: "GET".to_string(),
+            path: "/v9/seek".to_string(),
+            vars,
+            keys,
+            body: None,
+            credential: Class::Person,
+            search: Some(true),
+            methods: w(&["depot.seek"]),
+        }],
+        chosen: vec![Chosen {
+            method: "POST".to_string(),
+            path: "/v9/comment".to_string(),
+        }],
+        persisted: Some(Persisted {
+            origin: "depot".to_string(),
+            path: "/v9/ask".to_string(),
+        }),
+        search: Some(Search {
+            scope: "shed".to_string(),
+            plain: w(&["is", "label", "in"]),
+            dated: w(&["closed", "created", "updated"]),
+            refused: w(&["org", "account"]),
+            field: Some("seek".to_string()),
+            argument: Some("query".to_string()),
+            key: Some("q".to_string()),
+            order: Some(order),
+        }),
+        authored: Some(Authored {
+            path: "/v9/note/self".to_string(),
+            write: "PUT".to_string(),
+            id: w(&["path"]),
+            author: w(&["by"]),
+            kind: Some(w(&["kind"])),
+            own: Some("ours".to_string()),
+        }),
+        answers: Some(Answers {
+            data: "note".to_string(),
+            roots: roots_map,
+            identity: AnswerIdentity {
+                at: w(&["at"]),
+                number: "no".to_string(),
+                name: "who".to_string(),
+            },
+            references: w(&["ref"]),
+            accounts: w(&["account"]),
+            account_keys: w(&["accountId"]),
+            self_keys: w(&["mine"]),
+            stub_keys: w(&["stub"]),
+            bare_keys: w(&["bare"]),
+            connection: w(&["page"]),
+            items: "nodes".to_string(),
+            linked: w(&["links"]),
+            cut: Some("cursor".to_string()),
+        }),
+        headers: Headers {
+            send: Some(w(&["accept"])),
+            read: Some(w(&["x-total"])),
+            request_id: Some("request_id".to_string()),
+        },
     }
 }
 
@@ -5270,6 +5392,15 @@ impl MDomain {
                     vendor: BTreeMap::new(),
                     wasm: BTreeMap::new(),
                     origins: None,
+                    label: None,
+                    operations: None,
+                    reach: None,
+                    docs: None,
+                    git_root: None,
+                    container_hosts: None,
+                    kit_sha256: None,
+                    kit_names: None,
+                    token_shapes: None,
                     grants: m_strings(M_GRANTS[r.grants]),
                     policy: plugin_world(),
                     tests: "passed".to_string(),
@@ -6442,4 +6573,281 @@ fn the_release_verifier_takes_the_release_bytes_and_refuses_other_bytes() {
     let taken = taken_by(&port, &defaults, &AcceptedRecord::initial())
         .expect("the release answers for its own entry");
     assert_eq!(taken.entry.commit, COMMIT);
+}
+
+// ---- the declared fields of an adapter's entry, and the one default ----
+
+/// The entry of the full list: an adapter's, with every field.
+fn adapter_entry() -> Entry {
+    full_list()
+        .plugins
+        .remove(0)
+        .vetted
+        .expect("the fixture entry")
+}
+
+fn defaults_of(entries: Vec<DefaultEntry>) -> Defaults {
+    Defaults { api: 1, entries }
+}
+
+fn default_of(plugin: &str, entry: Entry) -> DefaultEntry {
+    DefaultEntry {
+        plugin: plugin.to_string(),
+        list_serial: 1,
+        expires: None,
+        entry,
+    }
+}
+
+fn pin_at(commit: &str) -> crate::features::AdapterPin {
+    crate::features::AdapterPin {
+        tag: "v1.2.0".to_string(),
+        commit: commit.to_string(),
+        asset: HASH.to_string(),
+        component: HASH.to_string(),
+    }
+}
+
+#[test]
+fn the_default_adapter_is_the_pins_entry_and_one() {
+    let e = adapter_entry();
+    let d = defaults_of(vec![default_of("fixture", e.clone())]);
+    let got = super::default_adapter(&d, &pin_at(COMMIT)).expect("the pinned entry");
+    assert_eq!(got.entry, e, "the entry whose commit is the pin's");
+    // None at the pin's commit is an error that holds the host.
+    assert!(super::default_adapter(&d, &pin_at(&"1".repeat(40)))
+        .expect_err("no entry at another commit")
+        .contains("no adapter entry"));
+    // The plugin's world is no adapter's.
+    let mut ordinary = e.clone();
+    ordinary.policy = plugin_world();
+    assert!(super::default_adapter(
+        &defaults_of(vec![default_of("fixture", ordinary)]),
+        &pin_at(COMMIT)
+    )
+    .expect_err("a plugin's entry is no adapter")
+    .contains("no adapter entry"));
+    // Two adapter entries at one commit are none either.
+    let two = defaults_of(vec![
+        default_of("fixture", e.clone()),
+        default_of("fixture-two", e.clone()),
+    ]);
+    let why = super::default_adapter(&two, &pin_at(COMMIT)).expect_err("two are none");
+    assert!(why.contains("2 adapter entries"), "{why}");
+    // The fields the host requires, each refused by name.
+    let mut mute = e.clone();
+    mute.label = None;
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", mute)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("no label");
+    assert!(why.contains("no label"), "{why}");
+    let mut mute = e.clone();
+    mute.reach = None;
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", mute)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("no reach");
+    assert!(why.contains("no reach"), "{why}");
+    // The reach's laws are the host's too.
+    let mut broken = e.clone();
+    broken.reach.as_mut().expect("the reach").roots = vec![];
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", broken)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("a refused reach holds the host");
+    assert!(why.contains("reach is refused"), "{why}");
+    // Persisting names its operations; without a document none are asked.
+    let mut mute = e.clone();
+    mute.operations = None;
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", mute)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("a document with no operation");
+    assert!(why.contains("persists with no operations"), "{why}");
+    let mut lean = e.clone();
+    lean.reach.as_mut().expect("the reach").persisted = None;
+    lean.operations = None;
+    lean.label = Some("Lean".to_string());
+    lean.kit_sha256 = None;
+    lean.kit_names = None;
+    lean.docs = None;
+    lean.git_root = None;
+    lean.container_hosts = None;
+    lean.token_shapes = None;
+    assert!(
+        super::default_adapter(
+            &defaults_of(vec![default_of("fixture", lean)]),
+            &pin_at(COMMIT)
+        )
+        .is_ok(),
+        "the fields the entry may drop, it may drop"
+    );
+}
+
+#[test]
+fn an_ordinary_plugins_entry_has_no_reach() {
+    let reach_json =
+        r#""reach":{"roots":[{"origin":"depot","path":"/v9/yards/{repo}","barred":[]}]}"#;
+    for extra in [
+        reach_json.to_string(),
+        r#""label":"Fixture""#.to_string(),
+        r#""operations":{"open_shed":"aa"}"#.to_string(),
+        r#""docs":"https://docs.example/adapter""#.to_string(),
+        r#""git_root":"https://crates.io/""#.to_string(),
+        r#""container_hosts":["depot.example"]"#.to_string(),
+        format!(r#""kit_sha256":"{HASH}""#),
+        r#""kit_names":["fixture-kit"]"#.to_string(),
+        r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":20}]"#.to_string(),
+    ] {
+        let entry = with_fields(
+            &entry_json(COMMIT, &["view"], &plugin_world()),
+            &extra.replace("\"open_shed\":\"aa\"", &format!("\"open_shed\":\"{HASH}\"")),
+        );
+        let why = parsed_with(&entry).expect_err("an ordinary plugin carries none of them");
+        assert!(
+            why.contains("belongs to an adapter only"),
+            "{why} for {extra}"
+        );
+    }
+    // The same fields read on an adapter's entry.
+    let entry = with_fields(&entry_json(COMMIT, &["view"], &adapter_world()), reach_json);
+    parsed_with(&entry).expect("an adapter's entry carries its reach");
+}
+
+#[test]
+fn a_list_of_before_the_reach_still_reads() {
+    let list = parse(&fixture_list(3)).expect("a list before the reach");
+    assert!(list.plugins.iter().all(|p| p
+        .vetted
+        .as_ref()
+        .is_none_or(|e| e.reach.is_none() && e.label.is_none())));
+    // An adapter's entry reads with none of the new fields: the reader
+    // takes them, and the host asks them when it runs the adapter.
+    let entry = entry_json(COMMIT, &["view"], &adapter_world());
+    parsed_with(&entry).expect("an adapter entry before the reach still reads");
+}
+
+#[test]
+fn the_manifest_and_the_entry_have_one_reach_schema() {
+    let list = api("vetted-list.schema.json");
+    let manifest = api("plugin-manifest.schema.json");
+    let at_list =
+        &list["properties"]["plugins"]["items"]["properties"]["vetted"]["properties"]["reach"];
+    let at_manifest = &manifest["properties"]["adapter"]["properties"]["reach"];
+    assert!(
+        at_list.get("properties").is_some() && at_manifest.get("properties").is_some(),
+        "both schemas hold the reach, not a bare reference"
+    );
+    assert_eq!(
+        serde_json::to_string(at_list).expect("the list's bytes"),
+        serde_json::to_string(at_manifest).expect("the manifest's bytes"),
+        "one reach, one shape, one spelling"
+    );
+}
+
+#[test]
+fn a_git_root_with_a_shell_word_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let with = |root: &str| with_fields(&good, &format!("\"git_root\":{root}"));
+    parsed_with(&with(r#""https://crates.io/""#)).expect("the origins' own host, plainly");
+    for bad in [
+        r#""https://crates.io/; rm -rf /tmp""#,
+        r#""https://crates.io/$(id)""#,
+        r#""https://crates.io/`id`""#,
+        r#""https://crates.io""#,
+        r#""https://CRATES.IO/""#,
+        r#""http://crates.io/""#,
+        r#""https:///""#,
+    ] {
+        assert!(parsed_with(&with(bad)).is_err(), "{bad}");
+    }
+    let why = parsed_with(&with(r#""https://crates.io/; rm -rf /tmp""#))
+        .expect_err("a line a shell reads");
+    assert!(why.contains("git root"), "{why}");
+}
+
+#[test]
+fn a_git_root_off_the_origins_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let with = |root: &str| with_fields(&good, &format!("\"git_root\":{root}"));
+    let why = parsed_with(&with(r#""https://evil.example/""#)).expect_err("a host no origin names");
+    assert!(why.contains("off its origins"), "{why}");
+}
+
+#[test]
+fn the_declared_shapes_are_held_to_their_words() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    for bad in [
+        // The label: 1 to 24, no control character.
+        r#""label":"""#,
+        r#""label":"LLLLLLLLLLLLLLLLLLLLLLLLL""#,
+        r#""label":"a\u0007b""#,
+        // The operations: a name and its hash, at least one.
+        r#""operations":{}"#,
+        r#""operations":{"1bad":"aa"}"#,
+        r#""operations":{"open_shed":"nothash"}"#,
+        // The document's address: https alone.
+        r#""docs":"http://docs.example/""#,
+        r#""docs":"https://docs.example/?q=1""#,
+        // The container hosts: lowercase domains, at most eight.
+        r#""container_hosts":[]"#,
+        r#""container_hosts":["localhost"]"#,
+        r#""container_hosts":["Depot.example"]"#,
+        r#""container_hosts":["depot.example","depot.example"]"#,
+        // The kit: a hash, and words for names.
+        &format!(r#""kit_sha256":"{HASH}","kit_names":["Bad Kit"]"#) as &str,
+        // The token shapes: a prefix, a rest, a least.
+        r#""token_shapes":[{"prefix":"fi","rest":"base64url","least":20}]"#,
+        r#""token_shapes":[{"prefix":"fix_","rest":"hex","least":20}]"#,
+        r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":9}]"#,
+        r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":65}]"#,
+    ] {
+        let entry = with_fields(&good, bad);
+        assert!(parsed_with(&entry).is_err(), "{bad}");
+    }
+    // And the same fields, well-formed, read.
+    let entry = with_fields(
+        &good,
+        &format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20}}]"
+        ),
+    );
+    let list = parsed_with(&entry).expect("the fields well-formed");
+    let e = list.plugins[0].vetted.as_ref().expect("the entry");
+    assert_eq!(e.label.as_deref(), Some("Fixture"));
+    assert_eq!(e.container_hosts.as_ref().expect("hosts").len(), 2);
+    assert_eq!(
+        e.token_shapes,
+        Some(vec![TokenShape {
+            prefix: "fix_".to_string(),
+            rest: TokenRest::Base64Url,
+            least: 20,
+        }])
+    );
+}
+
+/// The entry's bytes with `extra` added to the entry's object.
+fn with_fields(entry: &str, extra: &str) -> String {
+    let at = entry.rfind('}').expect("an object");
+    format!("{},{extra}}}", &entry[..at])
+}
+
+fn parsed_with(entry: &str) -> Result<VettedList, String> {
+    parse(
+        list_json(
+            3,
+            "2026-12-31T00:00:00Z",
+            &[row_json("fixture", "vetted", Some(entry))],
+        )
+        .as_bytes(),
+    )
 }
