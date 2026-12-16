@@ -1,5 +1,6 @@
-//! The addresses the host dials none of, whichever way out a request
-//! goes: connected to only if none of these hold. Loopback, the private
+//! The addresses the host dials none of on the direct wire (the way out
+//! through an upstream keeps its own client's rules): connected to only
+//! if none of these hold. Loopback, the private
 //! ranges of RFC 1918, link-local, the carrier-grade range of RFC 6598,
 //! IPv4-mapped IPv6, `0.0.0.0/8`, NAT64's prefixes (RFC 6052 and
 //! RFC 8215), 6to4 (RFC 3056), IPv6 unique local addresses (RFC 4193),
