@@ -153,7 +153,10 @@ From then on the record counts, not the hash. For each instance it makes:
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
   there. Each sees an empty home but for the programs, read-only, with
   `~/.config/tehas`, `~/tehas/state` and the instance directory hidden.
-  The operator has no network;
+  The operator has no network. The timer is enabled only where the
+  instance names an upstream: the fetch it starts has a job only there,
+  a run that names none takes out a timer an earlier run enabled, and
+  the run that names an upstream enables it again;
 - `/etc/sudoers.d/tehas-<id>`: `<user>` may start, stop and restart the
   adapter host and the operator, and start the fetch-only run, as one full
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
