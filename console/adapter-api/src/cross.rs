@@ -452,15 +452,6 @@ pub mod to {
         }
     }
 
-    pub fn compared(v: &p::Compared) -> w::Compared {
-        match v {
-            p::Compared::Identical => w::Compared::Identical,
-            p::Compared::Behind(a) => w::Compared::Behind(*a),
-            p::Compared::Ahead(a) => w::Compared::Ahead(*a),
-            p::Compared::Diverged => w::Compared::Diverged,
-        }
-    }
-
     pub fn conclusion(v: &p::Conclusion) -> w::Conclusion {
         match v {
             p::Conclusion::Passed => w::Conclusion::Passed,
@@ -1073,13 +1064,6 @@ pub mod to {
     pub fn took_change_event(v: &p::Took<p::ChangeEvent>) -> w::TookChangeEvent {
         w::TookChangeEvent {
             items: v.items.iter().map(change_event).collect(),
-            more: v.more,
-        }
-    }
-
-    pub fn took_closed_ticket(v: &p::Took<p::ClosedTicket>) -> w::TookClosedTicket {
-        w::TookClosedTicket {
-            items: v.items.iter().map(closed_ticket).collect(),
             more: v.more,
         }
     }
@@ -1703,15 +1687,6 @@ pub mod from {
             .collect::<p::Got<Vec<_>>>()?;
         out.raw = v.raw;
         Ok(out)
-    }
-
-    pub fn compared(v: w::Compared) -> p::Got<p::Compared> {
-        Ok(match v {
-            w::Compared::Identical => p::Compared::Identical,
-            w::Compared::Behind(a) => p::Compared::Behind(a),
-            w::Compared::Ahead(a) => p::Compared::Ahead(a),
-            w::Compared::Diverged => p::Compared::Diverged,
-        })
     }
 
     pub fn conclusion(v: w::Conclusion) -> p::Got<p::Conclusion> {
@@ -2370,17 +2345,6 @@ pub mod from {
             .items
             .into_iter()
             .map(change_event)
-            .collect::<p::Got<Vec<_>>>()?;
-        out.more = v.more;
-        Ok(out)
-    }
-
-    pub fn took_closed_ticket(v: w::TookClosedTicket) -> p::Got<p::Took<p::ClosedTicket>> {
-        let mut out = p::Took::<p::ClosedTicket>::default();
-        out.items = v
-            .items
-            .into_iter()
-            .map(closed_ticket)
             .collect::<p::Got<Vec<_>>>()?;
         out.more = v.more;
         Ok(out)

@@ -50,11 +50,11 @@ use crate::curl::{self, Answer, Curl, API, DOWNLOAD_LIMIT, REDIRECTS};
 use crate::{markers, rate};
 use tehas_ports::{
     Access, At, Bound, Branch, Caller, Change, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeNo, ChangeToken, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId,
-    Compared, Cursor, Did, Facts, FileName, Got, HealthState, Holder, HolderId, HostId, Ledger,
-    MeterRow, Notices, Outcome, Passing, Pool, PortName, Refusal, Release, ReleaseFile, ReleaseId,
-    Remote, RepoPath, Report, Reports, Rev, Sent, SiteId, Tag, TagName, Took, Unread, WebLink,
-    Whole, Whose, Window, ALL_MAX,
+    ChangeFilter, ChangeNo, ChangedFile, Checks, Cite, Cites, CodeHost, CommitId, Cursor, Did,
+    Facts, FileName, Got, HealthState, Holder, HolderId, HostId, Ledger, MeterRow, Notices,
+    Outcome, Passing, Pool, PortName, Refusal, Release, ReleaseFile, ReleaseId, Remote, RepoPath,
+    Report, Reports, Rev, Sent, SiteId, Tag, TagName, Took, Unread, WebLink, Whole, Whose, Window,
+    ALL_MAX,
 };
 
 /// The host the ledger keeps GitHub's health and budgets under.
@@ -502,10 +502,6 @@ impl CodeHost for Anonymous {
         unsupported()
     }
 
-    fn compare(&mut self, _: &CommitId, _: &CommitId) -> Got<Compared> {
-        unsupported()
-    }
-
     fn file(&mut self, _: &RepoPath, _: &Rev, _: u64) -> Got<Vec<u8>> {
         unsupported()
     }
@@ -709,10 +705,6 @@ impl CodeHost for Anonymous {
     }
 
     fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {
-        unsupported()
-    }
-
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         unsupported()
     }
 

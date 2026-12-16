@@ -1047,16 +1047,6 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         },
     )?;
     i.func_wrap(
-        "[method]identity.account",
-        |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
-            let answer = s
-                .data_mut()
-                .handle::<Handles>(h.rep())?
-                .account(&AccountId::new(who));
-            Ok(got(answer, |a| cross::to::account(&a)))
-        },
-    )?;
-    i.func_wrap(
         "[method]identity.account-by-login",
         |mut s: Ctx<'_>, (h, login): (Resource<Held>, String)| {
             let answer = s
@@ -1064,16 +1054,6 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
                 .handle::<Handles>(h.rep())?
                 .account_by_login(&Login::new(login));
             Ok(got(answer, |a| cross::to::account(&a)))
-        },
-    )?;
-    i.func_wrap(
-        "[method]identity.is-organisation",
-        |mut s: Ctx<'_>, (h, name): (Resource<Held>, String)| {
-            let answer = s
-                .data_mut()
-                .handle::<Handles>(h.rep())?
-                .is_organisation(&Login::new(name));
-            Ok(got(answer, |b| b))
         },
     )?;
     i.func_wrap(
