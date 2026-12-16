@@ -1,0 +1,36 @@
+{
+  "api": 1,
+  "plugin": "hoststats",
+  "paused": null,
+  "schedule": {
+    "word": "every:1m",
+    "zone": "Europe/Helsinki",
+    "next": [
+      "2026-12-15T06:01:05Z",
+      "2026-12-15T06:02:05Z",
+      "2026-12-15T06:03:05Z"
+    ]
+  },
+  "runs": [
+    {
+      "id": "44",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "trigger": "clock",
+      "started": "2026-12-15T06:00:02Z",
+      "ended": null,
+      "result": null,
+      "why": null,
+      "tokens": 0
+    },
+    {
+      "id": "43",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "trigger": "clock",
+      "started": "2026-12-15T06:00:02Z",
+      "ended": "2026-12-15T06:00:04Z",
+      "result": "done",
+      "why": null,
+      "tokens": 0
+    }
+  ]
+}

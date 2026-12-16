@@ -42,7 +42,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json] | tehas plugin run|runs|output <name> [--json] | tehas plugin press <name> <action> --login <login> [--json] | tehas plugin view <name> <view> [--file <path> | --json] | tehas plugin resume <name>";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -71,6 +71,8 @@ pub enum Words {
         filter: Option<String>,
         json: bool,
     },
+    /// A verb of `plugin-runs`, whose arguments are good.
+    Runs(&'static str),
 }
 
 /// What the arguments ask for, or 64 with the usage.
@@ -139,8 +141,33 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
                 json,
             })
         }
-        _ => Err(usage()),
+        rest => run_verb(rest, json).map(Words::Runs).ok_or_else(usage),
     }
+}
+
+/// The verb of `plugin-runs` the words name, where its arguments are good.
+/// `press` reads the press's arguments, a JSON object, on standard input,
+/// and `--login` names who pressed, as the caller's own sign-in gave it.
+fn run_verb(rest: &[&String], json: bool) -> Option<&'static str> {
+    let words: Vec<&str> = rest.iter().map(|w| w.as_str()).collect();
+    // An action's id and a view's, in the manifest's grammar.
+    let id = |s: &str| {
+        (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    };
+    let login = |s: &str| !s.starts_with("--") && (1..=64).contains(&s.chars().count());
+    let (name, verb) = match words.as_slice() {
+        ["run", name] => (name, "run"),
+        ["runs", name] => (name, "runs"),
+        ["output", name] => (name, "output"),
+        ["resume", name] if !json => (name, "resume"),
+        ["press", name, action, "--login", who] if id(action) && login(who) => (name, "press"),
+        ["view", name, view] if id(view) => (name, "view"),
+        ["view", name, view, "--file", path] if id(view) && path.starts_with("dist/") && !json => {
+            (name, "view")
+        }
+        _ => return None,
+    };
+    plugin::is_name(name).then_some(verb)
 }
 
 /// `tehas plugin check <dir>`: no settings, no home, no feature switch, so a
@@ -946,13 +973,21 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Test { dir, filter, json } => {
             return test::main(&dir, filter.as_deref(), json, &get, operator)
         }
+        Words::Runs(verb) => {
+            let what = format!("tehas plugin {verb}");
+            match features::needs("plugin-runs", &what, &get) {
+                Err(why) => eprintln!("{what}: {why}"),
+                Ok(()) => eprintln!("{what}: nothing of it is built in this release"),
+            }
+            return exit::SETTINGS;
+        }
         other => other,
     };
     let what = match asked {
         Words::List { .. } => "tehas plugin",
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
-        Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
+        Words::Check { .. } | Words::Test { .. } | Words::Runs(_) => return exit::USAGE,
     };
     // The list reads and answers while the feature is off; every other
     // verb needs it on. With TEHAS_PLUGIN=on the load takes the line and
@@ -1000,6 +1035,8 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
         // Answered above, before the settings.
+        // Answered above, before any setting is read.
+        Words::Runs(_) => exit::USAGE,
         Words::Check { dir, json } => check_main(&dir, json, operator),
         Words::Test { dir, filter, json } => {
             test::main(&dir, filter.as_deref(), json, &get, operator)
@@ -2179,7 +2216,48 @@ mod tests {
         assert_eq!(words_of(&["review", "Floor"]), Err(64));
         assert_eq!(words_of(&["review", "floorplan", "0123abc"]), Err(64));
         assert_eq!(words_of(&["review", "floorplan", PIN, "x"]), Err(64));
-        assert_eq!(words_of(&["run", "floorplan"]), Err(64));
+    }
+
+    #[test]
+    fn the_verbs_of_a_plugins_runs_take_their_arguments_and_no_others() {
+        for (given, verb) in [
+            (&["run", "floorplan", JSON][..], "run"),
+            (&["runs", "floorplan"], "runs"),
+            (&["output", "floorplan", JSON], "output"),
+            (&["resume", "floorplan"], "resume"),
+            (
+                &["press", "floorplan", "refresh", "--login", "octocat"],
+                "press",
+            ),
+            (&["view", "floorplan", "map", JSON], "view"),
+            (
+                &["view", "floorplan", "map", "--file", "dist/view/a.js"],
+                "view",
+            ),
+        ] {
+            assert_eq!(words_of(given), Ok(Words::Runs(verb)), "{given:?}");
+        }
+        for bad in [
+            &["run"][..],
+            &["run", "Floor"],
+            &["run", "floorplan", "now"],
+            &["resume", "floorplan", JSON],
+            &["press", "floorplan", "refresh"],
+            &["press", "floorplan", "Refresh", "--login", "octocat"],
+            &["press", "floorplan", "refresh", "--login", "--x"],
+            &["view", "floorplan"],
+            &["view", "floorplan", "map", "--file", "/etc/passwd"],
+            &["view", "floorplan", "map", "--file", "dist/view/a.js", JSON],
+        ] {
+            assert_eq!(words_of(bad), Err(64), "{bad:?}");
+        }
+    }
+
+    /// While the feature builds, a good ask of it is 78 and runs nothing.
+    #[test]
+    fn a_plugins_runs_stop_with_78_while_they_are_built() {
+        let given = ["run", "floorplan"].map(str::to_string);
+        assert_eq!(main(&given, None), exit::SETTINGS);
     }
 
     /// A manifest the reader refuses is the command's 3, never 78: 78 is a

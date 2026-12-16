@@ -52,9 +52,15 @@ phase lift
 plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
 plugin --json
 plugin check --json
+plugin output --json building=plugin-runs
+plugin press --json --login building=plugin-runs
+plugin resume building=plugin-runs
 plugin review --json
+plugin run --json building=plugin-runs
+plugin runs --json building=plugin-runs
 plugin skills --chat --json
 plugin test --filter --json
+plugin view --file --json building=plugin-runs
 preview --json
 question --after --json
 refresh --json --pr

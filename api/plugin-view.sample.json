@@ -1,0 +1,22 @@
+{
+  "api": 1,
+  "plugin": "hoststats",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "dist_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "view": "host",
+  "entry": "dist/view/index.html",
+  "open": "dock",
+  "version": "0123456789abcdef",
+  "files": [
+    {
+      "path": "dist/view/host.js",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "bytes": 247
+    },
+    {
+      "path": "dist/view/index.html",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "bytes": 511
+    }
+  ]
+}

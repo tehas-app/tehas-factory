@@ -368,7 +368,17 @@ tehas plugin [--json]
 tehas plugin review <name> [<commit>] [--json]
 tehas plugin check <dir> [--json]
 tehas plugin test <dir> [--filter <text>] [--json]
+tehas plugin run <name> [--json]
+tehas plugin press <name> <action> --login <login> [--json]
+tehas plugin runs <name> [--json]
+tehas plugin output <name> [--json]
+tehas plugin view <name> <view> [--file <path> | --json]
+tehas plugin resume <name>
 ```
+
+The last six are a plugin's ordinary runs, of the feature `plugin-runs`,
+still being built ([what it leaves visible](/contract#plugin-runs)): each
+reads its arguments, 64 for a bad one, and exits 78.
 
 The plugins of this factory, as its settings set them: each one's pin, what
 is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the

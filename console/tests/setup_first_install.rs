@@ -446,6 +446,7 @@ fn the_fresh_upstream_clone_mints_with_the_socket_the_host_wrote() {
     // console, so the run's shim execs a console that answers.
     let cbin = h.console().display().to_string();
     h.env("CONSOLE_BIN", &cbin);
+    h.env("GH_PASSES", "1");
     h.stub(
         "curl",
         "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
@@ -498,6 +499,7 @@ fn a_fresh_upstream_setup_with_a_valid_assignee_reaches_the_install() {
     // console, so the run's shim execs a console that answers.
     let cbin = h.console().display().to_string();
     h.env("CONSOLE_BIN", &cbin);
+    h.env("GH_PASSES", "1");
     h.stub(
         "curl",
         "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",

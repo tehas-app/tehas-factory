@@ -11,6 +11,12 @@ Usage: tehas plugin [--json]
        tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
        tehas plugin test <dir> [--filter <text>] [--json]
+       tehas plugin run <name> [--json]
+       tehas plugin press <name> <action> --login <login> [--json]
+       tehas plugin runs <name> [--json]
+       tehas plugin output <name> [--json]
+       tehas plugin view <name> <view> [--file <path> | --json]
+       tehas plugin resume <name>
        tehas plugin -h|--help    print this text and exit 0
 
 A plugin is a program from a git repository, pinned by commit. Each one is a
@@ -95,6 +101,19 @@ the text. Exit 0 every case passed; 1 a case failed or a test did not
 run, or tehas-operator is not there, does not run or gives no answer that
 reads; 78 the feature is off, or the folder holds no manifest that reads
 or no test.
+
+run, press, runs, output, view and resume are the plugin's ordinary runs, the
+feature plugin-runs. They are still being built in this release: each reads
+its arguments and exits 78, and TEHAS_PLUGIN_RUNS=on stops every command
+with 78. run will run the plugin once and press run one of its actions for
+the signed-in person --login names, with the press's arguments, a JSON
+object, on standard input; both print the run and the plugin's answer
+(api/plugin-run.schema.json). runs will list its last runs, its next times
+and why it is paused (api/plugin-runs.schema.json), and resume will end a
+pause. output will print the files of its last good run
+(api/plugin-output.schema.json). view will list the files of one of its
+views (api/plugin-view.schema.json), and with --file print the bytes of one,
+for a program that serves the view in the factory's place.
 
 Exit: 0 listed, checked, or reviewed and not refused; 1 the fetch or the
 read failed; 3 refused, with why; 64 a bad argument or a name TEHAS_PLUGINS

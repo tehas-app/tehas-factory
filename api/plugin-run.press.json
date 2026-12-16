@@ -1,0 +1,17 @@
+{
+  "api": 1,
+  "plugin": "example",
+  "run": {
+    "id": "41",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "trigger": "press",
+    "started": "2026-12-15T06:00:02Z",
+    "ended": "2026-12-15T06:00:04Z",
+    "result": "done",
+    "why": null,
+    "tokens": 0
+  },
+  "answer": {
+    "message": "Hello, octocat"
+  }
+}

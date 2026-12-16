@@ -346,7 +346,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":false,"plugins":false,"adapter":true,"adapter-upstream":true,"work-orders":false,"remote-runner":false,"adapter-egress":false}"#
+        r#"{"lean":false,"plugins":false,"adapter":true,"adapter-upstream":true,"work-orders":false,"remote-runner":false,"adapter-egress":false,"plugin-runs":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
     assert_eq!(
@@ -366,7 +366,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     let r = api(&w, &[]);
     has(
         &r.out,
-        "flags       lean=off plugins=off adapter=on adapter-upstream=on work-orders=off remote-runner=off adapter-egress=off",
+        "flags       lean=off plugins=off adapter=on adapter-upstream=on work-orders=off remote-runner=off adapter-egress=off plugin-runs=off",
     );
 }
 
@@ -381,7 +381,7 @@ fn json_plugins_on_in_a_release_shows_it_on_in_flags() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(raw(r#".flags.plugins"#, &r.out), "true");
     let r = api(&w, &[]);
-    has(&r.out, "flags       lean=off plugins=on adapter=on adapter-upstream=on work-orders=off remote-runner=off adapter-egress=off");
+    has(&r.out, "flags       lean=off plugins=on adapter=on adapter-upstream=on work-orders=off remote-runner=off adapter-egress=off plugin-runs=off");
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         jq(".flags", &r.out),
-        r#"{"lean":true,"plugins":false,"adapter":true,"adapter-upstream":true,"work-orders":false,"remote-runner":false,"adapter-egress":false}"#
+        r#"{"lean":true,"plugins":false,"adapter":true,"adapter-upstream":true,"work-orders":false,"remote-runner":false,"adapter-egress":false,"plugin-runs":false}"#
     );
     assert_eq!(raw(r#".features | index("lean")"#, &r.out), "null");
 }

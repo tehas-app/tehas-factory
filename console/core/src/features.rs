@@ -244,6 +244,21 @@ pub const FEATURES: &[Feature] = &[
         programs: &[],
         units: &[],
     },
+    // A plugin's ordinary runs: on its schedule, at a press, by hand, with
+    // its last good output kept and its views handed to whoever serves
+    // them. Shapes only: the commands' arguments and the objects of
+    // api/plugin-run.schema.json and the others beside it. Nothing runs,
+    // so every command of it stops with 78.
+    Feature {
+        name: "plugin-runs",
+        stage: Stage::Building,
+        setting: "TEHAS_PLUGIN_RUNS",
+        shape: Shape::Switch,
+        settings: &[],
+        since: "v2.3.0-alpha.3",
+        programs: &[],
+        units: &[],
+    },
 ];
 
 /// The internal variable that lets a test turn building features on: their
@@ -1665,8 +1680,10 @@ mod tests {
             egress.settings,
             ["TEHAS_ADAPTER_EGRESS_DENY", "TEHAS_PLUGIN_ORIGINS_<NAME>"]
         );
-        // Registered last, so the keys of flags only grow at the end.
-        assert_eq!(FEATURES.last().map(|f| f.name), Some(name));
+        // Registered after every older one, so the keys of flags only grow
+        // at the end.
+        let at = |name: &str| FEATURES.iter().position(|f| f.name == name);
+        assert!(at("remote-runner") < at(name) && at(name) < at("plugin-runs"));
         // It installs nothing beside what is installed without it.
         let switched = vars(&[on, (TEST_VAR, name)]);
         assert_eq!(installs_in(&switched), installs_in(&vars(&[])));

@@ -471,6 +471,20 @@
       "building": true
     },
     {
+      "name": "TEHAS_PLUGIN_RUNS",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
       "name": "TEHAS_PLACEMENT",
       "rule": "one-of",
       "when": "given",

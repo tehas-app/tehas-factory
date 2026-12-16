@@ -143,6 +143,8 @@ if [ "$1" = run ]; then
 /// cargo as install.sh runs it, from test/lib.sh's t_stub_cargo: a build
 /// writes a line of text where cargo leaves the program, a store build the
 /// stand-in, and CONSOLE_BIN, STORE_BIN and CYCLE_BIN hand over a real one.
+/// With GH_PASSES the gh wrapper is one that hands each call to the gh it is
+/// given, as the real one does with a read.
 /// CARGO_OFFLINE, CARGO_RC, CARGO_FAIL and NO_CONSOLE make it fail or build
 /// nothing.
 const CARGO: &str = r##"pkg=console triple="" prev="" offline=""
@@ -181,6 +183,11 @@ if [ "$pkg" = store ]; then
 fi
 if [ "$pkg" = console ] && [ -n "${CONSOLE_BIN:-}" ]; then
   cp --remove-destination "$CONSOLE_BIN" "$CARGO_TARGET_DIR/${triple}release/console"
+  exit 0
+fi
+if [ "$pkg" = tehas-gh ] && [ -n "${GH_PASSES:-}" ]; then
+  printf '#!/bin/sh\nshift\ngh=$1\nshift 2\nexec "$gh" "$@"\n' >"$CARGO_TARGET_DIR/${triple}release/tehas-gh"
+  chmod 755 "$CARGO_TARGET_DIR/${triple}release/tehas-gh"
   exit 0
 fi
 if [ "$pkg" = tehas-cycle ] && [ -n "${CYCLE_BIN:-}" ]; then
