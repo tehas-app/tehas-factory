@@ -51,6 +51,7 @@
 pub mod ask;
 pub mod cases;
 mod channel;
+mod compile;
 mod deadline;
 mod engine;
 mod files;

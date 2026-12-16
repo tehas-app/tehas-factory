@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::compile::Cache;
 use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{self, KIND_ASK};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
@@ -51,7 +52,6 @@ use tehas_plugin_api::ctx::Ctx;
 use tehas_plugin_api::grant::{Grant, Grants, Live, Name as GrantName};
 use tehas_plugin_api::host::Host;
 use tehas_plugin_api::port::{Fs, Git, Log, Model};
-use wasmtime::component::Component;
 use wasmtime::Engine;
 
 use crate::channel::CoreChannel;
@@ -488,6 +488,9 @@ pub struct Service {
     /// frame bound of every ask this door reads, and the cap its decoder
     /// never allocates past.
     component_max: usize,
+    /// The operator's cache of compiled components, standing in its own
+    /// directory: the second ask of one component deserializes.
+    compiles: Cache,
 }
 
 impl Service {
@@ -515,6 +518,7 @@ impl Service {
         op: std::path::PathBuf,
         component_max: usize,
     ) -> Service {
+        let compiles = Cache::new(operator.engine(), &op);
         Service {
             operator,
             peer,
@@ -525,12 +529,20 @@ impl Service {
             running: Mutex::new(BTreeSet::new()),
             script: Arc::new(OnceLock::new()),
             component_max,
+            compiles,
         }
     }
 
     /// The component cap this door reads asks at.
     pub fn component_max(&self) -> usize {
         self.component_max
+    }
+
+    /// How many components this door has compiled rather than read from
+    /// its cache. A law drives one component twice and reads this
+    /// between the asks to see the second one deserialized.
+    pub fn compiles(&self) -> usize {
+        self.compiles.compiled()
     }
 
     /// Opens the JavaScript engine at `path` and compiles it. Asks of a
@@ -639,7 +651,15 @@ impl Service {
                         whys.join("; ")
                     ))));
                 }
-                compiled = Component::new(self.engine(), bytes).map_err(failed)?;
+                // The compile cache of the operator's own directory
+                // answers the second ask of these bytes: what stands
+                // there is only ever this operator's own compile of
+                // audited bytes, and a cache file that does not read
+                // falls back to the compile below it.
+                compiled = self
+                    .compiles
+                    .component(self.engine(), bytes)
+                    .map_err(|why| failed(wasmtime::Error::msg(why)))?;
                 (&compiled, None)
             }
             Code::Script { entry, files } => {

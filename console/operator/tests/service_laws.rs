@@ -1292,3 +1292,56 @@ fn the_door_reads_asks_at_the_cap_the_setting_names() {
         "the ask at the cap never reached the audit: {why}"
     );
 }
+
+/// The compile cache in the operator's own directory answers the second
+/// ask of one component without compiling it again: the door's counter
+/// of compiles stands at one after both asks, the cached run still
+/// answers, and the entry that did it stands under the operator's own
+/// directory, named by the sha256 of the audited bytes.
+#[test]
+fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
+    let (service, path, keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &law_ask("cache", 61),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    answer.expect("the first ask answered");
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &law_ask("cache", 62),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        answer.expect("the second ask answered"),
+        ALLOW,
+        "the cached run lost the driver's answer"
+    );
+    assert_eq!(service.compiles(), 1, "the second ask compiled again");
+    let entries: Vec<String> = fs::read_dir(keep.path().join("var/op/cache"))
+        .expect("the cache's directory")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "the cache kept more than one entry: {entries:?}"
+    );
+    assert!(
+        entries[0].starts_with(&tehas_core::sum::sha256_hex(PROBE))
+            && entries[0].ends_with(".cwasm"),
+        "the entry is not keyed by the sha256 of the audited bytes: {}",
+        entries[0]
+    );
+}
