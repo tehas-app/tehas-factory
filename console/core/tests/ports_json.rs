@@ -826,8 +826,9 @@ fn the_fakes_and_the_laws_values_read_back_from_json() {
     };
     round!(Wrote {
         by: factory,
-        what: Write::Reopen {
+        what: Write::Close {
             ticket: TicketKey::Number(nz(7)),
+            reason: tehas_ports::CloseReason::Done,
         },
     });
     round!(Op::Board(BoardOp::OpenWork));
