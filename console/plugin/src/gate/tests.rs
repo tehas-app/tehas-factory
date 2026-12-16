@@ -94,13 +94,7 @@ impl Identity for SignIn {
     fn standing(&mut self, _: &AccountId) -> Got<Standing> {
         Err(Outcome::Refused(Refusal::Unsupported))
     }
-    fn account(&mut self, _: &AccountId) -> Got<Account> {
-        Err(Outcome::Refused(Refusal::Unsupported))
-    }
     fn account_by_login(&mut self, _: &Login) -> Got<Account> {
-        Err(Outcome::Refused(Refusal::Unsupported))
-    }
-    fn is_organisation(&mut self, _: &Login) -> Got<bool> {
         Err(Outcome::Refused(Refusal::Unsupported))
     }
     fn assignable(&mut self, _: &AccountId) -> Got<bool> {
