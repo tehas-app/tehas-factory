@@ -245,7 +245,10 @@ fn a_loop_of_writes_holds_the_host_under_the_sink_bound() {
 fn a_poll_of_one_pollable_answers_and_the_run_ends_clean() {
     let (runs, _sink) = sink_run(r#"{"trigger":"poll"}"#);
     let answer = answered(runs);
-    assert_eq!(answer, "ok", "the poll of one ready handle did not answer: {answer}");
+    assert_eq!(
+        answer, "ok",
+        "the poll of one ready handle did not answer: {answer}"
+    );
 }
 
 #[test]

@@ -291,11 +291,10 @@ impl Cache {
             .union(OFlags::NONBLOCK)
             .union(OFlags::NOCTTY)
             .union(OFlags::CLOEXEC);
-        let opened =
-            match rfs::openat(&dir, &temp, create, Mode::from_bits_retain(0o600)) {
-                Ok(opened) => opened,
-                Err(_) => return false,
-            };
+        let opened = match rfs::openat(&dir, &temp, create, Mode::from_bits_retain(0o600)) {
+            Ok(opened) => opened,
+            Err(_) => return false,
+        };
         let mut file = fs::File::from(opened);
         if file
             .write_all(cwasm)
@@ -730,7 +729,10 @@ mod tests {
             2,
             "an ask read a cache directory the operator does not keep alone"
         );
-        let mode = fs::metadata(&dir).expect("the directory").permissions().mode();
+        let mode = fs::metadata(&dir)
+            .expect("the directory")
+            .permissions()
+            .mode();
         assert_eq!(
             mode & 0o7777,
             0o775,
@@ -803,7 +805,10 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("its own");
         fs::write(dir.join("other.cwasm"), vec![7u8; 600]).expect("the older file");
         set_mtime(&dir.join("other.cwasm"), now_secs() + 3600);
-        assert!(cache.store("mine.cwasm", &vec![9u8; 600]), "the store failed");
+        assert!(
+            cache.store("mine.cwasm", &vec![9u8; 600]),
+            "the store failed"
+        );
         assert_eq!(
             entry_names(keep.path()),
             vec!["mine.cwasm".to_string()],
@@ -832,7 +837,10 @@ mod tests {
         set_mtime(&dir.join(".new-8-0"), now_secs() - 420);
         fs::write(dir.join("old.cwasm"), vec![7u8; 600]).expect("the older entry");
         set_mtime(&dir.join("old.cwasm"), now_secs() - 30);
-        assert!(cache.store("new.cwasm", &vec![9u8; 600]), "the store failed");
+        assert!(
+            cache.store("new.cwasm", &vec![9u8; 600]),
+            "the store failed"
+        );
         let names = entry_names(keep.path());
         assert!(
             names.contains(&".new-9-0".to_string()),
