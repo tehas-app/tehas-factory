@@ -10,6 +10,8 @@
 //! - `files`: the run's real files, answered from the narrow view core
 //!   prepared and the run's own directories.
 //! - `lines`: the run's log lines, held to the caps of part 1.4.
+//! - `module`: the module engine of part 1.1: the one owner of part 1.1's
+//!   audit of a module's bytes, which vetting and the module rows share.
 //! - `channel`: the run's `git` and `model` ports, its channel to core:
 //!   one request frame out and its answer back for each call, in the
 //!   codec of `tehas_core::plugin::channel`.
@@ -58,6 +60,7 @@ mod hostfns;
 mod imports;
 mod limits;
 mod lines;
+mod module;
 mod run;
 pub mod rundirs;
 pub mod service;
