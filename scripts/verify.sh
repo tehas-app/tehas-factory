@@ -112,12 +112,15 @@ if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$
 fi
 # The two long steps run side by side, each in a process group of its own, so
 # that one that failed can end the other, and an interrupt ends both.
-groups=()
+# The jobs not yet waited for are the roots of the walk below; a job's group
+# is kept until it is empty.
+groups=() roots=()
 ended_here=0
 # A job's processes, down to the last child: a test under timeout or nextest
 # has a process group of its own, which a signal to the job's never reaches.
+# The roots are the jobs', or the ones named.
 job_pids() {
-  ps -eo pid=,ppid= | awk -v roots="${groups[*]}" '
+  ps -eo pid=,ppid= | awk -v roots="${*:-${roots[*]}}" '
     {kids[$2] = kids[$2] " " $1}
     function walk(p, n, k, i) {print p; n = split(kids[p], k, " "); for (i = 1; i <= n; i++) walk(k[i])}
     END {n = split(roots, r, " "); for (i = 1; i <= n; i++) walk(r[i])}'
@@ -150,6 +153,18 @@ end_groups() {
     sleep 0.2
   done
   trap 'end_groups; wait; exit 130' INT TERM HUP
+}
+# A job waited for: its id may be another process's from here on, so the walk
+# no longer starts from it, and its group goes once nothing is left in it (an
+# id stays taken while a group of that number has a process).
+reaped() {
+  local x keep=()
+  for x in "${roots[@]}"; do [ "$x" = "$1" ] || keep+=("$x"); done
+  roots=("${keep[@]}")
+  ps -eo pgid= | awk -v g="$1" '$1 == g {f = 1} END {exit !f}' && return 0
+  keep=()
+  for x in "${groups[@]}"; do [ "$x" = "$1" ] || keep+=("$x"); done
+  groups=("${keep[@]}")
 }
 memory=
 trap 'rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
@@ -441,6 +456,7 @@ nextest_run() {
 # from outside is one without the file.
 tests_job() {
   local rc=0
+  watch_gate
   export TMPDIR=$cargo_tmp
   if [ "$nextest" = 0 ]; then
     cargo test --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/cargo" 2>&1 || rc=$?
@@ -492,6 +508,7 @@ shell_step="shellcheck and the shell tests"
 [ "$changed" = 0 ] || shell_step="shellcheck and the shell tests of the change"
 shell_job() {
   local rc=0
+  watch_gate
   export TMPDIR=$shell_tmp
   if [ "$changed" = 0 ]; then
     scripts/test.sh >"$tmp/shell" 2>&1 || rc=$?
@@ -503,6 +520,34 @@ shell_job() {
   [ "$rc" = 0 ] || { [ "$changed" = 1 ] && [ "$rc" = 3 ]; }
 }
 
+# A gate killed with its whole process group (a SIGKILL from a timeout or a
+# driver) would leave the jobs running, as each has a group of its own. So
+# each job starts a watcher that reads a pipe only this script writes to: the
+# read ends when this script is gone, however it ended, and the watcher then
+# ends the job's processes and its group. A job that ends first takes its
+# watcher with it.
+mkfifo "$tmp/alive"
+exec {alive_rw}<>"$tmp/alive"
+exec {alive_r}<"$tmp/alive"
+exec {alive_w}>"$tmp/alive"
+exec {alive_rw}>&-
+rm -f "$tmp/alive"
+watch_gate() { # a job's first step
+  local root=$BASHPID watcher
+  (
+    exec {alive_w}>&-
+    read -r -u "$alive_r" _
+    # Itself last, with the group: a kill of its own id would end the list.
+    me=$BASHPID
+    mapfile -t pids < <(job_pids "$root" | grep -vx "$me")
+    [ "${#pids[@]}" = 0 ] || kill -KILL "${pids[@]}"
+    kill -KILL 0
+  ) </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  exec {alive_w}>&- {alive_r}<&-
+  trap 'kill "$watcher" 2>/dev/null' EXIT
+}
+
 # The workspace's tests run with a TMPDIR of their own, which must be empty
 # after them.
 cargo_pid="" shell_pid="" cargo_tmp=$work/cargo-tmp
@@ -512,18 +557,21 @@ if has cargo && [ "$cargo_wanted" = 1 ] && runs "$cargo_step"; then
   mkdir -p "$cargo_tmp"
   tests_job </dev/null &
   cargo_pid=$!
-  groups+=("$cargo_pid")
+  groups+=("$cargo_pid") roots+=("$cargo_pid")
 fi
 if [ "$changed" = 0 ] || [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
   if runs "$shell_step"; then
     shell_job </dev/null &
     shell_pid=$!
-    groups+=("$shell_pid")
+    groups+=("$shell_pid") roots+=("$shell_pid")
   fi
 fi
 set +m
 if [ "$stop" = 1 ] && [ "${#groups[@]}" = 2 ]; then
-  wait -n "${groups[@]}" || end_groups
+  first="" rc=0
+  wait -n -p first "${groups[@]}" || rc=$?
+  [ -z "$first" ] || reaped "$first"
+  [ "$rc" = 0 ] || end_groups
 fi
 
 # A job without its status file was ended from outside. This script does that
@@ -541,6 +589,7 @@ unfinished() { # name status output-file
 if [ -n "$shell_pid" ]; then
   rc=0
   wait "$shell_pid" || rc=$?
+  reaped "$shell_pid"
   if [ ! -e "$tmp/shell.rc" ]; then
     unfinished "$shell_step" "$rc" "$tmp/shell"
   else
@@ -559,6 +608,7 @@ if [ "$cargo_wanted" = 0 ]; then
 elif [ -n "$cargo_pid" ]; then
   ended=0
   wait "$cargo_pid" || ended=$?
+  reaped "$cargo_pid"
   if [ ! -e "$tmp/cargo.rc" ]; then
     unfinished "$cargo_step" "$ended" "$tmp/cargo"
   else
@@ -633,8 +683,10 @@ elif ! has cargo; then
   echo "FAIL  $cargo_step (cargo is not installed)"
   failed=1
 fi
-# Both are done: their ids may be another process's from here on.
-groups=()
+# Both are done: their ids may be another process's from here on, and no
+# job is left to watch this script.
+groups=() roots=()
+exec {alive_w}>&- {alive_r}<&-
 if [ "$changed" = 1 ] && [ "${#nodes[@]}" = 0 ]; then
   echo "skip  the front page's tests (no test of the change)"
 elif [ "$changed" = 1 ] && has node; then

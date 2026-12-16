@@ -117,6 +117,21 @@ t_run "$gate --changed"
 t_eq "$t_rc" 1
 t_eq "$(kill -0 "$(cat "$T/orphan")" 2>/dev/null && echo alive)" ""
 
+t_case "a gate killed with its whole process group takes its jobs with it"
+fresh && touch "$T/on.slow" "$T/on.slowshell"
+running() { pgrep -f "^sleep 60$" -u "$(id -u)" -a | while read -r p _; do readlink "/proc/$p/cwd"; done | grep -cF "$tree"; }
+mkdir -p "$T/tmp"
+env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >"$T/killed.out" 2>&1 &
+gpid=$!
+for _ in $(seq 150); do [ "$(running)" = 2 ] && break; sleep 0.1; done
+t_eq "$(running)" 2
+exec 3>&2 2>/dev/null # bash's notice of the killed job
+kill -KILL -- "-$gpid"
+wait "$gpid"
+exec 2>&3 3>&-
+for _ in $(seq 50); do [ "$(running)" = 0 ] && break; sleep 0.1; done
+t_eq "$(running)" 0
+
 t_case "nextest runs the tests, with the count, the slowest and the documentation tests"
 fresh
 t_run "$gate"
