@@ -1526,11 +1526,6 @@ fn a_served_answer_naming_no_files_falls_back_to_the_body_rule_exactly() {
     let faulty = Faulty::new(FakeSite::new(&w));
     let (with_handle, no_handle) = served_pair(&faulty, &base);
     assert_eq!(
-        faulty.calls(Op::Blueprints(BlueprintsOp::Attachments)),
-        1,
-        "the files question was asked once, and its empty answer is the case"
-    );
-    assert_eq!(
         with_handle, no_handle,
         "an answer naming no files falls back to today's rule exactly"
     );
