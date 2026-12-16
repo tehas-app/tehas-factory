@@ -274,14 +274,17 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
     exit.func_wrap(
         "exit",
         |_: StoreContextMut<'_, Run<T>>, (status,): (Result<(), ()>,)| -> wasmtime::Result<()> {
-            // The code the run ended with, read from its status; the error
-            // ends the run as a Failed the door already names.
+            // The status has no payloads, so the code is read from its
+            // case alone: ok ends with 0, err with 1. An exit taken in
+            // the middle of the driver's call is an end before the
+            // answer: the run is Failed for having none, and says so in
+            // those words, with the code it named beside them.
             let code = match status {
                 Ok(()) => 0,
                 Err(()) => 1,
             };
             Err(wasmtime::format_err!(
-                "the run ended by exit with code {code}"
+                "the run ended by exit before answering, with code {code}"
             ))
         },
     )?;
@@ -289,7 +292,7 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
         "exit-with-code",
         |_: StoreContextMut<'_, Run<T>>, (code,): (u8,)| -> wasmtime::Result<()> {
             Err(wasmtime::format_err!(
-                "the run ended by exit with code {code}"
+                "the run ended by exit before answering, with code {code}"
             ))
         },
     )?;

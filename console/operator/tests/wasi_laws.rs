@@ -252,8 +252,29 @@ fn a_poll_of_one_pollable_answers_and_the_run_ends_clean() {
 fn the_exit_ends_the_run_by_its_code() {
     let words = ended(wasi_run(r#"{"trigger":"exit"}"#).0);
     assert!(
-        words.contains("the run ended by exit with code 2"),
+        words.contains("the run ended by exit before answering, with code 2"),
         "the exit is the run's named ending, with the code: {words}"
+    );
+}
+
+/// An exit taken in the middle of the driver's call is an end before
+/// the answer, said in those words, and the status tells the code: ok
+/// ends with 0 and err with 1, though the status itself carries no
+/// payload. A host that mapped both cases to one code, or that let the
+/// exit return, breaks one law or the other.
+#[test]
+fn an_exit_before_answering_is_named_and_carries_its_status_code() {
+    let (runs, _sink) = sink_run(r#"{"trigger":"x"}"#);
+    let words = ended(runs);
+    assert!(
+        words.contains("before answering") && words.contains("code 0"),
+        "the ok status did not end the run as its own code, before answering: {words}"
+    );
+    let (runs, _sink) = sink_run(r#"{"trigger":"r"}"#);
+    let words = ended(runs);
+    assert!(
+        words.contains("before answering") && words.contains("code 1"),
+        "the err status did not end the run as code 1, before answering: {words}"
     );
 }
 

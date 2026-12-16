@@ -17,6 +17,11 @@
 ;;           names the handle ready and `err` when it does not; a
 ;;           borrowed handle the host kept back would end the run in a
 ;;           trap instead of an answer.
+;;   "x":    `exit` with the ok status, in the middle of the call. The
+;;           run must end as a named ending saying it exited before
+;;           answering, with code 0; an answer here means the host let
+;;           the exit come back.
+;;   "r":    `exit` with the err status: the same ending, with code 1.
 
 (component
   (import "wasi:io/error@0.2.12" (instance $ioerror
@@ -52,6 +57,9 @@
   (import "wasi:cli/stdout@0.2.12" (instance $stdout
     (alias outer 1 $stream (type $t2))
     (export "get-stdout" (func (result (own $t2))))))
+
+  (import "wasi:cli/exit@0.2.12" (instance $exitface
+    (export "exit" (func (param "status" (result))))))
 
   (import "tehas:plugin/types@2.0.0" (instance $types
     (type $e (variant
@@ -100,6 +108,9 @@
   ;; The borrow list stands as its place and length; the answer list of
   ;; u32s is complex and returns through the trailing place.
   (core func $pollf (canon lower (func $poll "poll") (memory $mem) (realloc $realloc)))
+  ;; The status of an exit has no payloads: the core call carries its
+  ;; case alone, 0 for ok and 1 for err.
+  (core func $exitf (canon lower (func $exitface "exit")))
 
   (core module $Probe
     (import "host" "memory" (memory 2))
@@ -107,6 +118,7 @@
     (import "host" "write" (func $write (param i32 i32 i32 i32)))
     (import "host" "subscribe" (func $subscribe (param i32) (result i32)))
     (import "host" "poll" (func $pollf (param i32 i32 i32)))
+    (import "host" "exit" (func $exitf (param i32)))
 
     ;; The driver's `run`: the trigger's character at 12 of the ctx
     ;; picks the law; the answer's case, place and length stand at 16,
@@ -151,18 +163,31 @@
                   (local.set $text (i32.const 65000))
                   (local.set $size (i32.const 2)))))
             (else
-              ;; "many": two hundred writes of exactly 65536, the whole
-              ;; of what `check-write` answered, whatever the sink
-              ;; takes; the buffer is the zeros the memory starts with,
-              ;; so no line end ever comes.
-              (block $done
-                (loop $l
-                  (call $write (local.get $rep) (i32.const 2048) (i32.const 65536) (i32.const 16))
-                  (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                  (br_if $done (i32.ge_u (local.get $i) (i32.const 200)))
-                  (br $l)))
-              (local.set $text (i32.const 65000))
-              (local.set $size (i32.const 2))))))
+              (if (i32.eq (local.get $c) (i32.const 120))
+                (then
+                  ;; "x": exit(ok) in the middle of the call. The host
+                  ;; ends the run there; were it to come back, the run
+                  ;; would answer, and the law calls that out.
+                  (call $exitf (i32.const 0)))
+                (else
+                  (if (i32.eq (local.get $c) (i32.const 114))
+                    (then
+                      ;; "r": exit(err), the same ending with code 1.
+                      (call $exitf (i32.const 1)))
+                    (else
+                      ;; "many": two hundred writes of exactly 65536,
+                      ;; the whole of what `check-write` answered,
+                      ;; whatever the sink takes; the buffer is the
+                      ;; zeros the memory starts with, so no line end
+                      ;; ever comes.
+                      (block $done
+                        (loop $l
+                          (call $write (local.get $rep) (i32.const 2048) (i32.const 65536) (i32.const 16))
+                          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                          (br_if $done (i32.ge_u (local.get $i) (i32.const 200)))
+                          (br $l)))))
+                (local.set $text (i32.const 65000))
+                (local.set $size (i32.const 2))))))))
       (i32.store8 (i32.const 16) (i32.const 0))
       (i32.store (i32.const 20) (local.get $text))
       (i32.store (i32.const 24) (local.get $size))
@@ -174,7 +199,8 @@
       (export "get-stdout" (func $get-stdout))
       (export "write" (func $write))
       (export "subscribe" (func $subscribe))
-      (export "poll" (func $pollf))))))
+      (export "poll" (func $pollf))
+      (export "exit" (func $exitf))))))
 
   (func $x.run (param "ctx" string) (result (result string (error $error)))
     (canon lift (core func $probe "driver-run") (memory $mem) (realloc $realloc)))
