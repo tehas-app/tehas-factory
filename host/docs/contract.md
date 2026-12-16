@@ -1943,11 +1943,16 @@ above.
   by its name, with its `ty`. The list is closed, so an intent field it
   does not name is refused, and a method of no writes has no `intent`. A
   table of no `methods` holds as it did. A variable's `ty` is one of `number`,
-  `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `text(max)`,
+  `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `cursor`
+  (1 to 256 of `[A-Za-z0-9+/=_-]`), `text(max)`,
   `bool`, `id` (an opaque ASCII node id) and `list(ty)` of any of them,
   each with a `?` after it for a value that may be null. A variable's
-  `source` is `instance`, `argument` or `intent`, a field of the call's
-  typed intent.
+  `source` is `instance`, `argument`, `intent` or `adapter`: `instance`,
+  `argument` and `intent` are filled by the host, `intent` being a field
+  of the call's typed intent, and `adapter` is given by the component and
+  held to its type. A persisted route's variable is never `adapter` on a
+  mutation, and a write under a root takes the component's word in its
+  path only where the vetted entry's reach names the route as chosen.
 - `api/adapter-operations.schema.json`, an adapter's persisted GraphQL
   operations at `dist/operations.json`, ships in 2.1 on the same terms:
   frozen at 2.1.0 and only added to after it, its 6 fields on the surface

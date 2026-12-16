@@ -1,26 +1,27 @@
-//! An adapter's route table at `dist/routes.json` (#3301): mapping 1 of the
-//! adapter's port, as `api/adapter-routes.schema.json` describes it. The
-//! plugin renders it and its release carries it; the factory reads it only
-//! from the released package, by its vetted hash (#3345). Vetting reads it
-//! as data, every object closed, and holds it to the schema's words and
-//! patterns; a test holds this reader and the schema to the same samples.
-//! A field left out is absent, and a `null` is refused in every field, as
-//! the schema refuses it, and so is a port method or an intent field
-//! given twice, and a variable a route declares twice. A graphql route
-//! names a persisted operation of `dist/operations.json` (#3341), and
-//! `methods` lists each port method's
-//! routes; vetting holds the two files to each other. Beyond the schema,
-//! vetting refuses what the wasm gate holds back: a route of no persisted
-//! operation at the GraphQL endpoint, and a search route with free text
-//! besides one `q`, each read on the path decoded whole; a route of kind
-//! GraphQL that declares a query key; and a path that climbs above its
-//! root.
+//! An adapter's route table at `dist/routes.json` (#3301): mapping 1 of
+//! the adapter's port, as `api/adapter-routes.schema.json` describes it.
+//! The plugin renders it and its release carries it; the factory reads it
+//! only from the released package, by its vetted hash (#3345). Vetting
+//! reads it as data, every object closed, and holds it to the schema's
+//! words and patterns; a test holds this reader and the schema to the
+//! same samples. A field left out is absent, and a `null` is refused in
+//! every field, as the schema refuses it, and so is a port method or an
+//! intent field given twice, and a variable a route declares twice. A
+//! graphql route names a persisted operation of `dist/operations.json`
+//! (#3341), and `methods` lists each port method's routes; vetting holds
+//! the two files to each other. Beyond the schema, vetting refuses a route
+//! of kind GraphQL that declares a query key, a path that climbs above
+//! its root, and a write whose variables the component gives: the source
+//! word `adapter` stands on a read alone. Which path a route may take is
+//! no word of this file: it is the reach's, and the fit of a table inside
+//! its reach runs beside this read, in [`super::read_adapter`].
 //!
 //! `read`, private to core, runs every check vetting runs on the file and
 //! gives the table back as typed data, so vetting and the host read a
 //! table one way. The host reads an adapter's table and operations
 //! together through [`super::read_adapter`], which holds the two files to
-//! each other as vetting does, and reads a table no other way.
+//! each other as vetting does, fits them to the entry's reach, and reads
+//! a table no other way.
 
 use super::operations::OperationType;
 use serde::de::{self, MapAccess, Visitor};
@@ -48,7 +49,7 @@ pub const ROUTES: &str = "dist/routes.json";
 ///
 /// ```
 /// use tehas_core::plugin::dist::{read_adapter, routes::RouteTable};
-/// let a = read_adapter(b"{}", None).ok();
+/// let a = read_adapter(b"{}", None, None).ok();
 /// let t: Option<&RouteTable> = a.as_ref().map(|a| a.routes());
 /// assert_eq!(t, None);
 /// let _ = serde_json::from_slice::<serde_json::Value>(b"{}");
@@ -192,7 +193,13 @@ pub struct Variable {
 }
 
 words! {
-    /// Where a variable's value comes from, as the table names it.
+    /// Where a variable's value comes from, as the table names it. One
+    /// meaning everywhere: `instance`, `argument` and `intent` are filled
+    /// by the host, and `adapter` is given by the component and held to
+    /// its type. A rest route where the component gives the value says
+    /// `adapter`, never `argument`; `read` refuses a variable the
+    /// component gives on a write, and the fit refuses one in the path of
+    /// a write under a root that the reach's `chosen` does not name.
     pub enum Source, read as SourceWord in "lowercase" {
         /// The host's instance, such as its repository.
         Instance,
@@ -202,6 +209,21 @@ words! {
         Intent,
         /// The component gives it, held to its type. Never on a write.
         Adapter,
+    }
+}
+
+impl Source {
+    /// The word this source is read as. A test holds the words of every
+    /// variant to the enum of `api/adapter-routes.schema.json`: schema
+    /// and reader name one vocabulary. The match is exhaustive on
+    /// purpose: a new variant stops the build until its word joins it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Instance => "instance",
+            Self::Argument => "argument",
+            Self::Intent => "intent",
+            Self::Adapter => "adapter",
+        }
     }
 }
 
@@ -430,13 +452,23 @@ fn ty(s: &str) -> bool {
     }
     matches!(
         s,
-        "number" | "bigid" | "sha" | "ref" | "tag" | "label" | "login" | "datetime" | "bool" | "id"
+        "number"
+            | "bigid"
+            | "sha"
+            | "ref"
+            | "tag"
+            | "label"
+            | "login"
+            | "datetime"
+            | "bool"
+            | "cursor"
+            | "id"
     )
 }
 
 /// `s` percent-decoded where a `%` is followed by two hex digits; any
-/// other byte is kept.
-fn decoded(s: &str) -> String {
+/// other byte is kept. Shared with the fit beside it.
+pub fn decoded(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -461,8 +493,9 @@ fn decoded(s: &str) -> String {
 
 /// Whether segment `s` names `word` in any case: `word`, then nothing or
 /// a character no name holds, such as `;`. A copy of the wasm gate's test,
-/// which core cannot reach.
-fn names(s: &str, word: &str) -> bool {
+/// which core cannot reach. Shared with the fit beside it, which asks it
+/// of the reach's persisted word.
+pub fn names(s: &str, word: &str) -> bool {
     s.get(..word.len())
         .is_some_and(|h| h.eq_ignore_ascii_case(word))
         && !s[word.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -473,8 +506,9 @@ fn names(s: &str, word: &str) -> bool {
 /// `.` dropped and each `..` taking back the segment before it, and the
 /// empty segments at the end dropped. None when a `..` climbs above the
 /// root. A private copy for core: the gate itself refuses an escaped `/`
-/// and any dot segment outright.
-fn plain_segments(path: &str) -> Option<Vec<String>> {
+/// and any dot segment outright. Shared with the fit beside it, which
+/// reads a route's path as the gate would.
+pub fn plain_segments(path: &str) -> Option<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for s in decoded(path).split('/').skip(1) {
         match s {
@@ -491,49 +525,38 @@ fn plain_segments(path: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Whether a key's type is free text: `text(max)`, alone, in a list or
-/// with a `?`.
-fn free_text(ty: &str) -> bool {
-    let ty = ty.to_ascii_lowercase();
-    let ty = ty.strip_prefix("list(").unwrap_or(&ty);
-    ty.starts_with("text(")
-}
-
-/// Whether query key `k` of ty word `ty` is one of the two words of a
-/// search's order, `sort` and `order`, of a text. The gate holds each of
-/// them, at a request, to its own words: a search may order by the time
-/// it was made or last changed, and up or down.
-fn order_words(k: &str, ty: &str) -> bool {
-    matches!(k, "sort" | "order") && free_text(ty)
-}
-
-/// Why route `r` would send what the wasm gate holds back: a route of no
-/// persisted operation at the GraphQL endpoint, a route of kind GraphQL
-/// that declares a query key, a search route with free text the search
-/// rule does not hold and that is no word of the order, or a path of any
-/// kind that climbs above its root. Its filled `q` stays the gate's.
+/// Why route `r` would send what the load holds back: a path of any kind
+/// that climbs above its root, or a route of kind GraphQL that declares a
+/// query key. Which path a route may take, and which keys a search route
+/// takes, are the reach's and the gate's, read on the path decoded whole;
+/// the reader of a table names no path word of its own.
 fn unheld(r: &Route) -> Option<&'static str> {
-    let segments = match r.path.as_deref().map(plain_segments) {
-        Some(None) => return Some("a route's path climbs above its root"),
-        Some(Some(s)) => s,
-        None => Vec::new(),
-    };
-    if r.kind == RouteKind::Graphql {
-        return (!r.keys.is_empty()).then_some("a route of kind GraphQL takes no query key");
+    if r.path
+        .as_deref()
+        .is_some_and(|p| plain_segments(p).is_none())
+    {
+        return Some("a route's path climbs above its root");
     }
-    if segments.last().is_some_and(|s| names(s, "graphql")) {
-        return Some(
-            "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint",
-        );
-    }
-    let held = |(n, (k, ty)): (usize, &(String, String))| {
-        (k == "q" || order_words(k, ty) || !(free_text(ty) || k.eq_ignore_ascii_case("q")))
-            && !r.keys[..n].iter().any(|(j, _)| j == k)
-    };
-    if segments.iter().any(|s| names(s, "search")) && !r.keys.iter().enumerate().all(held) {
-        return Some("a search route takes no free text but one q, and each key once");
+    if r.kind == RouteKind::Graphql && !r.keys.is_empty() {
+        return Some("a route of kind GraphQL takes no query key");
     }
     None
+}
+
+/// Whether route `r` changes what the supplier holds: a mutation, or a
+/// route of no persisted operation that asks by a write method. A sink
+/// asks by none and writes as its method says. The fit reads it for the
+/// laws of the write path, and the host for the ports that read.
+pub fn writes(r: &Route) -> bool {
+    match r.kind {
+        RouteKind::Graphql => r.op_type == Some(OperationType::Mutation),
+        _ => r.method.is_some_and(|m| {
+            matches!(
+                m,
+                Method::Post | Method::Patch | Method::Put | Method::Delete
+            )
+        }),
+    }
 }
 
 /// Why `bytes` is not a route table of mapping 1, or None when it is.
@@ -613,6 +636,21 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         }
         if let Some(why) = unheld(r) {
             return Err(why.to_string());
+        }
+        // The fourth source word holds its one meaning: the component
+        // gives a value, held to its type. A persisted route answers by
+        // its document alone, so the component gives no value there on a
+        // mutation: what a write of no persisted operation puts in its
+        // path is the fit's law, read beside the reach that names the
+        // chosen writes.
+        if r.kind == RouteKind::Graphql
+            && writes(r)
+            && r.variables.iter().any(|v| v.source == Source::Adapter)
+        {
+            return Err(format!(
+                "{}: the component gives no value on a mutation",
+                super::super::shown(&r.operation, true)
+            ));
         }
     }
     for (name, m) in t.methods.iter().flatten() {
@@ -783,6 +821,47 @@ mod tests {
         assert_eq!(got.methods, None);
         assert_eq!(got.routes[2].op_type, None);
         assert_eq!(got.routes[0].variables[0].source, Source::Intent);
+    }
+
+    /// The schema's enumeration of a variable's source and the reader's
+    /// variants name one vocabulary: the lists are equal word for word,
+    /// every word of the schema reads as the variant it names, and no
+    /// other word reads. The component's word, `adapter`, is pinned here
+    /// as much as the three the host fills.
+    #[test]
+    fn the_schema_names_the_sources_the_reader_reads() {
+        let schema = api("adapter-routes.schema.json");
+        let at = "/properties/routes/items/properties/variables/items/properties/source/enum";
+        let words: Vec<&str> = schema
+            .pointer(at)
+            .expect("the schema enumerates a variable's source")
+            .as_array()
+            .expect("the enumeration is a list")
+            .iter()
+            .map(|w| w.as_str().expect("the enumeration holds words"))
+            .collect();
+        let read: Vec<&str> = [
+            Source::Instance,
+            Source::Argument,
+            Source::Intent,
+            Source::Adapter,
+        ]
+        .into_iter()
+        .map(Source::word)
+        .collect();
+        assert_eq!(words, read, "schema and reader name one vocabulary");
+        // Every word of the schema reads as a table's variable, and no
+        // word outside it does.
+        for word in words.iter().chain(std::iter::once(&"component")) {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][0]["variables"][0]["source"] = json!(word);
+            let held = refused(t.to_string().as_bytes());
+            if *word == "component" {
+                assert!(held.is_some(), "the reader took a source of no variant");
+            } else {
+                assert_eq!(held, None, "the reader refused its own word {word}");
+            }
+        }
     }
 
     /// Each change the schema refuses, the reader refuses too, and the
@@ -1031,10 +1110,13 @@ mod tests {
             "login",
             "datetime",
             "bool",
+            "cursor",
             "id",
             "text(1)",
             "text(4294967295)",
             "number?",
+            "cursor?",
+            "list(cursor)",
             "list(label)",
             "list(label?)",
             "list(id)?",
@@ -1094,10 +1176,6 @@ mod tests {
         refused(t.to_string().as_bytes())
     }
 
-    const ENDPOINT: &str =
-        "only a route of kind GraphQL, of a persisted operation, sends to the GraphQL endpoint";
-    const SEARCH: &str = "a search route takes no free text but one q, and each key once";
-
     /// The path of the sample's route of kind GraphQL.
     fn endpoint() -> String {
         api("adapter-routes.sample.json")["routes"][2]["path"]
@@ -1106,47 +1184,121 @@ mod tests {
             .to_string()
     }
 
+    /// The reader of a table names no path word of its own: which path
+    /// takes which place, and which keys a search route takes, are the
+    /// reach's and the gate's, read with the entry's words. A table of
+    /// the sample's shape loads whatever its paths and keys say; the fit
+    /// beside the read refuses one that strays from the reach.
     #[test]
-    fn a_plain_route_at_the_graphql_endpoint_is_refused() {
-        let no_keys: &[(&str, &str)] = &[];
-        for path in [
-            endpoint(),
-            "/GraphQL/".to_string(),
-            "/%67raphql".to_string(),
-            "/%47RAPHQL".to_string(),
-            format!("{};x", endpoint()),
-            format!("/api{}", endpoint()),
-        ] {
-            assert_eq!(rest_at(&path, no_keys).as_deref(), Some(ENDPOINT), "{path}");
-        }
-    }
-
-    #[test]
-    fn a_sink_at_the_graphql_endpoint_is_refused() {
-        let mut t = api("adapter-routes.sample.json");
-        t["routes"][1]["path"] = json!(endpoint());
-        assert_eq!(refused(t.to_string().as_bytes()).as_deref(), Some(ENDPOINT));
-    }
-
-    #[test]
-    fn a_graphql_route_at_the_graphql_endpoint_and_routes_beside_it_pass() {
+    fn the_reader_names_no_path_word_of_its_own() {
         let mut t = api("adapter-routes.sample.json");
         for path in [
             endpoint(),
             "/GraphQL/".to_string(),
             "/%67raphql".to_string(),
+            "/items/{owner}/{number}".to_string(),
         ] {
             t["routes"][2]["path"] = json!(path);
             assert_eq!(refused(t.to_string().as_bytes()), None, "{path}");
         }
+        let free = &[("q", "text(256)"), ("title", "text(10)")];
         for path in [
+            "/search/issues".to_string(),
             format!("{}x", endpoint()),
-            format!("{}_x", endpoint()),
             format!("{}/x", endpoint()),
-            "/items/{owner}/{number}".to_string(),
+            "/GraphQL/".to_string(),
+            format!("/api{}", endpoint()),
         ] {
-            assert_eq!(rest_at(&path, &[]), None, "{path}");
+            assert_eq!(rest_at(&path, free), None, "{path}");
+            assert_eq!(rest_at(&path, &[]), None, "{path} of no key");
         }
+        // A sink at any path passes the reader too: the fit is the one
+        // that must find it a root, a row, or an origin of no credential.
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][1]["path"] = json!(endpoint());
+        assert_eq!(refused(t.to_string().as_bytes()), None);
+    }
+
+    /// The vocabulary of the source column is one: every word of the
+    /// schema's enum is a variant of the reader, and every variant's word
+    /// is in the schema. `adapter` is a word of both, and the fourth.
+    #[test]
+    fn the_source_words_of_the_schema_are_the_readers() {
+        use super::Source;
+        let schema = api("adapter-routes.schema.json");
+        let listed: Vec<String> = schema
+            .pointer("/properties/routes/items/properties/variables/items/properties/source/enum")
+            .expect("the schema lists its source words")
+            .as_array()
+            .expect("the list is one")
+            .iter()
+            .map(|w| w.as_str().expect("a word").to_string())
+            .collect();
+        let variants = [
+            Source::Instance,
+            Source::Argument,
+            Source::Intent,
+            Source::Adapter,
+        ];
+        let words: Vec<String> = variants.iter().map(|v| v.word().to_string()).collect();
+        assert_eq!(listed, words, "schema and reader name one vocabulary");
+        for word in &listed {
+            // The reader reads each schema word, and reads it as the
+            // variant whose word it is.
+            let read: super::SourceWord =
+                serde_json::from_value(json!(word)).expect("the reader takes the schema word");
+            assert_eq!(Source::from(read).word(), word, "{word}");
+        }
+    }
+
+    /// The fourth word's discipline, held where every reader of the
+    /// table passes: a persisted route answers by its document alone, so
+    /// the component gives no value there on a mutation. A route of no
+    /// persisted operation loads with the component's word in its path:
+    /// which writes may carry it is the fit's law, read beside the reach
+    /// that names the chosen writes, and the table_tests hold it.
+    #[test]
+    fn the_component_gives_no_value_on_a_mutation() {
+        // The sample's read of kind rest, of method GET, already names a
+        // variable: `adapter` on it loads, and so does a sink that asks
+        // by no method of its own.
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["variables"][0]["source"] = json!("adapter");
+        assert_eq!(refused(t.to_string().as_bytes()), None, "adapter on a read");
+        for route in [0, 1] {
+            // The sample's read, and its sink: each made a write by POST
+            // with a variable the component gives. The reader loads
+            // them: it names no path word, and the fit is the one that
+            // knows the chosen list.
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][route]["method"] = json!("POST");
+            t["routes"][route]["variables"] =
+                json!([{"name": "item", "ty": "number", "source": "adapter"}]);
+            assert_eq!(
+                refused(t.to_string().as_bytes()),
+                None,
+                "route {route} of the component's word"
+            );
+        }
+        // The persisted write, the sample's own document made a mutation,
+        // is refused with a variable the component gives and loads with
+        // the call's own.
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][2]["type"] = json!("mutation");
+        t["routes"][2]["variables"] =
+            json!([{"name": "number", "ty": "number?", "source": "adapter"}]);
+        let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("the component gives no value on a mutation"),
+            "{why}"
+        );
+        t["routes"][2]["variables"] =
+            json!([{"name": "number", "ty": "number?", "source": "argument"}]);
+        assert_eq!(
+            refused(t.to_string().as_bytes()),
+            None,
+            "a mutation of the call's argument"
+        );
     }
 
     /// A route of kind GraphQL sends a persisted operation, its text and
@@ -1184,116 +1336,44 @@ mod tests {
     }
 
     #[test]
-    fn a_search_route_with_a_text_key_besides_q_is_refused() {
-        let cases: &[&[(&str, &str)]] = &[
-            &[("q", "text(256)"), ("state", "text(10)")],
-            &[("q", "text(256)"), ("title", "text(10)?")],
-            &[("q", "text(256)"), ("labels", "list(text(10))")],
-            &[("title", "text(10)")],
-        ];
-        for keys in cases {
-            assert_eq!(
-                rest_at("/search/issues", keys).as_deref(),
-                Some(SEARCH),
-                "{keys:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_search_route_with_q_in_another_case_is_refused() {
-        let cases: &[&[(&str, &str)]] = &[&[("Q", "text(256)")], &[("Q", "number")]];
-        for keys in cases {
-            assert_eq!(
-                rest_at("/search/issues", keys).as_deref(),
-                Some(SEARCH),
-                "{keys:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_search_route_with_a_key_given_twice_is_refused() {
-        let cases: &[&[(&str, &str)]] = &[
-            &[("q", "text(256)"), ("q", "text(256)")],
-            &[("q", "text(256)"), ("page", "number"), ("page", "number")],
-        ];
-        for keys in cases {
-            assert_eq!(
-                rest_at("/search/issues", keys).as_deref(),
-                Some(SEARCH),
-                "{keys:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_search_segment_in_any_spelling_is_a_search() {
-        let keys = &[("q", "text(256)"), ("title", "text(10)")];
-        for path in [
-            "/search;x/issues",
-            "/Search/issues",
-            "/%73earch/issues",
-            "/api/v3/SEARCH/issues/",
-        ] {
-            assert_eq!(rest_at(path, keys).as_deref(), Some(SEARCH), "{path}");
-        }
-    }
-
-    #[test]
-    fn a_search_route_with_only_q_and_routes_of_no_search_pass() {
+    fn a_search_route_takes_whatever_keys_the_table_gives_it() {
+        // The reader names no search word: which keys a search row takes,
+        // and the one `q` among them, are the reach's and the gate's.
         let cases: &[&[(&str, &str)]] = &[
             &[("q", "text(256)")],
-            &[
-                ("q", "text(256)"),
-                ("page", "number"),
-                ("per_page", "number"),
-            ],
+            &[("q", "text(256)"), ("state", "text(10)")],
+            &[("q", "text(256)"), ("Q", "number")],
+            &[("q", "text(256)"), ("page", "number"), ("page", "number")],
+            &[("title", "text(10)")],
             &[],
         ];
         for keys in cases {
             assert_eq!(rest_at("/search/issues", keys), None, "{keys:?}");
-        }
-        let text = &[("title", "text(10)"), ("Q", "number")];
-        for path in [
-            "/items/{owner}/{name}/notes",
-            "/searches/issues",
-            "/research",
-        ] {
-            assert_eq!(rest_at(path, text), None, "{path}");
         }
     }
 
     const CLIMB: &str = "a route's path climbs above its root";
 
     /// The path read whole: decoded, its `.` dropped and each `..` taken
-    /// back, then split, so an escaped `/` or a step up hides no segment.
+    /// back, then split, so an escaped `/` hides no segment. The fit
+    /// reads a route's path the same whole way, so an escape names no
+    /// word of the reach plain that the path did not carry; the reader of
+    /// the file loads them all.
     #[test]
-    fn an_escaped_slash_or_a_step_up_hides_no_endpoint() {
+    fn an_escaped_slash_hides_nothing_from_the_readers() {
         let word = &endpoint()[1..];
         for path in [
             format!("/%2F{word}"),
             format!("/%2f{word}"),
             format!("/x/..%2F{word}"),
-            format!("/x/y/%2E%2E/..%2F{word}"),
+            "/x/..%2Fsearch/issues".to_string(),
+            "/%2Fsearch/issues".to_string(),
+            "/x/%2e/..%2fsearch".to_string(),
             format!("{}/.", endpoint()),
             format!("{}/%2e/", endpoint()),
             format!("{}/x/..", endpoint()),
         ] {
-            assert_eq!(rest_at(&path, &[]).as_deref(), Some(ENDPOINT), "{path}");
-        }
-    }
-
-    #[test]
-    fn an_escaped_slash_or_a_step_up_hides_no_search() {
-        let keys = &[("q", "text(256)"), ("title", "text(10)")];
-        for path in [
-            "/x/..%2Fsearch/issues",
-            "/a/%2E%2E/%2Fsearch/issues",
-            "/%2Fsearch/issues",
-            "/x/%2e/..%2fsearch",
-        ] {
-            assert_eq!(rest_at(path, keys).as_deref(), Some(SEARCH), "{path}");
+            assert_eq!(rest_at(&path, &[("q", "text(256)")]), None, "{path}");
         }
     }
 

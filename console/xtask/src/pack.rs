@@ -620,7 +620,7 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         let Ok(operations) = fs::read(at(&a.operations)) else {
             return fail(1, format!("cannot read {}", a.operations));
         };
-        if let Err(why) = tehas_core::plugin::dist::read_adapter(&routes, Some(&operations)) {
+        if let Err(why) = tehas_core::plugin::dist::read_adapter(&routes, Some(&operations), None) {
             return fail(1, format!("{} is refused: {why}", a.operations));
         }
     }
