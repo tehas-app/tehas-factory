@@ -44,9 +44,8 @@ use tehas_ports::{
 
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use crate::http::wire::{Cause, Keys, Stamp};
-use crate::shim::BotId;
 use crate::typed::{decode, encode};
+use crate::words::{Cause, Keys, Stamp};
 
 /// One served connection's token desk: the gate's keys while a call of
 /// the connection is in flight, and nothing outside one.
@@ -85,6 +84,11 @@ const WATCHED: usize = 64;
 /// The least time an owed renewal answer is read for as its call ends,
 /// though it was due before: one already come in whole is read then.
 const SETTLE_FLOOR: Duration = Duration::from_millis(100);
+
+/// A token with less than this left is renewed before it is sent. 10.4,
+/// as the adapter host's caps say: the desk's window and the gate's caps
+/// read this one constant.
+pub const RENEW: Duration = Duration::from_secs(540);
 
 /// The links a board call carries (10.2): which blueprints each ticket's
 /// approval covers, as the caller's store records them. The host joins a
@@ -546,6 +550,21 @@ impl Desk {
     /// every read is `Unread(Inconsistent)`.
     pub fn links(&self) -> Arc<dyn Links> {
         Arc::new(DeskLinks(self.clone()))
+    }
+}
+
+/// Where the shim reads the factory's own account id, the bot id, as a
+/// handle opens: the caller's word for the call in flight. A bot whose id
+/// it is reads as `Ours` on that handle, and nothing else does; None
+/// makes no account ours (`cross::from::account`).
+pub trait BotId: Send + Sync {
+    fn bot_id(&self) -> Option<NonZeroU64>;
+}
+
+/// A bot id given outright, the same for every handle.
+impl BotId for Option<NonZeroU64> {
+    fn bot_id(&self) -> Option<NonZeroU64> {
+        *self
     }
 }
 
