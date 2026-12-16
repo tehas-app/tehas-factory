@@ -907,13 +907,26 @@ pub fn audit(bytes: &[u8], component: bool) -> Vec<String> {
     }
     let mut out: Vec<String> = Vec::new();
     let mut named = false;
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.expect("validated above") {
+    // Nothing parses after it has validated, but bytes off a wire are
+    // refused with a word on any reading, never with a panic of the
+    // door's own thread.
+    'parse: for payload in Parser::new(0).parse_all(bytes) {
+        let Ok(payload) = payload else {
+            out.push("does not parse after validating".to_string());
+            break 'parse;
+        };
+        match payload {
             Payload::ImportSection(s) => {
                 for group in s {
-                    let group = group.expect("validated above");
+                    let Ok(group) = group else {
+                        out.push("does not parse after validating".to_string());
+                        break 'parse;
+                    };
                     for one in group {
-                        let (_, i) = one.expect("validated above");
+                        let Ok((_, i)) = one else {
+                            out.push("does not parse after validating".to_string());
+                            break 'parse;
+                        };
                         let held = (i.module == "env" && i.name == "abort")
                             || (i.module == WASI && WASI_CALLS.contains(&i.name));
                         if !held {
@@ -947,8 +960,16 @@ pub fn audit(bytes: &[u8], component: bool) -> Vec<String> {
                     }
                 }
             }
-            Payload::CustomSection(c) if c.name() == "name" => {
-                named = true;
+            // Read by bytes: the reader's own name is text, and a
+            // section named in no UTF-8 text is a module without a
+            // name section, not a panic on a reader of it.
+            Payload::CustomSection(c) => {
+                let at = c.range().start as usize..c.data_offset() as usize;
+                let head = bytes.get(at);
+                if matches!(head, Some(head) if head.split_first() == Some((&4, b"name".as_slice())))
+                {
+                    named = true;
+                }
             }
             _ => {}
         }
@@ -989,4 +1010,30 @@ fn declared_memory(bytes: &[u8]) -> usize {
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audit;
+
+    /// The audit answers any bytes at all with a word, never a panic.
+    /// These are the shapes that reach it from a wire: a custom section
+    /// whose name is no UTF-8 text, a component's header where a module
+    /// was sent, a section cut short, and bytes that are no module.
+    /// The name is read by bytes and the parse is answered with words;
+    /// whatever the validator catches first, the audit's own reading
+    /// falls on none of it.
+    #[test]
+    fn the_audit_answers_any_bytes_with_a_word_and_never_a_panic() {
+        for bytes in [
+            b"\0asm\x01\0\0\0\x00\x02\x01\xff".as_slice(),
+            b"\0asm\x0d\0\x01\0".as_slice(),
+            b"\0asm\x01\0\0\0\x00\x05\x04n".as_slice(),
+            b"nonsense".as_slice(),
+            b"".as_slice(),
+        ] {
+            let whys = audit(bytes, false);
+            assert!(!whys.is_empty(), "the audit answered nothing for {bytes:?}");
+        }
+    }
 }
