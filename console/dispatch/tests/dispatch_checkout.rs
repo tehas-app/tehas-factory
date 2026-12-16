@@ -379,12 +379,13 @@ fn with_the_ghost_on_the_list_an_edit_by_no_account_in_the_history_is_not_approv
 // The GitHub adapter's recorded answer of a body's history, through the
 // poll's wiring to the holds: an edit after the label by a bot that is not
 // the factory's by its id holds the issue, and a label after every edit is
-// not held.
+// not held. The corpus stands in the adapter package's recorded fixtures
+// since the move brought the recordings together there.
 #[test]
 fn a_recorded_body_history_reads_through_the_adapter_to_the_holds() {
     let at = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../github/tests/recorded/edits/site/issue-7.json"
+        "/../adapter/tests/fixtures/recorded/edits/site/issue-7.json"
     );
     let issue: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
     for (label, held) in [
