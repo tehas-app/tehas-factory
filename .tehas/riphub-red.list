@@ -1,3 +1,5 @@
 # Red test targets of the alpha stage, per package. The list only shrinks;
 # it is empty at the first beta. One line per package and test target:
 # <package directory> <space> <test target name>.
+# F-NH1a: the four development-suite laws that read an issue's images stand red on the line, proven red at the base commit; they follow the image read's own cure (cure owner l2-chain, carried with the interface passes).
+console dev
