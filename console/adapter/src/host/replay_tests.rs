@@ -37,7 +37,7 @@ const COPIED: [(&str, &str); 3] = [
     ),
     (
         ROUTES,
-        "658fff111cce58b4705e5a9e9e2c1a2590a1244d59d7e8fbc1a6ec2a50bd7f6c",
+        "bbffb84969f118e109a6c0c55970fd69742c9e511b54056e66b8ae0fedebc48c",
     ),
     (
         OPERATIONS,
