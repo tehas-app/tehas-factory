@@ -426,3 +426,9 @@ field vetted-list.plugins[].vetted.token_shapes
 field vetted-list.plugins[].vetted.token_shapes[].least
 field vetted-list.plugins[].vetted.token_shapes[].prefix
 field vetted-list.plugins[].vetted.token_shapes[].rest
+field remote-token.plugins[].identity.token_shapes[].exact
+field remote-token.plugins[].identity.token_shapes[].prefix
+field remote-token.plugins[].identity.token_shapes[].rest
+field vetted-list.plugins[].vetted.token_shapes[].exact
+field vetted-list.plugins[].vetted.token_shapes[].prefix
+field vetted-list.plugins[].vetted.token_shapes[].rest
