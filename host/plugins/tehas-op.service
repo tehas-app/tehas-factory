@@ -28,6 +28,11 @@ StandardOutput=journal
 StandardError=journal
 # The one account that may ask.
 Environment=TEHAS_OPERATOR_LOGIN_UID=@UID@
+# The instance's cap on a component ask, rendered by bootstrap.sh from the
+# setting of the same name: the poll that sends an ask and the door that
+# reads one must read it as one, so an ask the parts let through always
+# reaches the door whole.
+Environment=TEHAS_PLUGIN_COMPONENT_MAX=@COMPONENT_MAX@
 Restart=on-failure
 # 78 is the door's stop for a setting it cannot read, first of them the
 # socket it is given on its standard input: a restart would meet the same

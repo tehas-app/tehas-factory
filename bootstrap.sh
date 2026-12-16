@@ -534,6 +534,12 @@ plug_id=""
 # The instance's repository, as --repo gives it: what the adapter host's unit
 # carries as TEHAS_REPO. Without --repo, the one the installed unit carries.
 plug_repo="" plug_repo_why=""
+# The instance's cap on a component ask, as --component-max gives it: what
+# the door's unit carries as TEHAS_PLUGIN_COMPONENT_MAX, so the door reads
+# asks at the bound the poll writes them with. Without the option, the one
+# the installed unit carries; with no unit line either, the default of the
+# setting, 33554432.
+plug_cap="" plug_cap_given=0
 # Whether the run is the installer's root part. It may meet a host that has
 # an instance and no adapter host unit to read a repository from, and its own
 # --repo names the place of the releases, not the instance's: with no
@@ -677,6 +683,46 @@ plugin_unit_upstream() { # <id>
     upstream_shaped "$plug_up" && pins_shaped "$plug_up_spki" && cred_path_shaped "$plug_up_cert" && cred_path_shaped "$plug_up_key"; }; then
     die "$f does not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept: $fix"
   fi
+}
+
+# The cap on a component ask, in bytes: a whole number of mebibytes from
+# 1 MiB to 64 MiB. The form is the settings rule ComponentMax
+# (console/core/src/settings/rules.rs): digits alone, no sign and no
+# leading zero, so a rendered unit line holds the number and nothing else.
+plug_cap_shaped() { # <bytes>
+  [[ $1 =~ ^[1-9][0-9]*$ ]] && (($1 >= 1048576 && $1 <= 67108864 && $1 % 1048576 == 0))
+}
+
+# Takes the cap --component-max gives, refused before anything is read or
+# written when it names no cap.
+plugin_cap() { # <bytes>
+  plug_cap_shaped "$1" ||
+    die "--component-max takes $(printf %q "$1"): expected a whole number of bytes that is a whole number of mebibytes, from 1 MiB to 64 MiB; nothing was changed"
+  plug_cap=$1
+  plug_cap_given=1
+}
+
+# The cap the installed door unit of <id> carries, for a run that names
+# none, as the upstream and the repository are kept. A unit of no line yet
+# is one of before the cap: the default of the setting stands.
+plugin_unit_cap() { # <id>
+  local f line n=0
+  f=$(plugin_unit_path op.service "$1")
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ ! -f "$f" ] || ! root_only "$f"; then
+    die "$f is not a regular file of root's that no one else writes, so its cap is not kept: run sudo ./bootstrap.sh plugins <user> with --component-max; nothing was changed"
+  fi
+  while IFS= read -r line; do
+    case $line in
+      Environment=TEHAS_PLUGIN_COMPONENT_MAX=*)
+        line=${line##*=}
+        n=$((n + 1))
+        plug_cap_shaped "$line" ||
+          die "$f does not carry a component cap of the form bootstrap.sh writes: run sudo ./bootstrap.sh plugins <user> with --component-max; nothing was changed"
+        plug_cap=$line ;;
+    esac
+  done <"$f"
+  [ "$n" -le 1 ] || die "$f names the component cap twice, so its cap is not kept: nothing was changed"
 }
 
 # Takes the repository --repo gives, refused before anything is read or
@@ -863,7 +909,8 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
     up="s|^@UPSTREAM@\$|Environment=TEHAS_ADAPTER_UPSTREAM=$plug_up\\nEnvironment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$plug_up_spki\"\\nLoadCredential=upstream-cert:$plug_up_cert\\nLoadCredential=upstream-key:$plug_up_key|"
   fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
-    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" -e "$up" "$1"
+    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" \
+    -e "s|@COMPONENT_MAX@|${plug_cap:-33554432}|g" -e "$tmpfs" -e "$up" "$1"
 }
 
 plugin_rule_text() { # <id> <login> <instance>
@@ -1209,6 +1256,9 @@ plugin_plan() { # <user>
   # kept, as the repository is. A run that left the adapter host out reads
   # no upstream: it writes no unit and no drop ins either way.
   [ -n "$up_opts" ] || [ "$plug_no_ad" = 1 ] || plugin_unit_upstream "$plug_id"
+  # Without a cap option, the cap the installed door unit carries is kept,
+  # as the upstream is: the door and the poll must read the one number.
+  [ "$plug_cap_given" = 1 ] || plugin_unit_cap "$plug_id"
   upstream_sources
 }
 
@@ -1354,12 +1404,13 @@ plugin_apply() { # <user>
 
 do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream options>]
   local user=${1:-} move=() repo=()
-  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>] $up_usage"
+  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--component-max <bytes>] [--move <id> <path>] $up_usage"
   [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --repo) [ "$#" -ge 2 ] && [ "${#repo[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
+      --component-max) [ "$#" -ge 2 ] && [ "$plug_cap_given" = 0 ] || { echo "$usage" >&2; exit 64; }; plugin_cap "$2"; shift 2 ;;
       --move) [ "$#" -ge 3 ] && [ "${#move[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
       --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key)
         if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi

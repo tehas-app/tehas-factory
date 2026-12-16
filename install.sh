@@ -611,6 +611,29 @@ upstream_check() {
 }
 upstream_check
 
+# The door's unit must carry the instance's cap on a component ask, or the
+# default when the instance names none: the poll writes asks at the setting
+# and the door reads them at its unit line, and an ask the parts let through
+# has to reach the door whole. No record or no unit: no check.
+door_cap_check() {
+  local rid="" unit line cap_have=""
+  plugin_rid
+  unit=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-op-$rid.service
+  [ -n "$rid" ] && [ -f "$unit" ] || return 0
+  while IFS= read -r line; do
+    case $line in
+      Environment=TEHAS_PLUGIN_COMPONENT_MAX=*) cap_have=${line##*=} ;;
+    esac
+  done <"$unit" ||
+    { echo "tehas: $unit cannot be read, so its component cap cannot be checked; nothing was installed" >&2; exit 78; }
+  [ "$cap_have" = "${TEHAS_PLUGIN_COMPONENT_MAX:-}" ] ||
+    {
+      echo "tehas: TEHAS_PLUGIN_COMPONENT_MAX is ${cap_have:-none} on $unit and ${TEHAS_PLUGIN_COMPONENT_MAX:-none} in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max ${TEHAS_PLUGIN_COMPONENT_MAX:-33554432}; nothing was installed" >&2
+      exit 78
+    }
+}
+door_cap_check
+
 # The paths under the home's state/ that more than one line here names, each
 # written once, after the home is settled. Home (console/core/src/home.rs)
 # owns the layout; no console verb prints its paths, so they are written here.

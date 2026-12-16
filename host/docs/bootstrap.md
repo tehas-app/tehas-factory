@@ -220,6 +220,17 @@ instance's `TEHAS_REPO` filled in. A renamed repository means running
 `plugins` again with the new name; the unit is written again and restarted
 if it runs.
 
+`--component-max` names the instance's cap on a component ask, in bytes: a
+whole number of mebibytes from 1 MiB to 64 MiB, the rule the setting
+`TEHAS_PLUGIN_COMPONENT_MAX` holds. The door's unit carries it as
+`Environment=TEHAS_PLUGIN_COMPONENT_MAX=<bytes>`: the poll that sends an ask
+and the door that reads one must read the same number, so an ask the parts
+let through always reaches the door whole. Without the option a run keeps
+the number the installed `tehas-op-<id>.service` already carries, and a unit
+that names none gets the default `33554432`. `install.sh` stops with 78
+when the unit's line and the instance's setting name different numbers, and
+names the `plugins` run with `--component-max` that pairs them.
+
 The path through an adapter upstream is still being built, does no work in
 this release, and a factory that has to work names no upstream.
 

@@ -113,6 +113,9 @@ t_eq "$(grep '^ExecStart=' "$opu")" "ExecStart=$T/alice/tehas/libexec/tehas-oper
 t_eq "$(grep '^Restart=' "$opu")" "Restart=on-failure"
 t_eq "$(grep '^RestartPreventExitStatus=' "$opu")" "RestartPreventExitStatus=78"
 t_eq "$(grep '^StartLimit' "$opu")" $'StartLimitIntervalSec=300\nStartLimitBurst=5'
+# S3: the door reads asks at the instance's cap, so the unit carries it: the
+# default of the setting, rendered in, when the instance names none.
+t_eq "$(grep '^Environment=TEHAS_PLUGIN_COMPONENT_MAX=' "$opu")" "Environment=TEHAS_PLUGIN_COMPONENT_MAX=33554432"
 t_contains "$(cat "$etc/systemd/system/tehas-af-$a.service")" "ReadOnlyPaths=$var/tehas/$a/fetch"
 for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done
 t_contains "$t_out" "alice's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
@@ -155,6 +158,16 @@ t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-a
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$(changes)" ""
+
+t_case "the door's unit carries --component-max, keeps it on the next run, and refuses one out of its form"
+fresh
+t_run "$bootstrap plugins alice --repo acme/widget --component-max 16777216"
+t_eq "$(grep '^Environment=TEHAS_PLUGIN_COMPONENT_MAX=' "$etc/systemd/system/tehas-op-$a.service")" "Environment=TEHAS_PLUGIN_COMPONENT_MAX=16777216"
+rm -f "$T"/calls/*
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc:$(changes)" "0:" # the cap kept from the installed unit: the door reads at the one number
+t_run "$bootstrap plugins alice --repo acme/widget --component-max 1048577"
+stops "component-max takes 1048577"
 
 t_case "a unit whose text changed is written again and restarted if it runs, and no other is"
 fresh
