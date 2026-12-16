@@ -1424,13 +1424,6 @@ impl tehas_ports::Blueprints for Numbered {
     ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
         self.inner.body_edits(no, bound)
     }
-    fn comment_edits(
-        &mut self,
-        id: &tehas_ports::CommentId,
-        bound: tehas_ports::Bound,
-    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
-        self.inner.comment_edits(id, bound)
-    }
     fn search(
         &mut self,
         words: &str,
@@ -1456,12 +1449,6 @@ impl tehas_ports::Blueprints for Numbered {
         into: &mut dyn std::io::Write,
     ) -> tehas_ports::Did {
         self.inner.fetch(a, limit, into)
-    }
-    fn changed(
-        &mut self,
-        since: Option<&tehas_ports::ChangeToken>,
-    ) -> tehas_ports::Got<(bool, tehas_ports::ChangeToken)> {
-        self.inner.changed(since)
     }
     fn delta(
         &mut self,
