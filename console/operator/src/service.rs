@@ -237,13 +237,26 @@ fn read_ask_at(stream: &mut UnixStream, component_max: usize) -> Result<Ask, Bad
     if kind != KIND_ASK {
         return Err(Bad::Shape);
     }
-    let mut body = vec![0u8; len];
-    door::read_exact(stream, &mut body)?;
+    // The body is laid out as it is read, [`READ_CHUNK`] bytes at a
+    // time: a head that claims the whole bound of the cap makes the
+    // door hold the claim's bytes and nothing more, so an unanswered
+    // claim is never an allocation.
+    let mut body = Vec::new();
+    let mut chunk = [0u8; READ_CHUNK];
+    while body.len() < len {
+        let want = (len - body.len()).min(READ_CHUNK);
+        door::read_exact(stream, &mut chunk[..want])?;
+        body.extend_from_slice(&chunk[..want]);
+    }
     let mut ask = Ask::decode_at(&body, component_max).map_err(|_| Bad::Shape)?;
     ask.key = key;
     ask.id = id;
     Ok(ask)
 }
+
+/// The most bytes of a claimed body taken at a time: see
+/// [`read_ask_at`].
+const READ_CHUNK: usize = 64 << 10;
 
 /// The channel an ask gifted: the descriptor that rode with the byte.
 /// Ok(None) says the peer closed before the gift, or sent the byte and
@@ -1141,9 +1154,89 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Write;
     use std::os::fd::{AsFd, BorrowedFd};
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
+
+    /// The laws' clock of memory: the largest single allocation made
+    /// while a law holds the gate on, counted on that thread alone. The
+    /// cells are const-initialised, so the counting asks no allocation
+    /// of its own and never recurses into itself.
+    mod counted {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static ON: Cell<bool> = const { Cell::new(false) };
+            static MAX_SINGLE: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub struct Counted;
+
+        unsafe impl GlobalAlloc for Counted {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                ON.with(|on| {
+                    if on.get() {
+                        MAX_SINGLE.with(|m| m.set(m.get().max(layout.size())));
+                    }
+                });
+                // SAFETY: the layout is the caller's, passed on unchanged.
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                // SAFETY: `ptr` was given by `alloc` above with this layout.
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+
+        /// Runs `f` with the gate on, and answers the largest single
+        /// allocation it made.
+        pub fn measured(f: impl FnOnce()) -> usize {
+            MAX_SINGLE.with(|m| m.set(0));
+            ON.with(|on| on.set(true));
+            f();
+            ON.with(|on| on.set(false));
+            MAX_SINGLE.with(|m| m.get())
+        }
+    }
+
+    #[global_allocator]
+    static COUNTED: counted::Counted = counted::Counted;
+
+    /// A head that claims the whole body bound of the cap, and four
+    /// body bytes behind it, is refused as ended — and the claim is
+    /// never an allocation: the reader lays out only the bytes that
+    /// come, chunk by chunk, so an unanswered claim costs nothing of
+    /// the door's memory.
+    #[test]
+    fn a_head_claiming_the_whole_body_never_allocates_the_claim() {
+        let (ours, mut theirs) = UnixStream::pair().expect("the ask's connection");
+        let mut ours = ours;
+        ours.set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a bounded reader");
+        // The door's wire head: version 2 (`VERSION` in `door.rs`), the
+        // ask kind, key and id of none, and the claimed length.
+        let mut head = [0u8; 18];
+        head[0] = 2;
+        head[1] = KIND_ASK;
+        let claim = door::body_max(COMPONENT_MAX) as u32;
+        head[14..18].copy_from_slice(&claim.to_le_bytes());
+        theirs.write_all(&head).expect("the head goes");
+        theirs.write_all(b"body").expect("four bytes follow");
+        drop(theirs);
+        let largest = counted::measured(|| {
+            assert!(
+                matches!(read_ask(&mut ours), Err(Bad::Closed)),
+                "the claim was not refused as ended"
+            );
+        });
+        assert!(
+            largest < 1 << 20,
+            "the reader laid out the claim: {largest} bytes in one allocation"
+        );
+    }
 
     /// A door of one's own, with its operator's directory standing under
     /// a kept temporary place at 0700 as the instance's bootstrap makes
