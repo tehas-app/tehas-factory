@@ -638,6 +638,7 @@ impl Service {
             )))
         })?;
         let compiled;
+        let mut wasi = None;
         let (component, script) = match &ask.code {
             Code::Component(bytes) => {
                 // Part 1.1's audit stands before the compile, as it
@@ -676,6 +677,14 @@ impl Service {
         add_model(&mut imports).map_err(failed)?;
         if script.is_some() {
             add_engine(&mut imports).map_err(failed)?;
+        } else {
+            // The component asks get the hand-linked WASI of part 1's
+            // start caches: clocks, random and the streams, nothing
+            // else. The script's component is the engine's own and
+            // brings its imports with it, under add_engine above.
+            let sink = module::Sink::new();
+            crate::wasi::add_wasi(&mut imports, sink.clone()).map_err(failed)?;
+            wasi = Some(sink);
         }
         // The module engine answers only the modules of this ask; a
         // compiled component carries none, and its loads and programs are
@@ -723,7 +732,14 @@ impl Service {
                     if let Some((entry, source)) = &script {
                         engine::load(exports, entry, source)?.map_err(wasmtime::Error::msg)?;
                     }
-                    body(exports)
+                    let answer = body(exports);
+                    // Whatever the driver's call ended with, the lines
+                    // the run wrote to its streams go to the log now,
+                    // as a module row drains its own sink.
+                    if let Some(sink) = &wasi {
+                        module::flush(sink, exports.data_mut());
+                    }
+                    answer
                 },
             )
             .map_err(stopped_of_ended)

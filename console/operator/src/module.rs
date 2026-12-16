@@ -115,19 +115,25 @@ impl Entries {
 /// the tail of a burst waits until it is whole, and the instance's own
 /// monotonic clock counts its reads.
 #[derive(Clone)]
-struct Sink {
+pub struct Sink {
     lines: Arc<Mutex<Vec<String>>>,
     pending: Arc<Mutex<Vec<u8>>>,
     clock: Arc<Mutex<u64>>,
 }
 
 impl Sink {
-    fn new() -> Sink {
+    pub fn new() -> Sink {
         Sink {
             lines: Arc::new(Mutex::new(Vec::new())),
             pending: Arc::new(Mutex::new(Vec::new())),
             clock: Arc::new(Mutex::new(0)),
         }
+    }
+}
+
+impl Default for Sink {
+    fn default() -> Sink {
+        Sink::new()
     }
 }
 
@@ -572,12 +578,19 @@ fn held_instance(table: &Mutex<Vec<Option<Loaded>>>, rep: u32) -> Option<(Instan
 /// Whole lines the instance wrote, to the run's log: the row that ran
 /// its code hands them over once the call has ended.
 fn drain<P: Log + 'static>(sink: &Sink, run: &mut Run<Host<P>>) {
+    flush(sink, run.data_mut());
+}
+
+/// [`drain`]'s work over the host alone, for the writes of a component
+/// ask's WASI streams (`crate::wasi`), whose lines go to the same log
+/// port the module rows hand theirs to.
+pub fn flush<P: Log + 'static>(sink: &Sink, host: &mut Host<P>) {
     let lines: Vec<String> = {
         let mut held = sink.lines.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut *held)
     };
     for line in lines {
-        run.data_mut().ports_mut().log(line);
+        host.ports_mut().log(line);
     }
 }
 
@@ -823,6 +836,11 @@ fn clock_time_get<S: 'static>(
     }
     results[0] = Val::I32(0);
     Ok(())
+}
+
+/// Whole lines of `bytes` to the sink, the tail held until whole.
+pub(crate) fn push(sink: &Sink, bytes: &[u8]) {
+    emit(sink, bytes);
 }
 
 /// Whole lines of `bytes` to the sink, the tail held until whole.

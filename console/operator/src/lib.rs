@@ -62,12 +62,13 @@ mod hostfns;
 mod imports;
 mod limits;
 mod lines;
-mod module;
+pub mod module;
 mod run;
 pub mod rundirs;
 pub mod service;
 mod slots;
 pub mod vet;
+pub mod wasi;
 
 pub use channel::CoreChannel;
 pub use deadline::{CALLS, FS_CALL, GIT_CALL, MODEL_CALL};
