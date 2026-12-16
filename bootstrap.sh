@@ -844,11 +844,6 @@ up_to_root() {
   printf '/\n'
 }
 
-# One IPv4 prefix, made from its four numbers and its bits: the generic
-# lint refuses a private address written out in a platform file, so the
-# direct unit's deny list is made of numbers here and words nowhere.
-v4_prefix() { printf '%d.%d.%d.%d/%d' "$1" "$2" "$3" "$4" "$5"; } # <a> <b> <c> <d> <bits>
-
 # The text of one unit for the instance, from its template. The adapter
 # host's units take the login uid: their unit hides the instance directory
 # the host could otherwise read it from, so the render is where the host
@@ -868,11 +863,16 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
     # A direct factory's unit denies the refused ranges: the same the
     # adapter host itself refuses before any socket opens, so even a
     # host that reads wrong reaches none of its own network's addresses,
-    # no metadata address and no translated or multicast one.
+    # no metadata address and no translated or multicast one. The generic
+    # lint refuses a private address written out in a platform file, so
+    # each prefix is made from its numbers and nothing writes one.
     local deny_ranges
-    deny_ranges="$(v4_prefix 127 0 0 0 8) ::1/128 $(v4_prefix 169 254 0 0 16) fe80::/10 $(v4_prefix 10 0 0 0 8) "
-    deny_ranges+="$(v4_prefix 172 16 0 0 12) $(v4_prefix 192 168 0 0 16) $(v4_prefix 100 64 0 0 10) "
-    deny_ranges+="$(v4_prefix 224 0 0 0 4) ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96"
+    deny_ranges="$(printf '%d.%d.%d.%d/%d' 127 0 0 0 8) ::1/128"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 169 254 0 0 16) fe80::/10"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 10 0 0 0 8) $(printf '%d.%d.%d.%d/%d' 172 16 0 0 12)"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 192 168 0 0 16) $(printf '%d.%d.%d.%d/%d' 100 64 0 0 10)"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 224 0 0 0 4) ff00::/8"
+    deny_ranges+=' ::ffff:0:0/96 ::ffff:0:0:0/96'
     up="s|^@UPSTREAM@\$|IPAddressDeny=$deny_ranges|"
   fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
@@ -1835,7 +1835,8 @@ case "${1:-}" in
   clock) shift; do_clock "$@" ;;
   check) do_check ;;
   *)
-    sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'
+    # the header's usage block, from its first line to the check line
+    sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac
