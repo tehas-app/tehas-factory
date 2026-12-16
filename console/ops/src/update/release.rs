@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::home::{Home, State};
+use tehas_core::rukas::{follow_below, FOLLOW_FLOOR};
 use tehas_core::{release, version};
 use tehas_ports::{
     Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, ALL_MAX,
@@ -341,11 +342,6 @@ fn instance_dir() -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
-/// The oldest pi-rukas release a 2.1 sandbox image can run: 2.1 runs the
-/// classic driver as the verb `work-classic`, which pi-rukas has from
-/// v0.17.0 (host/docs/contract.md, the pi-rukas row of the update contract).
-const FOLLOW_FLOOR: (u32, u32) = (0, 17);
-
 /// What the sandbox image of `version` requires of `PI_RUKAS_FOLLOW`, when
 /// it requires anything: the floor of the line it may follow. A version
 /// before 2.1 runs no `work-classic` and asks nothing; a version this cannot
@@ -359,25 +355,6 @@ fn needs_follow(version: &str) -> Option<(u32, u32)> {
         return None;
     };
     (major > 2 || (major == 2 && minor >= 1)).then_some(FOLLOW_FLOOR)
-}
-
-/// Whether `follow` is a `release:<major>.<minor>` line whose newest release
-/// cannot reach `floor`. `release` alone, a one-number line, `branch:` and
-/// `commit:` can reach it or are the sandbox build's to judge, which asks
-/// the base image what it supports before it builds (host/sandbox/build.sh),
-/// so they stand here.
-fn follow_below(follow: &str, floor: (u32, u32)) -> bool {
-    let Some(line) = follow.strip_prefix("release:") else {
-        return false;
-    };
-    let mut parts = line.split('.');
-    let (Ok(major), Ok(minor)) = (
-        parts.next().unwrap_or_default().parse::<u32>(),
-        parts.next().unwrap_or_default().parse::<u32>(),
-    ) else {
-        return false;
-    };
-    parts.next().is_none() && (major, minor) < floor
 }
 
 /// The instance's own `PI_RUKAS_FOLLOW` line, when `instance.env` sets one:
@@ -1206,7 +1183,9 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
     // what the target's sandbox image runs, the host would take the target's
     // programs with no image that can run them, and every issue started
     // would be parked. Refused before the target is fetched: nothing of this
-    // host has been touched.
+    // host has been touched. A console before 2.1 has no such check, so the
+    // target's settings check below refuses the same line again: that is the
+    // one an older console asks before it switches.
     if let Some(follow) = instance_follow() {
         if let Some(floor) = needs_follow(&target) {
             if follow_below(&follow, floor) {
@@ -2009,24 +1988,6 @@ mod tests {
         assert_eq!(needs_follow("v2.0.9"), None);
         assert_eq!(needs_follow("v1.2.0"), None);
         assert_eq!(needs_follow("nonsense"), None);
-    }
-
-    #[test]
-    fn only_a_release_line_whose_newest_cannot_reach_the_floor_is_too_low() {
-        assert!(follow_below("release:0.16", FOLLOW_FLOOR));
-        assert!(follow_below("release:0.0", FOLLOW_FLOOR));
-        assert!(follow_below("release:0.9", FOLLOW_FLOOR));
-        assert!(!follow_below("release:0.17", FOLLOW_FLOOR));
-        assert!(!follow_below("release:1.0", FOLLOW_FLOOR));
-        // `release:0` takes the newest v0.*, which may well be 0.17 or later.
-        assert!(!follow_below("release:0", FOLLOW_FLOOR));
-        // A shape the settings rule refuses, or one only the sandbox build
-        // can judge: not refused here.
-        assert!(!follow_below("release:0.16.11", FOLLOW_FLOOR));
-        assert!(!follow_below("release", FOLLOW_FLOOR));
-        assert!(!follow_below("release:", FOLLOW_FLOOR));
-        assert!(!follow_below("branch:old-line", FOLLOW_FLOOR));
-        assert!(!follow_below("commit:abc", FOLLOW_FLOOR));
     }
 
     #[test]

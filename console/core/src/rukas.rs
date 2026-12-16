@@ -55,6 +55,31 @@ pub fn image(repo: &str, commit: &str) -> Option<String> {
     ))
 }
 
+/// The oldest pi-rukas release a sandbox image of this release can run: from
+/// 2.1 it runs the classic driver as the verb `work-classic`, which pi-rukas
+/// has from v0.17.0 (host/docs/contract.md, the pi-rukas row of the update
+/// contract).
+pub const FOLLOW_FLOOR: (u32, u32) = (0, 17);
+
+/// Whether `follow` is a `release:<major>.<minor>` line whose newest release
+/// cannot reach `floor`. `release` alone, a one-number line, `branch:` and
+/// `commit:` can reach it or are the sandbox build's to judge, which asks
+/// the base image what it supports before it builds (host/sandbox/build.sh),
+/// so they stand here.
+pub fn follow_below(follow: &str, floor: (u32, u32)) -> bool {
+    let Some(line) = follow.strip_prefix("release:") else {
+        return false;
+    };
+    let mut parts = line.split('.');
+    let (Ok(major), Ok(minor)) = (
+        parts.next().unwrap_or_default().parse::<u32>(),
+        parts.next().unwrap_or_default().parse::<u32>(),
+    ) else {
+        return false;
+    };
+    parts.next().is_none() && (major, minor) < floor
+}
+
 /// The base image of the sandbox build, from the text of versions.env: the
 /// image upstream publishes for the commit the host follows, tagged by its
 /// first twelve digits, or the digest `PI_RUKAS_IMAGE_DIGEST` names, which
@@ -233,6 +258,24 @@ mod tests {
 
     fn silent(what: &str) -> Option<(String, String)> {
         target(what, REPO, |_| panic!("asked upstream"))
+    }
+
+    #[test]
+    fn only_a_release_line_whose_newest_cannot_reach_the_floor_is_too_low() {
+        assert!(follow_below("release:0.16", FOLLOW_FLOOR));
+        assert!(follow_below("release:0.0", FOLLOW_FLOOR));
+        assert!(follow_below("release:0.9", FOLLOW_FLOOR));
+        assert!(!follow_below("release:0.17", FOLLOW_FLOOR));
+        assert!(!follow_below("release:1.0", FOLLOW_FLOOR));
+        // `release:0` takes the newest v0.*, which may well be 0.17 or later.
+        assert!(!follow_below("release:0", FOLLOW_FLOOR));
+        // A shape the settings rule refuses, or one only the sandbox build
+        // can judge: not refused here.
+        assert!(!follow_below("release:0.16.11", FOLLOW_FLOOR));
+        assert!(!follow_below("release", FOLLOW_FLOOR));
+        assert!(!follow_below("release:", FOLLOW_FLOOR));
+        assert!(!follow_below("branch:old-line", FOLLOW_FLOOR));
+        assert!(!follow_below("commit:abc", FOLLOW_FLOOR));
     }
 
     #[test]
