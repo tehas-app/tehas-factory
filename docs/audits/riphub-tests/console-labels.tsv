@@ -1,0 +1,8 @@
+# The test moves' ledger for console/tests/labels.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/tests/labels.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+The label create names the owner and the name	labels.rs:199	13	-	plugin	none; the plugin's port of that method takes the law
+The label create carries the flags as the provider spells them	labels.rs:274	13	-	plugin	none; the plugin's port of that method takes the law

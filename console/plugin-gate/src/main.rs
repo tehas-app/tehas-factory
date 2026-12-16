@@ -11,47 +11,36 @@
 //! github-app.client-secret,
 //! which no one but the host's user may read. It is off unless the feature
 //! `plugins` is on: off, it says so and ends 0, and no port is opened.
-//! Where the adapter host is not installed or the host's own units give it
-//! no socket directory, and in a test or lab build that
-//! keeps the gh stub, GitHub is asked on the direct path: through the ports'
-//! `Site`, the GitHub adapter's site of TEHAS_REPO, which this wiring alone
-//! makes (tehas_plugin::gate::ports):
-//! the access questions through its identity and code host read handles,
-//! each call run by the instance's gh shim, which takes the factory's
-//! token from `tehasbot github-token`; and the sign-in through its identity
-//! handle of the factory's own account at read scope, which trades the
-//! code, names the person and runs no gh. The gate keeps no token.
-//!
-//! Where the adapter host is installed and the host's own units give the
-//! gate its socket directory (the adapter is on and the home's libexec
-//! directory holds `tehas-adapter`, where install.sh puts it), the
-//! questions go to the operator's adapter over the gate's own socket
-//! (console/adapter-api, 10.6): its realm preflight is asked before the
-//! gate listens, and a host that is down, silent or unreadable stops the
-//! command there. The units give the directory where the plugin part is
-//! installed (`bootstrap.sh plugins <user>` writes the drop in); elsewhere
-//! they give none and it reads GitHub directly, as in 2.0. The instance's
-//! gh shim belongs to the direct path
-//! alone. The sign-in's code exchange
-//! stays the gate's own on both branches (10.1): the App's client and the
-//! callback are read here whatever the branch, and the session's secret
+//! The access questions and the sign-in link go to the operator's adapter
+//! over the gate's own socket (console/adapter-api, 10.6): through the
+//! ports' `Site` (tehas_plugin::gate::ports), the identity handle of the
+//! factory's own account at read scope answers the access questions and
+//! the link, and runs no gh. The gate keeps no token. The host's own
+//! units give the gate its socket directory (the adapter is on, the
+//! home's libexec directory holds `tehas-adapter`, where install.sh puts
+//! it, and `bootstrap.sh plugins <user>` writes the drop in): its realm
+//! preflight is asked before the gate listens, and a host that is down,
+//! silent or unreadable stops the command there, as does a home whose
+//! units give it no socket directory: the gate makes no site of its own,
+//! and the stop carries the adapter's own words. The sign-in's code
+//! exchange stays the gate's own (10.1): the App's client and the
+//! callback are read here, and the session's secret
 //! never crosses the socket, so the adapter's answer to `signed_in` is a
 //! refusal by design and the gate completes the exchange itself.
 //!
 //! A press is not asked of a runner yet: it answers 503 until the runner
 //! implements [`Refresh`].
 //!
-//! Exit: 0 the feature is off; 78 a setting, the App's client or the
-//! instance's gh shim is missing or malformed, or the operator's adapter
-//! host is installed, its socket directory is given, and it is empty, not
-//! readable as text, or cannot be reached; 1 it cannot listen.
+//! Exit: 0 the feature is off; 78 a setting or the App's client is missing
+//! or malformed, or the operator's adapter host is not there for the
+//! gate: its socket directory is not given, empty, not readable as text,
+//! or holds no reachable host; 1 it cannot listen.
 
 use std::collections::HashMap;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tehas_core::forge::{Bounded, GhRunner};
 use tehas_core::settings::rules;
 use tehas_plugin::gate::catalog::Installed;
 use tehas_plugin::gate::github::Level;
@@ -131,21 +120,12 @@ const CALLER: Caller = Caller::new("plugin-gate");
 /// gate's ports module asks it.
 const READER: Actor = Actor::Ours(Scope::Read);
 
-/// Whether the gate takes the operator's adapter host: only where it is
-/// installed and the host's own units give the gate its socket directory,
-/// and otherwise it reads GitHub directly
-/// (`tehas_core::features::adapter_host_in`).
-fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &std::path::Path) -> bool {
-    tehas_core::features::adapter_host_in(lookup, Some(home))
-}
-
 /// The gate's ports from the operator's adapter, over the socket directory
 /// the operator gives in the environment (10.6). The realm preflight is
 /// asked on the bare connection, before any handle opens: `Err` names a
 /// host that is down, silent or unreadable, which the caller stops on
 /// before it listens, so no byte reaches any host and no gh runs. The site
-/// is pinned by the id on record under `home`, as the direct one is
-/// (#3437).
+/// is pinned by the id on record under `home` (#3437).
 fn adapter_ports(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: &std::path::Path,
@@ -153,9 +133,9 @@ fn adapter_ports(
     tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::PluginGate,
-        tehas_github::project_pin(home),
-        // The bot id on record, as the in tree site reads it: the host
-        // reads the factory's own account by it.
+        tehas_ops::operator::project_pin(home),
+        // The bot id on record, as the gate's own exchange site reads it:
+        // the host reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
         // The gate's lender, the one composition of ops (10.4): on the
         // upstream path the stamping lender, which stamps the gate's
@@ -173,9 +153,9 @@ fn adapter_ports(
 /// The gate's own code exchange: the site of the App's client for people,
 /// whose sign-in handle trades a code for the person and runs no gh. The
 /// adapter's socket keeps refusing `signed_in` (the session's secret is
-/// core's, 10.1 and 10.2), so the exchange lives here on both branches;
-/// only this site's sign-in handle is ever asked, and its runner factory
-/// answers unsupported so a call that must not happen is refused.
+/// core's, 10.1 and 10.2), so the exchange lives here; only this site's
+/// sign-in handle is ever asked, and its runner factory answers
+/// unsupported so a call that must not happen is refused.
 struct Exchange {
     site: Arc<tehas_github::GitHubSite>,
 }
@@ -235,7 +215,7 @@ impl Identity for Completed {
 
 /// The sign-in handles of the adapter branch: the adapter's identity,
 /// with the code exchange completed by the gate's own client for people.
-/// Each request asks for its own handle, as the built-in branch does.
+/// Each request asks for its own handle.
 struct AdapterSignins {
     ports: Ports,
     exchange: Arc<dyn Signins>,
@@ -249,31 +229,24 @@ impl Signins for AdapterSignins {
     }
 }
 
-/// The ports of the branch [`adapter_on`] picks, with the sign-in handles
-/// that go with them: the operator's adapter where its host is installed in
-/// `home` and its socket directory given, and the direct site otherwise. On
-/// the adapter branch `built_in` never runs: no gh shim
-/// is asked and no site of the repository is made. The code exchange is
-/// the gate's own on both branches, so `exchange` opens the App's client
-/// only after the adapter has answered its preflight: a host that is down
+/// The gate's ports of the operator's adapter, with the sign-in handles
+/// that go with them: every question crosses the gate's own socket, and
+/// where the adapter is not there for the gate its own refusal is the
+/// stop: the gate makes no site of its own and asks no gh. The code
+/// exchange is the gate's own, so `exchange` opens the App's client only
+/// after the adapter has answered its preflight: a host that is down
 /// stops before any file of the App's client is read.
 fn gate_wiring(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: &std::path::Path,
-    built_in: impl FnOnce() -> Ports,
     exchange: impl FnOnce() -> Arc<dyn Signins>,
 ) -> Result<(Ports, Box<dyn Signins>), String> {
-    if adapter_on(lookup, home) {
-        let ports = adapter_ports(lookup, home)?;
-        let signins: Box<dyn Signins> = Box::new(AdapterSignins {
-            ports: ports.clone(),
-            exchange: exchange(),
-        });
-        Ok((ports, signins))
-    } else {
-        let ports = built_in();
-        Ok((ports.clone(), Box::new(ports)))
-    }
+    let ports = adapter_ports(lookup, home)?;
+    let signins: Box<dyn Signins> = Box::new(AdapterSignins {
+        ports: ports.clone(),
+        exchange: exchange(),
+    });
+    Ok((ports, signins))
 }
 
 fn main() {
@@ -337,77 +310,35 @@ fn main() {
         access,
         home: home.clone(),
     };
-    // The ports come from the operator's adapter where its host is
-    // installed, and otherwise, or under a test's gh stub, from the direct
-    // site. That site's gh runs as the instance's shim, each call
-    // in the forge's bound, and the site knows the factory's account by
-    // what the home records of its bot. The sign-in is the adapter's own,
-    // through the same site: its identity handle of the factory's account
-    // at read scope answers the link and the person, and runs no gh. The
-    // client's secret goes only to curl's standard input. On the adapter
-    // branch the operator's adapter answers the questions, and its realm
-    // preflight has failed or passed before the App's client is opened;
-    // the code exchange stays the gate's own there too, on a site that
-    // trades nothing else.
-    let (ports, signins) = match gate_wiring(
-        &tehas_core::features::env_lookup,
-        &home,
-        || {
-            let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-            let client_id = client(&user_home, tehas_core::plugin::CLIENT_ID_FILE);
-            let client_secret = client(&user_home, tehas_core::plugin::CLIENT_SECRET_FILE);
-            let shim = tehas_ops::forge::gh_program(
-                Some(&home.display().to_string()),
-                &env("PATH"),
-                tehas_github::host_gh(),
-            )
-            .unwrap_or_else(|missing| stop(&missing.to_string()));
-            let Some(shim) = shim else {
-                stop("the instance's gh shim is not there");
-            };
-            let make: tehas_github::MakeRunner = Arc::new(move |_| {
-                Ok(Box::new(Bounded::new(&shim, tehas_ops::forge::CALL_BOUND))
-                    as Box<dyn GhRunner>)
-            });
-            let callback =
-                match tehas_ports::WebLink::new(gate::signin_callback(&domain, one_level)) {
-                    Ok(link) => link,
-                    Err(_) => stop("the sign-in's callback address is not a web link"),
-                };
-            let (bot, bot_id) = tehas_core::accounts::bot(&home);
-            let site = tehas_github::GitHubSite::new(repo.clone(), &bot, bot_id, make)
-                .with_people_client(tehas_github::PeopleClient {
-                    id: client_id,
-                    secret: tehas_ports::Secret::new(client_secret),
-                    callback,
-                })
-                .with_pin(tehas_github::project_pin(&home));
-            Ports::new(Arc::new(site))
-        },
-        || {
-            let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-            let client_id = client(&user_home, tehas_core::plugin::CLIENT_ID_FILE);
-            let client_secret = client(&user_home, tehas_core::plugin::CLIENT_SECRET_FILE);
-            let callback =
-                match tehas_ports::WebLink::new(gate::signin_callback(&domain, one_level)) {
-                    Ok(link) => link,
-                    Err(_) => stop("the sign-in's callback address is not a web link"),
-                };
-            let (bot, bot_id) = tehas_core::accounts::bot(&home);
-            let make: tehas_github::MakeRunner =
-                Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
-            let site = tehas_github::GitHubSite::new(repo.clone(), &bot, bot_id, make)
-                .with_people_client(tehas_github::PeopleClient {
-                    id: client_id,
-                    secret: tehas_ports::Secret::new(client_secret),
-                    callback,
-                })
-                .with_pin(tehas_github::project_pin(&home));
-            Arc::new(Exchange {
-                site: Arc::new(site),
+    // The ports come from the operator's adapter, whose realm preflight
+    // has failed or passed before the gate listens or the App's client is
+    // opened. The sign-in is the adapter's own: its identity handle of the
+    // factory's account at read scope answers the link and the person, and
+    // runs no gh. The code exchange stays the gate's own, on a site that
+    // trades nothing else. The client's secret goes only to curl's
+    // standard input.
+    let (ports, signins) = match gate_wiring(&tehas_core::features::env_lookup, &home, || {
+        let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let client_id = client(&user_home, tehas_core::plugin::CLIENT_ID_FILE);
+        let client_secret = client(&user_home, tehas_core::plugin::CLIENT_SECRET_FILE);
+        let callback = match tehas_ports::WebLink::new(gate::signin_callback(&domain, one_level)) {
+            Ok(link) => link,
+            Err(_) => stop("the sign-in's callback address is not a web link"),
+        };
+        let (bot, bot_id) = tehas_core::accounts::bot(&home);
+        let make: tehas_github::MakeRunner =
+            Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
+        let site = tehas_github::GitHubSite::new(repo.clone(), &bot, bot_id, make)
+            .with_people_client(tehas_github::PeopleClient {
+                id: client_id,
+                secret: tehas_ports::Secret::new(client_secret),
+                callback,
             })
-        },
-    ) {
+            .with_pin(tehas_github::project_pin(&home));
+        Arc::new(Exchange {
+            site: Arc::new(site),
+        })
+    }) {
         Ok(wiring) => wiring,
         Err(why) => stop(&format!("the adapter cannot be used: {why}")),
     };
@@ -438,8 +369,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_on, adapter_ports, fallback, gate_wiring, Exchange, Ports, Signins};
-    use std::cell::Cell;
+    use super::{adapter_ports, fallback, gate_wiring, Exchange, Ports, Signins};
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
@@ -568,40 +498,6 @@ mod tests {
         assert_eq!(fallback("0.0.0.0", &format!("{private}:8095")), None);
     }
 
-    #[test]
-    fn the_gh_stub_is_the_built_in_site_and_asks_no_socket_directory() {
-        let asked = Mutex::new(Vec::new());
-        // A test keeps the gh stub, so the direct path answers.
-        let found = |name: &str| -> Option<String> {
-            asked.lock().unwrap().push(name.to_string());
-            (name == tehas_core::features::GH_STUB_VAR).then(|| "1".to_string())
-        };
-        let made = Cell::new(0);
-        let w = world();
-        let home = installed();
-        let (ports, signins) = gate_wiring(
-            &found,
-            &home,
-            || {
-                made.set(made.get() + 1);
-                Ports::new(Arc::new(FakeSite::new(&w)))
-            },
-            || unreachable!("the built-in branch asks no exchange of its own"),
-        )
-        .expect("the built-in branch answers");
-        assert_eq!(made.get(), 1);
-        // The only question was the stub's. Neither the selector nor a
-        // socket directory was named, so the direct path never looks
-        // for the operator.
-        assert_eq!(
-            *asked.lock().unwrap(),
-            vec![tehas_core::features::GH_STUB_VAR.to_string()]
-        );
-        assert_eq!(ports.public(), Ok(true));
-        assert!(signins.handle().is_ok(), "the built-in handles stand");
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
     /// A client for people trading through a test's fake: what the
     /// adapter branch's exchange stands on.
     fn exchange_of(world: &World) -> Arc<dyn Signins> {
@@ -615,13 +511,8 @@ mod tests {
         let (name, dir) = served.env();
         let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
         let home = installed();
-        let (ports, _) = gate_wiring(
-            &found,
-            &home,
-            || unreachable!("the adapter branch builds no site, gh shim included"),
-            || exchange_of(&w),
-        )
-        .expect("the operator answers");
+        let (ports, _) =
+            gate_wiring(&found, &home, || exchange_of(&w)).expect("the operator answers");
         assert_eq!(ports.public(), Ok(true));
         assert!(matches!(ports.permission("alice"), Ok(Permission::Of(..))));
         // Reads crossed the socket, and the gate wrote nothing.
@@ -648,27 +539,24 @@ mod tests {
 
     #[test]
     fn a_down_or_broken_adapter_is_a_stop_before_any_read_or_write() {
-        // On every path below the built-in wiring must not run: no gh
-        // shim is asked and no site of the repository is made.
-        let no_site = || unreachable!("the adapter branch builds no site, gh included");
-        // The App's client must not be opened either: only the realm
+        // The App's client must not be opened: only the realm
         // preflight may cross before the stop.
         let no_exchange = || unreachable!("no App's client is read before the stop");
 
         // Installed, and the operator named the directory empty.
         let home = installed();
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, "")]));
-        assert!(gate_wiring(&found, &home, no_site, no_exchange).is_err());
+        assert!(gate_wiring(&found, &home, no_exchange).is_err());
 
         // Installed and set to bytes that are no text: a stop with the
-        // named reason, never direct, whatever the read of the variable.
+        // named reason, whatever the read of the variable.
         use std::os::unix::ffi::OsStrExt as _;
         let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
             .to_string_lossy()
             .into_owned();
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, odd.as_str())]));
-        let Err(why) = gate_wiring(&found, &home, no_site, no_exchange) else {
-            panic!("an installed adapter set to bytes that are no text ran direct");
+        let Err(why) = gate_wiring(&found, &home, no_exchange) else {
+            panic!("an installed adapter set to bytes that are no text answered");
         };
         assert!(
             why.contains(&format!("{SOCK_DIR} is not readable as text")),
@@ -679,14 +567,14 @@ mod tests {
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, empty.to_str().unwrap())]));
-        assert!(gate_wiring(&found, &home, no_site, no_exchange).is_err());
+        assert!(gate_wiring(&found, &home, no_exchange).is_err());
 
         // A host bound that takes the bytes and answers nothing. It
         // records what reached it: only the realm preflight may arrive,
         // and no handle question after it.
         let (broken, got) = broken_host();
         let found = lookup(&adapter_pairs(&[(SOCK_DIR, broken.to_str().unwrap())]));
-        let Err(why) = gate_wiring(&found, &home, no_site, no_exchange) else {
+        let Err(why) = gate_wiring(&found, &home, no_exchange) else {
             panic!("a silent host answered");
         };
         // The realm preflight refused it, before any handle of the gate.
@@ -705,115 +593,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The variables of a case, the home, and whether the adapter is taken.
-    type Case<'a> = (&'a [(&'a str, &'a str)], &'a PathBuf, bool);
-
     #[test]
-    fn the_adapter_is_taken_only_where_its_host_is_installed() {
-        // The truth table in this (test) build. The adapter is taken only
-        // when it is on, so install.sh installs its program, the program
-        // is in the home, and the host's own units give it its socket
-        // directory; never under the gh stub. The adapter is on by
-        // default; a checkout installs no program for it, and so takes
-        // the direct path, as does an install whose units give it none,
-        // one without the plugin part.
-        let stub = tehas_core::features::GH_STUB_VAR;
-        let named = tehas_core::features::TEST_VAR;
-        let sock = (SOCK_DIR, "/run/tehas-adapter");
-        let (home, bare) = (installed(), temp("bare"));
-        let cases: &[Case] = &[
-            // On by default, its program in the home and its directory
-            // given: installed.
-            (&[sock], &home, true),
-            (&[("TEHAS_ADAPTER", ""), sock], &home, true),
-            (&[(named, "adapter-upstream"), sock], &home, true),
-            // Installed, but the units give no directory: direct.
-            (&[], &home, false),
-            (&[("TEHAS_ADAPTER", "")], &home, false),
-            (&[(named, "adapter-upstream")], &home, false),
-            (&[NAMED], &home, false),
-            // Given but empty: taken, and the preflight stops on it.
-            (&[(SOCK_DIR, "")], &home, true),
-            (&[NAMED, (SOCK_DIR, "")], &home, true),
-            // On by default, but its program is not in the home.
-            (&[], &bare, false),
-            (&[sock], &bare, false),
-            // On, but its program is not in the home.
-            (&[NAMED], &bare, false),
-            (&[NAMED, sock], &bare, false),
-            // Installed.
-            (&[NAMED, sock], &home, true),
-            (&[NAMED, ("TEHAS_ADAPTER", ""), sock], &home, true),
-            (&[NAMED, (stub, ""), sock], &home, true),
-            (&[NAMED, (stub, " "), sock], &home, true),
-            // The selector given a value turns it off.
-            (&[NAMED, ("TEHAS_ADAPTER", "on"), sock], &home, false),
-            // The gh stub keeps the direct path.
-            (&[NAMED, (stub, "1"), sock], &home, false),
-            (&[(stub, "1"), sock], &home, false),
-            (&[(stub, "1")], &home, false),
-        ];
-        for (pairs, at, want) in cases {
-            assert_eq!(
-                adapter_on(&lookup(pairs), at),
-                *want,
-                "for {pairs:?} at {at:?}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn an_adapter_not_installed_or_not_named_is_direct_and_one_not_ready_stops() {
+    fn an_adapter_not_there_for_the_gate_stops_it_with_its_own_words() {
         let home = installed();
         let w = world();
-        let direct = || Ports::new(Arc::new(FakeSite::new(&w)));
-        let no_site = || unreachable!("the adapter branch builds no site, gh included");
         let no_exchange = || unreachable!("no App's client is read before the stop");
-        // The gh stub: direct, whatever else is named.
+        // The gh stub is no path of its own: the gate asks its adapter
+        // and stops on its refusal, reading no App's client.
         let stub = (tehas_core::features::GH_STUB_VAR, "1");
         let found = lookup(&[NAMED, stub, (SOCK_DIR, "")]);
-        let (ports, _) = gate_wiring(&found, &home, direct, no_exchange).expect("the gh stub");
-        assert_eq!(ports.public(), Ok(true));
-        // Installed, and the host's own units give no socket directory:
-        // direct, as an install without the plugin part is.
-        for pairs in [&[][..], &[NAMED][..]] {
-            let (ports, _) = gate_wiring(&lookup(pairs), &home, direct, no_exchange)
-                .expect("installed, unset, the direct path");
-            assert_eq!(ports.public(), Ok(true));
-        }
-        // Installed, named and reachable: the adapter's ports.
-        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
-        let (name, dir) = served.env();
-        let found = lookup(&[NAMED, (name, dir.to_str().unwrap())]);
-        let (ports, _) = gate_wiring(&found, &home, no_site, || exchange_of(&w))
-            .expect("installed, named and reachable");
-        assert_eq!(ports.public(), Ok(true));
-        drop(served);
-        // Installed and named empty: a stop with its own reason.
-        let found = lookup(&[NAMED, (SOCK_DIR, "")]);
-        let Err(why) = gate_wiring(&found, &home, no_site, no_exchange) else {
-            panic!("an installed adapter named empty ran direct");
+        let Err(why) = gate_wiring(&found, &home, no_exchange) else {
+            panic!("the gh stub ran on a site of its own");
         };
         assert!(
             why.contains(&format!("{SOCK_DIR} is set but empty")),
             "{why}"
         );
-        // Not installed: its program not in the home, by default too.
-        // The direct path answers and needs no socket directory.
-        let (ports, _) = gate_wiring(&lookup(&[]), &temp("bare"), direct, no_exchange)
-            .expect("by default, no program, the direct path");
+        // The host's own units give the gate no socket directory: the
+        // adapter's own refusal is the stop, whatever the home holds.
+        for pairs in [&[][..], &[NAMED][..]] {
+            for at in [&home, &temp("bare")] {
+                let Err(why) = gate_wiring(&lookup(pairs), at, no_exchange) else {
+                    panic!("no socket directory, and no stop");
+                };
+                assert!(
+                    why.contains(&format!(
+                        "the operator gave no adapter socket directory ({SOCK_DIR})"
+                    )),
+                    "{why}"
+                );
+            }
+        }
+        // Installed, named and reachable: the adapter's ports.
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        let found = lookup(&[NAMED, (name, dir.to_str().unwrap())]);
+        let (ports, _) =
+            gate_wiring(&found, &home, || exchange_of(&w)).expect("installed, named and reachable");
         assert_eq!(ports.public(), Ok(true));
-        let (ports, _) = gate_wiring(&lookup(&[NAMED]), &temp("bare"), direct, no_exchange)
-            .expect("no program, the direct path");
-        assert_eq!(ports.public(), Ok(true));
+        drop(served);
+        // Installed and named empty: a stop with its own reason.
+        let found = lookup(&[NAMED, (SOCK_DIR, "")]);
+        let Err(why) = gate_wiring(&found, &home, no_exchange) else {
+            panic!("an installed adapter named empty answered");
+        };
+        assert!(
+            why.contains(&format!("{SOCK_DIR} is set but empty")),
+            "{why}"
+        );
         // Installed and not ready: a directory where nothing listens. The
-        // gate stops with the reason, never direct.
+        // gate stops with the reason.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&[NAMED, (SOCK_DIR, empty.to_str().unwrap())]);
-        let Err(why) = gate_wiring(&found, &home, no_site, no_exchange) else {
-            panic!("an installed adapter that serves nothing ran direct");
+        let Err(why) = gate_wiring(&found, &home, no_exchange) else {
+            panic!("an installed adapter that serves nothing answered");
         };
         assert!(why.contains(Socket::PluginGate.name()), "{why}");
         let _ = std::fs::remove_dir_all(&empty);
@@ -836,13 +670,8 @@ mod tests {
             .with_account("alice", AccountKind::Person, Standing::Write)
             .sign_in("c0de", "alice");
         let home = installed();
-        let (ports, signins) = gate_wiring(
-            &found,
-            &home,
-            || unreachable!("the adapter branch builds no site, gh included"),
-            || exchange_of(&exchange),
-        )
-        .expect("the operator answers");
+        let (ports, signins) =
+            gate_wiring(&found, &home, || exchange_of(&exchange)).expect("the operator answers");
         // The other questions still ride the adapter's site.
         assert_eq!(ports.public(), Ok(true));
         assert!(matches!(ports.permission("alice"), Ok(Permission::Of(..))));
@@ -878,7 +707,6 @@ mod tests {
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
         let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
-        let no_site = || unreachable!("the adapter branch builds no site, gh included");
 
         // The adapter's own handle still refuses the code exchange: the
         // session's secret is core's (10.1, 10.2), never the host's.
@@ -896,7 +724,7 @@ mod tests {
         // people makes no handle: the sign-in preflight stops the gate
         // with 78 before it listens, and never half signs anyone in.
         let home = installed();
-        let (_, signins) = gate_wiring(&found, &home, no_site, || {
+        let (_, signins) = gate_wiring(&found, &home, || {
             let make: tehas_github::MakeRunner =
                 Arc::new(|_| Err(Outcome::Refused(Refusal::Unsupported)));
             let site =
