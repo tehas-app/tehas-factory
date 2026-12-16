@@ -1785,8 +1785,29 @@ install_rust() {
   fi
   rustup target add x86_64-unknown-linux-musl --toolchain "$RUST_VERSION" >/dev/null
 }
-install_vipune() { cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet; }
-install_oo() { cargo install double-o --version "$OO_VERSION" --locked --quiet; }
+# A release carries vipune and oo ready made (libexec/tools, built once by
+# release.yml on Ubuntu 24.04). They go where cargo install puts them, and stay
+# only when they answer the version here: on an older glibc they do not start,
+# and the host compiles them as before.
+ready_made() { # <name> <found function> <version>
+  local from=$root/libexec/tools/$1 to=${CARGO_HOME:-$HOME/.cargo}/bin/$1
+  [ -x "$from" ] || return 1
+  mkdir -p "${to%/*}" && install -m 755 "$from" "$to" || return 1
+  [ "$("$2" 2>/dev/null)" = "$3" ] && return 0
+  echo "bootstrap: the release's $1 does not start here; compiling it"
+  rm -f "$to"
+  return 1
+}
+# --force: a binary a release put there is not cargo's, and cargo refuses to
+# write over one it did not install.
+install_vipune() {
+  ready_made vipune found_vipune "$VIPUNE_VERSION" ||
+    cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet --force
+}
+install_oo() {
+  ready_made oo found_oo "$OO_VERSION" ||
+    cargo install double-o --version "$OO_VERSION" --locked --quiet --force
+}
 install_cbm() {
   # Its installer refuses a group- or world-writable install directory, and
   # the default umask on Ubuntu leaves these group-writable.

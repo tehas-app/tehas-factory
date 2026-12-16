@@ -349,6 +349,7 @@ beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
 | `libexec/front/tehas-front` | the front of a machine with no factory, static, which a part of the family installs as tehas where no tehas is; `install.sh` does not install it |
 | `api/plugins-default`, `api/plugins-blessed` | the release's default vetted entries and its blessed list, which a chain run reads from a release alone |
 | `libexec/engine/engine.wasm`, `libexec/engine/engine.wasm.wit` | the plugin engine and its WIT listing, as `api/engine/pin` names them |
+| `libexec/tools/vipune`, `libexec/tools/oo` | vipune and oo, built once by the sandbox base's stage `cargo-tools-out`: the base image and `bootstrap.sh` take them instead of compiling them on each host, and compile them when they are missing or do not start |
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
 
 The one signature covers every file of the tarball. The tarball holds files

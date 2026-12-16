@@ -194,6 +194,20 @@ jobs:
           echo "$wit  $dl/engine.wasm.wit" | sha256sum -c -
           install -D -m 0644 "$dl/engine.wasm" "$RUNNER_TEMP/engine/engine.wasm"
           install -D -m 0644 "$dl/engine.wasm.wit" "$RUNNER_TEMP/engine/engine.wasm.wit"
+      - name: vipune and oo, built once for the sandbox and the hosts
+        run: |
+          # The sandbox base's own stage cargo-tools-out, at the versions of
+          # host/versions.env, so they link the glibc of the image they run in.
+          # The release carries them in the tarball, under the one signature,
+          # and the base and bootstrap.sh take them from there instead of
+          # compiling them on every host (tehas-app/tehas-factory#5152).
+          . host/versions.env
+          docker buildx build -f host/sandbox/base.Dockerfile --target cargo-tools-out \
+            --build-arg "VIPUNE_VERSION=$VIPUNE_VERSION" --build-arg "OO_VERSION=$OO_VERSION" \
+            --build-arg "RUST_VERSION=$RUST_VERSION" --build-arg "RUSTUP_VERSION=$RUSTUP_VERSION" \
+            --build-arg "RUSTUP_SHA256=$RUSTUP_SHA256" \
+            --output "type=local,dest=$RUNNER_TEMP/tools" host/sandbox
+          chmod 755 "$RUNNER_TEMP/tools/vipune" "$RUNNER_TEMP/tools/oo"
       - name: pack
         run: |
           # A release pins the pi-rukas commit its tag names: the one the
@@ -213,6 +227,7 @@ jobs:
             --analytics "$p/analytics" --mcp "$p/tehas-mcp" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
             --plugin-gate "$p/tehas-plugin-gate" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/dist/wasm/adapter.wasm" \
             --front "$RUNNER_TEMP/programs/tehas-front" --engine "$RUNNER_TEMP/engine/engine.wasm" --engine-wit "$RUNNER_TEMP/engine/engine.wasm.wit" \
+            --vipune "$RUNNER_TEMP/tools/vipune" --oo "$RUNNER_TEMP/tools/oo" \
             --commit "$(git rev-parse HEAD)" --rukas-commit "${rukas%% *}"
           (cd "$DIST" && sha256sum -c "tehas-$TAG-linux-x86_64.tar.gz.sha256")
       - name: sign, and check the signature with the key in the tree

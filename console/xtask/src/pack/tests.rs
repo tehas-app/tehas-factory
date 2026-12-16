@@ -688,7 +688,24 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
     let mut packed = set(&["console"]);
     // The adapter's component and the plugin engine are no programs: each is
     // packed beside one.
-    let mut pack_flags = set(&["--console", "--component", "--engine", "--engine-wit"]);
+    // vipune and oo too: the sandbox base's stage cargo-tools-out, built and
+    // exported in release.yml, rides the tarball for the hosts.
+    let mut pack_flags = set(&[
+        "--console",
+        "--component",
+        "--engine",
+        "--engine-wit",
+        "--vipune",
+        "--oo",
+    ]);
+    assert!(
+        release.contains("--target cargo-tools-out"),
+        "release.yml builds the tools stage"
+    );
+    assert!(
+        release.contains("--vipune \"$RUNNER_TEMP/tools/vipune\" --oo \"$RUNNER_TEMP/tools/oo\""),
+        "release.yml packs the tools it built"
+    );
     for (flag, name) in PROGRAMS {
         packed.insert(name.to_string());
         pack_flags.insert(flag.to_string());
@@ -1333,6 +1350,37 @@ fn mode_of(verbose: &str, name: &str) -> String {
         .find(|l| l.ends_with(&format!(" tehas-v9.9.9/{name}")))
         .unwrap_or_else(|| panic!("{name} in\n{verbose}"));
     line.split_whitespace().next().unwrap().to_string()
+}
+
+#[test]
+fn vipune_and_oo_go_to_libexec_tools_executable() {
+    let t = Tree::with_engine();
+    program(&t.path("vipune"), X86, "vipune");
+    program(&t.path("oo"), X86, "oo");
+    let vipune = t.path("vipune").display().to_string();
+    let oo = t.path("oo").display().to_string();
+    let p = t.pack(&["--vipune", &vipune, "--oo", &oo]).unwrap();
+    assert!(t
+        .unpacked(&p.tarball, "libexec/tools/vipune")
+        .contains("vipune"));
+    assert!(t.unpacked(&p.tarball, "libexec/tools/oo").contains("oo"));
+    let verbose = t.verbose(&p.tarball);
+    assert_eq!(mode_of(&verbose, "libexec/tools/vipune"), "-rwxr-xr-x");
+    assert_eq!(mode_of(&verbose, "libexec/tools/oo"), "-rwxr-xr-x");
+    // A pack without them carries no tools: a host compiles them as before.
+    fs::remove_dir_all(t.path("out")).unwrap();
+    let p = t.pack(&[]).unwrap();
+    assert!(!t.verbose(&p.tarball).contains("libexec/tools"));
+    // One of the other machine is refused as any program is.
+    program(&t.path("arm"), ARM, "arm");
+    let arm = t.path("arm").display().to_string();
+    fs::remove_dir_all(t.path("out")).unwrap();
+    let (c, msg) = code(t.pack(&["--vipune", &arm, "--oo", &oo]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(
+        msg.starts_with(&format!("not a x86_64 program: {arm}")),
+        "{msg}"
+    );
 }
 
 #[test]
