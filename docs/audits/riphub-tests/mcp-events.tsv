@@ -1,0 +1,7 @@
+# The test moves' ledger for console/mcp/tests/events.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# The record leaves this suite blank (F-T5, record section 8): kind 3 and links. Filled as the unit lands.
+# file console/mcp/tests/events.rs
+# state seeded
+law	before_test	kinds	after_test	how	note

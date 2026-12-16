@@ -20,6 +20,7 @@ use crate::unpack;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::num::NonZeroU64;
@@ -519,6 +520,7 @@ pub struct Take<'a> {
     pub images: Vec<Ordered>,
     pub files: Vec<Ordered>,
     pub left: Vec<Ordered>,
+    pub names: HashMap<String, Option<String>>,
 }
 
 impl Take<'_> {
@@ -558,7 +560,11 @@ impl Take<'_> {
             return Ok(());
         }
         let other = self.wants.other();
-        let ext = link_ext(&l.link).filter(|ext| !is_image_ext(ext));
+        let ext = self
+            .names
+            .get(&l.link)
+            .map_or_else(|| link_ext(&l.link), |n| n.as_deref().and_then(link_ext))
+            .filter(|ext| !is_image_ext(ext));
         match ext {
             None if !self.wants.images => self.leave(l, other, None),
             None => return self.image(l),
@@ -683,11 +689,11 @@ impl Take<'_> {
         self.n.fused += s.bytes;
         let name = format!("file-{}.{ext}", self.n.fcount);
         self.place(&self.part(), &name)?;
+        let named = self.names.get(&l.link).and_then(|n| n.as_deref());
         self.files.push(manifest::given(&Given {
             file: &name,
             link: &l.link,
-            // The name as the link has it: the link's characters only.
-            name: Some(last_part(&l.link)),
+            name: Some(named.unwrap_or(last_part(&l.link))),
             kind,
             bytes: s.bytes,
             sha256: &s.sha256,
@@ -1001,7 +1007,7 @@ fn ticket(n: u64) -> Cite {
 /// Remake the directory from the issue's text, with a manifest.json. Err, with
 /// the reason, when the issue's images cannot be given and nothing may start.
 pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
-    issue_read(run, net, None)
+    issue_read(run, net, None, &mut None)
 }
 
 /// `issue` with the operator's site kept: where the caller read no answer
@@ -1009,13 +1015,14 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
 /// a run of the command line tool. A refusal of the site and its word that
 /// the issue is not there answer the read as nothing at once; a site fault
 /// is tried `SITE_TRIES` times. Each leaves the empty directory and the
-/// same reason the failed read always gave.
+/// same reason the failed read always gave. Its files are the `attachments` answer.
 pub fn issue_served(
     run: &IssueRun,
     net: &dyn Net,
     tickets: &mut dyn Tickets,
+    blues: &mut Option<Box<dyn tehas_ports::Blueprints + Send>>,
 ) -> Result<(), String> {
-    issue_read(run, net, Some(tickets))
+    issue_read(run, net, Some(tickets), blues)
 }
 
 /// The entry of the `attach issue` verb, one function a law can drive.
@@ -1045,16 +1052,19 @@ pub fn issue_entry(
     connect: &SiteOpener,
 ) -> Result<(), String> {
     if !tehas_core::features::adapter_installed_in(lookup, home) {
-        return issue_read(run, net, None);
+        return issue_read(run, net, None, &mut None);
     }
     match tehas_core::features::adapter_sock_dir(lookup)? {
-        None => issue_read(run, net, None),
+        None => issue_read(run, net, None, &mut None),
         // The instance has an operator: its site answers, or its refusal
         // does. No reader of ours stands behind either answer.
         Some(dir) => {
             let site = connect(lookup, home, &dir)?;
+            let mut blues = site
+                .blueprints(&Actor::Ours(Scope::Full), Caller::new("attach"))
+                .ok();
             match site.tickets(&Actor::Ours(Scope::Full), Caller::new("attach")) {
-                Ok(mut tickets) => issue_served(run, net, tickets.as_mut()),
+                Ok(mut tickets) => issue_served(run, net, tickets.as_mut(), &mut blues),
                 Err(_) => Err("no site serves the tickets port".to_string()),
             }
         }
@@ -1065,6 +1075,7 @@ pub(crate) fn issue_read(
     run: &IssueRun,
     net: &dyn Net,
     site: Option<&mut dyn Tickets>,
+    blues: &mut Option<Box<dyn tehas_ports::Blueprints + Send>>,
 ) -> Result<(), String> {
     // The reason of a read that gave no answer: the same words as ever.
     let not_read = || NOT_READ.to_string();
@@ -1093,6 +1104,20 @@ pub(crate) fn issue_read(
         return Err(not_read());
     }
 
+    let files = blues.as_mut().zip(no).and_then(|(bp, no)| {
+        bp.attachments(no.into())
+            .ok()
+            .map(|w| w.into_items())
+            // An answer naming no files says nothing: today's rule
+            // reads the body, never a manifest saying it links nothing.
+            .filter(|held| !held.is_empty())
+    });
+    let names = files
+        .iter()
+        .flatten()
+        .map(|a| (a.link.as_str().to_string(), a.name.clone()))
+        .collect();
+
     // The links as the approval saw them, with a record: no record of which
     // links were approved is no ground to fetch any.
     let (approval, links) = if run.record.is_empty() {
@@ -1101,7 +1126,13 @@ pub(crate) fn issue_read(
             link,
         };
         let body = answer["body"].as_str().unwrap_or_default();
-        let links = link::links(body).into_iter().map(source).collect();
+        let links = match files {
+            Some(held) => held
+                .into_iter()
+                .map(|a| source(a.link.as_str().into()))
+                .collect(),
+            None => link::links(body).into_iter().map(source).collect(),
+        };
         (Ordered::Null, links)
     } else {
         let values = given::values_of(run.record).map_err(|_| not_read())?;
@@ -1133,6 +1164,7 @@ pub(crate) fn issue_read(
         images: Vec::new(),
         files: Vec::new(),
         left: Vec::new(),
+        names,
     };
     take.all(&links)?;
 
@@ -1339,6 +1371,7 @@ pub fn answer(run: &AnswerRun, net: &dyn Net) -> Result<(String, String), String
             .map(Ordered::clone)
             .collect(),
         left: Vec::new(),
+        names: HashMap::new(),
     };
     if let Err(why) = take.all(&links) {
         let _ = rm_rf(&copy);

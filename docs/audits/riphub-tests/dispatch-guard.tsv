@@ -1,0 +1,8 @@
+# The test moves' ledger for console/dispatch/tests/dispatch_guard.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# Read by a second person, line by line, against this ledger (record section 7).
+# file console/dispatch/tests/dispatch_guard.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+A forbidden write ends the round with its line of output and no write	dispatch_guard.rs:956	9,2			
