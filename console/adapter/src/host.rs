@@ -355,7 +355,13 @@ impl Data {
     ) -> Result<Data, String> {
         origins.extend(table.iter().flat_map(|t| t.origins.iter().cloned()));
         let repository = table.as_ref().and_then(|t| t.repository.clone());
-        let grant = Grant::new(origins.clone(), &[], &[])?;
+        // The gate judges every call against the reach the vetted entry
+        // holds, beside the granted origins: a table of no entry keeps
+        // the reach's rules inert, as it did before the entry held one.
+        let grant = match table.as_ref().and_then(|t| t.reach.clone()) {
+            Some(reach) => Grant::with_reach(origins.clone(), &[], &[], reach)?,
+            None => Grant::new(origins.clone(), &[], &[])?,
+        };
         let mut hosts: Vec<String> = site_hosts.to_vec();
         hosts.extend(
             origins
@@ -740,25 +746,29 @@ fn table_beside(
     // held to the release's hash, read from the entry after it: a
     // release that gives the host nothing to hold the file to holds the
     // adapter itself.
-    let vetted = match held {
-        Held::Release => Some(
-            release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, component_sha)
-                .map_err(refused)?,
-        ),
-        #[cfg(test)]
-        Held::Hash(sha) => Some(sha.clone()),
-        #[cfg(test)]
-        Held::Pinned { pin, defaults } => {
-            Some(release_routes_sha256(pin, defaults, component_sha).map_err(refused)?)
+    let (vetted, reach) = match held {
+        Held::Release => {
+            let (sha, reach) = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, component_sha)
+                .map_err(refused)?;
+            (Some(sha), reach)
         }
         #[cfg(test)]
-        Held::None => None,
+        Held::Hash { sha, reach } => (Some(sha.clone()), reach.clone()),
+        #[cfg(test)]
+        Held::Pinned { pin, defaults } => {
+            let (sha, reach) =
+                release_routes_sha256(pin, defaults, component_sha).map_err(refused)?;
+            (Some(sha), reach)
+        }
+        #[cfg(test)]
+        Held::None(reach) => (None, reach.clone()),
     };
     let operations = read(operations::OPERATIONS)?;
     Table::load(
         &routes,
         operations.as_deref(),
         vetted.as_deref(),
+        reach.as_ref(),
         Some(repository),
     )
     .map(Some)
@@ -812,9 +822,10 @@ impl Runtime {
         )
     }
 
-    /// [`Runtime::open`], with the installed table held to no routes hash:
-    /// a law's table stands for a file of another release, and the hold is
-    /// not its subject. Reachable from a law alone.
+    /// [`Runtime::open`], with the installed table held to no routes hash
+    /// and loaded under the reach `reach`: a law's table stands for a
+    /// file of another release, and the hold is not its subject.
+    /// Reachable from a law alone.
     #[cfg(test)]
     fn open_for(
         component: &Path,
@@ -822,6 +833,7 @@ impl Runtime {
         instance: &str,
         site_hosts: &[String],
         repository: Option<&str>,
+        reach: Option<p::Reach>,
     ) -> Result<Runtime, String> {
         Runtime::open_held(
             component,
@@ -829,7 +841,7 @@ impl Runtime {
             instance,
             site_hosts,
             repository,
-            Held::None,
+            Held::None(reach),
         )
     }
 

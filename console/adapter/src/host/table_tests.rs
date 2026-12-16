@@ -36,6 +36,66 @@ pub(super) fn held(name: &str) -> (String, String) {
     (o.text, o.sha256)
 }
 
+/// The search rule the laws' vetted entry holds for the origin: the
+/// words the corpus's searches qualify by, as the factory's corpus rule
+/// spells them. `Operation::new` judges every operation's search against
+/// the entry's rule, so the laws load their tables on this one.
+pub(super) fn corpus_search() -> tehas_ports::Search {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    tehas_ports::Search {
+        scope: "repo".to_string(),
+        plain: words(&["is", "label", "sort", "in", "state", "no"]),
+        dated: words(&["closed", "created", "updated"]),
+        refused: vec![],
+        field: Some("search".to_string()),
+        argument: Some("query".to_string()),
+        key: Some("q".to_string()),
+        order: None,
+    }
+}
+
+/// The reach the laws' vetted entry holds: the corpus's search rule, on
+/// a reach whose one root opens no route of the laws' tables, so the
+/// gate judges their calls on the search rule and nothing else of the
+/// reach touches them.
+pub(super) fn corpus_reach() -> tehas_ports::Reach {
+    tehas_ports::Reach {
+        roots: vec![tehas_ports::Root {
+            origin: "api".to_string(),
+            path: "/workspaces/{owner}/{name}".to_string(),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![],
+        chosen: vec![],
+        persisted: None,
+        search: Some(corpus_search()),
+        authored: None,
+        answers: None,
+        headers: Default::default(),
+    }
+}
+
+/// The reach of the changes laws' entry: the corpus's search rule,
+/// beside the words of the delta page's order: its `sort` of the update
+/// time, its `order` oldest or newest first.
+pub(super) fn changes_reach() -> tehas_ports::Reach {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let order: std::collections::BTreeMap<String, Vec<String>> = [
+        ("sort".to_string(), words(&["updated"])),
+        ("order".to_string(), words(&["asc", "desc"])),
+    ]
+    .into_iter()
+    .collect();
+    tehas_ports::Reach {
+        search: Some(tehas_ports::Search {
+            order: Some(order),
+            ..corpus_search()
+        }),
+        ..corpus_reach()
+    }
+}
+
 /// `s` as a JSON string.
 fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
@@ -173,7 +233,14 @@ pub(super) fn sample() -> (String, String) {
 /// The laws' table, loaded for the laws' repository.
 pub(super) fn loaded() -> Table {
     let (table, ops) = sample();
-    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+    Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        Some(&corpus_reach()),
+        Some(REPO),
+    )
+    .expect("the table loads")
 }
 
 /// The typed values of a call: each name with its values.
@@ -201,7 +268,13 @@ fn every_value() -> impl Fn(&str) -> Option<Vec<String>> {
 
 /// Why the table of `table` and `ops` is refused, for the laws' repository.
 fn refused(table: &str, ops: &str) -> String {
-    match Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)) {
+    match Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        Some(&corpus_reach()),
+        Some(REPO),
+    ) {
         Ok(_) => panic!("the table loads:\n{table}\n{ops}"),
         Err(why) => why,
     }
@@ -264,7 +337,8 @@ fn every_operation_of_the_plugins_list_reaches_a_route_the_gate_begins() {
 /// The operation the gate would make of the corpus's own text and sha256.
 fn persisted_of(name: &str) -> Operation {
     let (text, sha256) = held(name);
-    Operation::new(name, Kind::Query, &sha256, &text).expect("the corpus's own text")
+    Operation::new(name, Kind::Query, &sha256, &text, &corpus_search())
+        .expect("the corpus's own text")
 }
 
 /// Each persisted operation is the gate's, of the corpus's sha256: the
@@ -305,6 +379,7 @@ fn the_plugins_own_sha256_is_never_taken() {
         table.as_bytes(),
         Some(operations_file(&ops).as_bytes()),
         None,
+        Some(&corpus_reach()),
         Some(REPO),
     );
     assert!(t.is_ok(), "{:?}", t.err());
@@ -383,6 +458,49 @@ fn an_operation_the_corpus_does_not_name_is_refused_at_load() {
     );
 }
 
+/// A corpus operation whose search the entry's rule cannot judge does
+/// not load: an entry of no search rule loads no operation, and a rule
+/// that judges no search of the corpus is refused beside its own name.
+#[test]
+fn an_operation_of_no_or_refusing_search_rule_is_refused_at_load() {
+    let (table, ops) = sample();
+    let why = match Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        None,
+        Some(REPO),
+    ) {
+        Ok(_) => panic!("the table loads with no search rule"),
+        Err(why) => why,
+    };
+    assert!(
+        why.contains("BoardOnePull: the vetted entry declares no search rule"),
+        "{why}"
+    );
+    let no_search = tehas_ports::Reach {
+        search: Some(tehas_ports::Search {
+            field: None,
+            ..corpus_search()
+        }),
+        ..corpus_reach()
+    };
+    let why = match Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        Some(&no_search),
+        Some(REPO),
+    ) {
+        Ok(_) => panic!("the table loads under a rule that judges no search"),
+        Err(why) => why,
+    };
+    assert!(
+        why.contains("BoardOnePull: a search whose query is not one variable"),
+        "{why}"
+    );
+}
+
 /// A route variable of no source, or a source of no variable, is refused
 /// when the table is loaded: on a persisted route against the variables
 /// its text declares, on any other against its path.
@@ -420,7 +538,7 @@ fn a_variable_of_no_source_or_a_source_of_no_variable_is_refused_at_load() {
     let repo = "{\"name\": \"repo\", \"ty\": \"label\", \"source\": \"instance\"}";
     let item = "{\"name\": \"item\", \"ty\": \"number\", \"source\": \"argument\"}";
     let other = "{\"name\": \"other\", \"ty\": \"number\", \"source\": \"argument\"}";
-    let no_ops = |t: &str| Table::load(t.as_bytes(), None, None, Some(REPO));
+    let no_ops = |t: &str| Table::load(t.as_bytes(), None, None, None, Some(REPO));
     assert!(no_ops(&rest(&format!("{repo}, {item}"))).is_ok());
     let why = no_ops(&rest(repo)).expect_err("the path's item has no source");
     assert!(why.contains("item has no source"), "{why}");
@@ -533,10 +651,12 @@ fn locators(law: Option<&str>) -> usize {
             .iter()
             .any(|o| o.name == op);
         let ops = named.then(|| operations_file(&[Op::of(op)]));
+        let rule = ops.as_ref().map(|_| corpus_reach());
         let got = Table::load(
             table.as_bytes(),
             ops.as_deref().map(str::as_bytes),
             None,
+            rule.as_ref(),
             Some(REPO),
         );
         match (c["loads"].as_bool().expect("loads or not"), got) {
@@ -596,8 +716,14 @@ fn a_repository_named_past_the_first_segment_is_refused() {
 #[test]
 fn an_instance_word_with_no_repository_is_refused_at_load() {
     let (table, ops) = sample();
-    let why =
-        Table::load(table.as_bytes(), Some(ops.as_bytes()), None, None).expect_err("no repository");
+    let why = Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        Some(&corpus_reach()),
+        None,
+    )
+    .expect_err("no repository");
     assert!(why.contains("the host knows no repository"), "{why}");
 }
 
@@ -607,7 +733,15 @@ fn an_instance_word_with_no_repository_is_refused_at_load() {
 fn a_table_not_of_the_vetted_routes_hash_is_refused_at_load() {
     let (table, ops) = sample();
     let own = tehas_core::sum::sha256_hex(table.as_bytes());
-    let load = |h: &str| Table::load(table.as_bytes(), Some(ops.as_bytes()), Some(h), Some(REPO));
+    let load = |h: &str| {
+        Table::load(
+            table.as_bytes(),
+            Some(ops.as_bytes()),
+            Some(h),
+            Some(&corpus_reach()),
+            Some(REPO),
+        )
+    };
     assert!(load(&own).is_ok());
     let why = load(&"0".repeat(64)).expect_err("another hash");
     assert!(
@@ -634,7 +768,7 @@ const SHARED: &str = include_str!("../../tests/fixtures/shared-write-routes.json
 
 /// The shared table, loaded for the laws' repository.
 fn bound_table() -> Table {
-    Table::load(SHARED.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+    Table::load(SHARED.as_bytes(), None, None, None, Some(REPO)).expect("the table loads")
 }
 
 /// The method and path template of the shared table's route `op`.
@@ -930,7 +1064,14 @@ pub(super) fn writes_table() -> Table {
     ];
     let table = rest_table(&routes);
     let ops = operations_file(&[Op::of("BoardOnePull")]);
-    Table::load(table.as_bytes(), Some(ops.as_bytes()), None, Some(REPO)).expect("the table loads")
+    Table::load(
+        table.as_bytes(),
+        Some(ops.as_bytes()),
+        None,
+        Some(&corpus_reach()),
+        Some(REPO),
+    )
+    .expect("the table loads")
 }
 
 /// The loaded route of operation `op` of table `t`.
@@ -970,7 +1111,7 @@ fn an_origin_is_granted_the_largest_cap_of_its_routes() {
     assert_eq!(body(&writes_table()), Some(Body::Bounded(REST_WRITE_BODY)));
     assert_eq!(body(&loaded()), Some(Body::Bounded(PERSISTED_BODY)));
     let reads = rest_table(&[rest("comments.list", "GET", COMMENTS, &[])]);
-    let t = Table::load(reads.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    let t = Table::load(reads.as_bytes(), None, None, None, Some(REPO)).expect("the table loads");
     assert_eq!(body(&t), Some(Body::None));
 }
 
@@ -1027,7 +1168,13 @@ fn changes_pages(credential: &str, groups: &[&str]) -> Table {
         routes.join(", "),
         methods.join(", ")
     );
-    match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+    match Table::load(
+        table.as_bytes(),
+        None,
+        None,
+        Some(&changes_reach()),
+        Some(REPO),
+    ) {
         Ok(t) => t,
         Err(why) => panic!("the changes table is refused: {why}"),
     }
@@ -1073,7 +1220,13 @@ fn changes_credential_table(credential: &str) -> Table {
         routes.join(", "),
         methods.join(", ")
     );
-    match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+    match Table::load(
+        table.as_bytes(),
+        None,
+        None,
+        Some(&changes_reach()),
+        Some(REPO),
+    ) {
         Ok(t) => t,
         Err(why) => panic!("the changes table is refused: {why}"),
     }
@@ -1146,7 +1299,13 @@ fn refused_changes(route: &str) -> String {
     let all = super::replay_tests::json(route, tehas_core::call::store_failed);
     let op = all["operation"].as_str().expect("an operation");
     let table = table_file(&[route.to_string()], &[("code-host.delta", &[op])]);
-    match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+    match Table::load(
+        table.as_bytes(),
+        None,
+        None,
+        Some(&changes_reach()),
+        Some(REPO),
+    ) {
         Ok(_) => panic!("the table loads:\n{table}"),
         Err(why) => why,
     }
@@ -1418,7 +1577,7 @@ fn admitted_reads(group: &str) {
         let port = c["port"].as_str().expect("a port");
         let op = route["operation"].as_str().expect("an operation");
         let table = table_file(&[route.to_string()], &[(port, &[op])]);
-        let t = Table::load(table.as_bytes(), None, None, Some(REPO))
+        let t = Table::load(table.as_bytes(), None, None, None, Some(REPO))
             .unwrap_or_else(|why| panic!("{what}: refused: {why}"));
         let call = t.call(port, &given(&[])).expect("the method is routed");
         assert_eq!(call.routes.len(), 1, "{what}");
@@ -1487,7 +1646,7 @@ fn the_located_rule_still_refuses_writes_and_depths() {
     for c in cases {
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
-        match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+        match Table::load(table.as_bytes(), None, None, None, Some(REPO)) {
             Ok(_) => panic!("{what}: loads"),
             Err(why) => assert!(why.contains(message), "{what}: {why}"),
         }
@@ -1511,7 +1670,7 @@ fn the_located_rule_admits_the_read_of_the_account_of_an_id_only_as_a_number_or_
         held += 1;
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
-        match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+        match Table::load(table.as_bytes(), None, None, None, Some(REPO)) {
             Ok(_) => panic!("{what}: loads"),
             Err(why) => assert!(why.contains(message), "{what}: {why}"),
         }
@@ -1535,7 +1694,7 @@ fn the_located_rule_refuses_an_undeclared_variable_on_the_account_read_by_id() {
         assert_eq!(c["group"].as_str(), Some("id"), "a case of the id group");
         let what = c["case"].as_str().expect("a case");
         let table = table_file(&[c["route"].to_string()], &[]);
-        match Table::load(table.as_bytes(), None, None, Some(REPO)) {
+        match Table::load(table.as_bytes(), None, None, None, Some(REPO)) {
             Ok(_) => panic!("{what}: loads"),
             Err(why) => assert!(why.contains(message), "{what}: {why}"),
         }
@@ -1574,7 +1733,7 @@ fn credentialed_reads(credential: &str) -> Table {
         routes.join(", "),
         methods.join(", ")
     );
-    Table::load(table.as_bytes(), None, None, Some(REPO))
+    Table::load(table.as_bytes(), None, None, None, Some(REPO))
         .unwrap_or_else(|why| panic!("the table loads: {why}"))
 }
 

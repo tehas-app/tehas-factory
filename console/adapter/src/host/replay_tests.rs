@@ -115,6 +115,7 @@ fn table(repository: &str) -> Table {
         routes.to_string().as_bytes(),
         Some(OPERATIONS.as_bytes()),
         None,
+        Some(&super::table_tests::corpus_reach()),
         Some(repository),
     )
     .expect("the plugin's table loads")
@@ -700,6 +701,7 @@ fn the_plugins_own_table_loads_as_it_is_and_routes_nothing() {
         ROUTES.as_bytes(),
         Some(OPERATIONS.as_bytes()),
         None,
+        Some(&super::table_tests::corpus_reach()),
         Some("acme/widget"),
     )
     .expect("the plugin's own table loads");
