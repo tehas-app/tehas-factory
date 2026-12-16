@@ -19,6 +19,22 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.3 (2026-12-16)
+
+The third alpha of the 2.2 line. The GitHub code moves out of the factory into the GitHub plugin, and the parts that now go through the plugin refuse until the plugin serves them. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The console and cycle laws read the issue through a fake site handle, so their packages pass again (tehas-app/tehas-factory#5315).
+
+### Known issues
+
+- Where no site handle answers, the read of an issue for its images refuses, so tehas work, tehas plan and tehas dev start nothing on such a host (tehas-app/tehas-factory#5262). Zero tests stand red on the red list: the whole-workspace run at this head reported none.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.3), since latest never points at a pre-release.
+
 ## v2.1.0 (2026-12-15)
 
 tehas 2.1 lets a program follow a factory as closely as a person can, ships as one signed tarball, and starts its agents faster. GitHub works as in 2.0: every factory keeps the GitHub code built into tehas.
