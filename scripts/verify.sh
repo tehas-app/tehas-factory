@@ -545,7 +545,9 @@ watch_gate() { # a job's first step
   ) </dev/null >/dev/null 2>&1 &
   watcher=$!
   exec {alive_w}>&- {alive_r}<&-
-  trap 'kill "$watcher" 2>/dev/null' EXIT
+  # The id goes into the trap now: the local is gone when the job exits.
+  # shellcheck disable=SC2064
+  trap "kill $watcher 2>/dev/null" EXIT
 }
 
 # The workspace's tests run with a TMPDIR of their own, which must be empty
