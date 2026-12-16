@@ -1058,7 +1058,17 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
     // on a wire the entry did not build.
     let way: Result<Way, String> = match cfg.upstream.clone() {
         Some(up) => Ok(Way::Upstream(up)),
-        None => direct::Direct::from_release(ADAPTER_PLUGIN, DEFAULT_ENTRIES).map(Way::Direct),
+        None => (|| {
+            use tehas_core::features::AdapterPin;
+            use tehas_core::plugin::vetted;
+            let pin = AdapterPin::parse(COMPONENT_PIN)
+                .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+            let defaults = vetted::parse_defaults(DEFAULT_ENTRIES)
+                .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+            let entry = vetted::default_adapter(&defaults, &pin)?;
+            direct::Direct::from_release(&entry.plugin, DEFAULT_ENTRIES)
+        })()
+        .map(Way::Direct),
     };
     bind_and_serve_with(cfg, move |desk| {
         let way = match &way {
