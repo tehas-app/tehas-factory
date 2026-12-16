@@ -522,10 +522,10 @@ mod tests {
             .is_err(),
             "one host named twice answers two ways"
         );
-        assert!(matches!(
-            Direct::new(&[origin("o", "api.example", true)]),
-            Ok(_)
-        ));
+        assert!(
+            Direct::new(&[origin("o", "api.example", true)]).is_ok(),
+            "one credentialed host makes a wire"
+        );
     }
 
     /// The wire of no entry dials nothing at all, and says so: it is no
