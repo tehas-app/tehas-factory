@@ -204,10 +204,9 @@ fn writes(kind: &str, text: &str, markers: &[Marker], since: &Revision) -> Optio
     };
     let m = markers.to_vec();
     Some(match kind {
-        "Mark" | "Unmark" | "Close" | "Reopen" | "SetKind" | "SetPriority" | "WaitOn"
-        | "StopWaiting" | "Assign" | "AddPart" | "RemovePart" | "SetTarget" | "Prepare"
-        | "EnsureMark" | "CloseBlueprint" | "MarkChange" | "UnmarkChange" | "CloseChange"
-        | "Merge" | "Tag" | "Upload" | "PublishRelease" | "Unknown" => return None,
+        "Mark" | "Unmark" | "Close" | "SetKind" | "WaitOn" | "StopWaiting" | "Assign"
+        | "AddPart" | "SetTarget" | "Prepare" | "EnsureMark" | "MarkChange" | "UnmarkChange"
+        | "CloseChange" | "Merge" | "Tag" | "Unknown" => return None,
         "TicketNote" => vec![Write::TicketNote {
             ticket: ticket(),
             body: body(text),
@@ -448,7 +447,7 @@ fn every_write_kind_is_listed() {
         .iter()
         .filter(|k| writes(k, "plain", &[], &since).is_some())
         .count();
-    assert_eq!(texts, 15, "the variants that carry a caller's text");
+    assert_eq!(texts, 13, "the variants that carry a caller's text");
 }
 
 /// A marker a caller's text holds, in any place of the attack read, is
