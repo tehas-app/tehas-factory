@@ -471,6 +471,12 @@ impl Ask {
             bounded32(&mut body, &module.bytes, MODULE_BYTES_MAX.min(left))?;
             left -= module.bytes.len();
         }
+        // The body's own bound is the door's reading bound: an ask whose
+        // parts sum past it is no ask, and the asker never sends bytes
+        // the door would refuse before reading them.
+        if body.len() > BODY_MAX {
+            return Err(DOOR_REFUSALS[0]);
+        }
         Ok(frame(KIND_ASK, self.key, self.id, &body))
     }
 
@@ -1003,9 +1009,17 @@ pub fn ask(
             Ok((key, id, answer)) if key == a.key && id == a.id => return mapped(answer),
             // The door's own refusal of a peer or an ask it never read:
             // the door cannot know this ask's key when it answers, so it
-            // answers at key 0 and id 0. A refusal read early can only
-            // harden the ending, never soften it, so it is taken.
-            Ok((0, 0, answer)) if !matches!(answer, Answer::Returned(_)) => return mapped(answer),
+            // answers at key 0 and id 0. Only the two answers it can
+            // write before reading an ask — a peer refusal and a door
+            // refusal — stand unkeyed; any other is a reply of some run
+            // and must carry its ask's key, or it is dropped like any
+            // other. A refusal read early can only harden the ending,
+            // never soften it, so it is taken.
+            Ok((0, 0, answer))
+                if matches!(answer, Answer::Peer(_) | Answer::Refused(_)) =>
+            {
+                return mapped(answer)
+            }
             // A reply of another ask, whole or left from before a
             // restart: dropped, and the read goes on (the rule of
             // #4219).
@@ -1019,8 +1033,8 @@ pub fn ask(
 mod tests {
     use super::{
         ask, connect, door_sock_path, gate_of, read_answer, read_head, write_ask, Answer, Ask,
-        Cause, Code, Ended, ModuleBytes, Stopped, COMPONENT_MAX, DOOR_SOCKET, HEAD_LEN, KIND_ASK,
-        MODULES_MAX, MODULE_BYTES_MAX,
+        Cause, Code, Ended, ModuleBytes, Stopped, BODY_MAX, COMPONENT_MAX, DOOR_REFUSALS,
+        DOOR_SOCKET, HEAD_LEN, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -1276,6 +1290,90 @@ mod tests {
         let a = law_ask(42);
         let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
         assert_eq!(answer.expect("the ask got its own answer"), b"fresh");
+    }
+
+    /// A part 1.4 tie: the door's code is one codec on both sides of the
+    /// wire, and the body bound is its own. An ask whose code and modules
+    /// together sum past the body bound is no ask: the asker never sends
+    /// whole a frame the door would refuse before reading it.
+    #[test]
+    fn an_ask_whose_code_and_modules_sum_past_the_body_bound_is_no_ask() {
+        let mut a = law_ask(9);
+        a.code = Code::Component(vec![0u8; COMPONENT_MAX]);
+        a.modules = vec![
+            ModuleBytes {
+                name: "m1".to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            },
+            ModuleBytes {
+                name: "m2".to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            },
+        ];
+        assert!(
+            a.encode().is_err(),
+            "a body past {BODY_MAX} bytes is no ask: it would be refused before it reads"
+        );
+    }
+
+    /// The rule of #4219, told from the other side: an answer that is no
+    /// run's is no ask's ending. The door answers at key 0 and id 0 only
+    /// before it has read an ask — a refusal of a peer, a refusal of the
+    /// ask — so those two endings and those only may stand unkeyed. A
+    /// trapped or failed run, or a full door, is the ending of an ask it
+    /// read, and must carry that ask's key: unkeyed, it is dropped like
+    /// any other, and the ask is answered only by what follows that does
+    /// answer it.
+    #[test]
+    fn only_the_doors_pre_ask_endings_stand_at_key_zero() {
+        for (key, id, answer) in [
+            (0u64, 0u32, Answer::Full),
+            (0, 0, Answer::Trapped(Cause::Fuel)),
+            (0, 0, Answer::Failed("another run's failure".to_string())),
+            (7, 0, Answer::Trapped(Cause::Time)),
+            (0, 3, Answer::Full),
+        ] {
+            let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+            let frame = answer.encode(key, id).expect("a frame");
+            door_end.write_all(&frame).expect("the unkeyed run ending goes out");
+            let fresh = Answer::Returned(b"the ask's own answer".to_vec())
+                .encode(42, 1)
+                .expect("a frame");
+            door_end.write_all(&fresh).expect("the real answer goes out");
+            let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+            let a = law_ask(42);
+            let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
+            assert_eq!(
+                answer.expect("the ask got its own answer, not a stranger's ending"),
+                b"the ask's own answer",
+                "an unkeyed run ending at ({key}, {id}) read as this ask's answer"
+            );
+        }
+    }
+
+    /// And the two endings the door can really answer with before it has
+    /// read an ask are taken at key 0 and id 0: a peer refusal read early
+    /// hardens the ask to `Peer`, a door refusal to `Refused`, neither
+    /// waits for a keying it could never carry.
+    #[test]
+    fn the_doors_own_refusals_are_taken_at_key_zero() {
+        for answer in [
+            Answer::Peer(REFUSALS[1]),
+            Answer::Refused(DOOR_REFUSALS[0]),
+        ] {
+            let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+            let frame = answer.encode(0, 0).expect("a frame");
+            door_end.write_all(&frame).expect("the refusal goes out");
+            let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+            let a = law_ask(42);
+            let stopped = ask(&mut asker, &a, &ours, Duration::from_secs(10))
+                .expect_err("the refusal ends the ask");
+            match (&answer, &stopped) {
+                (Answer::Peer(want), Stopped::Peer(got)) => assert_eq!(got, want),
+                (Answer::Refused(want), Stopped::Refused(got)) => assert_eq!(got, want),
+                (a, s) => panic!("the door's refusal read as {s:?} from {a:?}"),
+            }
+        }
     }
 
     /// A gate reading a stopped ask holds the act: the stopped ask maps
