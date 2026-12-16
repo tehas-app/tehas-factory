@@ -96,6 +96,7 @@ fn take<'a>(net: &'a Fake, dir: &'a str, wants: Wants) -> Take<'a> {
         images: Vec::new(),
         files: Vec::new(),
         left: Vec::new(),
+        names: HashMap::new(),
     }
 }
 
@@ -791,6 +792,7 @@ fn a_path_out_of_a_child_is_held_to_the_shape_of_a_cleaned_name() {
         images: Vec::new(),
         files: Vec::new(),
         left: Vec::new(),
+        names: HashMap::new(),
     };
     t.all(&[body(&file(1, "a.zip"))]).unwrap();
     assert!(t.files.is_empty());
@@ -1433,7 +1435,7 @@ fn an_answer_reads_each_field_as_the_shell_did() {
 
 // --- The served issue read: the tickets port answers, the tool starts no process ---
 
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Actor, Caller, Relation, Scope, Site};
 
 /// The served site of a case: #7 on the ports' fake, `body` its text as the
@@ -1441,7 +1443,11 @@ use tehas_ports::{Actor, Caller, Relation, Scope, Site};
 /// `standing`.
 fn served_site(body: &str, login: &str, standing: Relation) -> World {
     World::new().relation(login, standing).ticket(7, |t| {
-        t.title("The issue").text(body).raw(body).author(login)
+        t.title("The issue")
+            .text(body)
+            .raw(body)
+            .author(login)
+            .attachment("a.png", PNG)
     })
 }
 
@@ -1449,6 +1455,19 @@ fn served_site(body: &str, login: &str, standing: Relation) -> World {
 fn served_handle(site: &dyn Site) -> Box<dyn tehas_ports::Tickets + Send> {
     site.tickets(&Actor::Ours(Scope::Full), Caller::new("attach"))
         .unwrap()
+}
+
+fn served_files(site: &dyn Site) -> Box<dyn tehas_ports::Blueprints + Send> {
+    site.blueprints(&Actor::Ours(Scope::Full), Caller::new("attach"))
+        .unwrap()
+}
+
+/// The one file came from the link the site named, not an address of ours.
+fn took_the_named_file(net: &Fake, given_link: &str) {
+    let fetched = net.fetched.borrow();
+    assert_eq!(fetched.len(), 1, "the one file of the issue was fetched");
+    assert!(fetched[0].0.starts_with("https://fake.test/files/"));
+    assert_eq!(given_link, fetched[0].0);
 }
 
 #[test]
@@ -1460,24 +1479,92 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
     let w = served_site(&format!("See {link}"), "alice", Relation::Member);
     let faulty = Faulty::new(FakeSite::new(&w));
     let mut tickets = served_handle(&faulty);
+    let mut files = Some(served_files(&faulty));
     let net = Fake::default();
-    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut()).unwrap();
+    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut files).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
-    assert_eq!(
-        m["images"][0]["link"], link,
-        "the file came from the body the port answered"
-    );
+    took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
     assert_eq!(
         faulty.calls(Op::Tickets(TicketsOp::Ticket)),
         1,
         "the read was one ask of the tickets port"
     );
+    assert_eq!(faulty.calls(Op::Blueprints(BlueprintsOp::Attachments)), 1);
+}
+
+/// The same body read twice under `site`: once with the files handle
+/// standing, once with none. The two manifests, as they stand.
+fn served_pair(site: &dyn Site, base: &str) -> (String, String) {
+    let one = |tag: &str, mut blues: Option<Box<dyn tehas_ports::Blueprints + Send>>| {
+        let dir = format!("{base}/{tag}");
+        let mut net = Fake::default();
+        net.bytes.insert(file(2, "c.txt"), b"text".to_vec());
+        let mut tickets = served_handle(site);
+        issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut blues).unwrap();
+        fs::read_to_string(format!("{dir}/manifest.json")).unwrap()
+    };
+    (
+        one("with-handle", Some(served_files(site))),
+        one("no-handle", None),
+    )
+}
+
+/// A site whose answer names no files says nothing about the links: the
+/// body's rule-matching links go through today's rule exactly, never a
+/// manifest saying the issue links nothing.
+#[test]
+fn a_served_answer_naming_no_files_falls_back_to_the_body_rule_exactly() {
+    let (d, base) = scratch();
+    let _ = d;
+    let text = format!("See {} and go", file(2, "c.txt"));
+    let w = World::new()
+        .relation("alice", Relation::Member)
+        .ticket(7, |t| {
+            t.title("The issue").text(&text).raw(&text).author("alice")
+        });
+    let faulty = Faulty::new(FakeSite::new(&w));
+    let (with_handle, no_handle) = served_pair(&faulty, &base);
     assert_eq!(
-        net.fetched.borrow().len(),
-        1,
-        "the link of the answered body was fetched"
+        with_handle, no_handle,
+        "an answer naming no files falls back to today's rule exactly"
     );
+    let m: Value = serde_json::from_str(&with_handle).unwrap();
+    assert_eq!(
+        m["linksUnavailable"],
+        Value::Null,
+        "the body did link a file"
+    );
+    assert_eq!(m["files"][0]["link"], file(2, "c.txt"));
+}
+
+/// A files question the site cannot answer is the same no-answer: the body's
+/// rule-matching links go through today's rule exactly.
+#[test]
+fn a_served_files_question_that_faults_falls_back_to_the_body_rule_exactly() {
+    let (d, base) = scratch();
+    let _ = d;
+    let w = served_site(
+        &format!("See {} and go", file(2, "c.txt")),
+        "alice",
+        Relation::Member,
+    );
+    let faulty = Faulty::new(FakeSite::new(&w)).on(
+        Op::Blueprints(BlueprintsOp::Attachments),
+        Fault::Unreachable,
+    );
+    let (with_handle, no_handle) = served_pair(&faulty, &base);
+    assert_eq!(
+        with_handle, no_handle,
+        "a faulted files question falls back to today's rule exactly"
+    );
+    let m: Value = serde_json::from_str(&with_handle).unwrap();
+    assert_eq!(
+        m["linksUnavailable"],
+        Value::Null,
+        "the body did link a file"
+    );
+    assert_eq!(m["files"][0]["link"], file(2, "c.txt"));
 }
 
 #[test]
@@ -1488,8 +1575,9 @@ fn a_served_read_of_a_missing_issue_refuses_as_the_direct_read_does() {
     let w = World::new();
     let faulty = Faulty::new(FakeSite::new(&w));
     let mut tickets = served_handle(&faulty);
+    let run = run_of(&dir, "", "");
     assert_eq!(
-        issue_served(&run_of(&dir, "", ""), &Fake::default(), tickets.as_mut()),
+        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None),
         Err("the issue could not be read for its images".to_string()),
         "an issue the site says is not there is refused with the words the failed read always gave"
     );
@@ -1508,8 +1596,9 @@ fn a_served_site_fault_reads_as_a_fault_and_is_tried_three_times() {
     let w = served_site("Words only.", "alice", Relation::Member);
     let faulty = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Ticket), Fault::Timeout);
     let mut tickets = served_handle(&faulty);
+    let run = run_of(&dir, "", "");
     assert_eq!(
-        issue_served(&run_of(&dir, "", ""), &Fake::default(), tickets.as_mut()),
+        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None),
         Err("the issue could not be read for its images".to_string()),
         "a site that never answers leaves the empty directory, as a failed read always did"
     );
@@ -1541,7 +1630,7 @@ fn a_served_refresh_note_takes_the_link_the_site_gives() {
     let w = served_site("Words only.", "alice", Relation::Member);
     let faulty = Faulty::new(FakeSite::new(&w));
     let mut tickets = served_handle(&faulty);
-    issue_served(&run, &net, tickets.as_mut()).unwrap();
+    issue_served(&run, &net, tickets.as_mut(), &mut None).unwrap();
     let blob: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/comments.json")).unwrap()).unwrap();
     assert_eq!(
@@ -1561,10 +1650,11 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
         let w = served_site(&body, "alice", standing);
         let faulty = Faulty::new(FakeSite::new(&w));
         let mut tickets = served_handle(&faulty);
+        let mut files = Some(served_files(&faulty));
         let net = Fake::default();
         let mut run = run_of(&dir, "", "");
         run.approved = "host";
-        issue_served(&run, &net, tickets.as_mut()).unwrap();
+        issue_served(&run, &net, tickets.as_mut(), &mut files).unwrap();
         let m: Value =
             serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap())
                 .unwrap();
@@ -1577,7 +1667,7 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
             assert_eq!(m["images"], json!([]), "{standing:?}");
             assert!(net.fetched.borrow().is_empty(), "{standing:?}");
         } else {
-            assert_eq!(m["images"][0]["link"], link, "{standing:?}");
+            took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
             assert_eq!(m["leftOut"], json!([]), "{standing:?}");
         }
         assert_eq!(faulty.calls(Op::Tickets(TicketsOp::Ticket)), 1);
@@ -1671,11 +1761,7 @@ fn a_served_entry_asks_the_tickets_port_and_never_the_tool() {
     got.expect("the served site answers the read");
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
-    assert_eq!(
-        m["images"][0]["link"], link,
-        "the file came from the body the port answered"
-    );
-    assert_eq!(net.fetched.borrow().len(), 1, "the one link was fetched");
+    took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
     assert!(
         !marker.exists(),
         "a served checker starts no process of the tool"
