@@ -585,43 +585,6 @@ mod wiring {
         Box::new(tehas_github::GitHub::new(repo, runner))
     }
 
-    /// The blueprints handles on `repo` as the factory, asking the site
-    /// through `program`, each call in `bound`: the site knows the factory's
-    /// account by what `home` records of its bot. The operator's handles
-    /// where the instance has a site.
-    pub(crate) fn blueprints(
-        repo: &str,
-        program: &str,
-        bound: Duration,
-        home: &std::path::Path,
-    ) -> tehas_ports::Got<(
-        Box<dyn tehas_ports::Blueprints>,
-        Box<dyn tehas_ports::BlueprintWrites>,
-    )> {
-        use tehas_ports::{Actor, Caller, Outcome, Passing, Scope, Sent, Site};
-        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
-        let pin = tehas_ops::operator::project_pin(home);
-        match operator_settle(Some(home), pin.clone()) {
-            // The operator's site answers, and its refusal of a port passes
-            // through as it is: the direct build never stands behind it.
-            Settled::Site(site) => Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?)),
-            Settled::Direct => {
-                let (login, id) = tehas_core::accounts::bot(home);
-                let program = program.to_string();
-                let make: tehas_github::MakeRunner = std::sync::Arc::new(move |_| {
-                    Ok(Box::new(Bounded::new(program.clone(), bound))
-                        as Box<dyn tehas_core::forge::GhRunner>)
-                });
-                let site = tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(pin);
-                Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?))
-            }
-            Settled::Refused(_) => Err(Outcome::Unavailable {
-                why: Passing::Unreachable,
-                sent: Sent::No,
-            }),
-        }
-    }
-
     /// The settle of the operator's site, the shape of
     /// `tehas_ops::github::operator_site_in`: the environment `lookup`, the
     /// instance's `home` and the project's `pin` on record answer the site,
@@ -635,8 +598,7 @@ mod wiring {
         -> Result<Option<std::boxed::Box<dyn tehas_ports::Site>>, String>;
 
     /// What the settle of the plan's writes gave, the three answers:
-    /// `Direct` is today's path, the host's gh and the handles of
-    /// `blueprints`; `Refused` is the line naming why the operator's site
+    /// `Direct` is today's path, the host's gh; `Refused` is the line naming why the operator's site
     /// cannot be had, and on a refusal no gh runs; `Site` is the operator's
     /// site, whose handles the notices and the filing ask.
     pub(crate) enum Settled {
@@ -645,7 +607,7 @@ mod wiring {
         Site(std::boxed::Box<dyn tehas_ports::Site>),
     }
 
-    /// The one settle the plan's writes follow, beside `blueprints`: the
+    /// The one settle the plan's writes follow: the
     /// branch of the start, held as one function a law can drive. The pair
     /// (`home`, `pin`) is `home_pin`'s, given by the caller so a law hands
     /// its own, and `ask` is `tehas_ops::github::operator_site_in` where the
