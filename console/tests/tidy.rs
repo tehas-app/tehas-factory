@@ -476,8 +476,12 @@ fn the_plan_is_what_the_poll_edits_and_its_ask_names_who_is_read() {
 #[test]
 fn one_search_a_poll_for_the_closed_issues_of_the_repository() {
     // The search is the one call of a poll that found nothing to tidy, and
-    // no poll that found nothing makes a call about a closer.
+    // no poll that found nothing makes a call about a closer. The poll's
+    // wiring asks the store for the id on record before it reads: the
+    // case's host holds a fresh database, as a running host does, so the
+    // read answers and the silence the law pins is the whole of the run.
     let w = poll_host("one-search");
+    w.store_db();
     w.fx("fx/closed.json", "[]");
     let r = tidy(&w, "");
     rc(&r, 0);
@@ -536,7 +540,12 @@ fn of_two_closed_issues_only_the_one_without_the_label_is_read_and_labelled() {
 
 #[test]
 fn an_open_issue_is_never_touched_whatever_the_answer_says() {
+    // The poll's wiring asks the store for the id on record before it
+    // reads: the case's host holds a fresh database, as a running host
+    // does, so the read answers and the silence the law pins is the whole
+    // of the run.
     let w = poll_host("open");
+    w.store_db();
     merged(&w, 8);
     merged(&w, 9);
     w.fx(
