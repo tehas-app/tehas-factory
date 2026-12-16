@@ -1106,6 +1106,18 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
         say!("tag-release: {m}; nothing was tagged");
         return 1;
     }
+    // A release candidate and a final never stand on the plugin's alpha:
+    // its alphas move the plugin's interface freely and only its beta
+    // freezes it, and a core release is held to the plugin release it
+    // ships. Asked of every rc-or-final head before anything is written;
+    // an alpha and a beta of the core may stand on the plugin's alpha, so
+    // the gate is the proofs' own question.
+    if needs_proofs(a.pre) {
+        if let Err(m) = plugin_release_is_frozen(root, &head) {
+            say!("tag-release: {m}; nothing was tagged");
+            return 1;
+        }
+    }
     // The plan's release measures gate the tag itself, read from the head's
     // tree alone: a beta asks the fixture proof and the complete live
     // ledger, the kinds the proofs bind ask the rest, and an alpha asks
@@ -1548,6 +1560,45 @@ pub fn plugin_lists(defaults: Option<&[u8]>, blessed: Option<&str>) -> Result<()
     let blessed = blessed.ok_or("the head has no api/plugins-blessed")?;
     tehas_core::plugin::vetted::Blessing::from_list(blessed)
         .map_err(|e| format!("api/plugins-blessed: {e}"))?;
+    Ok(())
+}
+
+/// The adapter pin and the release's default entries, read at the head,
+/// refused when either names a plugin alpha: a release candidate and a
+/// final stand on a plugin release whose interface has stopped moving, and
+/// the plugin's interface stops at its own beta — its alphas move it
+/// freely, so a core release that shipped one would freeze an interface
+/// still in motion. The pin's tag and every entry's version go through the
+/// one version reader ([`version::prerelease`]). A pin the gate cannot
+/// read is refused too: what it cannot read, it cannot hold to a release.
+fn plugin_release_is_frozen(root: &Path, head: &str) -> Result<(), String> {
+    let pin = head_file(root, head, "api/adapter/component.pin")
+        .ok_or("the head has no api/adapter/component.pin")?;
+    let pin =
+        String::from_utf8(pin).map_err(|_| "api/adapter/component.pin is not UTF-8".to_string())?;
+    let pinned = tehas_core::features::AdapterPin::parse(&pin)
+        .map_err(|e| format!("api/adapter/component.pin: {e}"))?;
+    if matches!(version::prerelease(&pinned.tag), Some((_, Pre::Alpha, _))) {
+        return Err(format!(
+            "the head's adapter pin names the plugin alpha {}",
+            pinned.tag
+        ));
+    }
+    let defaults = head_file(root, head, "api/plugins-default")
+        .ok_or("the head has no api/plugins-default")?;
+    let read = tehas_core::plugin::vetted::parse_defaults(&defaults)
+        .map_err(|e| format!("api/plugins-default: {e}"))?;
+    for d in read.entries {
+        if matches!(
+            version::prerelease(&d.entry.version),
+            Some((_, Pre::Alpha, _))
+        ) {
+            return Err(format!(
+                "the head's default entry of {:?} names the plugin alpha {}",
+                d.plugin, d.entry.version
+            ));
+        }
+    }
     Ok(())
 }
 
