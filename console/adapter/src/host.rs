@@ -1061,7 +1061,6 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
         None => (|| {
             use tehas_core::features::AdapterPin;
             use tehas_core::plugin::vetted;
-            const WORLD_ADAPTER: &str = "tehas:adapter";
             let pin = AdapterPin::parse(COMPONENT_PIN)
                 .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
             let read = vetted::parse_defaults(DEFAULT_ENTRIES)
@@ -1070,9 +1069,7 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
                 .entries
                 .iter()
                 .filter(|d| {
-                    vetted::Policy::parse(&d.entry.policy)
-                        .is_some_and(|p| p.world == WORLD_ADAPTER)
-                        && d.entry.commit == pin.commit
+                    vetted::policy_is_adapter(&d.entry.policy) && d.entry.commit == pin.commit
                 })
                 .collect();
             let one = found.first().filter(|_| found.len() == 1).ok_or_else(|| {
@@ -1085,7 +1082,7 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
                     )
                 }
             })?;
-            direct::Direct::from_release(&one.plugin, DEFAULT_ENTRIES)
+            direct::Direct::from_release(&one.plugin, &pin.commit, DEFAULT_ENTRIES)
         })()
         .map(Way::Direct),
     };

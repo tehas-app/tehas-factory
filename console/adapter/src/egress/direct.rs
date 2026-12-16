@@ -93,8 +93,16 @@ impl Direct {
     /// The direct wire of the release's own default entry, taken through
     /// the vetted list's acceptance path as the route table takes it
     /// (`host::table`): Err, and the adapter is held, when the entry
-    /// cannot be taken or names no host the wire could dial.
-    pub fn from_release(plugin: &str, defaults: &[u8]) -> Result<Direct, String> {
+    /// cannot be taken or names no host the wire could dial. The taken
+    /// entry must be the entry at the release's pin commit and carry the
+    /// adapter's policy world: the take takes the newest entry of the
+    /// name, so a second legitimate entry of the plugin elsewhere is
+    /// refused here rather than steered onto the wire.
+    pub fn from_release(
+        plugin: &str,
+        pin_commit: &str,
+        defaults: &[u8],
+    ) -> Result<Direct, String> {
         let read = vetted::parse_defaults(defaults)
             .map_err(|why| format!("the release's default entries do not read: {why}"))?;
         let port = vetted::ReleaseDefaultVerifier::new(&read, plugin);
@@ -118,6 +126,18 @@ impl Direct {
             TakeRefusal::Discard(d) =>
                 format!("the release's default entry is refused from the vetted list: {d}"),
         })?;
+        if taken.entry.commit != pin_commit {
+            return Err(format!(
+                "the release's default entry of the adapter's plugin is not the entry at the pin's commit: the taken entry stands at {}, the pin at {pin_commit}",
+                taken.entry.commit
+            ));
+        }
+        if !vetted::policy_is_adapter(&taken.entry.policy) {
+            return Err(
+                "the release's default entry of the adapter's plugin does not carry the adapter's policy world: the wire holds"
+                    .to_string(),
+            );
+        }
         let origins = taken.entry.origins.as_deref().unwrap_or(&[]);
         Direct::new(origins)
     }
@@ -366,6 +386,112 @@ mod tests {
 
     fn token() -> Token {
         Token::new(Secret::new("a-token"), At::new(i64::MAX / 2))
+    }
+
+    /// The release's pin commit, another commit, and a digest of the
+    /// shape the entry keeps: written from their digits so no name of a
+    /// real object stands in this file.
+    const PIN: &str = "00000000000000000000000000000000000000aa";
+    const OTHER: &str = "00000000000000000000000000000000000000bb";
+    const HASH: &str =
+        "00000000000000000000000000000000000000000000000000000000000000ab";
+
+    /// The release's default entries as bytes, of the given entries.
+    fn defaults_bytes(entries: &[String]) -> Vec<u8> {
+        format!("{{\"api\":1,\"entries\":[{}]}}", entries.join(",")).into_bytes()
+    }
+
+    /// One default entry of the adapter's plugin at `commit`, made at
+    /// `at`, carrying the adapter's world or the plugin's, standing or
+    /// revoked. The world words come from the vetting module, never
+    /// spelled beside their owner.
+    fn entry_json(commit: &str, adapter: bool, at: &str, revoked: bool) -> String {
+        let policy = if adapter {
+            format!("{}@2.0.0", vetted::WORLD_ADAPTER)
+        } else {
+            format!("{}@2.0.0", vetted::WORLD_PLUGIN)
+        };
+        let routes = if adapter {
+            format!(",\"routes_sha256\":\"{HASH}\"")
+        } else {
+            String::new()
+        };
+        let origins = if adapter {
+            "\"origins\":[{\"id\":\"api\",\"host\":\"api.example\",\"credential\":true}],"
+        } else {
+            ""
+        };
+        let state = if revoked { "revoked" } else { "vetted" };
+        format!(
+            "{{\"plugin\":\"github\",\"list_serial\":1,\"entry\":{{\
+             \"repo\":\"tehas-app/tehas-plugin-github\",\"commit\":\"{commit}\",\"version\":\"2.0.0\",\
+             \"dist_sha256\":\"{HASH}\",\"manifest_sha256\":\"{HASH}\"{routes},\
+             \"vendor\":{{\"serde_json\":{{\"version\":\"1.0\",\"upstream\":\"github.com/serde-rs/json\",\"matches\":true}}}},\
+             \"wasm\":{{\"dist/wasm/adapter.wasm\":{{\"sha256\":\"{HASH}\",\"rebuilt\":true}}}},\
+             {origins}\"grants\":[\"http\"],\"policy\":\"{policy}\",\
+             \"tests\":\"passed\",\"blessed\":false,\"state\":\"{state}\",\
+             \"at\":\"{at}T00:00:00Z\",\"by\":\"vet.yml\"}}}}"
+        )
+    }
+
+    /// The single entry at the pin's commit, of the adapter's world, is
+    /// the wire's own: its hosts stand and nothing else can be dialled.
+    #[test]
+    fn the_release_wire_dials_the_entry_at_the_pin() {
+        let bytes = defaults_bytes(&[entry_json(PIN, true, "2026-12-01", false)]);
+        let wire =
+            Direct::from_release("github", PIN, &bytes).expect("the entry at the pin is taken");
+        let hosts: Vec<&str> = wire.0.hosts.keys().map(String::as_str).collect();
+        assert_eq!(hosts, ["api.example"]);
+    }
+
+    /// A second legitimate entry of the plugin elsewhere is file
+    /// material, not a wheel: the take reaches the newest by name, and
+    /// the pin refuses it, so the wire never dials the other entry's
+    /// origins and no token leaves for its hosts.
+    #[test]
+    fn the_release_wire_holds_when_a_newer_entry_of_the_name_stands_elsewhere() {
+        let bytes = defaults_bytes(&[
+            entry_json(PIN, true, "2026-12-01", false),
+            entry_json(OTHER, true, "2026-12-02", false),
+        ]);
+        let why = Direct::from_release("github", PIN, &bytes)
+            .err()
+            .expect("a newer entry elsewhere is not the entry at the pin");
+        assert!(why.contains("not the entry at the pin's commit"), "{why}");
+    }
+
+    /// Even the single entry at the pin's commit fails the take when it
+    /// names another world: the wire dials the adapter's entry alone.
+    #[test]
+    fn the_release_wire_holds_when_the_taken_entry_names_another_world() {
+        let bytes = defaults_bytes(&[entry_json(PIN, false, "2026-12-01", false)]);
+        let why = Direct::from_release("github", PIN, &bytes)
+            .err()
+            .expect("an entry of another world is not the adapter's entry");
+        assert!(why.contains("does not carry the adapter's policy world"), "{why}");
+    }
+
+    /// Every refusal of the entry names itself: no entry at all, the
+    /// entry revoked, and bytes that read as no list.
+    #[test]
+    fn the_release_wire_names_every_refusal_of_the_entry() {
+        let why = Direct::from_release("github", PIN, &defaults_bytes(&[]))
+            .err()
+            .expect("no entry to take");
+        assert!(why.contains("name no entry of the adapter's plugin"), "{why}");
+        let why = Direct::from_release(
+            "github",
+            PIN,
+            &defaults_bytes(&[entry_json(PIN, true, "2026-12-01", true)]),
+        )
+        .err()
+        .expect("no entry left to run");
+        assert!(why.contains("is revoked: no entry is left to run"), "{why}");
+        let why = Direct::from_release("github", PIN, b"{")
+            .err()
+            .expect("no list at all");
+        assert!(why.contains("the release's default entries do not read"), "{why}");
     }
 
     /// The entry's hosts alone may be dialled: another host of the same
