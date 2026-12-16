@@ -10,6 +10,9 @@ view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
+The GitHub plugin's path through an adapter upstream is still being built,
+does no work in this release, and a factory that has to work names no
+upstream.
 
 ## What the switch does
 
@@ -456,11 +459,12 @@ release ships the feature.
 
 **The GitHub App.**
 
-- Give the App "Commit statuses: Read and write" (its settings, Permissions
-  and events, Repository permissions), then accept the new permission on the
-  installation. A hook's status is written with it; tehas runs no hook now,
-  as the 1.x run path is gone. An App made with `tehas setup --new-app` from
-  this release asks for it.
+- An App made with `tehas setup --new-app` from this release asks for
+  "Commit statuses: Read-only", which is what reading a pull request's
+  statuses needs. A hook that posts a commit status would need "Read and
+  write" added on the App (its settings, Permissions and events, Repository
+  permissions), then the new permission accepted on the installation; tehas
+  runs no hook now, as the 1.x run path is gone.
 - The sign-in needs the App's callback URL and a client secret. `tehas setup
   --new-app` sets both when `instance.env` has `TEHAS_DOMAIN`. For an App
   made before, add the callback URL `https://plugins.<domain>/_auth/callback`,
@@ -711,7 +715,7 @@ entry. The entry binds:
 | `repo` | The plugin's repository, owner and name. |
 | `commit` | The vetted commit. |
 | `version` | The release the commit is: its tag without the `v`, `x.y.z` with at most one `-beta.N` or `-rc.N`. A pre-release entry need not equal the manifest's `version` at the commit: the manifest may hold none. |
-| `dist_sha256`, `manifest_sha256` | The hashes of `dist/` and of the manifest. |
+| `dist_sha256`, `manifest_sha256` | The hash of the files under `dist/` alone, as `tehas plugin check` prints it, and the hash of the manifest. |
 | `routes_sha256`, `origins` | An adapter's route table hash and its origins; an ordinary plugin has neither. |
 | `vendor`, `wasm` | Each library with its upstream, and each module, hashed and rebuilt. |
 | `grants` | The grants the commit asks. |

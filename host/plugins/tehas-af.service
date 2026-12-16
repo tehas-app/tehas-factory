@@ -5,7 +5,7 @@
 # writes what it fetched to @VAR@/staged. No argument comes on a command line.
 [Unit]
 Description=Tehas: the fetch-only run of the adapter host of the instance @ID@
-ConditionPathIsExecutable=@HOME@/tehas/libexec/tehas-adapter
+ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-adapter
 
 [Service]
 Type=oneshot

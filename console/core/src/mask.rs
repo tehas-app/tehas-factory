@@ -1671,27 +1671,36 @@ fn names_of(
 /// One pattern of the names, matched as text in any case, the longest first
 /// so that a name is not masked in part. None when no name is kept. A name
 /// that holds a character of the mask's own texts is refused: the names are
-/// hidden after the values, on the text the values pass wrote.
+/// hidden after the values, on the text the values pass wrote. Two names are
+/// no secret to hide and are left out before the refusal: the bot's noreply
+/// email that `tehas setup` writes as git's identity, a public address whose
+/// bracket is part of it, and a name that is a piece of a key's marker or of
+/// the lines its header is followed by, a word the mask must keep.
 fn private_names(names: &[String]) -> Result<Option<Regex>, String> {
-    if names.iter().any(|n| n.contains(['*', '[', ']'])) {
+    // The bot's noreply email of the git identity is a public address, and
+    // its bracket is part of the address: it joins no masked name and stops
+    // no command. Every other name with a bracket is refused as today.
+    const BOT_EMAIL: &str = "[bot]@users.noreply.github.com";
+    let given: Vec<&str> = names
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.ends_with(BOT_EMAIL))
+        .collect();
+    if given.iter().any(|n| n.contains(['*', '[', ']'])) {
         return Err(
             "console: --private: a name holds `*`, `[` or `]`, which the mask writes".to_string(),
         );
     }
     let own = FORMS.join(" ");
-    let mut kept: Vec<&str> = names
-        .iter()
-        .map(|n| n.trim())
+    let mut kept: Vec<&str> = given
+        .into_iter()
         .filter(|n| n.chars().count() >= SHORTEST_PRIVATE)
         // A name in the mask's own words would mask what the mask wrote.
         .filter(|n| !own.to_lowercase().contains(&n.to_lowercase()))
+        // A host may be named for a piece of a key's marker: the word is one
+        // the mask keeps, so the name masks nothing and stops nothing.
+        .filter(|n| !marker_name(n))
         .collect();
-    if kept.iter().any(|n| marker_name(n)) {
-        return Err(
-            "console: --private: a name is a piece of a private key's marker, which the mask keeps"
-                .to_string(),
-        );
-    }
     if kept.is_empty() {
         return Ok(None);
     }
@@ -3134,6 +3143,40 @@ mod private_tests {
     #[test]
     fn without_names_nothing_changes() {
         assert_eq!(hide(None, "models.lan"), "models.lan");
+    }
+
+    #[test]
+    fn a_bot_email_the_setup_writes_is_left_out_and_refuses_nothing() {
+        let bot = "42+dana[bot]@users.noreply.github.com";
+        let known = private_names(&names(&[bot])).expect("the bot email of the setup is no stop");
+        assert!(known.is_none(), "the bot email stands as a masked name");
+        assert_eq!(
+            hide(known.as_ref(), &format!("commit by {bot}")),
+            format!("commit by {bot}")
+        );
+    }
+
+    #[test]
+    fn a_bot_email_beside_a_host_name_leaves_the_host_masked() {
+        let bot = "42+dana[bot]@users.noreply.github.com";
+        let known = private_names(&names(&["host1", bot])).expect("the bot email is no stop");
+        assert_eq!(
+            hide(known.as_ref(), &format!("on host1, commit by {bot}")),
+            format!("on [private name], commit by {bot}")
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_a_piece_of_a_marker_is_left_out_not_a_stop() {
+        let known = private_names(&names(&["open", "info", "block", "host1"]))
+            .expect("a piece of a marker as a host name is no stop");
+        assert_eq!(
+            hide(
+                known.as_ref(),
+                "the model host open, info and block on host1"
+            ),
+            "the model host open, info and block on [private name]"
+        );
     }
 }
 
