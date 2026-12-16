@@ -285,7 +285,6 @@ fn what_no_caller_asks_yet_is_unsupported_before_any_request() {
         gh.comments_by_id(std::slice::from_ref(&id))[0].1,
         Err(unsupported.clone())
     );
-    assert_eq!(gh.changed(None).map(|_| ()), Err(unsupported.clone()));
     assert_eq!(gh.delta(None, bound).map(|_| ()), Err(unsupported));
 }
 

@@ -425,7 +425,6 @@ mod tests {
         );
 
         // A kind no rule reads yet stays unknown.
-        let reopen = Write::Reopen { ticket: ticket() };
-        assert_eq!(read(&reopen, &mut h, since, bound), None);
+        assert_eq!(read(&Write::Prepare, &mut h, since, bound), None);
     }
 }
