@@ -395,6 +395,32 @@ fn a_release_that_asks_for_a_setting_the_instance_lacks_is_not_switched_to_and_i
 }
 
 #[test]
+fn a_follow_line_the_targets_image_cannot_run_stops_the_update_before_anything_changes() {
+    let mut h = host();
+    make_release(&h, "v2.0.0");
+    make_release(&h, "v2.1.0");
+    // The instance follows a line of its own whose newest release has no
+    // work-classic: the target's sandbox image could not run its programs.
+    instance_rel(&mut h, &["PI_RUKAS_FOLLOW=release:0.16"]);
+    host_at(&h, "v2.0.0");
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "rukas: ");
+    has(&r.out, "sets PI_RUKAS_FOLLOW=release:0.16");
+    has(&r.out, "set PI_RUKAS_FOLLOW=release:0.17 in");
+    has(&r.out, "nothing was switched");
+    assert_eq!(current(&h), "versions/v2.0.0");
+    assert_eq!(h.calls("install"), "");
+    assert_eq!(versions(&h), "v2.0.0");
+    // The same instance on a line the image runs switches.
+    instance_rel(&mut h, &["PI_RUKAS_FOLLOW=release:0.17"]);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current(&h), "versions/v2.1.0");
+    has(&h.calls("install"), "install v2.1.0");
+}
+
+#[test]
 fn a_tehas_key_the_target_release_never_names_is_warned_about() {
     let mut h = host();
     instance_rel(&mut h, &["TEHAS_RETIRED_KNOB=1"]);
