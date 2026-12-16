@@ -1015,9 +1015,7 @@ pub fn ask(
             // and must carry its ask's key, or it is dropped like any
             // other. A refusal read early can only harden the ending,
             // never soften it, so it is taken.
-            Ok((0, 0, answer))
-                if matches!(answer, Answer::Peer(_) | Answer::Refused(_)) =>
-            {
+            Ok((0, 0, answer)) if matches!(answer, Answer::Peer(_) | Answer::Refused(_)) => {
                 return mapped(answer)
             }
             // A reply of another ask, whole or left from before a
@@ -1335,11 +1333,15 @@ mod tests {
         ] {
             let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
             let frame = answer.encode(key, id).expect("a frame");
-            door_end.write_all(&frame).expect("the unkeyed run ending goes out");
+            door_end
+                .write_all(&frame)
+                .expect("the unkeyed run ending goes out");
             let fresh = Answer::Returned(b"the ask's own answer".to_vec())
                 .encode(42, 1)
                 .expect("a frame");
-            door_end.write_all(&fresh).expect("the real answer goes out");
+            door_end
+                .write_all(&fresh)
+                .expect("the real answer goes out");
             let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
             let a = law_ask(42);
             let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
@@ -1357,10 +1359,7 @@ mod tests {
     /// waits for a keying it could never carry.
     #[test]
     fn the_doors_own_refusals_are_taken_at_key_zero() {
-        for answer in [
-            Answer::Peer(REFUSALS[1]),
-            Answer::Refused(DOOR_REFUSALS[0]),
-        ] {
+        for answer in [Answer::Peer(REFUSALS[1]), Answer::Refused(DOOR_REFUSALS[0])] {
             let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
             let frame = answer.encode(0, 0).expect("a frame");
             door_end.write_all(&frame).expect("the refusal goes out");

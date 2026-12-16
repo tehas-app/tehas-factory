@@ -3101,8 +3101,10 @@ fn the_checks_of_the_fetch_run_under_the_time_bound() {
         &no_elapsed,
     );
     assert!(
-        x.ran.iter().any(|l| l.starts_with("timeout 30 git ")
-            && l.contains(&format!("cat-file -e {COMMIT}"))),
+        x.ran
+            .iter()
+            .any(|l| l.starts_with("timeout 30 git ")
+                && l.contains(&format!("cat-file -e {COMMIT}"))),
         "the commit check runs under its timeout: {:?}",
         x.ran
     );
@@ -3146,7 +3148,10 @@ fn a_state_over_its_bound_holds_the_start_and_names_the_bound() {
         &mut x,
         &no_elapsed,
     );
-    assert!(step.proceed.is_empty(), "a state past its bound is no answer");
+    assert!(
+        step.proceed.is_empty(),
+        "a state past its bound is no answer"
+    );
     assert_eq!(step.held.len(), 1, "the oversized state holds");
     assert!(
         step.held[0].text.contains("over its bound"),
@@ -3200,22 +3205,18 @@ fn the_reading_of_a_script_ends_when_the_tick_spent_its_bound() {
     // the ask's admission, the deadline and the first two files; the
     // third file's reading finds the bound spent.
     let calls = Cell::new(0usize);
-    let step = the_gate_clocked(
-        vec![start(7)],
-        home.path(),
-        &door,
-        &[],
-        &mut x,
-        &|| {
-            calls.set(calls.get() + 1);
-            if calls.get() > 5 {
-                Duration::from_secs(2000)
-            } else {
-                Duration::ZERO
-            }
-        },
+    let step = the_gate_clocked(vec![start(7)], home.path(), &door, &[], &mut x, &|| {
+        calls.set(calls.get() + 1);
+        if calls.get() > 5 {
+            Duration::from_secs(2000)
+        } else {
+            Duration::ZERO
+        }
+    });
+    assert!(
+        step.proceed.is_empty(),
+        "a script cut by the bound starts nothing"
     );
-    assert!(step.proceed.is_empty(), "a script cut by the bound starts nothing");
     assert_eq!(
         step.held,
         vec![GateHold {
@@ -3228,7 +3229,11 @@ fn the_reading_of_a_script_ends_when_the_tick_spent_its_bound() {
         }],
         "the cut script holds as the failed no answer"
     );
-    assert_eq!(door.connects.load(Ordering::SeqCst), 0, "a cut script asks the door nothing");
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a cut script asks the door nothing"
+    );
     assert!(
         !x.ran_any(&format!("cat-file -s {COMMIT}:dist/hook/extra.js")),
         "the file past the bound is not even asked for its size: {:?}",

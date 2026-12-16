@@ -420,7 +420,9 @@ pub fn poll_the_gate_with(
         // record, none readable, and a record of off each serve nothing,
         // so their hook code runs nowhere and the gate holds no start for
         // the want of an answer it would never ask.
-        let record = read_bounded(&home.join("plugins").join(&pin.name).join("enablement.json")).ok().flatten();
+        let record = read_bounded(&home.join("plugins").join(&pin.name).join("enablement.json"))
+            .ok()
+            .flatten();
         if !enablement::serves(record) {
             skipped.push(format!("{}: the instance serves it not", pin.name));
             continue;
@@ -680,7 +682,10 @@ fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, Stri
     // Under `timeout` like every other gate git: a repository wedged on
     // a lock answers in silence forever otherwise, and this check sits
     // on the path of every gated start.
-    let cmd = git_read(&repo.display().to_string(), &["cat-file", "-e", &pin.commit]);
+    let cmd = git_read(
+        &repo.display().to_string(),
+        &["cat-file", "-e", &pin.commit],
+    );
     let Done { exit, err, .. } = x.run(&cmd);
     if exit == Some(0) {
         return Ok(true);
