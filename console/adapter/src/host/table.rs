@@ -400,6 +400,9 @@ fn planned_of(
             // value, held to its type: the gate fills no call's argument
             // there.
             (routes::Source::Argument, false, false) => (Var::Adapter(ty), Fill::Loaded),
+            // The component gives the value, held to its type, on any
+            // route: the gate fills no call's argument there.
+            (routes::Source::Adapter, _, false) => (Var::Adapter(ty), Fill::Loaded),
             (routes::Source::Intent, _, false) => (Var::Intent(String::new()), Fill::Intent),
             (_, _, true) => return Err(format!("{}: a list the gate cannot fill", v.name)),
         };
