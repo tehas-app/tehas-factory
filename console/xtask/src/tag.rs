@@ -129,6 +129,9 @@ pub struct Args {
     pub local_gate: bool,
     /// The minutes tag-release waits for the release gate.
     pub gate_wait: u64,
+    /// The branch whose head is tagged, named by --branch, instead of the
+    /// remote's default branch: an alpha and a beta only.
+    pub branch: Option<String>,
 }
 
 impl Default for Args {
@@ -145,6 +148,7 @@ impl Default for Args {
             pins: true,
             local_gate: false,
             gate_wait: 90,
+            branch: None,
         }
     }
 }
@@ -154,6 +158,10 @@ pub enum Parsed {
     Help,
     Run(Args),
 }
+
+/// The one branch besides the default the release workflow takes a
+/// prerelease from (.github/workflows/release.yml, its first step).
+pub const PRERELEASE_BRANCH: &str = "v22_riphub";
 
 /// The release workflow hands a release's notes to jq as one argument, which
 /// Linux refuses above 131071 bytes, and GitHub takes at most 125000
@@ -208,6 +216,19 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             }
             "--message" => a.message = it.next().ok_or("--message needs a text")?.clone(),
             "--remote" => a.remote = it.next().ok_or("--remote needs a name")?.clone(),
+            "--branch" => {
+                a.branch = Some(
+                    it.next()
+                        .filter(|v| Branch::new(v.as_str()).is_ok() && !v.starts_with('-'))
+                        .ok_or("--branch needs a branch name")?
+                        .clone(),
+                );
+                // The release workflow takes a prerelease from this branch
+                // alone: a tag on any other would be pushed and then refused.
+                if a.branch.as_deref() != Some(PRERELEASE_BRANCH) {
+                    return Err(format!("--branch takes {PRERELEASE_BRANCH} alone, the branch the release workflow takes an alpha or a beta from"));
+                }
+            }
             "--rukas-caps" => match it.next() {
                 Some(v) if pwd.join(v).is_file() => a.rukas_caps = Some(caps_path(pwd, v)),
                 _ => return Err("--rukas-caps needs a file".into()),
@@ -227,6 +248,12 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             return Err(skip_refused("--local-gate"));
         }
     }
+    // An rc and a final are cut from the default branch, the one the release
+    // workflow holds them to; an alpha and a beta may come from the branch
+    // where the next minor is made.
+    if a.branch.is_some() && !matches!(a.pre, Some(Pre::Alpha | Pre::Beta)) {
+        return Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    }
     Ok(Parsed::Run(a))
 }
 
@@ -239,6 +266,19 @@ fn caps_path(pwd: &Path, v: &str) -> PathBuf {
         Some(name) => dir.join(name),
         None => dir,
     }
+}
+
+/// The commit of `branch`, from `git ls-remote <remote> refs/heads/<branch>`:
+/// the line that names exactly that ref.
+pub fn branch_head(text: &str, branch: &str) -> Option<String> {
+    let want = format!("refs/heads/{branch}");
+    text.lines().find_map(|line| {
+        let mut f = line.split_whitespace();
+        match (f.next(), f.next(), f.next()) {
+            (Some(sha), Some(r), None) if r == want && !sha.is_empty() => Some(sha.to_string()),
+            _ => None,
+        }
+    })
 }
 
 /// The default branch and its commit, from `git ls-remote --symref <remote>
@@ -664,13 +704,27 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         say!("tag-release: git fetch --tags --force from {remote} failed");
         return 1;
     }
-    let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
-        say!("tag-release: cannot read HEAD of {remote}");
-        return 1;
-    };
-    let Some((branch, head)) = remote_head(&listing) else {
-        say!("tag-release: {remote} did not name its default branch");
-        return 1;
+    let (branch, head) = if let Some(named) = &a.branch {
+        let want = format!("refs/heads/{named}");
+        let Some(listing) = ok_out(git().args(["ls-remote", remote, &want])) else {
+            say!("tag-release: cannot read {named} of {remote}");
+            return 1;
+        };
+        let Some(head) = branch_head(&listing, named) else {
+            say!("tag-release: {remote} has no branch {named}");
+            return 1;
+        };
+        (named.clone(), head)
+    } else {
+        let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
+            say!("tag-release: cannot read HEAD of {remote}");
+            return 1;
+        };
+        let Some(pair) = remote_head(&listing) else {
+            say!("tag-release: {remote} did not name its default branch");
+            return 1;
+        };
+        pair
     };
 
     let (tags, _) = capture(git().args(["tag", "--list", "v*", "--sort=-v:refname"]));
@@ -695,7 +749,13 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
             git().args(["merge-base", "--is-ancestor", &latest_commit, &head]),
             false,
         ) {
-            say!("tag-release: {latest} is not on {branch}; tag by hand");
+            if a.branch.is_some() {
+                // A hand-made tag carries no pi-rukas line, which the release
+                // refuses: the way through is the merge, not a hand tag.
+                say!("tag-release: {latest} is not on {branch}: merge the release line that holds it into {branch} first");
+            } else {
+                say!("tag-release: {latest} is not on {branch}; tag by hand");
+            }
             return 1;
         }
     }
