@@ -887,7 +887,7 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
         return Err(1);
     }
     let host_lookup = tehas_core::features::env_lookup;
-    let opened = open_proposal(&name, branch, &body, &Ask::of_the_host(&host_lookup));
+    let opened = open_proposal(branch, &body, &Ask::of_the_host(&host_lookup));
     if let Some(text) = &opened.out {
         tehas_core::out!("{text}");
     }
@@ -907,11 +907,10 @@ fn not_opened(said: &str) -> String {
 }
 
 /// What asking for the open gave: the lines the run says on its two streams,
-/// and the exit it takes. Both branches fill it, so the words and the exits
+/// and the exit it takes. Both answers fill it, so the words and the exits
 /// have one owner.
 struct Opened {
-    /// What the run says on standard output: gh's answer on the built-in
-    /// branch, and where a person opens the change on the served one.
+    /// What the run says on standard output: where the change stands.
     out: Option<String>,
     /// What the run says on its error stream when the open failed; None when
     /// it did not.
@@ -927,14 +926,13 @@ struct Ask<'a> {
     home: Option<PathBuf>,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
     settle: crate::wiring::Settle,
-    run_gh: fn(&str, &[String]) -> tehas_core::call::Ran,
 }
 
 impl<'a> Ask<'a> {
     /// The open of the command as the host gives it: the settings answered
     /// from the environment, the home and the pin of `wiring::home_pin`, the
     /// operator's site settled by `tehas_ops::operator::operator_site_in` (the
-    /// one rule the plan's writes follow), and today's gh under its bound.
+    /// one rule the plan's writes follow).
     fn of_the_host(lookup: &'a dyn Fn(&str) -> Option<String>) -> Ask<'a> {
         let (home, pin) = crate::wiring::home_pin();
         Ask {
@@ -942,18 +940,15 @@ impl<'a> Ask<'a> {
             home,
             pin,
             settle: tehas_ops::operator::operator_site_in,
-            run_gh: |program, args| {
-                tehas_core::call::run(program, args, tehas_core::call::GH_BOUND)
-            },
         }
     }
 }
 
-/// The open of the proposal's pull request, the one place that decides who
-/// answers it: the operator's site where the adapter serves the ports, the
-/// host's gh with the line as today otherwise. The settle is asked once,
-/// before either branch, and its refusal stops the run with 78 and no gh.
-fn open_proposal(name: &str, branch: &str, body: &str, ask: &Ask<'_>) -> Opened {
+/// The open of the proposal's pull request, asked of the operator's site:
+/// one `open_change` of the code host writes port. The settle is asked once,
+/// and its refusal stops the run with 78. Where no site stands, nothing opens
+/// and the run says the line of a refused open and exits 1.
+fn open_proposal(branch: &str, body: &str, ask: &Ask<'_>) -> Opened {
     match crate::wiring::settle(ask.lookup, ask.home.as_deref(), ask.pin.clone(), ask.settle) {
         crate::wiring::Settled::Site(site) => open_on_site(site, branch, body),
         crate::wiring::Settled::Refused(why) => Opened {
@@ -961,29 +956,13 @@ fn open_proposal(name: &str, branch: &str, body: &str, ask: &Ask<'_>) -> Opened 
             line: Some(format!("tehas init-product: {why}")),
             rc: 78,
         },
-        crate::wiring::Settled::Direct => {
-            let args = [
-                "pr", "create", "--repo", name, "--base", branch, "--head", HEAD, "--title",
-                COMMIT, "--body", body,
-            ]
-            .iter()
-            .map(|a| a.to_string())
-            .collect::<Vec<String>>();
-            let ran = (ask.run_gh)("gh", &args);
-            let out = ran.out.clone();
-            if ran.ok() {
-                return Opened {
-                    out: Some(out),
-                    line: None,
-                    rc: 0,
-                };
-            }
-            Opened {
-                out: Some(out),
-                line: Some(not_opened(&ran.err)),
-                rc: 1,
-            }
-        }
+        crate::wiring::Settled::Direct => Opened {
+            out: None,
+            line: Some(not_opened(
+                "the operator's site does not stand on this host",
+            )),
+            rc: 1,
+        },
     }
 }
 
@@ -1472,38 +1451,15 @@ mod tests {
     // reached.
 
     thread_local! {
-        /// What the direct path asked, program and words, one entry per call.
-        static OPEN_GH: std::cell::RefCell<Vec<(String, Vec<String>)>> =
-            const { std::cell::RefCell::new(Vec::new()) };
         /// How often the settle was asked.
         static OPEN_SETTLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        /// What the recorded gh answers: its exit, its out and its err.
-        static OPEN_RAN: std::cell::RefCell<Option<(Option<i32>, String, String)>> =
-            const { std::cell::RefCell::new(None) };
         /// The world the law's fake site answers from, where the law planted one.
         static OPEN_WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
             const { std::cell::RefCell::new(None) };
     }
 
-    /// The direct path's gh under a law: recorded, never run.
-    fn record_gh(program: &str, args: &[String]) -> tehas_core::call::Ran {
-        OPEN_GH.with(|g| g.borrow_mut().push((program.to_string(), args.to_vec())));
-        let (status, out, err) = OPEN_RAN.with(|r| r.borrow().clone()).unwrap_or((
-            Some(0),
-            String::new(),
-            String::new(),
-        ));
-        tehas_core::call::Ran {
-            status,
-            out,
-            err,
-            truncated: false,
-            unread: false,
-        }
-    }
-
     /// A settle that counts the ask and answers with the law's fake site over
-    /// its world, or with the direct path where the law planted none.
+    /// its world, or with no site where the law planted none.
     fn law_settle(
         _lookup: &dyn Fn(&str) -> Option<String>,
         _home: Option<&std::path::Path>,
@@ -1516,21 +1472,14 @@ mod tests {
         }))
     }
 
-    const LAW_REPO: &str = "acme/widget";
     const LAW_BASE: &str = "main";
     const LAW_BODY: &str =
         "The files of the tehas contract that the default branch does not have yet.";
 
-    /// The open of a proposal, driven with a law's branch: the world to plant
-    /// (the served branch), or none (the built-in one), and what the recorded
-    /// gh answers.
-    fn drive(
-        world: Option<tehas_ports::fake::World>,
-        ran: Option<(Option<i32>, String, String)>,
-    ) -> Opened {
-        OPEN_GH.with(|g| g.borrow_mut().clear());
+    /// The open of a proposal, driven with a law's branch: the world to
+    /// plant, or none where no site is to stand.
+    fn drive(world: Option<tehas_ports::fake::World>) -> Opened {
         OPEN_SETTLES.with(|n| n.set(0));
-        OPEN_RAN.with(|r| *r.borrow_mut() = ran);
         OPEN_WORLD.with(|w| *w.borrow_mut() = world);
         let lookup = |_name: &str| None;
         let ask = Ask {
@@ -1538,13 +1487,8 @@ mod tests {
             home: None,
             pin: Ok(None),
             settle: law_settle,
-            run_gh: record_gh,
         };
-        open_proposal(LAW_REPO, LAW_BASE, LAW_BODY, &ask)
-    }
-
-    fn gh_runs() -> Vec<(String, Vec<String>)> {
-        OPEN_GH.with(|g| g.borrow().clone())
+        open_proposal(LAW_BASE, LAW_BODY, &ask)
     }
 
     fn settles() -> usize {
@@ -1572,9 +1516,9 @@ mod tests {
     }
 
     #[test]
-    fn a_served_site_opens_the_change_once_through_the_port_and_runs_no_gh() {
+    fn a_served_site_opens_the_change_once_through_the_port() {
         let world = pushed_world();
-        let opened = drive(Some(world.clone()), None);
+        let opened = drive(Some(world.clone()));
         assert_eq!(
             (opened.rc, opened.line.as_deref()),
             (0, None),
@@ -1613,80 +1557,46 @@ mod tests {
         );
         assert!(!new.draft);
         assert!(new.closes.is_empty());
-        let runs = gh_runs();
-        assert!(
-            runs.is_empty(),
-            "a served open asked the host's gh: {runs:?}"
-        );
         assert_eq!(settles(), 1, "the settle was asked more than once");
     }
 
+    /// A refused open says its line through `not_opened` and exits 1: the
+    /// port's refusal on a site that holds no head, and the same refusal
+    /// where no site stands at all.
     #[test]
-    fn the_unserved_open_asks_the_named_program_with_the_same_words() {
-        let said = "https://github.com/acme/widget/pull/9\n";
-        let opened = drive(None, Some((Some(0), said.to_string(), String::new())));
-        assert_eq!((opened.rc, opened.line.as_deref()), (0, None));
-        assert_eq!(opened.out.as_deref(), Some(said));
-        let runs = gh_runs();
-        assert_eq!(runs.len(), 1, "the unserved open asked gh once");
-        assert_eq!(
-            runs[0],
-            (
-                "gh".to_string(),
-                [
-                    "pr", "create", "--repo", LAW_REPO, "--base", LAW_BASE, "--head", HEAD,
-                    "--title", COMMIT, "--body", LAW_BODY,
-                ]
-                .map(String::from)
-                .to_vec()
-            ),
-        );
-        assert_eq!(settles(), 1, "the settle was asked more than once");
-    }
-
-    #[test]
-    fn a_refusal_on_either_path_says_the_same_line_and_takes_the_same_exit() {
-        // The line a refused open says on both paths: the gh path quotes what
-        // the call printed, the served one the outcome's own line, and here
-        // the two inputs are one text, so the two lines must be equal.
+    fn a_refused_open_says_the_line_and_takes_the_exit() {
         let said = "refused: an input is not valid";
         let expect = not_opened(said);
-        let opened = drive(None, Some((Some(1), String::new(), said.to_string())));
-        assert_eq!(opened.rc, 1, "gh failed and the run did not exit 1");
-        assert_eq!(opened.line.as_deref(), Some(expect.as_str()));
-        // The served branch: the fake holds no head, so the open is refused
-        // with this very outcome, and the run says the same line and exits 1.
         let world = tehas_ports::fake::World::new();
-        let opened = drive(Some(world.clone()), None);
+        let opened = drive(Some(world.clone()));
         assert_eq!(opened.rc, 1, "the port refused and the run did not exit 1");
         assert_eq!(
             opened.line.as_deref(),
             Some(expect.as_str()),
-            "the two paths do not say one line"
+            "the refusal was not said in our words and the outcome's line"
         );
         assert!(opened_changes(&world).is_empty());
+        // With no site standing: nothing opens, the refused line, the exit 1.
+        let opened = drive(None);
+        assert_eq!(
+            (opened.rc, opened.out),
+            (1, None),
+            "no site stood and the open ran on"
+        );
+        let expect = not_opened("the operator's site does not stand on this host");
+        assert_eq!(opened.line.as_deref(), Some(expect.as_str()));
     }
 
     #[test]
     fn the_open_is_asked_once_whatever_the_outcome() {
         // Served and open: one request reached the world, the open.
         let world = pushed_world();
-        drive(Some(world.clone()), None);
+        drive(Some(world.clone()));
         assert_eq!(world.sent(), 1, "the served open asked more than once");
         // Served and refused: still one, and no second ask opened anything.
         let world = tehas_ports::fake::World::new();
-        drive(Some(world.clone()), None);
+        drive(Some(world.clone()));
         assert_eq!(world.sent(), 1, "the refused served open was asked again");
         assert!(opened_changes(&world).is_empty());
-        // Built-in: one ask of the named program on both outcomes, with the
-        // settle asked once before it.
-        for ran in [
-            (Some(0), String::new(), String::new()),
-            (Some(1), String::new(), "gh could not open it".to_string()),
-        ] {
-            drive(None, Some(ran));
-            assert_eq!(gh_runs().len(), 1, "the named program was not asked once");
-            assert_eq!(settles(), 1, "the settle was asked more than once");
-        }
     }
 }
