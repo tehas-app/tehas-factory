@@ -148,36 +148,6 @@ pub mod tickets {
         newest_of(LAW, &all, &whole, room)
     }
 
-    /// `recently_closed` holds the newest `first` closed tickets, newest
-    /// `updated` first, with `more` exact, each as `closed_since` answers
-    /// it. The fixture holds more closed tickets than `first`, within
-    /// `bound`.
-    pub fn recently_closed_is_newest_updated_first(
-        h: &mut dyn Tickets,
-        first: NonZeroU32,
-        bound: Bound,
-    ) -> Law {
-        const LAW: &str = "tickets::recently_closed_is_newest_updated_first";
-        let since = got(
-            LAW,
-            "closed_since",
-            h.closed_since(&Filter::default(), At::new(0), bound),
-        )?
-        .into_items();
-        let page = got(LAW, "recently_closed", h.recently_closed(first))?;
-        for c in &page.items {
-            hold(since.contains(c), LAW, || {
-                format!("{:?} is not as closed_since gives it", c.digest.key)
-            })?;
-        }
-        let whole: Vec<TicketDigest> = since.into_iter().map(|c| c.digest).collect();
-        let digests = Took {
-            items: page.items.into_iter().map(|c| c.digest).collect(),
-            more: page.more,
-        };
-        newest_of(LAW, &digests, &whole, first)
-    }
-
     /// `count` is the length of the list the filter takes, for each
     /// filter. The fixture's lists fit in `bound`, and its site's count can
     /// express each filter.
@@ -591,10 +561,9 @@ pub mod tickets {
     /// Every read that builds a ticket's digest names its `parent` as
     /// `parts` does, or refuses: `ticket` at every depth, `several`,
     /// `several_with_closers`, `list` with the default filter within
-    /// `bound`, `recent` and `recently_closed` of `bound`'s size,
+    /// `bound`, `recent` of `bound`'s size,
     /// `closed_since(since)`, `delta` from the start within `bound`,
-    /// `search` of each ticket's title and `members` of each target a
-    /// ticket names. A read answered
+    /// `search` of each ticket's title. A read answered
     /// `Refused(_)` holds nothing to check; any other failure breaks the
     /// law. The fixture's `keys` hold the parent of every ticket among
     /// them; a digest of a ticket outside them is not checked.
@@ -634,9 +603,6 @@ pub mod tickets {
         if let Some(t) = answered(LAW, "recent", h.recent(&Filter::default(), first))? {
             digests.extend(t.items.into_iter().map(|d| ("recent", d)));
         }
-        if let Some(t) = answered(LAW, "recently_closed", h.recently_closed(first))? {
-            digests.extend(t.items.into_iter().map(|c| ("recently_closed", c.digest)));
-        }
         if let Some(w) = answered(
             LAW,
             "closed_since",
@@ -652,24 +618,15 @@ pub mod tickets {
             digests.extend(d.tickets.into_iter().map(|c| ("delta", c.digest)));
         }
         let mut titles = Vec::new();
-        let mut targets = Vec::new();
         for (_, d) in &digests {
             if keys.contains(&d.key) && !titles.contains(&d.title) {
                 titles.push(d.title.clone());
-            }
-            if let Some(t) = d.target.as_ref().filter(|t| !targets.contains(&t.id)) {
-                targets.push(t.id.clone());
             }
         }
         for title in titles {
             let hits = h.search(&title, Within::Titles, None, first);
             if let Some(t) = answered(LAW, "search", hits)? {
                 digests.extend(t.items.into_iter().map(|d| ("search", d)));
-            }
-        }
-        for id in targets {
-            if let Some(w) = answered(LAW, "members", h.members(&id, bound))? {
-                digests.extend(w.into_items().into_iter().map(|d| ("members", d)));
             }
         }
         for (read, d) in digests.iter().filter(|(_, d)| keys.contains(&d.key)) {
@@ -957,14 +914,11 @@ pub mod writes {
 
     /// The writes the journal sends again when it cannot tell whether they
     /// landed: each idempotent by its inputs.
-    pub const IDEMPOTENT: [WriteKind; 7] = [
+    pub const IDEMPOTENT: [WriteKind; 4] = [
         WriteKind::Prepare,
         WriteKind::EnsureMark,
         WriteKind::Propose,
         WriteKind::Tag,
-        WriteKind::SetStatus,
-        WriteKind::Upload,
-        WriteKind::PublishRelease,
     ];
 
     /// A write is idempotent by its inputs: sent twice, it answers the
@@ -1108,24 +1062,16 @@ pub mod code_host {
         })
     }
 
-    /// A release made with notes reads them back, and one made without
-    /// reads `""`. The fixture holds tags `with` and `without`, with no
-    /// release yet.
+    /// A release of notes reads them back, and one made without reads
+    /// `""`. The fixture holds releases of tags `with` and `without`, the
+    /// first with notes and the second without.
     pub fn a_release_gives_its_notes(
-        h: &mut dyn CodeHostWrites,
+        h: &mut dyn crate::CodeHost,
         with: &crate::TagName,
         without: &crate::TagName,
     ) -> Law {
         const LAW: &str = "code_host::a_release_gives_its_notes";
         for (tag, notes) in [(with, "What changed."), (without, "")] {
-            let new = crate::NewRelease {
-                tag: tag.clone(),
-                title: tag.as_str().to_string(),
-                notes: crate::Body::Text(notes.to_string()),
-                draft: false,
-                prerelease: false,
-            };
-            got(LAW, "the new release", h.new_release(&new))?;
             let read = got(LAW, "the release", h.release(tag))?;
             hold(read.notes == notes, LAW, || {
                 format!("{tag:?} reads notes {:?}, not {notes:?}", read.notes)
@@ -2124,7 +2070,6 @@ pub mod blueprints {
     pub fn several_edits_are_each_ones(
         h: &mut dyn Blueprints,
         nos: &[BlueprintNo],
-        ids: &[CommentId],
         bound: Bound,
     ) -> Law {
         const LAW: &str = "blueprints::several_edits_are_each_ones";
@@ -2136,14 +2081,6 @@ pub mod blueprints {
         let together = h.body_edits_together(nos, bound);
         hold(together.as_ref().is_ok_and(|t| *t == each), LAW, || {
             format!("body_edits_together gave {together:?}, one by one {each:?}")
-        })?;
-        let each: Vec<_> = ids
-            .iter()
-            .map(|id| (id.clone(), h.comment_edits(id, bound)))
-            .collect();
-        let several = h.comment_edits_of(ids, bound);
-        hold(several == each, LAW, || {
-            format!("comment_edits_of gave {several:?}, one by one {each:?}")
         })
     }
 
@@ -3039,14 +2976,12 @@ pub mod scopes {
     use super::{got, hold, Law};
     use crate::{
         Access, Actor, Blobs, Caller, ChangeNo, ChangeState, CloseReason, CodeHostWrites, CommitId,
-        Depth, FileName, Filter, Mark, MergeHow, NewRelease, NewTicket, Outcome, Proposal, Scope,
-        Site, Status, Sum, TagName, TicketKey, TicketWrites, ALL_MAX,
+        Depth, Filter, Mark, MergeHow, NewTicket, Outcome, Proposal, Scope, Site, TagName,
+        TicketKey, TicketWrites, ALL_MAX,
     };
 
-    /// What a scope's refused writes on a change and a release are asked
-    /// with: an open change `no` that carries `on` and not `off`, a status
-    /// to set at `at`, and a file to upload to the release of
-    /// `upload.0`, which is there and does not hold it.
+    /// What a scope's refused writes on a change are asked with: an open
+    /// change `no` that carries `on` and not `off`.
     pub struct Refusals<'a> {
         /// An open change.
         pub no: ChangeNo,
@@ -3054,12 +2989,6 @@ pub mod scopes {
         pub on: &'a Mark,
         /// A mark it does not carry.
         pub off: &'a Mark,
-        /// The commit a status is set at.
-        pub at: &'a CommitId,
-        /// The status to set.
-        pub status: &'a Status,
-        /// The release's tag, the file's name and its sum.
-        pub upload: (&'a TagName, &'a FileName, &'a Sum),
     }
 
     /// An agent's token makes no file write and no push: a proposal is
@@ -3091,65 +3020,55 @@ pub mod scopes {
         })
     }
 
-    /// An agent's token merges, tags and releases nothing: each is
-    /// `Forbidden` and leaves the change open, the tag absent and no
-    /// release. `h` acts as `Ours(Agent)`; the rest as for
-    /// `a_cycle_merges_tags_and_releases_nothing`.
-    pub fn an_agent_merges_tags_and_releases_nothing(
+    /// An agent's token merges and tags nothing: each is `Forbidden` and
+    /// leaves the change open and the tag absent. `h` acts as
+    /// `Ours(Agent)`; the rest as for `a_cycle_merges_and_tags_nothing`.
+    pub fn an_agent_merges_and_tags_nothing(
         h: &mut dyn CodeHostWrites,
         no: ChangeNo,
         head: &CommitId,
         tag: &TagName,
-        release: &NewRelease,
     ) -> Law {
-        const LAW: &str = "scopes::an_agent_merges_tags_and_releases_nothing";
+        const LAW: &str = "scopes::an_agent_merges_and_tags_nothing";
         refused_merge(h, LAW, no, head)?;
-        tags_and_releases_nothing(h, LAW, head, tag, release)
+        tags_nothing(h, LAW, head, tag)
     }
 
-    /// A cycle's or a session's token merges, tags and releases nothing:
-    /// each is `Forbidden` and leaves the change open, the tag absent and
-    /// no release. A merge needs the product's grant (`Scope::CycleMerge`).
-    /// `h` acts as `Ours(Cycle)` or `Ours(Session)`; `no` is an open change
-    /// that can merge at `head`; `tag` is absent; `release` is of a tag
-    /// that is there and has no release.
-    pub fn a_cycle_merges_tags_and_releases_nothing(
+    /// A cycle's or a session's token merges and tags nothing: each is
+    /// `Forbidden` and leaves the change open and the tag absent. A merge
+    /// needs the product's grant (`Scope::CycleMerge`). `h` acts as
+    /// `Ours(Cycle)` or `Ours(Session)`; `no` is an open change that can
+    /// merge at `head`; `tag` is absent.
+    pub fn a_cycle_merges_and_tags_nothing(
         h: &mut dyn CodeHostWrites,
         no: ChangeNo,
         head: &CommitId,
         tag: &TagName,
-        release: &NewRelease,
     ) -> Law {
-        const LAW: &str = "scopes::a_cycle_merges_tags_and_releases_nothing";
+        const LAW: &str = "scopes::a_cycle_merges_and_tags_nothing";
         refused_merge(h, LAW, no, head)?;
-        tags_and_releases_nothing(h, LAW, head, tag, release)
+        tags_nothing(h, LAW, head, tag)
     }
 
-    /// A cycle's or a session's token marks, unmarks and closes no change,
-    /// sets no status and uploads nothing: each is `Forbidden` and leaves
-    /// the change as it was. Those are the factory's own writes. `h` acts
-    /// as `Ours(Cycle)`, `Ours(CycleMerge)` or `Ours(Session)`; `refused`
-    /// as `Refusals` says.
-    pub fn a_cycle_marks_closes_and_uploads_nothing(
-        h: &mut dyn CodeHostWrites,
-        refused: &Refusals,
-        files: &dyn Blobs,
-    ) -> Law {
-        const LAW: &str = "scopes::a_cycle_marks_closes_and_uploads_nothing";
-        marks_closes_and_uploads_nothing(h, LAW, refused, files)
+    /// A cycle's or a session's token marks, unmarks and closes no change:
+    /// each is `Forbidden` and leaves the change as it was. Those are the
+    /// factory's own writes. `h` acts as `Ours(Cycle)`, `Ours(CycleMerge)`
+    /// or `Ours(Session)`; `refused` as `Refusals` says.
+    pub fn a_cycle_marks_and_closes_nothing(h: &mut dyn CodeHostWrites, refused: &Refusals) -> Law {
+        const LAW: &str = "scopes::a_cycle_marks_and_closes_nothing";
+        marks_and_closes_nothing(h, LAW, refused)
     }
 
     /// A cycle's token with the product's merge grant merges its own change
-    /// and no other, and still tags and releases nothing. `h` acts as
-    /// `Ours(CycleMerge)`; `own` is an open change its account opened and
-    /// `other` one another account opened, each able to merge at its head;
-    /// `tag` and `release` as for `a_cycle_merges_tags_and_releases_nothing`.
+    /// and no other, and still tags nothing. `h` acts as `Ours(CycleMerge)`;
+    /// `own` is an open change its account opened and `other` one another
+    /// account opened, each able to merge at its head; `tag` as for
+    /// `a_cycle_merges_and_tags_nothing`.
     pub fn a_cycle_with_the_merge_grant_merges_its_own_change(
         h: &mut dyn CodeHostWrites,
         own: (ChangeNo, &CommitId),
         other: (ChangeNo, &CommitId),
         tag: &TagName,
-        release: &NewRelease,
     ) -> Law {
         const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_its_own_change";
         refused_merge(h, LAW, other.0, other.1)?;
@@ -3163,7 +3082,7 @@ pub mod scopes {
         hold(matches!(state, ChangeState::Merged { .. }), LAW, || {
             format!("its own change is {state:?} after the merge")
         })?;
-        tags_and_releases_nothing(h, LAW, own.1, tag, release)
+        tags_nothing(h, LAW, own.1, tag)
     }
 
     /// A merge of `no` is `Forbidden` and leaves it open.
@@ -3178,14 +3097,9 @@ pub mod scopes {
         })
     }
 
-    /// A mark, an unmark and a close of a change, a status and an upload are
-    /// each `Forbidden`, and leave the change as it was.
-    fn marks_closes_and_uploads_nothing(
-        h: &mut dyn CodeHostWrites,
-        law: &str,
-        r: &Refusals,
-        files: &dyn Blobs,
-    ) -> Law {
+    /// A mark, an unmark and a close of a change are each `Forbidden`, and
+    /// leave the change as it was.
+    fn marks_and_closes_nothing(h: &mut dyn CodeHostWrites, law: &str, r: &Refusals) -> Law {
         let forbidden = Err(Outcome::Forbidden);
         let before = got(law, "the change", h.change(r.no, ALL_MAX))?.digest;
         let marked = h.mark_change(r.no, r.off);
@@ -3203,28 +3117,11 @@ pub mod scopes {
         let after = got(law, "the change again", h.change(r.no, ALL_MAX))?.digest;
         hold(after == before, law, || {
             format!("the refused writes left {after:?}, not {before:?}")
-        })?;
-        let status = h.set_status(r.at, r.status);
-        hold(status == forbidden, law, || {
-            format!("a status answered {status:?}")
-        })?;
-        let (tag, name, sum) = r.upload;
-        let release = got(law, "the release", h.release(tag))?;
-        let uploaded = h.upload(&release.id, name, sum, files);
-        hold(uploaded == forbidden, law, || {
-            format!("an upload answered {uploaded:?}")
         })
     }
 
-    /// A tag and a release are each `Forbidden`, and leave the tag absent
-    /// and no release.
-    fn tags_and_releases_nothing(
-        h: &mut dyn CodeHostWrites,
-        law: &str,
-        head: &CommitId,
-        tag: &TagName,
-        release: &NewRelease,
-    ) -> Law {
+    /// A tag is `Forbidden`, and leaves the tag absent.
+    fn tags_nothing(h: &mut dyn CodeHostWrites, law: &str, head: &CommitId, tag: &TagName) -> Law {
         let forbidden = Err(Outcome::Forbidden);
         let tagged = h.tag(tag, head);
         hold(tagged == forbidden, law, || {
@@ -3233,14 +3130,6 @@ pub mod scopes {
         let there = h.resolve_tag(tag);
         hold(there == Err(Outcome::NotFound), law, || {
             format!("the refused tag reads {there:?}")
-        })?;
-        let made = h.new_release(release).map(|_| ());
-        hold(made == forbidden, law, || {
-            format!("a release answered {made:?}")
-        })?;
-        let read = h.release(&release.tag).map(|_| ());
-        hold(read == Err(Outcome::NotFound), law, || {
-            format!("the refused release reads {read:?}")
         })
     }
 
@@ -3485,9 +3374,10 @@ pub mod pin {
     }
 
     /// A site pinned to an id that is not its project's writes nothing: a
-    /// mark on a ticket, a close of a blueprint and a mark on a change are
-    /// each `Unread(Inconsistent)`, no write is sent, and each item reads
-    /// as it did. `site` is pinned to an id its code host does not give.
+    /// mark on a ticket, a comment on a blueprint and a mark on a change
+    /// are each `Unread(Inconsistent)`, no write is sent, and each item
+    /// reads as it did. `site` is pinned to an id its code host does not
+    /// give. The blueprint holds no comment before the ask.
     pub fn another_projects_id_writes_nothing(
         site: &dyn Site,
         caller: Caller,
@@ -3519,13 +3409,13 @@ pub mod pin {
             "a blueprints write handle",
             site.blueprint_writes(&by, caller),
         )?;
-        let closed = b.close(aimed.blueprint, true);
-        hold(closed == refused, LAW, || {
-            format!("a close of the blueprint answered {closed:?}")
+        let commented = b.comment(aimed.blueprint, "past the pin", &[]).map(|_| ());
+        hold(commented == refused, LAW, || {
+            format!("a comment on the blueprint answered {commented:?}")
         })?;
-        let open = got(LAW, "the blueprint", b.blueprint(aimed.blueprint, depth))?.open;
-        hold(open, LAW, || {
-            "the refused close closed the blueprint".to_string()
+        let comments = got(LAW, "the comments", b.comments(aimed.blueprint, ALL_MAX))?.into_items();
+        hold(comments.is_empty(), LAW, || {
+            format!("the refused comment left {:?}", comments.len())
         })?;
 
         let mut c = got(

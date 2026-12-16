@@ -29,9 +29,9 @@ use tehas_github::markers::{foreign_text, kept, read};
 use tehas_github::GitHub;
 use tehas_ports::{
     At, BlueprintNo, Body, Branch, ChangeNo, CommentId, CommitId, Got, Marker, MarkerEdit,
-    NewBlueprint, NewChange, NewRelease, NewTicket, NoBlobs, Outcome, Priority, Proposal, Receipt,
-    RepoPath, Revision, Sha256, Status, StatusState, Sum, TagName, Takeover, TargetEdit, TargetId,
-    TicketKey, Write, WriteKind, Writer, Writes,
+    NewBlueprint, NewChange, NewTicket, NoBlobs, Outcome, Priority, Proposal, Receipt, RepoPath,
+    Revision, Sha256, Sum, Takeover, TargetEdit, TargetId, TicketKey, Write, WriteKind, Writer,
+    Writes,
 };
 
 const PROJECT: &str = "acme/widget";
@@ -204,10 +204,9 @@ fn writes(kind: &str, text: &str, markers: &[Marker], since: &Revision) -> Optio
     };
     let m = markers.to_vec();
     Some(match kind {
-        "Mark" | "Unmark" | "Close" | "Reopen" | "SetKind" | "SetPriority" | "WaitOn"
-        | "StopWaiting" | "Assign" | "AddPart" | "RemovePart" | "SetTarget" | "Prepare"
-        | "EnsureMark" | "CloseBlueprint" | "MarkChange" | "UnmarkChange" | "CloseChange"
-        | "Merge" | "Tag" | "Upload" | "PublishRelease" | "Unknown" => return None,
+        "Mark" | "Unmark" | "Close" | "SetKind" | "WaitOn" | "StopWaiting" | "Assign"
+        | "AddPart" | "SetTarget" | "Prepare" | "EnsureMark" | "MarkChange" | "UnmarkChange"
+        | "CloseChange" | "Merge" | "Tag" | "Unknown" => return None,
         "TicketNote" => vec![Write::TicketNote {
             ticket: ticket(),
             body: body(text),
@@ -304,26 +303,6 @@ fn writes(kind: &str, text: &str, markers: &[Marker], since: &Revision) -> Optio
             change: new_change("plain", text),
             takeover: Takeover::Never,
         })],
-        "SetStatus" => vec![Write::SetStatus {
-            at: CommitId::new("abc1234").unwrap(),
-            status: Status {
-                name: "tehas".into(),
-                state: StatusState::Passed,
-                about: text.into(),
-                link: None,
-            },
-        }],
-        "NewRelease" => [(text, "plain"), ("plain", text)]
-            .map(|(title, notes)| {
-                Write::NewRelease(NewRelease {
-                    tag: TagName::new("v2.0.0").unwrap(),
-                    title: title.into(),
-                    notes: body(notes),
-                    draft: true,
-                    prerelease: false,
-                })
-            })
-            .to_vec(),
         other => panic!("WriteKind::{other} is not listed: say whether it carries a text"),
     })
 }
@@ -468,7 +447,7 @@ fn every_write_kind_is_listed() {
         .iter()
         .filter(|k| writes(k, "plain", &[], &since).is_some())
         .count();
-    assert_eq!(texts, 15, "the variants that carry a caller's text");
+    assert_eq!(texts, 13, "the variants that carry a caller's text");
 }
 
 /// A marker a caller's text holds, in any place of the attack read, is

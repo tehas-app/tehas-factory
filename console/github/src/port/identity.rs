@@ -107,15 +107,6 @@ impl Identity for GitHub {
         }
     }
 
-    /// GitHub's account of a numeric id: no program of tehas asks one,
-    /// which asks by login asks [`Identity::account_by_login`]. The fake
-    /// answers it and the identity tests drive it there; the adapter
-    /// refuses it before any request, as the test holds. The port method
-    /// stays: nothing leaves a port after the freeze of 2026-11-30.
-    fn account(&mut self, _: &AccountId) -> Got<Account> {
-        unsupported()
-    }
-
     /// REST's account of the login as it is given: a bot by its whole
     /// `<slug>[bot]` (gh's `app/<slug>` is the same bot), never by the bare
     /// slug, which is another account's login, an organisation's or a
@@ -147,14 +138,6 @@ impl Identity for GitHub {
         let mut account = Account::new(Realm::CodeHost, login, kind);
         account.id = Some(AccountId::new(id.to_string()));
         Ok(account)
-    }
-
-    /// Whether REST's account of the name, read as `account_by_login`
-    /// reads it, is an organisation. A bot or a person is not; `NotFound`
-    /// when no account has the name.
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        let (holder, _, _) = self.by_login(name)?;
-        Ok(holder == Holder::Organisation)
     }
 
     /// The account read of the id, then GitHub's assignee check of the
