@@ -1170,3 +1170,38 @@ fn an_issue_over_the_ceiling_is_held_its_label_comes_off_needs_human_attention_g
     assert_eq!(w.marks(Some(7)), 2, "{:?}", w.writes_of(7));
     assert_eq!(w.notes(7), 1, "{gh}");
 }
+
+/// The update writes its owed steps to `state/update-pending` and the image
+/// build of `tehas update` runs as a follow-up, after `install.sh` has given
+/// the dispatcher's lock back. A cycle started in that window runs the new
+/// programs on the old image and parks its issue (#5115).
+#[test]
+fn a_poll_whose_update_still_owes_the_sandbox_image_starts_no_cycle() {
+    let w = World::new("guard");
+    w.home_file(
+        Home::new(&w.home).state(home::State::UpdatePending),
+        "sandbox\n",
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    has(
+        &r.out,
+        "wait: an update still owes the sandbox image: the starts wait for the next poll",
+    );
+}
+
+/// The other way: a step list that does not name sandbox holds nothing. The
+/// owed docs build is no reason to wait, and the poll starts as it did.
+#[test]
+fn the_same_poll_starts_when_the_owed_step_is_not_the_sandbox_image() {
+    let w = World::new("guard");
+    w.home_file(
+        Home::new(&w.home).state(home::State::UpdatePending),
+        "docs\n",
+    );
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    lacks(&r.out, "owes the sandbox image");
+}

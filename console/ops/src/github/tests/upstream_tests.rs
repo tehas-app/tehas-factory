@@ -1063,9 +1063,9 @@ fn give_session_tokens_with_a_refused_mint_keeps_nothing_and_names_the_cause() {
 }
 
 /// `give_session_tokens` on the direct path mints both tokens from the
-/// App: the command keeps the writer's token, and the container's name
-/// holds the session's mint, its body the cycle's on the product
-/// repository; the rig is asked nothing.
+/// App: the command keeps the host's own token, minted with an empty
+/// ask, and the container's name holds the session's mint, its body the
+/// cycle's on the product repository; the rig is asked nothing.
 #[test]
 fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
     let d = law_dir("give-direct");
@@ -1090,9 +1090,9 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
         );
         let bodies = f.sent(MINTED.0);
         assert_eq!(bodies.len(), 2, "one mint for each token");
-        assert!(
-            bodies[0].contains("statuses") && bodies[0].contains("write"),
-            "the command's token was not minted on the writer's table: {}",
+        assert_eq!(
+            bodies[0], "{}",
+            "the command's token was minted with an ask of its own: {}",
             bodies[0]
         );
         assert_eq!(
@@ -1172,7 +1172,7 @@ fn the_child_gives_the_session_tokens() {
 
 /// Without an upstream every ask answers as it did before the port
 /// existed: the App path mints each token into its own directory, the
-/// no flag ask on the Writer's whole table, and the check still checks.
+/// no flag ask with the empty body (#5118), and the check still checks.
 #[test]
 fn the_direct_path_answers_every_ask_as_it_did() {
     let d = law_dir("direct-asks");
@@ -1204,16 +1204,14 @@ fn the_direct_path_answers_every_ask_as_it_did() {
             assert_eq!(main(&words(&["--release"])), 0, "--release");
             assert_eq!(main(&words(&["--login"])), 0, "--login");
             assert_eq!(main(&words(&["--cycle", "--check"])), 0, "--check");
-            // The no flag ask is the Writer's: the manifest's whole table.
+            // The no flag ask is the host's own: it asks nothing, and
+            // takes what the installation holds (#5118).
             let first = f
                 .sent(MINTED.0)
                 .first()
                 .expect("the first mint body")
                 .clone();
-            assert!(
-                first.contains("statuses") && first.contains("write"),
-                "the no flag ask minted another table: {first}"
-            );
+            assert_eq!(first, "{}", "the no flag ask minted with a body: {first}");
             assert_eq!(f.count(MINTED.0), 5, "one mint per ask that makes one");
             assert!(f.count("GET /app") >= 1, "the login was never read");
             // Each token stands in its own directory.

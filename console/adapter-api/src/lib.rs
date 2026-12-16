@@ -33,35 +33,51 @@
 //!   network by, in `api/adapter/http.wit`.
 //! - `lend`: the tokens core lends the host with each port call (10.4),
 //!   the gate's keys while that call is in flight.
+//! - `words`: the words that travel on the wire, owned by the caller's
+//!   half and re-exported by `http::wire`.
+//!
+//! The `component` feature, on by default, holds the runtime half: the
+//! bindings, blobs, the crossing, the import check, the shim and the
+//! request gate. A caller links with `default-features = false`.
 //!
 //! The laws of the WIT are in `tests/wit_laws.rs`; the ports' laws, run
 //! through a component, in `tests/laws`, a module for each handle; the
 //! import check's in `tests/laws/imports.rs`; the caller's in
 //! `tests/caller_laws.rs`.
 
+// The component runtime half, gated as one feature: a caller links with
+// `default-features = false` and takes the rest.
+#[cfg(feature = "component")]
 pub mod bindings;
+#[cfg(feature = "component")]
 pub mod blobs;
 pub mod caller;
+#[cfg(feature = "component")]
 pub mod cross;
 pub mod frame;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
-#[cfg(any(feature = "fuzzing", test))]
+#[cfg(all(feature = "component", any(feature = "fuzzing", test)))]
 #[doc(hidden)]
 pub mod fuzz;
+#[cfg(feature = "component")]
 pub mod http;
+#[cfg(feature = "component")]
 pub mod imports;
 pub mod lend;
 pub mod mint;
 pub mod operator;
 pub mod serve;
+#[cfg(feature = "component")]
 pub mod shim;
 pub mod site;
 pub mod sockets;
 pub mod stamp;
 pub mod typed;
+pub mod words;
 
+#[cfg(feature = "component")]
 pub use shim::Adapter;
 
 use tehas_ports::{Facts, Got, Outcome, ProjectId, Unread};

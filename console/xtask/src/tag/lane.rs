@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_are_read_from_gh_json() {
+    fn the_runs_are_read_from_their_json() {
         let json = format!(
             r#"[{{"databaseId":7,"displayTitle":"{}","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#,
             title(C, true)
@@ -624,15 +624,15 @@ mod tests {
 
     /// The release repoints the adapter's default entry and its pin to
     /// the one published candidate: the pin names the plugin release
-    /// v1.0.0-rc.9 at its commit, the pin's asset hash is that release's
+    /// v1.0.0 at its commit, the pin's asset hash is that release's
     /// published asset digest, and the default entry names the same
     /// release, by the tag without its v and by that commit. The two
     /// files name one release or the release does not ship (tehas-app/tehas-factory#4792).
     #[test]
     fn the_release_repoints_the_default_adapter_to_the_published_candidate() {
-        const TAG: &str = "v1.0.0-rc.9";
-        const COMMIT: &str = "6fe635b0f4b7f83efd4f919b8eb40f97f1517d5f";
-        const ASSET: &str = "f5c597d86ce44331ff7cf90b0a367b8c52c80db66960ea7c7d66c085b0e7b8f4";
+        const TAG: &str = "v1.0.0";
+        const COMMIT: &str = "4110e045f0c9f5b98e68c14f2418a893f6be083d";
+        const ASSET: &str = "e3c1db3a60a341c1e152d9c44460998003d8b1784192aabe6278f218a229d1c1";
         let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
             .expect("the release carries api/adapter/component.pin");
         let pin =
@@ -988,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bound_and_gh_failures_end_it() {
+    fn the_bound_and_a_failed_answer_end_it() {
         let (out, calls) = lane(vec![Some(vec![])], true, 2);
         assert_eq!(out, Outcome::TimedOut(None));
         assert_eq!(
