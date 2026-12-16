@@ -20,8 +20,6 @@ pub mod csp;
 pub mod entries;
 pub mod frame;
 /// What the gate asks GitHub, and the access check it shares with a call.
-/// A person's sign-in is not among these questions: it goes through
-/// [`Identity`], and the adapter answers it as its own.
 pub use tehas_core::access as github;
 pub mod http;
 pub mod page;
@@ -36,7 +34,7 @@ use path::Route;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
-use tehas_ports::{Account, Got, Identity, Outcome, SignInCode, SignInState, Unread};
+use tehas_ports::{Account, Got, Identity, Outcome, Unread};
 
 /// A press within this many seconds of the plugin's last is 429.
 pub const PRESS_GAP: u64 = 10 * 60;
@@ -117,10 +115,8 @@ pub struct Settings {
 }
 
 /// Makes the handle of the sign-in: the adapter's `Identity` of the
-/// factory's own account. The gate asks every request for its own handle
-/// and runs the adapter's calls with no lock held, so one slow or hostile
-/// flow cannot stall the other sign-ins. The production wiring hands the
-/// adapter's site; a test clones its fake.
+/// factory's own account. The wiring hands the adapter's site; a test
+/// clones its fake.
 pub trait Signins: Send + Sync {
     fn handle(&self) -> Got<Box<dyn Identity + Send>>;
 }
@@ -128,10 +124,6 @@ pub trait Signins: Send + Sync {
 pub struct Gate {
     settings: Settings,
     github: Box<dyn GitHub>,
-    /// The sign-in, the adapter's `Identity` of the factory's own account:
-    /// who the gate signs in is its answer, and the person's token is
-    /// dropped at the callback. Each request makes its own handle.
-    identity: Box<dyn Signins>,
     catalog: Box<dyn Catalog>,
     refresh: Box<dyn Refresh>,
     memory: Mutex<Memory>,
@@ -278,14 +270,12 @@ impl Gate {
     pub fn new(
         settings: Settings,
         github: Box<dyn GitHub>,
-        identity: Box<dyn Signins>,
         catalog: Box<dyn Catalog>,
         refresh: Box<dyn Refresh>,
     ) -> Gate {
         Gate {
             settings,
             github,
-            identity,
             catalog,
             refresh,
             memory: Mutex::new(Memory::default()),
@@ -563,7 +553,7 @@ impl Gate {
     }
 
     /// `/_auth/pass?state=<ask>&back=<path>`: with a session here, a code for
-    /// the ask; without, GitHub's web flow first.
+    /// the ask; without, the sign-in step stops.
     fn pass(&self, req: &Request, now: u64) -> Response {
         let state = path::query(&req.target, "state").unwrap_or_default();
         let back = path::query(&req.target, "back")
@@ -577,26 +567,13 @@ impl Gate {
             Ok(Some(s)) => return self.hand(&state, &back, &s, now),
             Ok(None) => {}
         }
-        let (flow, nonce) = match lock(&self.memory).flow(&state, &back, now) {
-            Ok(made) => made,
-            Err(why) => return self.busy(why),
-        };
-        // The adapter owns the sign-in page: the gate sends the browser to
-        // the link its Identity answers, carrying the flow's state. The
-        // handle is this request's own.
-        let Some(handle) = self.identity.handle().ok() else {
-            return Response::empty(500);
-        };
-        let link = match handle.sign_in_link(&SignInState::new(&flow)) {
-            Ok(link) => link,
-            Err(_) => return Response::empty(500),
-        };
-        let mut r = see(link.as_str());
-        r.add(
-            "Set-Cookie",
-            &auth::set_cookie(auth::SIGNIN, &nonce, Some(auth::FLOW)),
-        );
-        r
+        // The link to the sign-in page was the adapter's answer to the
+        // code exchange, which is cut: this is the answer the step gave
+        // when the adapter refused the link, and it sets no sign-in cookie.
+        match lock(&self.memory).flow(&state, &back, now) {
+            Ok(_) => Response::empty(500),
+            Err(why) => self.busy(why),
+        }
     }
 
     /// Sends the browser to the asking name with a code for the ask.
@@ -636,17 +613,21 @@ impl Gate {
         )
     }
 
-    /// GitHub's callback: the flow this browser started, the person behind
-    /// its code as the adapter's `Identity` answers it, and their access.
-    /// The handle is this request's own, and the credential `signed_in`
-    /// hands back is dropped at once: a session keeps no token.
+    /// GitHub's callback: the flow this browser started and the shape of
+    /// its code. The person behind a code was named by the sign-in's code
+    /// exchange, which is cut: the step stops with the answer it gave
+    /// when the exchange refused, and a code no one can trade lets no
+    /// one in.
     fn callback(&self, req: &Request, now: u64) -> Response {
         let state = path::query(&req.target, "state").unwrap_or_default();
         let code = path::query(&req.target, "code").unwrap_or_default();
         let nonce = auth::cookie(&req.headers, auth::SIGNIN);
-        let Some(flow) = lock(&self.memory).finish(&state, nonce.as_deref(), now) else {
+        if lock(&self.memory)
+            .finish(&state, nonce.as_deref(), now)
+            .is_none()
+        {
             return self.stale();
-        };
+        }
         let good = !code.is_empty()
             && code.len() <= 128
             && code
@@ -655,47 +636,7 @@ impl Gate {
         if !good {
             return self.stale();
         }
-        let Some(mut handle) = self.identity.handle().ok() else {
-            return self.github_refusal();
-        };
-        let person = match handle.signed_in(&SignInCode::new(&code)) {
-            Ok((person, _)) => person,
-            Err(_) => return self.github_refusal(),
-        };
-        let mut r = match self.access(&person) {
-            Err(_) => self.github_refusal(),
-            Ok(false) => Response::with(
-                403,
-                "text/html; charset=utf-8",
-                page::refusal(
-                    "No access",
-                    &format!(
-                        "The GitHub account {} does not have the access to the factory's repository that this factory's plugins need.",
-                        person.login.as_str()
-                    ),
-                ),
-            ),
-            Ok(true) => {
-                let opened = lock(&self.memory).open(Site::SignIn, person.clone(), now, now, now);
-                match opened {
-                    None => Response::empty(500),
-                    Some(id) => {
-                        let s = Session {
-                            site: Site::SignIn,
-                            person,
-                            started: now,
-                            used: now,
-                            checked: now,
-                        };
-                        let mut r = self.hand(&flow.ask, &flow.back, &s, now);
-                        r.add("Set-Cookie", &auth::set_cookie(auth::SESSION, &id, None));
-                        r
-                    }
-                }
-            }
-        };
-        r.add("Set-Cookie", &auth::clear_cookie(auth::SIGNIN));
-        r
+        self.github_refusal()
     }
 
     fn signed(&self, req: &Request, site: &Site, now: u64) -> Response {
