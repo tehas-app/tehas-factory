@@ -2229,15 +2229,19 @@ fn a_gated_hook_whose_files_and_modules_fit_each_alone_but_not_together_is_held(
     );
 }
 
-/// A compiled component's ask carries no modules: a component loads no
-/// other module, so the manifest's list means nothing to it and its
-/// bytes are never drawn for it.
+/// A compiled component's ask carries the manifest's modules too: the
+/// operator reads no repository, so its `wasm.load` and `run.module`
+/// answer only what the ask carried, the component's own code among
+/// them. The entry rides as the component the door compiles and, when
+/// the manifest lists it, as that module too: read once, the cache
+/// answers its second asking.
 #[test]
-fn a_compiled_component_ask_carries_no_modules() {
-    let door = a_door("compiled-no-modules", Script::Bytes(ALLOW));
+fn a_compiled_component_ask_carries_its_manifest_modules() {
+    let door = a_door("compiled-modules-asked", Script::Bytes(ALLOW));
     // The gated manifest of `manifest_timed` lists its hook entry as a
     // module under `wasm` and hooks at it: the entry rides as the
-    // component the door compiles, and nothing else is read of it.
+    // component and, under the name the manifest gives it, as its
+    // module, each of the same bytes read once.
     let mut x = a_fake(&manifest_timed(true, 1));
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert_eq!(step.proceed, vec![0], "the compiled hook answers its gate");
@@ -2248,10 +2252,13 @@ fn a_compiled_component_ask_carries_no_modules() {
         Code::Component(COMPONENT.to_vec()),
         "the entry rides as the component it is"
     );
-    assert!(
-        asks[0].modules.is_empty(),
-        "a compiled ask loads no other module: {:?}",
-        asks[0].modules
+    assert_eq!(
+        asks[0].modules,
+        vec![ModuleBytes {
+            name: "gate".to_string(),
+            bytes: COMPONENT.to_vec(),
+        }],
+        "the listed module rides with the component whose entry it is"
     );
     let reads = x
         .ran
@@ -2261,6 +2268,123 @@ fn a_compiled_component_ask_carries_no_modules() {
     assert_eq!(
         reads, 1,
         "the listed module path is read once, as the component, never again: {:?}",
+        x.ran
+    );
+}
+
+/// A manifest module the pin cannot answer for is no answer of the gate
+/// beside a component hook either: the component itself is read, and the
+/// missing module holds the start with the door hearing nothing, never
+/// a half set.
+#[test]
+fn a_gated_component_hook_of_a_manifest_module_the_pin_cannot_answer_holds_the_start() {
+    let door = a_door("compiled-module-missing", Script::Bytes(ALLOW));
+    // The entry stands among the manifest's modules and one more rides
+    // beside it, one no stub answers for: the pin holds no score.
+    let mut x = a_fake(&manifest_hooking(
+        ENTRY,
+        Some(&[("gate", ENTRY), ("score", "dist/wasm/score.wasm")][..]),
+    ));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "the component whose module is missing lets no start through"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the missing module holds the start as no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "the door of a held start hears nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/score.wasm")),
+        "the missing module is refused at its size, its bytes are never read: {:?}",
+        x.ran
+    );
+}
+
+/// A component and a module that each fit their bounds but not within
+/// the one shared budget hold as no answer: the module read draws from
+/// what the component left, so it is refused at its size and its bytes
+/// never reach the poll. The poll never allocates past what the door
+/// could carry.
+#[test]
+fn a_gated_hook_whose_component_and_module_fit_each_alone_but_not_together_is_held() {
+    let door = a_door("compiled-modules-total", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_hooking(
+        ENTRY,
+        Some(&[("map", "dist/wasm/map.wasm")][..]),
+    ));
+    // The entry stands a hair under the cap of its own reading and the
+    // module asks two MiB beside it: what the component leaves cannot
+    // hold the module, whatever the setting's cap turns out to be, and
+    // the half set asks the door nothing.
+    let component = "c".repeat((32 << 20) - (1 << 16));
+    let map = "m".repeat(2 << 20);
+    x.on(&format!("cat-file -s {COMMIT}:{ENTRY}"), size(&component));
+    x.on(&format!("cat-file blob {COMMIT}:{ENTRY}"), ok(&component));
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/map.wasm"),
+        size(&map),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/map.wasm"),
+        ok(&map),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a set that does not fit together lets no start through"
+    );
+    assert_eq!(
+        step.held.len(),
+        1,
+        "the set that does not fit holds as no answer"
+    );
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set beyond the shared budget asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/map.wasm")),
+        "the module that does not fit what the component left is refused at its size: {:?}",
+        x.ran
+    );
+}
+
+/// More modules than one run could ever load is no answer beside a
+/// component hook either: the whole set is refused before any module
+/// byte is read, and the door hears nothing.
+#[test]
+fn a_gated_component_hook_of_more_modules_than_one_run_could_load_holds_the_start() {
+    let door = a_door("compiled-modules-many", Script::Bytes(ALLOW));
+    // Sixteen of the manifest's names beside the entry's own: the list
+    // stands past what one run could ever load.
+    let many: Vec<(String, String)> = (0..=16u8)
+        .map(|n| (format!("map{n}"), format!("dist/wasm/map{n}.wasm")))
+        .collect();
+    let mut mods: Vec<(&str, &str)> = vec![("gate", ENTRY)];
+    mods.extend(many.iter().map(|(n, p)| (n.as_str(), p.as_str())));
+    let mut x = a_fake(&manifest_hooking(ENTRY, Some(&mods[..])));
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty(),
+        "a manifest of too many modules lets no start through"
+    );
+    assert_eq!(step.held.len(), 1, "the too-many set holds as no answer");
+    assert_eq!(
+        door.connects.load(Ordering::SeqCst),
+        0,
+        "a set no run could load asks the door nothing"
+    );
+    assert!(
+        !x.ran_any(&format!("cat-file blob {COMMIT}:dist/wasm/map0.wasm")),
+        "no module of the too-many set is read: {:?}",
         x.ran
     );
 }
