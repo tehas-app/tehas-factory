@@ -138,12 +138,13 @@ overall=0
 # Prints the step's status line and appends it to the run's record. A
 # served step marks the day on the methods it named, when a ledger is set.
 report() {
-  local n=$1 name=$2 status=$3 reason=$4 marker=0 line m
+  local n=$1 name=$2 status=$3 reason=$4 marker=0 line m day=
   shift 4
   [ "$status" = refused ] && marker=1
   line="live-run: step $n $name status=$status marker=$marker"
   if [ "$status" = served ]; then
-    line="$line day=$(day_now)"
+    day=$(day_now)
+    line="$line day=$day"
   fi
   if [ -n "$reason" ]; then
     line="$line reason=\"$reason\""
@@ -154,22 +155,31 @@ report() {
     overall=1
     return 0
   fi
-  # The methods this step served, if any were passed.
+  # The methods this step served, if any were passed. One day, stamped
+  # once per step: every method this step served shares its first day.
   for m in "$@"; do
-    mark_ledger "$m"
+    mark_ledger "$m" "$day"
   done
 }
 
-# mark_ledger <method>: fill the day on the method's row, or append the
-# row. A day already in stays: the ledger keeps the first day served.
+# mark_ledger <method> <day>: fill the day on the method's row, or append
+# the row. A day already in stays: the ledger keeps the first day served.
+# The rewrite works on a temporary file inside the working root; a failed
+# rewrite leaves nothing behind and the method keeps its empty day, which
+# fails the run rather than pretending.
 mark_ledger() {
-  local m=$1 day
+  local m=$1 day=$2
   [ -n "$ledger" ] || return 0
-  day=$(day_now)
-  local tmp=$ledger.tmp.$$
+  local tmp=$work/ledger.tmp.$$
   if grep -qF "$(printf '%s\t' "$m")" "$ledger" 2>/dev/null; then
-    awk -v m="$m" -v d="$day" -F'\t' -v OFS='\t' '$1 == m && $2 == "" { $2 = d } { print }' \
-      "$ledger" >"$tmp" && mv "$tmp" "$ledger"
+    if awk -v m="$m" -v d="$day" -F'\t' -v OFS='\t' '$1 == m && $2 == "" { $2 = d } { print }' \
+      "$ledger" >"$tmp"; then
+      mv "$tmp" "$ledger"
+    else
+      rm -f "$tmp"
+      echo "riphub-live-run: the ledger $ledger could not be rewritten: $m keeps its empty day" >&2
+      overall=1
+    fi
   else
     printf '%s\t%s\n' "$m" "$day" >>"$ledger"
   fi
@@ -279,8 +289,12 @@ step4_full_chain() {
   fi
   # The label and the merge belong to the proof seat's hands and to the
   # person who reviews the pull request. The step proves the chain's
-  # reads and writes serve through the plugin: the queue, the board and
-  # the change the cycle opens, all through the installed programs.
+  # reads serve through the plugin: the queue, the board and the change
+  # the cycle opens, all through the installed programs. Only reads are
+  # stamped: the command this step runs writes nothing, so the write
+  # methods keep their empty day here. They earn it in a later phase,
+  # the day a step genuinely runs the installed programs' own write
+  # commands for the chain.
   if ! run_as "$home" "$tehas_home/bin/tehas" status --json >"$work/status.json"; then
     report 4 full-chain refused "the console reported no queue through the plugin"
     return
@@ -288,9 +302,7 @@ step4_full_chain() {
   report 4 full-chain served "" \
     tickets.list tickets.ticket tickets.notes tickets.history tickets.delta \
     board.open-work board.open-changes board.work-item \
-    code-host.facts code-host.changes code-host.change code-host.branch-checks code-host.checks code-host.remote \
-    code-host-writes.open-change code-host-writes.comment-change \
-    ticket-writes.note ticket-writes.mark
+    code-host.facts code-host.changes code-host.change code-host.branch-checks code-host.checks code-host.remote
 }
 
 step4_full_chain
