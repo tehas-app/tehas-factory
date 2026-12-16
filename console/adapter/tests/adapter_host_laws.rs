@@ -827,6 +827,62 @@ fn an_account_that_is_no_adapter_host_without_a_socket_directory_stops() {
     assert!(why.contains(SOCK_DIR), "the word names the way in: {why}");
 }
 
+/// The host refuses a socket directory that is set but empty, and one of
+/// blanks alone, by name, with the very reason its callers give
+/// (`operator::sock_dir`): the two sides agree on what a named value
+/// means. Only no value at all falls to the directory derived from the
+/// account name.
+#[test]
+fn the_host_refuses_a_socket_directory_set_but_empty_by_name() {
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    for value in ["", " ", "\t"] {
+        let lookup = |n: &str| {
+            if n == SOCK_DIR {
+                Some(value.to_string())
+            } else {
+                inner(n)
+            }
+        };
+        let why = config::load(&lookup, own_uid(), &passwd, "")
+            .expect_err("a socket directory set but empty stops the host");
+        let down = operator::sock_dir(&lookup).expect_err("the callers refuse the same value");
+        assert_eq!(why, down.why, "the host gives the callers' reason");
+        assert!(why.contains(SOCK_DIR), "the word names the way in: {why}");
+        assert!(why.contains("is set but empty"), "the word says why: {why}");
+    }
+}
+
+/// The host refuses a socket directory whose bytes are no text by name,
+/// with the very reason its callers give: a value that is valid text
+/// holding the replacement character cannot be told from a lossy read,
+/// so it is refused the same way, for the same reason.
+#[test]
+fn the_host_refuses_a_socket_directory_that_is_no_text_by_name() {
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let passwd = system("tehas-ad-0a1b2c3d");
+    for value in ["/var/lib/tehas/\u{FFFD}/sock", "sock\u{FFFD}", "\u{FFFD}"] {
+        let lookup = |n: &str| {
+            if n == SOCK_DIR {
+                Some(value.to_string())
+            } else {
+                inner(n)
+            }
+        };
+        let why = config::load(&lookup, own_uid(), &passwd, "")
+            .expect_err("bytes that are no text stop the host");
+        let down = operator::sock_dir(&lookup).expect_err("the callers refuse the same value");
+        assert_eq!(why, down.why, "the host gives the callers' reason");
+        assert!(why.contains(SOCK_DIR), "the word names the way in: {why}");
+        assert!(
+            why.contains("is not readable as text"),
+            "the word says why: {why}"
+        );
+    }
+}
+
 #[test]
 fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
     let run = temp();
