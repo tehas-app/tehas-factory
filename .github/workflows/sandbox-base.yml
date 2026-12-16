@@ -37,10 +37,25 @@ jobs:
         run: |
           . host/versions.env
           # No context: the stage copies nothing in, and the stages after it
-          # are not built.
-          docker build --no-cache --progress=plain --target cargo-tools \
+          # are not built. The target is cargo-tools-out, the two binaries
+          # alone, exported as release.yml exports them into the tarball.
+          docker build --no-cache --progress=plain --target cargo-tools-out \
             "--build-arg=VIPUNE_VERSION=$VIPUNE_VERSION" \
             "--build-arg=OO_VERSION=$OO_VERSION" \
             "--build-arg=RUST_VERSION=$RUST_VERSION" \
             "--build-arg=RUSTUP_VERSION=$RUSTUP_VERSION" \
-            "--build-arg=RUSTUP_SHA256=$RUSTUP_SHA256" - < host/sandbox/base.Dockerfile
+            "--build-arg=RUSTUP_SHA256=$RUSTUP_SHA256" \
+            --output "type=local,dest=$RUNNER_TEMP/tools" - < host/sandbox/base.Dockerfile
+      - name: the exported binaries start here, as a host's bootstrap.sh starts them
+        run: |
+          # This runner is Ubuntu 24.04, as the image is: what the tarball
+          # carries has to start on such a host and answer its pinned version.
+          . host/versions.env
+          t=$RUNNER_TEMP/tools
+          chmod 755 "$t/vipune" "$t/oo"
+          db=$(mktemp -d)
+          # The first x.y.z each answers, as bootstrap.sh reads it.
+          v=$("$t/vipune" version --db-path "$db/v.db" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          o=$("$t/oo" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          echo "vipune $v, oo $o"
+          test "$v" = "$VIPUNE_VERSION" && test "$o" = "$OO_VERSION"

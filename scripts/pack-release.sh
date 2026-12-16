@@ -31,6 +31,7 @@
 #                                --routes <path> --operations <path>]
 #                               [--front <path>]
 #                               [--engine <path> --engine-wit <path>]
+#                               [--vipune <path> --oo <path>]
 #                               [--commit <40 hex>]
 #                               [--rukas-commit <40 hex>]
 #                               [--rukas-digest sha256:<64 hex>]
@@ -83,6 +84,10 @@
 #                table to libexec/adapter/dist/operations.json, where the
 #                host reads them. They are read as the host reads them: a
 #                list it refuses, the pack refuses
+#   --vipune, --oo  vipune and oo, built once by base.Dockerfile's stage
+#                cargo-tools-out, copied to libexec/tools/. The sandbox base
+#                and bootstrap.sh take them from there instead of compiling
+#                them
 #   --front      the built front of a machine with no factory, copied to
 #                libexec/front/tehas-front. install.sh does not install it: a
 #                part takes it from the tarball

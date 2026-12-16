@@ -1,8 +1,5 @@
 # Red test targets of the alpha stage, per package. The list only shrinks;
 # it is empty at the first beta. One line per package and test target:
 # <package directory> <space> <test target name>.
-console/dispatch dispatch_checkout
-# F-M2: the cycle program runs on the plugin answers alone; the two named cycle front laws stand red until the fake provider rewrite lands (cure owner l5-fac-prog, follow-up tehas-app/tehas-factory#5328).
-console cycle_front
-# F-M6: the console wiring takes its answers from the operator site; the two named tidy laws stand red until the wiring tests follow the new store read (cure owner l5-fac-prog).
-console tidy
+# F-NH1a: the four development-suite laws that read an issue's images stand red on the line, proven red at the base commit; they follow the image read's own cure (cure owner l2-chain, carried with the interface passes).
+console dev
