@@ -516,7 +516,7 @@ fn shipped_answers() -> tehas_ports::Answers {
             "baseRepository",
         ]),
         bare_keys: words(&["__typename", "oid"]),
-        connection: words(&["totalCount", "nodes"]),
+        connection: words(&["totalCount", "pageInfo", "nodes"]),
         items: "nodes".to_string(),
         linked: Vec::new(),
         cut: Some("closedByPullRequestsReferences".to_string()),

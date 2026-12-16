@@ -92,7 +92,7 @@ pub(super) fn answers() -> tehas_ports::Answers {
             "baseRepository",
         ]),
         bare_keys: words(&["__typename", "oid"]),
-        connection: words(&["totalCount", "nodes"]),
+        connection: words(&["totalCount", "pageInfo", "nodes"]),
         items: "nodes".to_string(),
         linked: Vec::new(),
         cut: Some("closedByPullRequestsReferences".to_string()),
@@ -381,6 +381,30 @@ fn a_reference_the_reach_does_not_name_walks_as_content() {
     a.references.retain(|k| k != "parent");
     let why = refused_persisted_answer(stub.as_bytes(), Some(REPO), Some(&a))
         .expect("an unnamed reference passed as a stub");
+    assert!(why.contains("cannot be proved"), "{why}");
+}
+
+/// A connection carrying its count, its page window and its nodes walks
+/// as a connection: the window is words the walk reads as a key of the
+/// connection and nothing else, as the eight list reads of the corpus's
+/// subissues answer them. A reach that does not name the window holds
+/// the whole read instead.
+#[test]
+fn a_connection_of_subissues_with_its_page_window_walks() {
+    let node = r#"{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
+    let window = r#"{"totalCount":1,"pageInfo":{"hasNextPage":true,"endCursor":"abc"},"nodes":}"#;
+    let answer = anchored(
+        "subIssues",
+        &format!(r#"{window}[{node}]"#),
+    );
+    match checked_persisted_answer(answer.as_bytes(), Some(REPO), Some(&answers())) {
+        Checked::Pass => {}
+        other => panic!("the page window held a list read of the corpus: {}", checked_kind(&other)),
+    }
+    let mut a = answers();
+    a.connection.retain(|k| k != "pageInfo");
+    let why = refused_persisted_answer(answer.as_bytes(), Some(REPO), Some(&a))
+        .expect("a window the reach does not name passed as a key");
     assert!(why.contains("cannot be proved"), "{why}");
 }
 
