@@ -1,0 +1,11 @@
+# The test moves' ledger for console/tests/status.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/tests/status.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+A label write on issue 20 is one write on that issue and nothing else	status.rs:611	1			
+A secondary rate limit on the list is said on output and nothing is written	status.rs:944	9,2			
+The completed count pays for a fixed number of reads	status.rs completed_count	7			
+The search names its query and its page size	status.rs:501	13	-	plugin	none; the plugin's port of that method takes the law
+The label write names the path and the fields it posts	status.rs:613	13	-	plugin	none; the plugin's port of that method takes the law

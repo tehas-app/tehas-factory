@@ -933,7 +933,7 @@ struct Ask<'a> {
 impl<'a> Ask<'a> {
     /// The open of the command as the host gives it: the settings answered
     /// from the environment, the home and the pin of `wiring::home_pin`, the
-    /// operator's site settled by `tehas_ops::github::operator_site_in` (the
+    /// operator's site settled by `tehas_ops::operator::operator_site_in` (the
     /// one rule the plan's writes follow), and today's gh under its bound.
     fn of_the_host(lookup: &'a dyn Fn(&str) -> Option<String>) -> Ask<'a> {
         let (home, pin) = crate::wiring::home_pin();
@@ -941,7 +941,7 @@ impl<'a> Ask<'a> {
             lookup,
             home,
             pin,
-            settle: tehas_ops::github::operator_site_in,
+            settle: tehas_ops::operator::operator_site_in,
             run_gh: |program, args| {
                 tehas_core::call::run(program, args, tehas_core::call::GH_BOUND)
             },

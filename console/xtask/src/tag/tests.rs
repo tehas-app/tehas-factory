@@ -12,7 +12,7 @@ use super::*;
 use std::fs;
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::Write;
+use tehas_ports::{Actor, Caller, ChangeFilter, ChangeStates, Item, Site, Write};
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|a| a.to_string()).collect()
@@ -104,6 +104,52 @@ fn rukas_caps_needs_a_file_and_is_made_absolute() {
         assert_eq!(parsed(v), Err("--rukas-caps needs a file".into()), "{v}");
     }
     assert!(parse(&s(&["--rukas-caps"]), &d).is_err());
+}
+
+#[test]
+fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
+    let a = args(&["--pre", "alpha", "--branch", "v22_riphub"]);
+    assert_eq!(a.branch.as_deref(), Some("v22_riphub"));
+    assert_eq!(
+        args(&["--pre", "beta", "--branch", "v22_riphub"])
+            .branch
+            .as_deref(),
+        Some("v22_riphub")
+    );
+    assert_eq!(args(&[]).branch, None);
+    let refused = Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    assert_eq!(
+        parse(
+            &s(&["--pre", "rc", "--branch", "v22_riphub"]),
+            Path::new("/")
+        ),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--pre", "alpha", "--branch", "feature"]), Path::new("/")),
+        Err("--branch takes v22_riphub alone, the branch the release workflow takes an alpha or a beta from".into())
+    );
+    for bad in [
+        &["--branch"][..],
+        &["--pre", "alpha", "--branch", "--dry-run"][..],
+    ] {
+        assert_eq!(
+            parse(&s(bad), Path::new("/")),
+            Err("--branch needs a branch name".into())
+        );
+    }
+}
+
+#[test]
+fn the_head_of_a_named_branch_is_its_own_line() {
+    let text = "aaa1\trefs/heads/v22_riphub\nbbb2\trefs/heads/v22_riphub-old\n";
+    assert_eq!(branch_head(text, "v22_riphub"), Some("aaa1".into()));
+    assert_eq!(branch_head(text, "v22"), None);
+    assert_eq!(branch_head("", "v22_riphub"), None);
 }
 
 #[test]
@@ -347,6 +393,96 @@ struct Remote {
     up_world: std::cell::RefCell<World>,
 }
 
+/// The code host of a fixture: the ports' fake answering every question.
+/// It keeps the urls its repository view was asked for, so a law can say
+/// the tool never reached it; `view` is what the view names, and a `None`
+/// view names no project of the code host.
+struct Asks {
+    code: World,
+    up: World,
+    views: std::cell::RefCell<Vec<String>>,
+    view: Option<String>,
+}
+
+impl Asks {
+    /// The fake over the fixture's two worlds, its view naming `PROJECT`.
+    fn plain(code: World, up: World) -> Asks {
+        Asks {
+            code,
+            up,
+            views: std::cell::RefCell::new(Vec::new()),
+            view: Some(PROJECT.to_string()),
+        }
+    }
+
+    fn site(&self, project: &str) -> FakeSite {
+        FakeSite::new(if project == UP { &self.up } else { &self.code })
+    }
+}
+
+const BY: Actor = Actor::Operator;
+const CALLER: Caller = Caller::new("tag-release");
+
+impl CodeHost for Asks {
+    fn project_of(&self, url: &str) -> Option<String> {
+        self.views.borrow_mut().push(url.to_string());
+        self.view.clone()
+    }
+
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
+        let filter = ChangeFilter {
+            states: ChangeStates::Open,
+            ..Default::default()
+        };
+        self.site(project)
+            .code_host(&BY, CALLER)
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
+            .map(|whole| {
+                whole
+                    .items()
+                    .iter()
+                    .map(|d| (d.head.clone(), d.link.clone()))
+                    .collect()
+            })
+            .map_err(|o| o.line().to_string())
+    }
+
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState> {
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            numbers: vec![no],
+            ..Default::default()
+        };
+        let found = self
+            .site(project)
+            .code_host(&BY, CALLER)
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
+            .ok()?;
+        found
+            .items()
+            .iter()
+            .find(|d| d.no == no)
+            .map(|d| d.state.clone())
+    }
+
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool {
+        matches!(
+            self.site(project)
+                .tickets(&BY, CALLER)
+                .and_then(|mut t| t.what_is(number)),
+            Ok(Item::Ticket(_))
+        )
+    }
+
+    fn open_pull(&self, project: &str, change: &NewChange) -> Result<WebLink, String> {
+        self.site(project)
+            .code_host_writes(&BY, CALLER)
+            .and_then(|mut w| w.open_change(change))
+            .map(|posted| posted.link)
+            .map_err(|o| o.line().to_string())
+    }
+}
+
 /// The project a fixture's remote names.
 const PROJECT: &str = "acme/widget";
 /// The upstream of the polyfills.
@@ -388,26 +524,14 @@ impl Remote {
         r.exe(
             "bin/gh",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
             ),
         );
         r
     }
 
     fn git(&self, a: &[&str]) -> String {
-        let o = Command::new("git")
-            .current_dir(&*self.dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(a)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "git {a:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
+        git_in(&self.dir, a)
     }
 
     /// A new commit on the remote's main with this CHANGELOG.md.
@@ -422,15 +546,16 @@ impl Remote {
     /// in bin/ answers a green run with the proofs on the head, so a case
     /// reaches its decisions without naming the gate.
     fn run(&self, v: &[&str]) -> u8 {
-        let (code, up) = (self.code.clone(), self.up_world.borrow().clone());
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
-        run(&args(v), &self.dir.join("work"), &hosts, &self.programs())
+        run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+        )
+    }
+
+    fn asks(&self) -> Asks {
+        Asks::plain(self.code.clone(), self.up_world.borrow().clone())
     }
 
     /// What the task runs, as the operator's environment would name it: no
@@ -629,6 +754,142 @@ fn a_release_without_an_adopter_action_or_a_changelog_is_not_tagged() {
     r.git(&["-C", "up", "push", "--quiet", "origin", "main"]);
     assert_eq!(r.run(&[]), 1);
     assert_eq!(r.tags(), "v0.1.0");
+}
+
+/// A section of exactly `len` bytes as release-notes prints it: the one the
+/// release workflow hands to jq as an argument, with the two headings the
+/// section checks ask for.
+fn page_section(len: usize) -> String {
+    let head = "### Changes\n\n- ";
+    let tail = "\n\n### Adopter action\n\nNone.";
+    assert!(len > head.len() + tail.len(), "the section does not fit");
+    format!("{head}{}{tail}", "a".repeat(len - head.len() - tail.len()))
+}
+
+/// A changelog whose only section, named `name`, is `section`.
+fn changelog_with(name: &str, section: &str) -> String {
+    format!("# Changelog\n\n## {name}\n\n{section}\n")
+}
+
+#[test]
+fn a_section_too_large_to_publish_is_refused_before_it_tags() {
+    let r = Remote::new();
+    // One byte over the limit: the release workflow hands the notes to jq
+    // as one argument, which Linux refuses above 131071 bytes, and GitHub
+    // takes at most 125000 characters.
+    r.changelog(&changelog_with(
+        "Unreleased",
+        &page_section(NOTES_MAX_BYTES + 1),
+    ));
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        &format!(
+            "the Unreleased section of CHANGELOG.md is {} bytes, at or over the {NOTES_MAX_BYTES} byte limit",
+            NOTES_MAX_BYTES + 1
+        ),
+    );
+    says(&heard, "131071");
+    says(&heard, "125000");
+    // The dry run refuses the same section, and tags nothing either way.
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, &format!("is {} bytes", NOTES_MAX_BYTES + 1));
+    assert!(!heard.contains("would tag"), "{heard}");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_section_exactly_at_the_limit_is_refused_and_one_byte_under_is_tagged() {
+    let r = Remote::new();
+    r.changelog(&changelog_with(
+        "Unreleased",
+        &page_section(NOTES_MAX_BYTES),
+    ));
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        &format!(
+            "the Unreleased section of CHANGELOG.md is {NOTES_MAX_BYTES} bytes, at or over the {NOTES_MAX_BYTES} byte limit"
+        ),
+    );
+    let (status, _) = r.tag(&[]);
+    assert_eq!(status, 1);
+    assert_eq!(r.tags(), "v0.1.0");
+    // One byte under, a release of its own publishes.
+    r.changelog(&changelog_with(
+        "v0.1.1 (2026-11-19)",
+        &page_section(NOTES_MAX_BYTES - 1),
+    ));
+    assert_eq!(r.run(&["--dry-run"]), 0);
+    assert_eq!(r.run(&[]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+#[test]
+fn a_missing_section_is_still_refused_before_the_size_is_said() {
+    let r = Remote::new();
+    r.changelog("# Changelog\n\n## v0.9.9 (2026-01-01)\n\n### Changes\n\n- a\n\n### Adopter action\n\nNone.\n");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "no section for v0.1.1 or Unreleased");
+    assert!(!heard.contains("bytes"), "{heard}");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_prerelease_is_not_refused_for_a_large_unreleased_it_does_not_publish() {
+    let r = Remote::new();
+    // Its page is what is new since the tag before it, not Unreleased: the
+    // size of Unreleased says nothing about the notes handed over.
+    r.changelog(&changelog_with(
+        "Unreleased",
+        &page_section(NOTES_MAX_BYTES + 5000),
+    ));
+    assert_eq!(r.run(&["--pre", "beta", "--dry-run"]), 0);
+    assert_eq!(r.run(&["--pre", "beta"]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1-beta.1");
+    // Its own section, when it has one, is its page and is measured.
+    r.changelog(&changelog_with(
+        "v0.1.1-beta.2 (2026-11-19)",
+        &page_section(NOTES_MAX_BYTES + 1),
+    ));
+    let (status, heard) = r.tag(&["--pre", "beta", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        &format!(
+            "the v0.1.1-beta.2 section of CHANGELOG.md is {} bytes",
+            NOTES_MAX_BYTES + 1
+        ),
+    );
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1-beta.1");
+}
+
+#[test]
+fn the_dry_run_says_which_steps_it_left_unchecked() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.exe("up/scripts/polyfills.sh", "#!/usr/bin/env bash\nexit 0\n");
+    r.exe("up/scripts/pins.sh", "#!/usr/bin/env bash\nexit 0\n");
+    r.commit("the release scripts");
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 0, "{heard}");
+    says(&heard, "the dry run does not check the polyfills");
+    says(&heard, "the dry run does not check the pinned tools");
+    // --no-pins skips the pinned tools step, so it is not named as unchecked.
+    let (status, heard) = r.tag(&["--dry-run", "--no-pins"]);
+    assert_eq!(status, 0, "{heard}");
+    says(&heard, "the dry run does not check the polyfills");
+    assert!(!heard.contains("pinned tools"), "{heard}");
+    // A head that carries neither script says nothing of them.
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(!heard.contains("does not check"), "{heard}");
 }
 
 #[test]
@@ -925,7 +1186,7 @@ impl Remote {
         );
         self.write(
             "up/host/versions.env",
-            "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
+            "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
         );
         self.write(
             "up/lib/polyfill-someFeature.sh",
@@ -945,7 +1206,7 @@ impl Remote {
         self.exe(
             "bin/console",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"ghcr.io/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"registry.example.test/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
             ),
         );
         self.upstream(Some(ChangeState::Open));
@@ -966,17 +1227,13 @@ impl Remote {
     /// stub in bin/ answers a green run with the proofs on the commit. The
     /// gate before a pull request the task opens runs here, as it did.
     fn tag(&self, v: &[&str]) -> (u8, String) {
-        let code = self.code.clone();
-        let up = self.up_world.borrow().clone();
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
         listen();
-        let status = run(&args(v), &self.dir.join("work"), &hosts, &self.programs());
+        let status = run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+        );
         (status, heard())
     }
 
@@ -1167,7 +1424,10 @@ fn pi_rukas_is_asked_through_the_image_of_the_commit_versions_env_follows() {
     );
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 0, "{heard}");
-    let image = format!("ghcr.io/up-owner/pi-rukas:sha-{}", &RUKAS[..12]);
+    let image = format!(
+        "registry.example.test/up-owner/pi-rukas:sha-{}",
+        &RUKAS[..12]
+    );
     assert_eq!(
         r.calls("docker"),
         format!(
@@ -1182,7 +1442,7 @@ fn a_pi_rukas_that_cannot_be_asked_tags_nothing() {
     r.polyfilled();
     r.write(
         "up/host/versions.env",
-        "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
+        "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
     );
     r.commit("follow nowhere");
     let (status, heard) = r.tag(&[]);
@@ -1213,7 +1473,7 @@ fn without_tehas_console_the_heads_own_console_is_run_with_cargo() {
     );
     assert!(
         cargo.contains(
-            "/console/Cargo.toml -p console -- rukas target release https://github.com/up-owner/pi-rukas.git"
+            "/console/Cargo.toml -p console -- rukas target release https://code.example.test/up-owner/pi-rukas.git"
         ),
         "{cargo}"
     );
@@ -1835,4 +2095,110 @@ fn a_prerelease_whose_tag_before_has_no_unreleased_section_is_not_tagged() {
         "the release notes of v0.1.1-beta.1 cannot be made: CHANGELOG.md at v0.1.0, the tag before it, has no Unreleased section",
     );
     assert_eq!(r.tags(), "v0.1.0");
+}
+
+/// git as the fixtures run it: in `dir`, with no global identity.
+fn git_in(dir: &Path, a: &[&str]) -> String {
+    let o = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(a)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {a:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// A checkout of its own, its remote origin at `url`.
+fn checkout_with_remote(dir: &TestDir, url: &str) -> PathBuf {
+    let repo = dir.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet"]);
+    git_in(&repo, &["remote", "add", "origin", url]);
+    repo
+}
+
+/// The release tool over the checkout at `root`, its code host `asks`.
+fn tool_over<'a>(root: &'a Path, asks: &'a Asks, programs: &'a Programs) -> Ctx<'a> {
+    Ctx {
+        root,
+        tree: root,
+        remote: "origin",
+        branch: "main",
+        verify: false,
+        code_host: asks,
+        programs,
+    }
+}
+
+#[test]
+fn a_plain_remote_line_names_the_project_with_no_call_to_the_code_host() {
+    for url in [
+        "https://github.com/acme/widget",
+        "https://github.com/acme/widget.git",
+        "https://github.com/acme/widget/",
+        "HTTPS://GitHub.com/acme/widget.git",
+        "git@github.com:acme/widget",
+        "git@github.com:acme/widget.git",
+        "github.com:acme/widget.git",
+    ] {
+        let d = TestDir::new("xtask-tag-line");
+        let repo = checkout_with_remote(&d, url);
+        // The view would answer even if reached: the empty `views` below is
+        // the proof that it was not.
+        let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
+        let programs = Programs::default();
+        assert_eq!(
+            tool_over(&repo, &asks, &programs).project(),
+            Ok(PROJECT.to_string()),
+            "{url}"
+        );
+        assert!(
+            asks.views.borrow().is_empty(),
+            "{url} reached the code host"
+        );
+    }
+}
+
+#[test]
+fn a_line_the_parse_cannot_read_still_asks_the_code_host_view() {
+    for url in [
+        "ssh://git@github.com/acme/widget.git",
+        "file:///srv/acme/widget",
+        "plain-string",
+    ] {
+        let d = TestDir::new("xtask-tag-view");
+        let repo = checkout_with_remote(&d, url);
+        let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
+        let programs = Programs::default();
+        assert_eq!(
+            tool_over(&repo, &asks, &programs).project(),
+            Ok(PROJECT.to_string()),
+            "{url}"
+        );
+        assert_eq!(*asks.views.borrow(), vec![url.to_string()], "{url}");
+    }
+}
+
+#[test]
+fn a_view_that_names_no_project_still_refuses_with_78() {
+    listen();
+    let d = TestDir::new("xtask-tag-refuse");
+    let repo = checkout_with_remote(&d, "ssh://git@github.com/acme/widget.git");
+    let asks = Asks {
+        view: None,
+        ..Asks::plain(World::new(), World::new())
+    };
+    let programs = Programs::default();
+    assert_eq!(tool_over(&repo, &asks, &programs).project(), Err(78));
+    assert_eq!(
+        heard(),
+        "tag-release: the remote origin names no project of the code host; nothing was tagged\n"
+    );
+    assert_eq!(asks.views.borrow().len(), 1);
 }

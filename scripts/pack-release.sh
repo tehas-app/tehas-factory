@@ -27,7 +27,8 @@
 #                               [--store <path>] [--attach <path>]
 #                               [--dispatch <path>] [--cycle <path>]
 #                               [--plugin-gate <path>]
-#                               [--adapter <path> --component <path>]
+#                               [--adapter <path> --component <path>
+#                                --routes <path> --operations <path>]
 #                               [--front <path>]
 #                               [--engine <path> --engine-wit <path>]
 #                               [--commit <40 hex>]
@@ -68,7 +69,20 @@
 #                where the host reads it. It is never built here: it is the one
 #                the github plugin released, and its sha256 has to be the one
 #                api/adapter/component.pin in the tree names. It is held to the
-#                adapter's world in api/adapter, as xtask adapter-component holds it
+#                adapter's world in api/adapter, as xtask adapter-component holds it.
+#                It needs --adapter, --routes and --operations, and each of
+#                those needs it: a host given the component alone has no
+#                route table and refuses every request as off its routes
+#   --routes     the adapter's route table, copied beside the component to
+#                libexec/adapter/dist/routes.json, where the host reads it.
+#                It is the plugin's, from the same released package as the
+#                component, and its sha256 has to be the routes_sha256 of
+#                the default entry of the pinned component in
+#                api/plugins-default
+#   --operations the adapter's persisted operations, copied beside the
+#                table to libexec/adapter/dist/operations.json, where the
+#                host reads them. They are read as the host reads them: a
+#                list it refuses, the pack refuses
 #   --front      the built front of a machine with no factory, copied to
 #                libexec/front/tehas-front. install.sh does not install it: a
 #                part takes it from the tarball

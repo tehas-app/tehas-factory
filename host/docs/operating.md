@@ -2538,11 +2538,15 @@ Two things run there:
   (`workflow_dispatch`) with the full commit id to gate, it checks out that
   commit, runs `scripts/verify.sh` with `TEHAS_TEST_JOBS` and
   `TEHAS_TEST_MEMORY_MAX` set from the runner's own cores and memory, then
-  fetches the adapter's component that `api/adapter/component.pin` names and
-  holds it to the adapter's world with `cargo xtask adapter-component`, the
-  same comparison `pack-release.sh` makes through its pack, proofs or no
-  proofs, so a cut whose pin is not of the world fails the gate before pack
-  is ever asked, then builds the sandbox base image and the sandbox image with
+  fetches the adapter's component with the route table and operations its
+  package carries, as `api/adapter/component.pin` names, and holds them to
+  the adapter's world and to the route hash the default entry names with
+  `cargo xtask adapter-component`, the same comparison `pack-release.sh`
+  makes through its pack, proofs or no proofs, so a cut whose pin is not of
+  the world fails the gate before pack is ever asked. The same command
+  holds the plugin's package to the hash of its `dist/` in
+  `api/plugins-default`, as `tehas update` does on a host with plugins on.
+  The gate then builds the sandbox base image and the sandbox image with
   `host/sandbox/build.sh`, as a host builds them, and runs vipune, jq and
   codebase-memory-mcp in the image offline. The run's other jobs, named
   and not numbered: `build` makes the programs as `release.yml` makes them,

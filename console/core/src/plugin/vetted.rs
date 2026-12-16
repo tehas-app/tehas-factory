@@ -427,7 +427,9 @@ pub struct Entry {
     /// own `version` at the commit. Named beside the commit, so a tag
     /// moved to another commit is refused (tehas-app/tehas-factory#4145).
     pub version: String,
-    /// The sha256 of `dist/`, the hash an approval ties to.
+    /// The sha256 of `dist/`, the hash an approval ties to:
+    /// [`super::dist::sha256`] of its files, not the hash of a package's
+    /// index, which lists the manifest too.
     pub dist_sha256: String,
     /// The sha256 of the manifest.
     pub manifest_sha256: String,
@@ -441,6 +443,30 @@ pub struct Entry {
     /// The network origins, with their credential flags: an adapter's
     /// entry has them, an ordinary plugin's has none.
     pub origins: Option<Vec<Origin>>,
+    /// What people see, copied from the manifest: an adapter's entry
+    /// has it, an ordinary plugin's has none.
+    pub label: Option<String>,
+    /// Each persisted document by the name of its operation, with the
+    /// sha256 of its text: held when the reach persists, by an adapter's
+    /// entry alone.
+    pub operations: Option<BTreeMap<String, String>>,
+    /// The provider knowledge, copied from the manifest byte for byte:
+    /// an adapter's entry has it, an ordinary plugin's has none.
+    pub reach: Option<tehas_ports::Reach>,
+    /// The address of the adapter's own manual page.
+    pub docs: Option<String>,
+    /// The one address git may reach, ending on a `/` a shell reads as
+    /// the end of the line. Its host is one of the entry's origins.
+    pub git_root: Option<String>,
+    /// The hosts a container may reach, each a lowercase domain.
+    pub container_hosts: Option<Vec<String>>,
+    /// The sha256 of the kit the adapter was built with.
+    pub kit_sha256: Option<String>,
+    /// The kit's names, each a word.
+    pub kit_names: Option<Vec<String>>,
+    /// The shapes of the adapter's tokens: what a token begins with,
+    /// what it goes on with, and how long it is at the least.
+    pub token_shapes: Option<Vec<TokenShape>>,
     /// The grants the vetted commit asks.
     pub grants: Vec<String>,
     /// The policy world and version, the plugin's or the adapter's,
@@ -490,6 +516,33 @@ pub struct Origin {
     pub id: String,
     pub host: String,
     pub credential: bool,
+}
+
+/// One shape of the adapter's tokens: what a token begins with, what it
+/// goes on with, and how long it is at the least. The gateway reads a
+/// token's shape to tell the adapter's own from the host's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenShape {
+    /// The token's first characters, three to sixteen of them.
+    pub prefix: String,
+    /// What follows the prefix.
+    pub rest: TokenRest,
+    /// The token's least length, the prefix among them.
+    pub least: u8,
+}
+
+/// What follows a token's prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenRest {
+    /// Letters and digits.
+    Alnum,
+    /// Letters, digits, hyphen and underscore.
+    Word,
+    /// Base64url: letters, digits, hyphen and underscore, in the
+    /// alphabet a link may carry.
+    Base64Url,
 }
 
 /// One row of the list: a plugin and its entry.
@@ -717,6 +770,102 @@ fn is_hex_shape(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/'))
 }
 
+/// The label a person sees: 1 to 24 characters, no control character
+/// and no line break, as the manifest holds its own.
+pub(crate) fn is_label(s: &str) -> bool {
+    (1..=24).contains(&s.chars().count())
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+/// The name of a persisted operation: a letter, then word characters.
+pub(crate) fn is_operation(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The address of a manual page: https, its host onward plain of any
+/// query, fragment or user info, to 256 characters.
+pub(crate) fn is_docs(s: &str) -> bool {
+    s.strip_prefix("https://").is_some_and(|rest| {
+        !rest.is_empty() && !rest.contains(['?', '#', '@']) && s.chars().count() <= 256
+    })
+}
+
+/// The one address git may reach: an https host of lowercase letters,
+/// digits, dots and hyphens, each end a letter or a digit, ending on a
+/// `/` a shell reads as the end of the line. Nothing else a shell knows
+/// may stand in it.
+pub(crate) fn is_git_root(s: &str) -> bool {
+    git_host(s).is_some_and(|body| {
+        !body.is_empty()
+            && s.chars().count() <= 128
+            && body
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+            && body
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+            && body
+                .as_bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// The host of a git root, the `https://` and the trailing `/` apart.
+pub(crate) fn git_host(s: &str) -> Option<&str> {
+    s.strip_prefix("https://")?.strip_suffix('/')
+}
+
+/// A container's host: lowercase labels of letters, digits and hyphens,
+/// each end a letter or a digit, and a last label that begins as a
+/// letter and is at least two.
+pub(crate) fn is_container_host(s: &str) -> bool {
+    let labels: Vec<&str> = s.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().enumerate().all(|(n, label)| {
+            let last = n + 1 == labels.len();
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && label
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+                && (!last || (label.len() >= 2 && label.as_bytes()[0].is_ascii_lowercase()))
+        })
+}
+
+/// A kit's name: a lowercase word to 32 characters.
+pub(crate) fn is_kit_name(s: &str) -> bool {
+    (1..=32).contains(&s.chars().count())
+        && s.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A token's prefix: 3 to 16 of letters, digits, hyphen and underscore.
+pub(crate) fn is_token_prefix(s: &str) -> bool {
+    (3..=16).contains(&s.chars().count())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// The most container hosts and kit names an entry may name, and the
+/// most token shapes it may describe.
+const HOSTS_MAX: usize = 8;
+const TOKEN_SHAPES_MAX: usize = 16;
+const TOKEN_LEAST: (u8, u8) = (10, 64);
+
 /// Read the signed list's bytes, closed objects throughout: a key the
 /// reader does not know is no list. The signature check runs before this
 /// at the port; the serial rule runs beside it at `accept_candidate`.
@@ -864,6 +1013,115 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
             }
         }
     }
+    // The fields an adapter's entry declares beside its routes and
+    // origins. An ordinary plugin's entry carries none of them.
+    for (what, had) in [
+        ("label", e.label.is_some()),
+        ("operations", e.operations.is_some()),
+        ("reach", e.reach.is_some()),
+        ("docs", e.docs.is_some()),
+        ("git root", e.git_root.is_some()),
+        ("container hosts", e.container_hosts.is_some()),
+        ("kit hash", e.kit_sha256.is_some()),
+        ("kit names", e.kit_names.is_some()),
+        ("token shapes", e.token_shapes.is_some()),
+    ] {
+        if had && !adapter {
+            return Err(format!(
+                "the plugin {plugin}'s entry names {what}, which belongs to an adapter only"
+            ));
+        }
+    }
+    if let Some(reach) = &e.reach {
+        reach.check().map_err(|why| {
+            format!("the plugin {plugin}'s entry is held: its reach is refused, {why}")
+        })?;
+    }
+    if let Some(l) = &e.label {
+        if !is_label(l) {
+            return Err(named("label", l));
+        }
+    }
+    if let Some(ops) = &e.operations {
+        if ops.is_empty() {
+            return Err(format!("the plugin {plugin}'s entry names no operation"));
+        }
+        for (name, hash) in ops {
+            if !is_operation(name) || !is_sha256(hash) {
+                return Err(format!(
+                    "the plugin {plugin}'s entry names operation {} by no name and hash",
+                    super::shown(name, false)
+                ));
+            }
+        }
+    }
+    if let Some(d) = &e.docs {
+        if !is_docs(d) {
+            return Err(named("docs", d));
+        }
+    }
+    if let Some(g) = &e.git_root {
+        if !is_git_root(g) {
+            return Err(named("git root", g));
+        }
+        let host = git_host(g).expect("a git root of a host");
+        if !e
+            .origins
+            .iter()
+            .flatten()
+            .any(|o| o.host.eq_ignore_ascii_case(host))
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a git root off its origins: {}",
+                super::shown(g, false)
+            ));
+        }
+    }
+    if let Some(hosts) = &e.container_hosts {
+        if hosts.is_empty()
+            || hosts.len() > HOSTS_MAX
+            || hosts.iter().any(|h| !is_container_host(h))
+            || hosts
+                .iter()
+                .enumerate()
+                .any(|(a, h)| hosts[a + 1..].iter().any(|o| o.eq_ignore_ascii_case(h)))
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a container host it cannot hold"
+            ));
+        }
+    }
+    if let Some(h) = &e.kit_sha256 {
+        if !is_sha256(h) {
+            return Err(named("kit hash", h));
+        }
+    }
+    if let Some(names) = &e.kit_names {
+        if names.is_empty()
+            || names.len() > HOSTS_MAX
+            || names.iter().any(|n| !is_kit_name(n))
+            || names
+                .iter()
+                .enumerate()
+                .any(|(a, n)| names[a + 1..].contains(n))
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a kit name it cannot hold"
+            ));
+        }
+    }
+    if let Some(shapes) = &e.token_shapes {
+        if shapes.is_empty()
+            || shapes.len() > TOKEN_SHAPES_MAX
+            || shapes.iter().any(|s| {
+                !is_token_prefix(&s.prefix) || !(TOKEN_LEAST.0..=TOKEN_LEAST.1).contains(&s.least)
+            })
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a token shape it cannot hold"
+            ));
+        }
+    }
     for (lib, v) in &e.vendor {
         if lib.is_empty() || v.version.is_empty() || !is_hex_shape(&v.upstream) || !v.matches {
             return Err(format!(
@@ -988,6 +1246,64 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
         validate_entry(&d.plugin, &d.entry)?;
     }
     Ok(d)
+}
+
+/// The release's one default adapter: the entry whose policy world is
+/// the adapter's and whose commit is the pin's. The pin is the release's
+/// [`crate::features::AdapterPin`], read from `api/adapter/component.pin`
+/// and parsed there, so pin and entry are kept to one commit. None or two
+/// is an error that holds the host. The entry must name its label and its
+/// reach; the reach must keep its laws; and where it persists a document
+/// the entry must name its operations. The reason is always named.
+pub fn default_adapter<'a>(
+    defaults: &'a Defaults,
+    pin: &crate::features::AdapterPin,
+) -> Result<&'a DefaultEntry, String> {
+    let found: Vec<&DefaultEntry> = defaults
+        .entries
+        .iter()
+        .filter(|d| {
+            Policy::parse(&d.entry.policy).is_some_and(|p| p.world == WORLD_ADAPTER)
+                && d.entry.commit == pin.commit
+        })
+        .collect();
+    let of = match found.len() {
+        1 => found[0],
+        0 => {
+            return Err("the default entries name no adapter entry at the pin's commit".to_string())
+        }
+        n => {
+            return Err(format!(
+                "the default entries name {n} adapter entries at the pin's commit"
+            ))
+        }
+    };
+    let e = &of.entry;
+    if !e.label.as_deref().is_some_and(is_label) {
+        return Err(format!(
+            "the default adapter entry of {} names no label",
+            super::shown(&of.plugin, true)
+        ));
+    }
+    let reach = e.reach.as_ref().ok_or_else(|| {
+        format!(
+            "the default adapter entry of {} names no reach",
+            super::shown(&of.plugin, true)
+        )
+    })?;
+    reach.check().map_err(|why| {
+        format!(
+            "the default adapter entry of {} is held: its reach is refused, {why}",
+            super::shown(&of.plugin, true)
+        )
+    })?;
+    if reach.persisted.is_some() && !e.operations.as_ref().is_some_and(|o| !o.is_empty()) {
+        return Err(format!(
+            "the default adapter entry of {} persists with no operations",
+            super::shown(&of.plugin, true)
+        ));
+    }
+    Ok(of)
 }
 
 /// The bytes the release's default entry of `plugin` rides to the port:

@@ -22,10 +22,10 @@ use std::time::{Duration, Instant};
 
 use tehas_ports as p;
 
-use crate::http::wire::unservable;
 use crate::serve::NAME_ADDRESSES;
 use crate::site::Lender;
 use crate::sockets::Socket;
+use crate::words::unservable;
 
 /// Who asks: the narrowing a token is minted with, and the permission
 /// bound the caller's socket stamps on every port call (#3338, 10.4).
@@ -67,7 +67,7 @@ const WRITER: &[(&str, &str)] = &[
     ("metadata", "read"),
     ("actions", "read"),
     ("checks", "read"),
-    ("statuses", "write"),
+    ("statuses", "read"),
 ];
 const CYCLE: &[(&str, &str)] = &[
     ("contents", "write"),
@@ -406,7 +406,7 @@ fn authority(url: &str) -> (Option<String>, u16) {
         },
         None => (rest, HTTPS_PORT),
     };
-    if !crate::http::wire::dns_name(name) {
+    if !crate::words::dns_name(name) {
         return (None, HTTPS_PORT);
     }
     (Some(name.to_string()), port)

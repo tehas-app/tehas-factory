@@ -304,9 +304,10 @@ impl App {
 
     /// GitHub's whole answer for a new installation token: the token, its
     /// expiry and its permissions. Keeps nothing. `narrowing` is the body
-    /// that limits the token to one repository and the caller's permissions:
-    /// there is no mint without one, so none asks for all the installation
-    /// has.
+    /// that limits the token to one repository and the caller's
+    /// permissions: there is no mint without one. Only the host's own
+    /// narrowing asks nothing, and GitHub then gives it what the
+    /// installation holds.
     pub fn mint(&self, installation: &str, narrowing: &Narrowing) -> Option<Vec<u8>> {
         let jwt = self.jwt()?;
         let url = format!("{}/app/installations/{installation}/access_tokens", api());
@@ -695,8 +696,10 @@ pub use tehas_adapter_api::stamp::Caller;
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
 /// and the permissions of one caller. Made only by `Narrowing::of`, and
-/// `App::mint` takes nothing else: a token for every repository the app is
-/// installed on, or with every permission it holds, cannot be asked for.
+/// `App::mint` takes nothing else: no caller but the host's own can ask
+/// for more than one repository or a permission of another caller. The
+/// host's own ask is empty and GitHub then gives what the installation
+/// holds, which the app's manifest and its acceptance bound (#5118).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Narrowing {
     repo: String,
@@ -729,7 +732,19 @@ impl Narrowing {
     /// The JSON body of the mint: the repository's name alone in
     /// `repositories`, the caller's permissions in their order. Each string
     /// is written by serde_json, so no name can end its own.
+    ///
+    /// The host's own token asks nothing: the empty object, so GitHub
+    /// answers it with the permissions the installation holds (#5118).
+    /// GitHub refuses a mint that names a permission the installation was
+    /// never given, so an ask pinned to the table would leave an App made
+    /// by the setup wizard with fewer permissions without any host token
+    /// at all; the manifest, not the mint, is what bounds the host's
+    /// token. The ask still travels as the `--data` argument of the mint,
+    /// never on the standard input the curl config is read from.
     pub fn body(&self) -> String {
+        if self.caller == Caller::Writer {
+            return "{}".to_string();
+        }
         let quote = |w: &str| Value::String(w.to_string()).to_string();
         let name = self.repo.split_once('/').map_or("", |(_, name)| name);
         let permissions: Vec<String> = self
@@ -1923,125 +1938,10 @@ fn lender_with(
     Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
 }
 
-/// The operator's site of the instance the settings `lookup` and `home`
-/// name, the three answers a caller of the adapter host acts on:
-/// `Ok(Some(site))` names the operator's site, over the console's own
-/// caller socket, at the socket directory this instance's operator is
-/// asked at, `Ok(None)` means this instance has no adapter host to ask and
-/// the caller reads GitHub directly, as the poll's callers do, and `Err`
-/// is the line naming what stands in the way, so a person can act on it.
-/// `pin` is the project's id on record as the caller read it, which the
-/// site holds its writes to. The rule is the one the reads follow: the gh
-/// stub of the suites and a lab build keeps its callers on the gh of their
-/// own PATH, whatever the host holds, as every other caller of the adapter
-/// host does there; the adapter host is taken only where it is installed
-/// and on for this home (`tehas_core::features::adapter_installed_in`, the
-/// half the poll's callers check through `adapter_host_in` before them),
-/// so a host with no adapter program reads GitHub directly whatever a
-/// drop in names; and the socket directory is the one `adapter_sock_dir`
-/// settles, from the environment or the plugin part's drop in, its
-/// refusals passing through in the drop in's own words. A caller refuses
-/// on an `Err` and asks GitHub no other way; on `Ok(None)` its own handle
-/// of the direct path answers, and on the adapter branch no runner of gh
-/// is made.
-pub fn operator_site_in(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home: Option<&std::path::Path>,
-    pin: Result<Option<tehas_ports::ProjectId>, String>,
-) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
-    // The suites and a lab build keep their callers on the gh of their own
-    // PATH: under the gh stub the direct path answers, whatever the host
-    // holds, as every other caller of the adapter host does there.
-    let get = |name: &str| lookup(name).unwrap_or_default();
-    if tehas_core::features::gh_stub_in(&get) {
-        return Ok(None);
-    }
-    // The branch is the poll's rule with the directory settled the
-    // helper's way: the adapter host is taken only where it is installed
-    // and on for this home, the half the poll's callers check through
-    // adapter_host_in before them. Where no host is installed, the caller
-    // reads GitHub directly whatever a drop in names, as the poll does.
-    if !tehas_core::features::adapter_installed_in(lookup, home) {
-        return Ok(None);
-    }
-    match tehas_core::features::adapter_sock_dir(lookup)? {
-        // The instance has an adapter host: the caller asks its operator,
-        // and no runner of the direct path is made behind this answer.
-        Some(dir) => operator_site(lookup, home, &dir, pin).map(Some),
-        // The plugin part never ran for this instance: the caller reads
-        // GitHub directly, as the poll's callers do.
-        None => Ok(None),
-    }
-}
-
-/// A tickets handle for a read a person waits on, on the branch the
-/// instance holds: the operator's site where `operator_site_in` settles
-/// one, asked as the factory by `caller`; `Err` with the reason when there
-/// is no handle, the refusal in the words `operator_site_in` gives, or the
-/// answer of a site that serves no tickets port. The caller refuses on an
-/// `Err` and asks GitHub no other way. Where `operator_site_in` answers no
-/// site, `direct` is the handle, as on a host before the plugin part and
-/// as the poll reads; on the adapter branch it never runs, so no runner of
-/// gh is made there.
-pub fn operator_tickets(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home: Option<&std::path::Path>,
-    caller: &'static str,
-    pin: Result<Option<tehas_ports::ProjectId>, String>,
-    direct: impl FnOnce() -> Box<dyn tehas_ports::Tickets>,
-) -> Result<Box<dyn tehas_ports::Tickets>, String> {
-    match operator_site_in(lookup, home, pin)? {
-        // The read asks the operator's site, and the caller's maker of a
-        // gh handle never runs.
-        Some(site) => {
-            use tehas_ports::{Actor, Caller, Scope};
-            site.tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
-                .map(|h| h as Box<dyn tehas_ports::Tickets>)
-                .map_err(|_| "no site serves the tickets port".to_string())
-        }
-        None => Ok(direct()),
-    }
-}
-
-/// The operator's site over the console's own caller socket, asked at the
-/// socket directory `sock_dir` the caller settled on, or the reason the
-/// site could not be had: the host down or silent, or the project's id on
-/// record unreadable, each said as the poll's preflight says its
-/// `down.why`. The given directory stands where the environment's own name
-/// would have it: the drop in is the witness, not the shell. The id on
-/// record names the factory to the host, as the poll's site names it, and
-/// the site holds its writes to that id.
-fn operator_site(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home: Option<&std::path::Path>,
-    sock_dir: &str,
-    pin: Result<Option<tehas_ports::ProjectId>, String>,
-) -> Result<Box<dyn tehas_ports::Site>, String> {
-    // An id on record that cannot be read is refused before the host is
-    // asked, in the store's own words: the site holds its writes to a pin
-    // it does not have, and a read that cannot say what it pins is no read
-    // to answer with the host's silence or health.
-    if let Err(why) = pin.as_ref() {
-        return Err(why.clone());
-    }
-    let bot = home.map(|home| tehas_core::accounts::bot(home).1);
-    let ask = |name: &str| -> Option<String> {
-        if name == tehas_adapter_api::operator::SOCK_DIR {
-            Some(sock_dir.to_string())
-        } else {
-            lookup(name)
-        }
-    };
-    tehas_adapter_api::operator::connect_with(
-        &ask,
-        tehas_adapter_api::sockets::Socket::Console,
-        pin,
-        bot.flatten(),
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
-    )
-    .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
-    .map_err(|down| down.why)
-}
+// The settle lives in the neutral module `crate::operator`. The
+// re-export keeps this path working for the callers that repoint in
+// their own units.
+pub use crate::operator::{operator_site_in, operator_tickets};
 
 /// The token of the update's read of tehas's own releases, when the instance
 /// names a release repository of its own (TEHAS_RELEASE_REPO, other than the
@@ -2344,8 +2244,6 @@ mod tests {
     /// of [`crate::holds`] do: nothing crosses this module for it.
     static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[cfg(test)]
-    mod operator_read_tests;
     #[cfg(test)]
     mod served_session_tests;
     #[cfg(test)]
@@ -3655,7 +3553,8 @@ mod tests {
 
     // #3338: one law per caller. Each caller's token names exactly one
     // repository and exactly its permissions; the table is the one place
-    // they are written.
+    // they are written. The host's own token asks nothing (#5118): what
+    // the installation holds is its bound, the table only the manifest's.
 
     /// The words given, as `words` reads them.
     fn asked(given: &[&str]) -> Ask {
@@ -3671,40 +3570,36 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_own_token_names_the_product_and_the_manifests_permissions() {
+    fn the_hosts_own_token_asks_nothing_and_is_kept_in_the_apps_directory() {
         // The dispatcher, the cycle supervisor and the console ask with no
         // flag, through the gh shim, `token_env` and `access`'s console.
+        // The ask names no repository and no permission: GitHub hands the
+        // token what the installation holds, so an App made without
+        // Actions, Checks or commit statuses still gets its token (#5118).
         for read_only in [false, true] {
             let (body, dir, lookup) = chosen_of(&[], read_only);
-            let body: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(body["repositories"], serde_json::json!(["widget"]));
-            assert_eq!(
-                body["permissions"],
-                serde_json::json!({
-                    "contents": "write",
-                    "issues": "write",
-                    "pull_requests": "write",
-                    "metadata": "read",
-                    "actions": "read",
-                    "checks": "read",
-                    "statuses": "write"
-                })
-            );
+            assert_eq!(body, "{}", "read only: {read_only}");
             assert_eq!((dir, lookup), (TokenDir::App, TokenDir::App));
         }
-        assert_eq!(
-            writer().body(),
-            r#"{"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}}"#
-        );
+        assert_eq!(writer().body(), "{}");
     }
 
     #[test]
-    fn the_hosts_own_token_asks_what_the_manifest_gives_and_no_more() {
+    fn the_manifest_keeps_the_whole_table_while_the_hosts_own_token_asks_nothing() {
+        // The app's bound is the manifest and the installation's acceptance
+        // of it, not the host's mint: the manifest still names every
+        // permission the factory was made for, and the host's own ask
+        // names none, so it can ask no more than the manifest gives.
         let manifest: Value =
             serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
+        let table: serde_json::Map<String, Value> = Caller::Writer
+            .permissions(false)
+            .iter()
+            .map(|(what, level)| (what.to_string(), Value::from(*level)))
+            .collect();
+        assert_eq!(manifest["default_permissions"], Value::Object(table));
         let (body, _, _) = chosen_of(&[], false);
-        let body: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["permissions"], manifest["default_permissions"]);
+        assert_eq!(body, "{}");
     }
 
     #[test]
@@ -3783,7 +3678,7 @@ mod tests {
     }
 
     #[test]
-    fn every_narrowing_names_exactly_one_repository_and_no_more_than_the_manifest() {
+    fn every_narrowing_but_the_hosts_own_names_one_repository_and_no_more_than_the_manifest() {
         let manifest: Value =
             serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
         let rank = |level: &str| match level {
@@ -3801,6 +3696,14 @@ mod tests {
             for read_only in [false, true] {
                 let n = Narrowing::of("acme/widget", caller, read_only).unwrap();
                 let body: Value = serde_json::from_str(&n.body()).unwrap();
+                if caller == Caller::Writer {
+                    // The host's own token asks nothing: the manifest and
+                    // the installation's acceptance of it are its bound,
+                    // and a list pinned at the mint would refuse the token
+                    // on an App the wizard made with fewer permissions.
+                    assert_eq!(body, serde_json::json!({}), "{caller:?}");
+                    continue;
+                }
                 let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
                 assert_eq!(keys, ["permissions", "repositories"], "{caller:?}");
                 assert_eq!(
@@ -3926,6 +3829,13 @@ mod tests {
             assert_eq!(got.as_deref(), Some("ghs_new"));
             assert_eq!(body, &n.body());
             let body: Value = serde_json::from_str(body).unwrap();
+            if n.caller == Caller::Writer {
+                // The host's own mint asks nothing: the empty object, so
+                // an installation made with fewer permissions is not
+                // refused for a permission it was never given (#5118).
+                assert_eq!(body, serde_json::json!({}), "{:?}", n.caller);
+                continue;
+            }
             assert_eq!(body["repositories"], serde_json::json!(["widget"]));
         }
         assert_eq!(f.count(ROUTE), callers.len());

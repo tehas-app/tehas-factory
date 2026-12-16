@@ -55,6 +55,12 @@ pub struct Args {
     pub programs: [String; 10],
     /// The adapter's component, empty when it was not given.
     pub component: String,
+    /// The adapter's route table, beside the component, empty when it was
+    /// not given.
+    pub routes: String,
+    /// The adapter's persisted operations, beside its table, empty when it
+    /// was not given.
+    pub operations: String,
     /// The front, empty when it was not given.
     front: String,
     /// The plugin engine and its WIT listing, empty when not given.
@@ -89,6 +95,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, Fail> {
         match arg {
             "--console" => a.console = value("a path")?,
             "--component" => a.component = value("a path")?,
+            "--routes" => a.routes = value("a path")?,
+            "--operations" => a.operations = value("a path")?,
             "--front" => a.front = value("a path")?,
             "--engine" => a.engine = value("a path")?,
             "--engine-wit" => a.engine_wit = value("a path")?,
@@ -203,6 +211,10 @@ const ENGINE_WIT: &str = "engine/engine.wasm.wit";
 
 /// The pin of the adapter's component, in the tree.
 const PIN: &str = "api/adapter/component.pin";
+
+/// The release's default entries, in the tree: its entry of the adapter's
+/// plugin names the route table the host reads beside the component.
+const DEFAULTS: &str = "api/plugins-default";
 
 /// The pin of the plugin engine, in the tree.
 const ENGINE_PIN: &str = "api/engine/pin";
@@ -459,6 +471,26 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     if !a.component.is_empty() && !is_file(&here(&a.component)) {
         return fail(64, format!("no component at: {}", a.component));
     }
+    // The host reads its route table and its persisted operations beside
+    // the component: a host given a component and no table serves without
+    // a wire and refuses every request as off its routes, so the three go
+    // together (#5102).
+    match (a.component.is_empty(), a.routes.is_empty()) {
+        (false, true) => return fail(64, "--component needs --routes"),
+        (true, false) => return fail(64, "--routes needs --component"),
+        _ => {}
+    }
+    match (a.component.is_empty(), a.operations.is_empty()) {
+        (false, true) => return fail(64, "--component needs --operations"),
+        (true, false) => return fail(64, "--operations needs --component"),
+        _ => {}
+    }
+    if !a.routes.is_empty() && !is_file(&here(&a.routes)) {
+        return fail(64, format!("no routes at: {}", a.routes));
+    }
+    if !a.operations.is_empty() && !is_file(&here(&a.operations)) {
+        return fail(64, format!("no operations at: {}", a.operations));
+    }
     // The engine is checked by both of its pin's sums: neither goes alone.
     match (a.engine.is_empty(), a.engine_wit.is_empty()) {
         (false, true) => return fail(64, "--engine needs --engine-wit"),
@@ -561,6 +593,34 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
                 1,
                 format!("{} is not of the adapter's world: {why}", a.component),
             );
+        }
+        // The table the host reads beside the component is the one the
+        // release's default entry names for the pinned component, held to
+        // it as the host holds an installed one; the operations beside it
+        // are the ones the host reads with it, through its own reader.
+        let Ok(defaults) = fs::read_to_string(at(DEFAULTS)) else {
+            return fail(1, format!("{DEFAULTS} is missing from {rd}"));
+        };
+        let want = tehas_core::features::release_routes_sha256(&text, defaults.as_bytes(), &hash)
+            .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?;
+        let Ok(routes) = fs::read(at(&a.routes)) else {
+            return fail(1, format!("cannot read {}", a.routes));
+        };
+        let given = tehas_core::sum::sha256_hex(&routes);
+        if given != want {
+            return fail(
+                1,
+                format!(
+                    "{}: sha256 {given} is not the route table {DEFAULTS} names for the pinned component, {want} of {}",
+                    a.routes, pin.tag
+                ),
+            );
+        }
+        let Ok(operations) = fs::read(at(&a.operations)) else {
+            return fail(1, format!("cannot read {}", a.operations));
+        };
+        if let Err(why) = tehas_core::plugin::dist::read_adapter(&routes, Some(&operations)) {
+            return fail(1, format!("{} is refused: {why}", a.operations));
         }
     }
     // The engine and its listing are the ones the engine pin names.
@@ -702,6 +762,12 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     // directories alone.
     for (from, to, mode) in [
         (&a.component, tehas_core::features::ADAPTER_COMPONENT, 0o644),
+        (&a.routes, tehas_core::features::ADAPTER_ROUTES, 0o644),
+        (
+            &a.operations,
+            tehas_core::features::ADAPTER_OPERATIONS,
+            0o644,
+        ),
         (&a.front, FRONT, 0o755),
         (&a.engine, ENGINE, 0o644),
         (&a.engine_wit, ENGINE_WIT, 0o644),
