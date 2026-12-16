@@ -609,10 +609,19 @@ exit $?"#,
         fs::write(p, bytes).unwrap();
     }
 
-    /// Issue 7's text, and who wrote it.
+    /// Issue 7's text, and who wrote it: as the site holds it, the read
+    /// the checker makes of it, and in the fixture the reads of the vouch
+    /// and of a home without the checker answer from.
     fn issue_is(&self, body: &str, who: &str) {
         let v = json!({"number": 7, "body": body, "author_association": who});
         self.w.fx("fx/issue.json", &format!("{v}\n"));
+        let relation = match who {
+            "OWNER" => tehas_ports::Relation::Owner,
+            "MEMBER" => tehas_ports::Relation::Member,
+            "COLLABORATOR" => tehas_ports::Relation::Collaborator,
+            _ => tehas_ports::Relation::Outside,
+        };
+        self.w.site_issue(body, "author", relation);
     }
 
     /// The label `word` on issue 7 was applied by `who`: one judged label

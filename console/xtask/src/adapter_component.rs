@@ -171,7 +171,7 @@ fn table(root: &Path, component: &[u8], routes: &Path, operations: &Path) -> Res
     let pin = std::fs::read_to_string(&pin_path)
         .map_err(|e| Refusal::Unread(format!("{}: {e}", pin_path.display())))?;
     let defaults = read(&root.join("api/plugins-default"))?;
-    let want = tehas_core::features::release_routes_sha256(
+    let (want, _) = tehas_core::features::release_routes_sha256(
         &pin,
         &defaults,
         &tehas_core::sum::sha256_hex(component),

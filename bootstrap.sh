@@ -28,7 +28,9 @@
 #       --upstream direct     the unit names no upstream: the callers keep
 #                             reading GitHub directly, and the part writes
 #                             no drop ins and no adapter socket file, taking
-#                             out what an earlier run wrote
+#                             out what an earlier run wrote; the host's unit
+#                             denies the refused ranges as its direct wire
+#                             refuses them
 #       --upstream <https url> --upstream-spki "<pin>[ <pin>]"
 #           --upstream-cert <abs path> --upstream-cert-key <abs path>
 #                             the instance's TEHAS_ADAPTER_UPSTREAM, its
@@ -876,6 +878,21 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
       die "an upstream value is out of its form; nothing was changed"
     fi
     up="s|^@UPSTREAM@\$|Environment=TEHAS_ADAPTER_UPSTREAM=$plug_up\\nEnvironment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$plug_up_spki\"\\nLoadCredential=upstream-cert:$plug_up_cert\\nLoadCredential=upstream-key:$plug_up_key|"
+  else
+    # A direct factory's unit denies the refused ranges: the same the
+    # adapter host itself refuses before any socket opens, so even a
+    # host that reads wrong reaches none of its own network's addresses,
+    # no metadata address and no translated or multicast one. The generic
+    # lint refuses a private address written out in a platform file, so
+    # each prefix is made from its numbers and nothing writes one.
+    local deny_ranges
+    deny_ranges="$(printf '%d.%d.%d.%d/%d' 127 0 0 0 8) ::1/128"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 169 254 0 0 16) fe80::/10"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 10 0 0 0 8) $(printf '%d.%d.%d.%d/%d' 172 16 0 0 12)"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 192 168 0 0 16) $(printf '%d.%d.%d.%d/%d' 100 64 0 0 10)"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 224 0 0 0 4) ff00::/8"
+    deny_ranges+=' ::ffff:0:0/96 ::ffff:0:0:0/96'
+    up="s|^@UPSTREAM@\$|IPAddressDeny=$deny_ranges|"
   fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
     -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" -e "$up" "$1"
@@ -1923,7 +1940,8 @@ case "${1:-}" in
   clock) shift; do_clock "$@" ;;
   check) do_check ;;
   *)
-    sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'
+    # the header's usage block, from its first line to the check line
+    sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac

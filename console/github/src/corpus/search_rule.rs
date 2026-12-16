@@ -1,9 +1,8 @@
-// The search rule: which variables of a GraphQL text are search strings,
-// and whether one asks a single repository's issues. The same file is
-// console/adapter-api/src/http/search_rule.rs and
-// console/github/src/corpus/search_rule.rs, each included by its crate's
-// gate; a law of tehas-github holds the two to the same bytes, and
-// tehas-app/tehas-factory#4526 makes them one.
+// The search rule of the factory's corpus: which variables of a GraphQL
+// text are search strings, and whether one asks a single repository's
+// issues, in the words the corpus's searches use. The gate's rule lives
+// once, as tehas-ports's `Search` (console/ports/src/reach/search.rs);
+// tehas-app/tehas-factory#4526 made the two copies of this file one.
 
 /// The variables operation `text` passes as the `query` of a `search`
 /// field: its search strings, each once. None for a text the rule

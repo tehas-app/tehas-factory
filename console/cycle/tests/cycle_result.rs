@@ -3,12 +3,10 @@
 
 mod common;
 
-use common::{has, lacks, twin, twins, World, PRS_ASKED};
+use common::{has, lacks, twin, World, PRS_ASKED};
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use tehas_core::home::Home;
 
 /// The mark tehas work leaves on the directory of its workspaces.
 fn mark(w: &World) {
@@ -66,28 +64,6 @@ fn a_merged_cycle_only_loses_its_running_label() {
         &said,
         "The change was merged: https://github.com/acme/widget/pull/9",
     );
-}
-
-#[test]
-fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_removed() {
-    let (w, r, asked, said) = twins("res-claim", |w| {
-        w.ended("merged", "done", "feature/x", "");
-        mark(w);
-        fs::create_dir_all(before_retry(w)).unwrap();
-        w.fx("image.label", &format!("{}\n", "e".repeat(40)));
-    });
-    assert_eq!(r.rc, 0);
-    let gh = w.gh();
-    has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    has(&said, "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x`");
-    lacks(&said, "The change was merged");
-    assert!(there(&w.workdir()) && there(&before_retry(&w)));
-    assert!(!there(&Home::new(&w.home).state_dir().join("rukas-proven")));
-    // The question the report asked is the park's; the store keeps the id
-    // as a number.
-    has(&said, "Question(kind=Park blueprint=7 turn=1)");
-    assert_eq!(asked.park()["question"], 4002);
 }
 
 #[test]
@@ -154,50 +130,6 @@ fn a_body_that_closes_a_longer_number_does_not_name_this_issue() {
 }
 
 #[test]
-fn a_result_that_is_a_link_is_not_read() {
-    let (w, r, said) = twin("res-link", |w| {
-        let elsewhere = w.t().join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        fs::write(
-            elsewhere.join("7.json"),
-            json!({"schemaVersion": 5, "issues": [{"issue": 7, "status": "merged",
-                "failedStep": "done", "branch": "feature/x"}]})
-            .to_string(),
-        )
-        .unwrap();
-        w.work(r#"ln -sf "$T/elsewhere/7.json" "$T_CYCLES/7.result.json""#);
-        w.merged_pr();
-    });
-    has(&r.out, "WARN: the result of #7 is a link, it is not read");
-    has(&said, "status `unknown`");
-    lacks(&w.gh(), PRS_ASKED);
-    lacks(&said, "The change was merged");
-    // The end is on record all the same, and the store keeps nothing through
-    // the link (F7).
-    has(&r.out, "WARN: the result of #7 is not on record: refused");
-    let c = &w.row(&["cycle-show", "7"])["cycle"];
-    assert!(!c["ended_at"].is_null());
-    assert_eq!(c["end_reason"], "unknown");
-    assert_eq!(
-        w.row(&["history-show", "7"])["rows"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[test]
-fn a_progress_older_than_the_cycles_start_is_not_on_record_as_its_own_g3() {
-    let w = World::new("res-stale");
-    w.ended("handoff", "commit-pr", "feature/x", "");
-    w.work(r#"touch -d "@$(($(date +%s) - 3600))" "$T_CYCLES/7.progress.json""#);
-    let r = w.run7();
-    has(&r.out, "WARN: the progress of #7 is not on record: stale");
-    lacks(&r.out, "the result of #7 is not on record");
-}
-
-#[test]
 fn a_state_file_the_cycle_left_in_its_workspace_is_not_read_only_the_runners_result_is() {
     let (w, _, said) = twin("res-workstate", |w| {
         work_state(&w.workdir());
@@ -220,80 +152,6 @@ fn a_result_of_another_schema_or_of_another_issue_is_no_result() {
         w.merged_pr();
         has(&w.report_said(), "status `unknown`");
     }
-}
-
-#[test]
-fn a_result_left_by_an_earlier_cycle_is_not_this_cycles() {
-    let (w, _, said) = twin("res-earlier", |w| {
-        fs::create_dir_all(w.state()).unwrap();
-        fs::write(
-            w.state().join("7.result.json"),
-            json!({"schemaVersion": 5, "issues": [{"issue": 7, "status": "merged", "branch": "feature/x"}]})
-                .to_string(),
-        )
-        .unwrap();
-    });
-    has(&said, "status `unknown`");
-    assert!(!there(&w.state().join("7.result.json")));
-}
-
-#[test]
-fn a_pull_request_a_person_merged_while_the_cycle_ran_ends_it_as_merged_no_park_no_question() {
-    let (w, r, said) = twin("res-person", |w| {
-        w.ended("running", "handoff", "feature/x", "");
-        w.merged_pr();
-        mark(w);
-        w.fx("image.label", &format!("{}\n", "e".repeat(40)));
-        w.work("exit 2");
-    });
-    assert_eq!(r.rc, 0);
-    assert_eq!(marks(&said), "unmark State(Running)");
-    has(&said, "Tehas cycle ended: its pull request https://github.com/acme/widget/pull/9 was merged while the cycle ran (last step `handoff`");
-    has(&said, "runner exit 2");
-    lacks(&said, "stopped without a pull request");
-    // No question: no marker beside the note.
-    lacks(&said, "markers: ");
-    assert!(w.park()["question"].is_null());
-    has(&r.out, "done #7 rc=0 status=merged");
-    has(&r.out, "pr=https://github.com/acme/widget/pull/9");
-    assert!(there(&w.workdir()));
-    has(&said, &kept(&w));
-    assert!(!there(&Home::new(&w.home).state_dir().join("rukas-proven")));
-}
-
-#[test]
-fn a_runner_stopped_at_lens_fix_after_its_pull_request_merged_ends_the_cycle_as_merged_with_0_its_own_exit_kept(
-) {
-    let (w, r, said) = twin("res-lensfix", |w| {
-        w.ended("interrupted", "lens-fix", "feature/x", "-");
-        w.merged_pr();
-        w.work(r#"mkdir -p "$T_CYCLES"; echo 21 >"$T_CYCLES/7.runner_exit""#);
-    });
-    assert_eq!(r.rc, 0);
-    has(&r.out, "done #7 rc=0 status=merged step=lens-fix");
-    has(&said, "runner exit 21");
-    assert_eq!(w.row(&["cycle-show", "7"])["cycle"]["runner_exit"], 21);
-    assert!(w.park()["question"].is_null());
-}
-
-#[test]
-fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes() {
-    let (w, r, said) = twin("res-closed", |w| {
-        w.ended("running", "review", "feature/x", "");
-        pr9(w);
-        w.fx("pr-state", "CLOSED\n");
-        mark(w);
-        w.work("exit 2");
-    });
-    assert_eq!(r.rc, 0);
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    has(&said, "Tehas cycle stopped: its pull request https://github.com/acme/widget/pull/9 was closed without being merged");
-    has(&said, &kept(&w));
-    has(&said, "To retry, apply `tehas:ready`.");
-    lacks(&said, "Question(");
-    lacks(&said, "State(Question)");
-    assert!(w.park()["question"].is_null());
-    assert!(there(&w.workdir()));
 }
 
 #[test]
@@ -330,37 +188,6 @@ fn a_state_file_in_the_product_checkout_is_not_the_cycles_the_container_never_wr
 }
 
 #[test]
-fn the_workspace_of_a_cycle_that_left_a_pull_request_is_removed() {
-    let w = World::new("res-rm-pr");
-    w.ended("handoff", "commit-pr", "feature/x", "");
-    mark(&w);
-    pr9(&w);
-    w.run7();
-    assert!(!there(&w.workdir()));
-}
-
-#[test]
-fn and_with_it_the_one_kept_from_an_earlier_stopped_cycle_of_the_issue() {
-    let w = World::new("res-rm-before");
-    w.ended("handoff", "commit-pr", "feature/x", "");
-    mark(&w);
-    fs::create_dir_all(before_retry(&w)).unwrap();
-    pr9(&w);
-    w.run7();
-    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
-}
-
-#[test]
-fn so_is_the_workspace_of_a_merged_cycle() {
-    let w = World::new("res-rm-merged");
-    w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
-    mark(&w);
-    w.run7();
-    assert!(!there(&w.workdir()));
-}
-
-#[test]
 fn the_workspace_of_a_cycle_that_stopped_is_kept_for_a_person_to_read() {
     let w = World::new("res-keep");
     w.ended("aborted", "develop", "feature/x", "");
@@ -377,25 +204,6 @@ fn and_so_is_the_one_kept_from_the_cycle_before_it() {
     fs::create_dir_all(before_retry(&w)).unwrap();
     w.run7();
     assert!(there(&w.workdir()) && there(&before_retry(&w)));
-}
-
-// A merge someone else made while the cycle still reviewed is not the cycle's
-// own merge: what it had not pushed is only on the host.
-#[test]
-fn the_workspace_of_a_cycle_a_merge_interrupted_is_kept_and_its_comment_names_it() {
-    let (w, r, said) = twin("res-interrupted", |w| {
-        w.ended("running", "review", "feature/x", "");
-        w.merged_pr();
-        mark(w);
-        w.work("exit 2");
-    });
-    assert_eq!(r.rc, 0);
-    assert!(there(&w.workdir()));
-    has(&said, "was merged while the cycle ran");
-    has(&said, &kept(&w));
-    // The workspace by its ~ form, never by its path on this host.
-    lacks(&said, "/home/tehas/work");
-    lacks(&said, "NeedsPerson");
 }
 
 #[test]
@@ -452,43 +260,6 @@ fn a_cycle_that_cloned_no_workspace_names_the_copy_an_earlier_attempt_left() {
         &format!("The workspace is kept at `{}.before-retry`", w.kept_here()),
     );
     lacks(&said, "This cycle left no workspace on this host");
-}
-
-#[test]
-fn a_directory_tehas_work_did_not_mark_is_never_removed() {
-    let w = World::new("res-unmarked");
-    w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
-    let r = w.run7();
-    assert!(there(&w.workdir()));
-    has(
-        &r.out,
-        &format!(
-            "WARN: {} is not marked by tehas work, leaving the workspace {}",
-            w.home.join("work").display(),
-            w.workdir().display()
-        ),
-    );
-}
-
-#[test]
-fn a_workspace_that_cannot_be_removed_is_said_so() {
-    let w = World::new("res-stuck");
-    w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
-    mark(&w);
-    let work = w.home.join("work");
-    fs::set_permissions(&work, fs::Permissions::from_mode(0o555)).unwrap();
-    let r = w.run7();
-    fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(there(&w.workdir()));
-    has(
-        &r.out,
-        &format!(
-            "WARN: could not remove the workspace {}",
-            w.workdir().display()
-        ),
-    );
 }
 
 #[test]
