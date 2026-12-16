@@ -1,0 +1,8 @@
+# The test moves' ledger for console/dispatch/tests/dispatch_park_record.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/dispatch/tests/dispatch_park_record.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+A closed issue starts no cycle and is not written to	dispatch_park_record.rs:69	4,2,2			
+The mark that is a person's keeps its tick and gets no write	dispatch_park_record.rs:70	2			

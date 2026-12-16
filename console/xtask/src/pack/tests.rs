@@ -687,8 +687,16 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
     };
     let mut packed = set(&["console"]);
     // The adapter's component and the plugin engine are no programs: each is
-    // packed beside one.
-    let mut pack_flags = set(&["--console", "--component", "--engine", "--engine-wit"]);
+    // packed beside one. The component goes with the route table and the
+    // operations the host reads beside it (#5102).
+    let mut pack_flags = set(&[
+        "--console",
+        "--component",
+        "--routes",
+        "--operations",
+        "--engine",
+        "--engine-wit",
+    ]);
     for (flag, name) in PROGRAMS {
         packed.insert(name.to_string());
         pack_flags.insert(flag.to_string());
@@ -754,6 +762,13 @@ fn every_program_of_the_workspace_reaches_a_host_or_is_named_as_not_installed() 
 const OF_THE_WORLD: &str = include_str!("../../tests/fixtures/component-of-the-world.wat");
 const MISSING_HTTP: &str = include_str!("../../tests/fixtures/component-missing-http.wat");
 
+/// The adapter's route table and its persisted operations, as the github
+/// plugin's release carries them under `dist/`: the same fixture files the
+/// adapter host's own laws read.
+const ROUTES: &str = include_str!("../../../adapter/tests/fixtures/github-replay/routes.json");
+const OPERATIONS: &str =
+    include_str!("../../../adapter/tests/fixtures/github-replay/operations.json");
+
 fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -772,9 +787,28 @@ fn pin_at(tag: &str, commit: &str, asset: &str, component: &str) -> String {
     format!("tag={tag}\ncommit={commit}\nasset-sha256={asset}\ncomponent-sha256={component}\n")
 }
 
+/// The default entry the release would ship beside a pin naming `component`
+/// as its component at `tag`: the release's own `api/plugins-default` with
+/// its version, commit, component hash and routes hash set to this tree's
+/// words, so the entry names the component and the table of the fixture.
+fn defaults_for(tag: &str, component: &str, routes_sha: &str) -> String {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = fs::read_to_string(repo.join("api/plugins-default")).unwrap();
+    let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry["version"] = serde_json::json!(tag.strip_prefix('v').expect("a tag carries its v"));
+    entry["commit"] = serde_json::json!(RELEASED);
+    entry["routes_sha256"] = serde_json::json!(routes_sha);
+    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(component);
+    all.to_string()
+}
+
 impl Tree {
-    /// The tree with the adapter's WIT, a stub adapter host and the component
-    /// of `wat` beside the console, and a pin that names its hash.
+    /// The tree with the adapter's WIT, a stub adapter host, the component of
+    /// `wat`, its route table and its operations beside the console, and a
+    /// pin and a default entry that name them.
     fn with_component(wat: &str) -> Tree {
         let t = Tree::new();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -791,22 +825,36 @@ impl Tree {
         program(&t.path("tehas-adapter"), X86, "the adapter host");
         let bytes = wat::parse_str(wat).unwrap();
         fs::write(t.path("adapter.wasm"), &bytes).unwrap();
+        fs::write(t.path("routes.json"), ROUTES).unwrap();
+        fs::write(t.path("operations.json"), OPERATIONS).unwrap();
+        let component = sha(&bytes);
         t.file(
             "tree/api/adapter/component.pin",
-            &pin_text("v1.0.0-rc.2", &"a".repeat(64), &sha(&bytes)),
+            &pin_text("v1.0.0-rc.2", &"a".repeat(64), &component),
+        );
+        t.file(
+            "tree/api/plugins-default",
+            &defaults_for("v1.0.0-rc.2", &component, &sha(ROUTES.as_bytes())),
         );
         t
     }
 
-    /// A pack with the adapter host and its component, and `more`.
+    /// A pack with the adapter host, its component, and its table beside it,
+    /// and `more`.
     fn pack_adapter(&self, more: &[&str]) -> Result<Packed, Fail> {
         let adapter = self.path("tehas-adapter").display().to_string();
         let component = self.path("adapter.wasm").display().to_string();
+        let routes = self.path("routes.json").display().to_string();
+        let operations = self.path("operations.json").display().to_string();
         let mut v = vec![
             "--adapter",
             adapter.as_str(),
             "--component",
             component.as_str(),
+            "--routes",
+            routes.as_str(),
+            "--operations",
+            operations.as_str(),
         ];
         v.extend(more);
         self.pack(&v)
@@ -892,10 +940,28 @@ fn the_adapter_and_its_component_go_where_the_host_reads_them() {
         "tehas-v9.9.9/libexec/tehas-adapter",
         "tehas-v9.9.9/libexec/adapter/",
         "tehas-v9.9.9/libexec/adapter/adapter.wasm",
+        "tehas-v9.9.9/libexec/adapter/dist/",
+        "tehas-v9.9.9/libexec/adapter/dist/routes.json",
+        "tehas-v9.9.9/libexec/adapter/dist/operations.json",
     ] {
         assert!(list.contains(&want.to_string()), "{want} in {list:?}");
     }
-    assert!(!list.iter().any(|f| f.ends_with("routes.json")), "{list:?}");
+    // The table the host reads beside the component, carried whole.
+    assert_eq!(
+        t.unpacked(&p.tarball, "libexec/adapter/dist/routes.json"),
+        ROUTES
+    );
+    assert_eq!(
+        t.unpacked(&p.tarball, "libexec/adapter/dist/operations.json"),
+        OPERATIONS
+    );
+    let verbose = t.verbose(&p.tarball);
+    for name in [
+        "libexec/adapter/dist/routes.json",
+        "libexec/adapter/dist/operations.json",
+    ] {
+        assert_eq!(mode_of(&verbose, name), "-rw-r--r--", "{name}");
+    }
     assert!(t
         .unpacked(&p.tarball, "libexec/tehas-adapter")
         .contains("the adapter host"));
@@ -909,11 +975,6 @@ fn the_adapter_and_its_component_go_where_the_host_reads_them() {
         .unwrap();
     let pin = AdapterPin::parse(&fs::read_to_string(t.path("tree").join(PIN)).unwrap()).unwrap();
     assert_eq!(sha(&out.stdout), pin.component);
-    let out = Command::new("tar")
-        .args(["-tvzf", &p.tarball])
-        .output()
-        .unwrap();
-    let verbose = String::from_utf8(out.stdout).unwrap();
     let line = verbose
         .lines()
         .find(|l| l.ends_with("libexec/adapter/adapter.wasm"))
@@ -939,6 +1000,65 @@ fn the_adapter_and_its_component_come_together() {
         code(t.pack(&["--adapter", &adapter, "--component", &nowhere])),
         (64, format!("no component at: {nowhere}"))
     );
+    // The table and its operations go with the component: the host reads
+    // all three beside it, and a host given the component alone serves
+    // without a wire (#5102).
+    let routes = t.path("routes.json").display().to_string();
+    let operations = t.path("operations.json").display().to_string();
+    let nowhere_table = t.path("nowhere.json").display().to_string();
+    for (more, want) in [
+        (
+            vec!["--adapter", &adapter, "--component", &component],
+            "--component needs --routes".to_string(),
+        ),
+        (
+            vec!["--routes", &routes],
+            "--routes needs --component".to_string(),
+        ),
+        (
+            vec!["--operations", &operations],
+            "--operations needs --component".to_string(),
+        ),
+        (
+            vec![
+                "--adapter",
+                &adapter,
+                "--component",
+                &component,
+                "--routes",
+                &routes,
+            ],
+            "--component needs --operations".to_string(),
+        ),
+        (
+            vec![
+                "--adapter",
+                &adapter,
+                "--component",
+                &component,
+                "--routes",
+                &nowhere_table,
+                "--operations",
+                &operations,
+            ],
+            format!("no routes at: {nowhere_table}"),
+        ),
+        (
+            vec![
+                "--adapter",
+                &adapter,
+                "--component",
+                &component,
+                "--routes",
+                &routes,
+                "--operations",
+                &nowhere_table,
+            ],
+            format!("no operations at: {nowhere_table}"),
+        ),
+    ] {
+        assert_eq!(code(t.pack(&more)), (64, want));
+    }
     assert!(!t.path("out").exists());
 }
 
@@ -984,6 +1104,75 @@ fn a_tree_whose_pin_is_missing_or_malformed_packs_no_component() {
 }
 
 #[test]
+fn a_route_table_one_byte_off_the_default_entry_is_refused() {
+    let t = Tree::with_component(OF_THE_WORLD);
+    let text = fs::read_to_string(t.path("routes.json"))
+        .unwrap()
+        .replace("api.github.com", "api.github.comm");
+    fs::write(t.path("routes.json"), &text).unwrap();
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(
+        msg.contains("is not the route table api/plugins-default names for the pinned component"),
+        "{msg}"
+    );
+    assert!(msg.contains(&sha(text.as_bytes())), "{msg}");
+    assert!(msg.contains("v1.0.0-rc.2"), "{msg}");
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn a_default_entry_that_is_another_release_than_its_pin_refuses_the_pack() {
+    // The table is held to the entry of the release the pin names: pin and
+    // entry are one plugin release, or the pack writes nothing.
+    let t = Tree::with_component(OF_THE_WORLD);
+    let component = sha(&fs::read(t.path("adapter.wasm")).unwrap());
+    t.file(
+        "tree/api/plugins-default",
+        &defaults_for("v1.0.0-rc.3", &component, &sha(ROUTES.as_bytes())),
+    );
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(
+        msg.contains("the release's adapter pin and its default entry name another version"),
+        "{msg}"
+    );
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn a_tree_whose_default_entries_are_missing_packs_no_component() {
+    let t = Tree::with_component(OF_THE_WORLD);
+    fs::remove_file(t.path("tree/api/plugins-default")).unwrap();
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(
+        (c, msg),
+        (
+            1,
+            format!("api/plugins-default is missing from {}", t.root())
+        )
+    );
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn operations_the_host_would_refuse_are_refused_by_the_pack() {
+    // The pack reads the operations with the host's own reader: corpus 2
+    // is the one it takes, and a list of an older shape stops the pack as
+    // it would stop the host at its start.
+    let t = Tree::with_component(OF_THE_WORLD);
+    let text = fs::read_to_string(t.path("operations.json"))
+        .unwrap()
+        .replace("\"corpus\": 2", "\"corpus\": 1");
+    assert_ne!(text, OPERATIONS);
+    fs::write(t.path("operations.json"), &text).unwrap();
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.contains("corpus is 2"), "{msg}");
+    assert!(!t.path("out").exists());
+}
+
+#[test]
 fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let release = fs::read_to_string(repo.join(".github/workflows/release.yml")).unwrap();
@@ -1003,14 +1192,28 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
     for word in ["secrets.", "token", "TOKEN", "Authorization", "${{"] {
         assert!(!step.contains(word), "the step names {word}:\n{step}");
     }
-    // The asset's hash first; tar takes out the component alone.
+    // The asset's hash first; tar takes the component out with the table
+    // and the operations the host reads beside it, from the one checked
+    // package.
     assert!(at("sha256sum -c") < at("tar "), "{step}");
     assert_eq!(step.matches("tar ").count(), 1, "{step}");
     let tar = step.lines().find(|l| l.contains("tar ")).unwrap();
-    assert!(tar.trim_end().ends_with(" dist/wasm/adapter.wasm"), "{tar}");
+    assert!(
+        tar.trim_end()
+            .ends_with(" dist/wasm/adapter.wasm dist/routes.json dist/operations.json"),
+        "{tar}"
+    );
     assert!(
         release.contains("--component \"$RUNNER_TEMP/component/dist/wasm/adapter.wasm\""),
         "the pack is given the component the step took out"
+    );
+    assert!(
+        release.contains("--routes \"$RUNNER_TEMP/component/dist/routes.json\""),
+        "the pack is given the table the step took out beside it"
+    );
+    assert!(
+        release.contains("--operations \"$RUNNER_TEMP/component/dist/operations.json\""),
+        "the pack is given the operations the step took out beside the table"
     );
 }
 
@@ -1172,7 +1375,8 @@ fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() 
 }
 
 #[test]
-fn the_component_job_uploads_the_component_alone_with_a_pinned_action_and_short_retention() {
+fn the_component_job_uploads_the_component_with_its_table_with_a_pinned_action_and_short_retention()
+{
     let release = release_yml();
     let job = release_job(&release, COMPONENT_JOB);
     let sha = action_sha(&job, "actions/upload-artifact");
@@ -1182,10 +1386,16 @@ fn the_component_job_uploads_the_component_alone_with_a_pinned_action_and_short_
         "the upload is pinned to the full sha {sha}:\n{step}"
     );
     assert!(step.contains(&format!("name: {ARTIFACT}\n")), "{step}");
-    assert!(
-        step.contains("path: ${{ runner.temp }}/component/dist/wasm/adapter.wasm\n"),
-        "the upload takes the extracted component alone:\n{step}"
-    );
+    // The component goes with the table and the operations beside it in
+    // the package: a host given the component alone has no wire. The three
+    // keep their `dist/` shape in the artifact, which is where the release
+    // job reads them from.
+    for name in ["wasm/adapter.wasm", "routes.json", "operations.json"] {
+        assert!(
+            step.contains(&format!("${{{{ runner.temp }}}}/component/dist/{name}\n")),
+            "the upload takes the extracted {name}:\n{step}"
+        );
+    }
     assert!(step.contains("retention-days: 7\n"), "{step}");
     assert_eq!(
         job.matches("uses: actions/upload-artifact@").count(),
@@ -1218,7 +1428,9 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         "the download is pinned to the full sha {sha}:\n{step}"
     );
     // The with: block holds the name and the path alone: no run-id, token,
-    // repository, pattern or merge-multiple. The path is where the pack reads.
+    // repository, pattern or merge-multiple. The path is the package's
+    // dist/, so the component, its table and its operations keep the
+    // places the pack reads them from.
     let with: Vec<&str> = step
         .lines()
         .skip_while(|l| l.trim_end() != "        with:")
@@ -1229,13 +1441,18 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         with,
         [
             "          name: adapter-component",
-            "          path: ${{ runner.temp }}/component/dist/wasm"
+            "          path: ${{ runner.temp }}/component/dist"
         ],
         "the download step's with: block:\n{step}"
     );
     assert!(
         job.contains(&format!("--component \"{COMPONENT_AT}\"")),
         "the pack reads the component only from the artifact:\n{job}"
+    );
+    assert!(
+        job.contains("--routes \"$RUNNER_TEMP/component/dist/routes.json\"")
+            && job.contains("--operations \"$RUNNER_TEMP/component/dist/operations.json\""),
+        "the pack reads the table and the operations only from the artifact:\n{job}"
     );
 }
 
@@ -1268,6 +1485,30 @@ fn the_release_checks_the_artifact_against_the_pin_before_the_pack() {
     assert!(step.contains(COMPONENT_AT), "{step}");
     let pack = job.find(PACK_STEP).expect("the pack step");
     assert!(check < pack, "the check runs before the pack");
+}
+
+#[test]
+fn the_gates_take_the_table_with_the_component_from_the_checked_package() {
+    // The release gate and the merge gate hold the pin the way the pack
+    // does, on the same three files of the one checked plugin package:
+    // they unpack the table and the operations beside the component, and
+    // xtask adapter-component holds the table to the routes hash the
+    // default entry of the pinned component names and reads the pair as
+    // the host reads it.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in [
+        ".github/workflows/release-gate.yml",
+        ".github/workflows/verify.yml",
+    ] {
+        let text = fs::read_to_string(repo.join(file)).unwrap();
+        let at = |what: &str| {
+            assert!(text.contains(what), "{file} has no {what:?}:\n{text}");
+        };
+        at("echo \"$asset  $tgz\" | sha256sum -c -");
+        at("tar -xzf \"$tgz\" -C \"$dir\" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json");
+        at("echo \"$component  $dir/dist/wasm/adapter.wasm\" | sha256sum -c -");
+        at("--routes \"$dir/dist/routes.json\" --operations \"$dir/dist/operations.json\"");
+    }
 }
 
 // The front and the plugin engine: packed under libexec/, never installed.
@@ -1595,6 +1836,8 @@ fn pack_written() -> Vec<String> {
         format!("libexec/{}", super::ENGINE),
         format!("libexec/{}", super::ENGINE_WIT),
         format!("libexec/{}", tehas_core::features::ADAPTER_COMPONENT),
+        format!("libexec/{}", tehas_core::features::ADAPTER_ROUTES),
+        format!("libexec/{}", tehas_core::features::ADAPTER_OPERATIONS),
     ];
     v.extend(PROGRAMS.iter().map(|(_, dest)| format!("libexec/{dest}")));
     v

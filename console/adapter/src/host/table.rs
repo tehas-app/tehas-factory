@@ -18,15 +18,12 @@
 use std::collections::BTreeMap;
 
 use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
+use tehas_core::features::release_routes_sha256;
 use tehas_core::plugin::dist::{self, operations, routes};
 
 /// The factory's corpus of the GitHub adapter's documents, compiled in:
 /// the sha256 of each persisted operation, by its name.
 const CORPUS: &[u8] = include_bytes!("../../../github/query-corpus.json");
-
-/// The plugin the adapter's component is released by: the github plugin,
-/// whose routes the host loads and whose entry holds the hash.
-const ADAPTER_PLUGIN: &str = "github";
 
 /// The release's default entries, compiled in as the corpus is: the
 /// vetted entry the release ships for the adapter's plugin.
@@ -67,97 +64,6 @@ enum Held {
     /// where the hold is not the subject. Reachable from a law alone.
     #[cfg(test)]
     None(Option<tehas_ports::Reach>),
-}
-
-/// The name the vetted entry gives the adapter's WebAssembly module.
-const ADAPTER_WASM: &str = "dist/wasm/adapter.wasm";
-
-/// The routes hash the host holds the installed routes file to, from the
-/// release's own entry: why the adapter is held when the release itself
-/// gives the host nothing to hold. `pin` is the release's
-/// `api/adapter/component.pin` and `defaults` its `api/plugins-default`:
-/// the host passes its own compiled-in copies, and a law its own.
-/// `component_sha` is the sha256 of the installed component's own
-/// bytes. The entry is not used straight from the file: the host takes
-/// it through the vetted list's own acceptance path
-/// (`tehas_core::plugin::vetted::take_release_default`,
-/// tehas-app/tehas-factory#4792) — the verifier port (the release's own
-/// bytes' verifier, which answers for those bytes and nothing else)
-/// must answer for the list the entry rides, and the accept rule's
-/// serial floor and equal-serial check and the revocation merge run
-/// beside it. The newest entry of the adapter's plugin that is not
-/// revoked is the one taken; an unsigned list is refused, and with no
-/// entry left the adapter is held with the cause named. The checks run
-/// in this order: the release's pin and its default entry are one
-/// release (another commit or version, or a component the entry does not
-/// name, holds the adapter: a build that ships them apart is refused);
-/// the installed component is the release's pinned one (another holds
-/// the adapter, whatever bytes it reads as); and the routes file is the
-/// entry's (its hash is given back for `Table::load` to hold the file
-/// to, and the entry's reach beside it, the reach the gate judges every
-/// call of the table against). An entry of no routes hash holds the
-/// adapter too, and the table is never loaded. An entry whose reach
-/// declares no search rule gives the load no rule to judge a corpus
-/// operation's search with: no operation of its table loads.
-fn release_routes_sha256(
-    pin: &str,
-    defaults: &[u8],
-    component_sha: &str,
-) -> Result<(String, Option<tehas_ports::Reach>), String> {
-    let pinned = tehas_core::features::AdapterPin::parse(pin)
-        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
-    let read = tehas_core::plugin::vetted::parse_defaults(defaults)
-        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
-    use tehas_core::plugin::vetted::{AcceptedRecord, Now, TakeCase, TakeRefusal};
-    let port = tehas_core::plugin::vetted::ReleaseDefaultVerifier::new(&read, ADAPTER_PLUGIN);
-    let taken = tehas_core::plugin::vetted::take_release_default(
-        &port,
-        &TakeCase {
-            defaults: &read,
-            plugin: ADAPTER_PLUGIN,
-            bundle: &[],
-            allowed: &[],
-            accepted: &AcceptedRecord::initial(),
-            now: Now(0),
-        },
-    )
-    .map_err(|why| match why {
-        TakeRefusal::NoEntry =>
-            "the release's default entries name no entry of the adapter's plugin".to_string(),
-        TakeRefusal::AllRevoked =>
-            "the release's default entry of the adapter's plugin is revoked: no entry is left to run"
-                .to_string(),
-        TakeRefusal::Discard(d) =>
-            format!("the release's default entry is refused from the vetted list: {d}"),
-    })?;
-    let entry = &taken.entry;
-    if entry.commit != pinned.commit {
-        return Err(
-            "the release's adapter pin and its default entry name another commit".to_string(),
-        );
-    }
-    if pinned.tag.strip_prefix('v') != Some(entry.version.as_str()) {
-        return Err(
-            "the release's adapter pin and its default entry name another version".to_string(),
-        );
-    }
-    let wasm = entry
-        .wasm
-        .get(ADAPTER_WASM)
-        .ok_or(format!("the release's default entry names no {ADAPTER_WASM}"))?;
-    if wasm.sha256 != pinned.component {
-        return Err(
-            "the release's default entry names another component than its adapter pin".to_string(),
-        );
-    }
-    if component_sha != pinned.component {
-        return Err("the component's sha256 is not the one this release pins".to_string());
-    }
-    let routes_sha256 = entry
-        .routes_sha256
-        .clone()
-        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())?;
-    Ok((routes_sha256, entry.reach.clone()))
 }
 
 /// The cap of a persisted operation's body: the schema states none, so
