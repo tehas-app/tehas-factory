@@ -7,12 +7,12 @@ use tehas_github::markers::read;
 use tehas_github::table;
 use tehas_ports::laws::{self, markers::Text};
 use tehas_ports::{
-    AccountId, At, Blocker, BlueprintNo, Bound, ChangeToken, Cite, Cites, ClosedTicket, Comment,
-    CommentId, Cursor, Depth, Edit, Filed, Filter, FinishMarker, FinishResult, Got, HappenedKind,
-    Item, KeyText, Kind, LastAttemptMarker, Mark, Marker, MarkerKey, MarkerKind, MarkerWord,
+    AccountId, At, Blocker, BlueprintNo, Bound, Cite, Cites, ClosedTicket, Comment, CommentId,
+    Cursor, Depth, Edit, Filed, Filter, FinishMarker, FinishResult, Got, HappenedKind, Item,
+    KeyText, Kind, LastAttemptMarker, Mark, Marker, MarkerKey, MarkerKind, MarkerWord,
     MillwrightAction, MillwrightMarker, ParkMarker, Part, QuestionKind, Ref, Report, Reports,
-    Revision, Sha256, Target, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey,
-    Tickets, Took, WebLink, Whole, Window, Within,
+    Revision, Sha256, Target, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, Tickets,
+    Took, WebLink, Whole, Window, Within,
 };
 
 fn item() -> Option<BlueprintNo> {
@@ -598,9 +598,6 @@ impl Tickets for Notes {
     fn recent(&mut self, _: &Filter, _: NonZeroU32) -> Got<Took<TicketDigest>> {
         unreachable!()
     }
-    fn recently_closed(&mut self, _: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        unreachable!()
-    }
     fn count(&mut self, _: &Filter) -> Got<u64> {
         unreachable!()
     }
@@ -667,12 +664,6 @@ impl Tickets for Notes {
         unreachable!()
     }
     fn targets(&mut self, _: Bound) -> Got<Whole<Target>> {
-        unreachable!()
-    }
-    fn members(&mut self, _: &TargetId, _: Bound) -> Got<Whole<TicketDigest>> {
-        unreachable!()
-    }
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         unreachable!()
     }
     fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<TicketDelta> {

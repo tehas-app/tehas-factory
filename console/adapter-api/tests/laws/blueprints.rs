@@ -118,17 +118,6 @@ fn blueprints_several_edits_are_each_ones() {
             h.edit(bp(no), None, Some(body), &MarkerEdit::default(), &rev)
                 .unwrap();
         }
-        let edited = h.comment(bp(no), "first", &[]).unwrap().id;
-        let plain = h.comment(bp(no), "second", &[]).unwrap().id;
-        for body in ["first, edited", "first, edited again"] {
-            let rev = h.comments_by_id(std::slice::from_ref(&edited))[0]
-                .1
-                .clone()
-                .unwrap()
-                .revision;
-            h.edit_comment(&edited, body, &MarkerEdit::default(), &rev)
-                .unwrap();
-        }
         let one = b(1);
         assert_eq!(
             h.body_edits(bp(no), ALL_MAX).map(|e| e.into_items().len()),
@@ -138,22 +127,11 @@ fn blueprints_several_edits_are_each_ones() {
             h.body_edits(bp(no), one).map(drop),
             Err(Outcome::Unread(Unread::Cut))
         );
-        assert_eq!(
-            h.comment_edits(&edited, one).map(drop),
-            Err(Outcome::Unread(Unread::Cut))
-        );
         let nos = [bp(no), bp(no + 1), bp(9999), bp(no)];
-        let ids = [
-            edited.clone(),
-            plain,
-            CommentId::new("no-such-comment"),
-            edited,
-        ];
         for bound in [ALL_MAX, one] {
             ok(laws::blueprints::several_edits_are_each_ones(
                 h.as_mut(),
                 &nos,
-                &ids,
                 bound,
             ));
         }
@@ -695,8 +673,12 @@ fn the_blueprint_reports_of_the_reads_come_first_then_the_writes() {
         let w = w.blueprint(no, |b| b.title("a plan"));
         let (_a, mut h) = writes(&w, &by);
         let read = h.blueprint(bp(9999), Depth::All).map(drop).unwrap_err();
-        // A cycle closes no blueprint, but the request is sent.
-        let wrote = h.close(bp(no), true).unwrap_err();
+        // A cycle's comment that carries a marker is refused, but the
+        // request is sent.
+        let wrote = h
+            .comment(bp(no), "more", &[Marker::HoldCleared])
+            .map(drop)
+            .unwrap_err();
         assert_ne!(read, wrote, "the two reports tell apart");
         assert_eq!(h.take_reports(), vec![report(read, 1), report(wrote, 1)]);
         assert_eq!(h.take_reports(), vec![], "a report is taken once");
@@ -735,16 +717,15 @@ fn a_trap_through_the_blueprint_writes_is_the_ports_failure() {
             h.edit_comment(&id, "edited", &edit, &rev).map(drop),
             Err(trapped.clone())
         );
-        assert_eq!(h.close(bp(no), true), Err(trapped.clone()));
         assert_eq!(
             h.blueprint(bp(no), Depth::All).map(drop),
             Err(trapped.clone())
         );
         // The edit of a comment reads its author first, on the read
-        // handle, and that read traps: two traps there, four on writes.
+        // handle, and that read traps: two traps there, three on writes.
         assert_eq!(
             h.take_reports(),
-            vec![report(trapped.clone(), 2), report(trapped.clone(), 4)]
+            vec![report(trapped.clone(), 2), report(trapped.clone(), 3)]
         );
         assert_eq!(h.take_reports(), vec![], "a report is taken once");
         assert!(w.wrote().is_empty(), "a trap writes nothing");
@@ -873,26 +854,6 @@ fn a_comment_edit_is_written_with_its_marker_edit() {
             held[0].1.clone().map(|c| c.markers),
             Ok(vec![Marker::HoldCleared])
         );
-    }
-}
-
-#[test]
-fn a_blueprint_is_closed_done_or_not_as_asked() {
-    for w in both() {
-        let no = first_blueprint(&w);
-        let w = w
-            .blueprint(no, |b| b.title("a plan"))
-            .blueprint(no + 1, |b| b.title("another"));
-        let (_a, mut h) = writes(&w, &full());
-        for (n, done) in [(no, true), (no + 1, false)] {
-            h.close(bp(n), done).unwrap();
-            assert_eq!(
-                last_write(&w),
-                Write::CloseBlueprint { no: bp(n), done },
-                "{done}"
-            );
-            assert!(!h.blueprint(bp(n), Depth::All).unwrap().open);
-        }
     }
 }
 

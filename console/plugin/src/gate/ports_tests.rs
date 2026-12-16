@@ -113,14 +113,8 @@ impl Identity for Gone {
     fn standing(&mut self, _: &AccountId) -> Got<Standing> {
         Err(Outcome::NotFound)
     }
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        self.0.account(who)
-    }
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         self.0.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.0.is_organisation(name)
     }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.0.assignable(who)
