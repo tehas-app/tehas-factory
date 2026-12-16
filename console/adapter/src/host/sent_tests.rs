@@ -363,7 +363,7 @@ fn a_pulls_read_by_its_head_query_is_sent() {
         &[("head", "text(255)"), ("state", "label")],
     );
     let table = rest_table(&[route]);
-    let t = Table::load(table.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    let t = Table::load(table.as_bytes(), None, None, None, Some(REPO)).expect("the table loads");
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);
     let none = |_: &str| None;

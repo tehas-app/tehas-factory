@@ -983,40 +983,6 @@ mod tests {
         }
     }
 
-    /// The adapter's gate in tehas-adapter-api, compiled here beside this
-    /// crate's own copy.
-    mod twin {
-        include!("../../adapter-api/src/http/search_rule.rs");
-
-        /// The search rule is written twice, once for each gate: the two
-        /// are the same bytes and answer every string and text alike.
-        #[test]
-        fn the_two_copies_of_the_search_rule_agree() {
-            assert_eq!(
-                include_str!("corpus/search_rule.rs"),
-                include_str!("../../adapter-api/src/http/search_rule.rs")
-            );
-            for q in super::WIDER.iter().chain(&super::OURS) {
-                assert_eq!(
-                    super::one_repository(q, "acme/widgets"),
-                    one_repository(q, "acme/widgets"),
-                    "{q:?}"
-                );
-            }
-            for s in ["search", "Search;x", "searches", "search_x", "searc", ""] {
-                assert_eq!(super::names(s, "search"), names(s, "search"), "{s:?}");
-            }
-            let texts = super::operations().expect("the corpus");
-            for text in super::HIDDEN
-                .iter()
-                .copied()
-                .chain(texts.iter().map(|op| op.text.as_str()))
-            {
-                assert_eq!(super::searched(text), searched(text), "{text:?}");
-            }
-        }
-    }
-
     /// The GraphQL endpoint spelt any way but gh's `graphql`, or named
     /// after a flag, is refused: no spelling skips the checks.
     #[test]

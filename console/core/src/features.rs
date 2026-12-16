@@ -168,13 +168,16 @@ const ADAPTER_WASM: &str = "dist/wasm/adapter.wasm";
 /// the installed component is the release's pinned one (another holds
 /// the adapter, whatever bytes it reads as); and the routes file is the
 /// entry's (its hash is given back for the reader to hold the file
-/// to). An entry of no routes hash holds the adapter too, and the table
-/// is never loaded.
+/// to, and the entry's reach beside it, the reach the gate judges every
+/// call of the table against). An entry of no routes hash holds the
+/// adapter too, and the table is never loaded. An entry whose reach
+/// declares no search rule gives the load no rule to judge a corpus
+/// operation's search with: no operation of its table loads.
 pub fn release_routes_sha256(
     pin: &str,
     defaults: &[u8],
     component_sha: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<tehas_ports::Reach>), String> {
     let pinned = AdapterPin::parse(pin)
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
     let read = crate::plugin::vetted::parse_defaults(defaults)
@@ -223,10 +226,11 @@ pub fn release_routes_sha256(
     if component_sha != pinned.component {
         return Err("the component's sha256 is not the one this release pins".to_string());
     }
-    entry
+    let routes_sha256 = entry
         .routes_sha256
         .clone()
-        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())
+        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())?;
+    Ok((routes_sha256, entry.reach.clone()))
 }
 
 /// Why an install from a checkout leaves the adapter out while it is on, as

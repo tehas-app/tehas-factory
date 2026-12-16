@@ -13,7 +13,7 @@ nothing else in the two copies changed:
 | file | from the plugin | sha256 |
 | --- | --- | --- |
 | `exchanges.json` | `tests/replay/exchanges.json`, with the one moved key | `56af1340fd504cec099eca90ac61403585268eb9481bde454fc29efa8c61dfd4` |
-| `routes.json` | `src/routes.json` | `658fff111cce58b4705e5a9e9e2c1a2590a1244d59d7e8fbc1a6ec2a50bd7f6c` |
+| `routes.json` | `src/routes.json` | `bbffb84969f118e109a6c0c55970fd69742c9e511b54056e66b8ae0fedebc48c` |
 | `operations.json` | `src/operations.json`, as the shipped corpus | `d39eb7f537d310a5abd53d00891317313e2f8e28a1b14d5d33dfa70a8a0a50d9` |
 
 Each graphql exchange names the body the host sends for a port call: the

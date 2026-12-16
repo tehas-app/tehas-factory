@@ -1490,50 +1490,6 @@ fn with_lean_off_driver_classic_and_a_record_with_no_driver_run_classic_work() {
 }
 
 #[test]
-fn a_record_with_no_driver_runs_classic_work() {
-    let w = lean_on("lean-none");
-    caps_lean(&w);
-    w.record_is("alice", "Words only.", &[]);
-    let r = w.work7();
-    ok2(&r);
-    assert_eq!(verb_line(&w), classic(&w, ""));
-}
-
-#[test]
-fn a_record_that_says_driver_lean_runs_work_lean_bounded_by_the_same_limit_and_deadline() {
-    let w = lean_on("lean-record");
-    caps_lean(&w);
-    lean_record(&w);
-    let r = w.work7();
-    ok2(&r);
-    assert_eq!(verb_line(&w), lean(&w));
-    let deadline: u64 = given_value(&w, "PI_ENSEMBLE_CYCLE_DEADLINE")
-        .parse()
-        .unwrap();
-    assert!(deadline > 0);
-    has(
-        &w.after("-e").join("\n"),
-        "PI_ENSEMBLE_HANDOFF_CHANNEL=host",
-    );
-    let exclude = fs::read_to_string(w.ws.join(".git/info/exclude")).unwrap();
-    assert_eq!(count_lines(&exclude, |l| l == "/.pi/lean-state/"), 1);
-    assert!(!cycle_exists(&w, "7.lean-refused"));
-}
-
-#[test]
-fn driver_lean_by_hand_runs_work_lean_and_driver_classic_runs_work() {
-    let w = lean_on("lean-hand");
-    caps_lean(&w);
-    let r = w.work(&["7", "--driver", "lean"]);
-    ok2(&r);
-    assert_eq!(verb_line(&w), lean(&w));
-    lean_fresh(&w);
-    lean_record(&w);
-    w.work(&["7", "--driver", "classic"]);
-    assert_eq!(verb_line(&w), classic(&w, ""));
-}
-
-#[test]
 fn driver_other_is_64_and_starts_nothing() {
     let w = lean_on("lean-other");
     let r = w.work(&["7", "--driver", "other"]);

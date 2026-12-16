@@ -1,0 +1,673 @@
+//! The way out when the host's settings name no upstream (spec 10.4):
+//! the direct wire. It dials the peer's address itself, holds the
+//! handshake to the trust roots compiled into this binary, and refuses
+//! every address of the refused ranges (`egress::addr`) before any
+//! socket opens. Only the hosts of the vetted release entry may be
+//! dialled, so the request's URL cannot aim the wire anywhere else.
+//!
+//! Every part of a request is checked before the socket opens, so no
+//! refusal ever leaves a byte behind: it answers `Sent::No` alone, up
+//! to the first byte of the request on the connection, after which a
+//! fault may say `Sent::Maybe` as the shared client's does. There is no
+//! upstream to blame for a fault, so every fault of the exchange reads
+//! as the service being unavailable.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use http_body_util::Full;
+use hyper::body::Bytes;
+use hyper::header::HeaderValue;
+use hyper::{Method, Request, Uri, Version};
+use rustls::client::Resumption;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
+use tehas_adapter_api::http::wire::{dns_name, Fault, Incoming, Outgoing, Wire};
+use tehas_core::plugin::vetted::{self, AcceptedRecord, Now, Origin, TakeCase, TakeRefusal};
+use tehas_ports::Sent;
+
+use super::addr;
+use super::config;
+use super::config::send::{self, Dial};
+
+/// The most origins of one entry: past this the entry is read wrong,
+/// and the adapter is held rather than given a wire of a large table.
+const ORIGINS_MAX: usize = 8;
+
+/// The port the direct wire dials, and the only port a request's URL
+/// may name.
+const HTTPS_PORT: u16 = 443;
+
+/// The direct wire: the hosts of one vetted entry, each knowing whether
+/// it takes a credential, and the client that holds every handshake to
+/// the compiled-in roots.
+#[derive(Clone)]
+pub struct Direct(Arc<Inner>);
+
+struct Inner {
+    /// The entry's hosts: host to whether it takes a credential. The
+    /// origins of the vetted entry, nothing else.
+    hosts: BTreeMap<String, bool>,
+    /// The client that holds. `None` only of the wire that dials
+    /// nothing, which holds no host a request could name.
+    tls: Option<Arc<ClientConfig>>,
+}
+
+impl Direct {
+    /// The direct wire of one entry's origins: Err, and the adapter is
+    /// held, of no origin, of more than [`ORIGINS_MAX`] of them, of one
+    /// host named twice, or of a host that is no name a handshake can
+    /// show.
+    pub fn new(origins: &[Origin]) -> Result<Direct, String> {
+        if origins.is_empty() {
+            return Err("the direct wire was given no origin to dial".to_string());
+        }
+        if origins.len() > ORIGINS_MAX {
+            return Err(format!(
+                "the entry names {} origins, more than the {ORIGINS_MAX} the direct wire dials",
+                origins.len()
+            ));
+        }
+        let mut hosts = BTreeMap::new();
+        for origin in origins {
+            if !dns_name(&origin.host) {
+                return Err(format!(
+                    "the entry's origin {} names a host no handshake can show",
+                    origin.id
+                ));
+            }
+            if hosts
+                .insert(origin.host.clone(), origin.credential)
+                .is_some()
+            {
+                return Err(format!("the entry names its host {} twice", origin.host));
+            }
+        }
+        Ok(Direct(Arc::new(Inner {
+            hosts,
+            tls: Some(Arc::new(tls()?)),
+        })))
+    }
+
+    /// The direct wire of the release's own default entry, taken through
+    /// the vetted list's acceptance path as the route table takes it
+    /// (`host::table`): Err, and the adapter is held, when the entry
+    /// cannot be taken or names no host the wire could dial. The taken
+    /// entry must be the entry at the release's pin commit and carry the
+    /// adapter's policy world: the take takes the newest entry of the
+    /// name, so a second legitimate entry of the plugin elsewhere is
+    /// refused here rather than steered onto the wire.
+    pub fn from_release(plugin: &str, pin_commit: &str, defaults: &[u8]) -> Result<Direct, String> {
+        let read = vetted::parse_defaults(defaults)
+            .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+        let port = vetted::ReleaseDefaultVerifier::new(&read, plugin);
+        let taken = vetted::take_release_default(
+            &port,
+            &TakeCase {
+                defaults: &read,
+                plugin,
+                bundle: &[],
+                allowed: &[],
+                accepted: &AcceptedRecord::initial(),
+                now: Now(0),
+            },
+        )
+        .map_err(|why| match why {
+            TakeRefusal::NoEntry =>
+                "the release's default entries name no entry of the adapter's plugin".to_string(),
+            TakeRefusal::AllRevoked =>
+                "the release's default entry of the adapter's plugin is revoked: no entry is left to run"
+                    .to_string(),
+            TakeRefusal::Discard(d) =>
+                format!("the release's default entry is refused from the vetted list: {d}"),
+        })?;
+        if taken.entry.commit != pin_commit {
+            return Err(format!(
+                "the release's default entry of the adapter's plugin is not the entry at the pin's commit: the taken entry stands at {}, the pin at {pin_commit}",
+                taken.entry.commit
+            ));
+        }
+        if !vetted::policy_is_adapter(&taken.entry.policy) {
+            return Err(
+                "the release's default entry of the adapter's plugin does not carry the adapter's policy world: the wire holds"
+                    .to_string(),
+            );
+        }
+        let origins = taken.entry.origins.as_deref().unwrap_or(&[]);
+        Direct::new(origins)
+    }
+
+    /// The wire of a pass that was given none: it dials nothing, for it
+    /// holds no host a request could name. Where no table is loaded the
+    /// gate grants no origin and asks this wire nothing anyway.
+    pub(crate) fn empty() -> Direct {
+        Direct(Arc::new(Inner {
+            hosts: BTreeMap::new(),
+            tls: None,
+        }))
+    }
+}
+
+impl Wire for Direct {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        // Nothing of a direct request can be blamed on an upstream that
+        // never spoke: every refusal before the socket is the service
+        // unavailable and nothing sent.
+        let gone = || Fault::Unavailable(Sent::No);
+        // The URL: https, the one port, no user, no fragment, and a
+        // host of the entry. The gate has matched it to a granted
+        // origin; this is the entry's own second lock.
+        let url = out.url;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || !matches!(url.port(), None | Some(HTTPS_PORT))
+        {
+            return Err(gone());
+        }
+        let host = url.host_str().ok_or_else(gone)?;
+        let Some(&takes) = self.0.hosts.get(host) else {
+            return Err(gone());
+        };
+        // A credential goes to a host of the entry that takes one, and
+        // to no other: a token never leaves for a file host.
+        if out.credential.is_some() && !takes {
+            return Err(gone());
+        }
+        // The addresses are the ones the call brought for this very
+        // name, none of the refused. The host never looks up a name.
+        let addresses = dial_list(out.resolved, host);
+        if addresses.is_empty() {
+            return Err(gone());
+        }
+        let name = ServerName::try_from(host.to_owned()).map_err(|_| gone())?;
+        let tls = self.0.tls.as_ref().ok_or_else(gone)?;
+        let request = head(out, host)?;
+        let dial = Dial {
+            name,
+            port: HTTPS_PORT,
+            tls: tls.clone(),
+        };
+        // One connection, one exchange, the connection dropped with it;
+        // redirects come back for the gate to follow or refuse.
+        send::answered(&dial, request, out.deadline, out.answer, addresses).map_err(|why| match why
+        {
+            Fault::Upstream(sent, _) => Fault::Unavailable(sent),
+            why => why,
+        })
+    }
+
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The dial list of one call: the addresses the call brought for this
+/// very name, in canonical form, with none of the refused ranges left
+/// in. What is empty here is never dialled, and a name is never looked
+/// up to fill it.
+fn dial_list(resolved: &[(String, Vec<IpAddr>)], host: &str) -> Vec<IpAddr> {
+    send::dialed(resolved, host)
+        .into_iter()
+        .filter(|a| !addr::refused(*a))
+        .collect()
+}
+
+/// The client that holds: TLS 1.3 or 1.2 in the suites the upstream
+/// client names, over aws-lc's provider, the roots compiled into this
+/// binary and never the system's, ALPN http/1.1, no resumption, no
+/// early data, no client certificate.
+fn tls() -> Result<ClientConfig, String> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut tls = ClientConfig::builder_with_provider(Arc::new(config::provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|_| "the direct client's TLS versions do not build".to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![config::ALPN.to_vec()];
+    tls.resumption = Resumption::disabled();
+    tls.enable_early_data = false;
+    Ok(tls)
+}
+
+/// The request as the peer takes it: the path and query as they came,
+/// the gate's headers that the shared client's refusal list lets
+/// through, the host, the encodings taken, the adapter's own agent where
+/// none was named, and the credential of a host that takes one, marked
+/// sensitive. Nothing of the upstream's framing goes out: no
+/// `Tehas-*` header, no class and no wrapped target.
+fn head(out: &Outgoing<'_>, host: &str) -> Result<Request<Full<Bytes>>, Fault> {
+    let gone = || Fault::Unavailable(Sent::No);
+    let method = match out.method {
+        "GET" => Method::GET,
+        "HEAD" => Method::HEAD,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "PATCH" => Method::PATCH,
+        "DELETE" => Method::DELETE,
+        _ => return Err(gone()),
+    };
+    let url = out.url;
+    let path = url.path();
+    if !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(gone());
+    }
+    let mut target = path.to_string();
+    if let Some(query) = url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let uri: Uri = target.parse().map_err(|_| gone())?;
+    let body = out.body.unwrap_or_default();
+    if body.len() > config::REQUEST_MAX {
+        return Err(gone());
+    }
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .version(Version::HTTP_11)
+        .body(Full::new(Bytes::copy_from_slice(body)))
+        .map_err(|_| gone())?;
+    let headers = request.headers_mut();
+    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| gone());
+    let mut agent = false;
+    for (name, text) in out.headers {
+        let name = send::adapter_header(name).ok_or_else(gone)?;
+        if text.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0 | 0x7f)) {
+            return Err(gone());
+        }
+        agent |= name == hyper::header::USER_AGENT;
+        headers.append(name, value(text)?);
+    }
+    headers.append(hyper::header::HOST, value(host)?);
+    headers.append(
+        hyper::header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip"),
+    );
+    if !agent {
+        headers.append(
+            hyper::header::USER_AGENT,
+            HeaderValue::from_static("tehas-adapter"),
+        );
+    }
+    headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+    if let Some(token) = out.credential {
+        let token = token.secret.expose();
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(gone());
+        }
+        let mut bearer = value(&format!("Bearer {token}"))?;
+        bearer.set_sensitive(true);
+        headers.append(hyper::header::AUTHORIZATION, bearer);
+    }
+    Ok(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::time::Instant;
+
+    use tehas_adapter_api::http::grant::Credential;
+    use tehas_ports::{At, Secret, Token};
+    use url::Url;
+
+    use super::*;
+
+    /// An origin of the entry, as the vetted list gives one.
+    fn origin(id: &str, host: &str, credential: bool) -> Origin {
+        Origin {
+            id: id.to_string(),
+            host: host.to_string(),
+            credential,
+        }
+    }
+
+    /// A call to `host` over the given credential, carrying the given
+    /// addresses as its own resolved ones.
+    fn call(
+        wire: &Direct,
+        url: &str,
+        credential: Option<&Token>,
+        resolved: &[(&str, &[IpAddr])],
+    ) -> Result<Incoming, Fault> {
+        let url = Url::parse(url).expect("a url");
+        let resolved: Vec<(String, Vec<IpAddr>)> = resolved
+            .iter()
+            .map(|(name, at)| (name.to_string(), at.to_vec()))
+            .collect();
+        let headers: Vec<(String, String)> = Vec::new();
+        let out = Outgoing {
+            origin: "o",
+            method: "GET",
+            url: &url,
+            headers: &headers,
+            credential,
+            body: None,
+            deadline: Instant::now() + std::time::Duration::from_secs(9),
+            answer: 1024,
+            class: if credential.is_some() {
+                Credential::Person
+            } else {
+                Credential::None
+            },
+            call: "adapter.test",
+            until: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4 << 30),
+            request: None,
+            bound: None,
+            resolved: &resolved,
+        };
+        let _ = wire;
+        let mut wire = wire.clone();
+        wire.send(&out)
+    }
+
+    fn at(text: &str) -> IpAddr {
+        text.parse().expect("an address")
+    }
+
+    /// The refused addresses are made from their numbers, so no file
+    /// holds one written out (the generic lint's rule, as `egress::addr`
+    /// keeps it).
+    fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+    }
+
+    fn v6(segments: [u16; 8]) -> IpAddr {
+        IpAddr::V6(Ipv6Addr::from(segments))
+    }
+
+    fn token() -> Token {
+        Token::new(Secret::new("a-token"), At::new(i64::MAX / 2))
+    }
+
+    /// The release's pin commit, another commit, and a digest of the
+    /// shape the entry keeps: written from their digits so no name of a
+    /// real object stands in this file.
+    const PIN: &str = "00000000000000000000000000000000000000aa";
+    const OTHER: &str = "00000000000000000000000000000000000000bb";
+    const HASH: &str = "00000000000000000000000000000000000000000000000000000000000000ab";
+
+    /// The release's default entries as bytes, of the given entries.
+    fn defaults_bytes(entries: &[String]) -> Vec<u8> {
+        format!("{{\"api\":1,\"entries\":[{}]}}", entries.join(",")).into_bytes()
+    }
+
+    /// One default entry of the adapter's plugin at `commit`, made at
+    /// `at`, carrying the adapter's world or the plugin's, standing or
+    /// revoked. The world words come from the vetting module, never
+    /// spelled beside their owner.
+    fn entry_json(commit: &str, adapter: bool, at: &str, revoked: bool) -> String {
+        let policy = if adapter {
+            format!("{}@2.0.0", vetted::WORLD_ADAPTER)
+        } else {
+            format!("{}@2.0.0", vetted::WORLD_PLUGIN)
+        };
+        let routes = if adapter {
+            format!(",\"routes_sha256\":\"{HASH}\"")
+        } else {
+            String::new()
+        };
+        let origins = if adapter {
+            "\"origins\":[{\"id\":\"api\",\"host\":\"api.example\",\"credential\":true}],"
+        } else {
+            ""
+        };
+        let state = if revoked { "revoked" } else { "vetted" };
+        format!(
+            "{{\"plugin\":\"github\",\"list_serial\":1,\"entry\":{{\
+             \"repo\":\"tehas-app/tehas-plugin-github\",\"commit\":\"{commit}\",\"version\":\"2.0.0\",\
+             \"dist_sha256\":\"{HASH}\",\"manifest_sha256\":\"{HASH}\"{routes},\
+             \"vendor\":{{\"serde_json\":{{\"version\":\"1.0\",\"upstream\":\"github.com/serde-rs/json\",\"matches\":true}}}},\
+             \"wasm\":{{\"dist/wasm/adapter.wasm\":{{\"sha256\":\"{HASH}\",\"rebuilt\":true}}}},\
+             {origins}\"grants\":[\"http\"],\"policy\":\"{policy}\",\
+             \"tests\":\"passed\",\"blessed\":false,\"state\":\"{state}\",\
+             \"at\":\"{at}T00:00:00Z\",\"by\":\"vet.yml\"}}}}"
+        )
+    }
+
+    /// The single entry at the pin's commit, of the adapter's world, is
+    /// the wire's own: its hosts stand and nothing else can be dialled.
+    #[test]
+    fn the_release_wire_dials_the_entry_at_the_pin() {
+        let bytes = defaults_bytes(&[entry_json(PIN, true, "2026-12-01", false)]);
+        let wire =
+            Direct::from_release("github", PIN, &bytes).expect("the entry at the pin is taken");
+        let hosts: Vec<&str> = wire.0.hosts.keys().map(String::as_str).collect();
+        assert_eq!(hosts, ["api.example"]);
+    }
+
+    /// A second legitimate entry of the plugin elsewhere is file
+    /// material, not a wheel: the take reaches the newest by name, and
+    /// the pin refuses it, so the wire never dials the other entry's
+    /// origins and no token leaves for its hosts.
+    #[test]
+    fn the_release_wire_holds_when_a_newer_entry_of_the_name_stands_elsewhere() {
+        let bytes = defaults_bytes(&[
+            entry_json(PIN, true, "2026-12-01", false),
+            entry_json(OTHER, true, "2026-12-02", false),
+        ]);
+        let why = Direct::from_release("github", PIN, &bytes)
+            .err()
+            .expect("a newer entry elsewhere is not the entry at the pin");
+        assert!(why.contains("not the entry at the pin's commit"), "{why}");
+    }
+
+    /// Even the single entry at the pin's commit fails the take when it
+    /// names another world: the wire dials the adapter's entry alone.
+    #[test]
+    fn the_release_wire_holds_when_the_taken_entry_names_another_world() {
+        let bytes = defaults_bytes(&[entry_json(PIN, false, "2026-12-01", false)]);
+        let why = Direct::from_release("github", PIN, &bytes)
+            .err()
+            .expect("an entry of another world is not the adapter's entry");
+        assert!(
+            why.contains("does not carry the adapter's policy world"),
+            "{why}"
+        );
+    }
+
+    /// Every refusal of the entry names itself: no entry at all, the
+    /// entry revoked, and bytes that read as no list.
+    #[test]
+    fn the_release_wire_names_every_refusal_of_the_entry() {
+        let why = Direct::from_release("github", PIN, &defaults_bytes(&[]))
+            .err()
+            .expect("no entry to take");
+        assert!(
+            why.contains("name no entry of the adapter's plugin"),
+            "{why}"
+        );
+        let why = Direct::from_release(
+            "github",
+            PIN,
+            &defaults_bytes(&[entry_json(PIN, true, "2026-12-01", true)]),
+        )
+        .err()
+        .expect("no entry left to run");
+        assert!(why.contains("is revoked: no entry is left to run"), "{why}");
+        let why = Direct::from_release("github", PIN, b"{")
+            .err()
+            .expect("no list at all");
+        assert!(
+            why.contains("the release's default entries do not read"),
+            "{why}"
+        );
+    }
+
+    /// The entry's hosts alone may be dialled: another host of the same
+    /// shape is refused with nothing sent, and the entry's own host
+    /// with an address is refused for want of an address the call
+    /// brought, never for want of a lookup.
+    #[test]
+    fn the_wire_dials_the_entrys_hosts_alone() {
+        let wire = Direct::new(&[
+            origin("api", "api.example", true),
+            origin("files", "files.example", false),
+        ])
+        .expect("two hosts");
+        assert!(!wire.upstream(), "the direct wire is no upstream");
+        assert_eq!(
+            call(&wire, "https://other.example/x", None, &[]).err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "a host the entry does not name is refused"
+        );
+        assert_eq!(
+            call(
+                &wire,
+                "http://api.example/x",
+                None,
+                &[("api.example", &[at("93.184.216.34")])]
+            )
+            .err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "plain http is refused"
+        );
+        assert_eq!(
+            call(&wire, "https://api.example:8443/x", None, &[]).err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "another port is refused"
+        );
+        assert_eq!(
+            call(&wire, "https://api.example/x#a", None, &[]).err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "a fragment is refused"
+        );
+        assert_eq!(
+            call(&wire, "https://api.example/x", None, &[]).err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "no address brought is no address dialled"
+        );
+    }
+
+    /// The dial list keeps only what may be dialled: the addresses the
+    /// call brought for this very name, in canonical form, with none of
+    /// the refused ranges left in. A name the call did not bring is no
+    /// list at all, and a list of refused addresses is empty, so the
+    /// wire refuses with `Sent::No`: no socket of any refused address
+    /// ever opens.
+    #[test]
+    fn an_internal_address_is_never_dialled() {
+        let named = |list: Vec<IpAddr>| {
+            let resolved = vec![("api.example".to_string(), list)];
+            dial_list(&resolved, "api.example")
+        };
+        assert_eq!(
+            named(vec![
+                at("::ffff:93.184.216.34"),
+                at("140.82.112.3"),
+                v4(127, 0, 0, 1),
+                v4(10, 1, 2, 3)
+            ]),
+            vec![at("93.184.216.34"), at("140.82.112.3")],
+            "the refused ones are gone, the rest keeps the call's order and its canonical form"
+        );
+        assert!(
+            named(vec![v4(169, 254, 169, 254)])
+                .into_iter()
+                .chain(named(vec![v4(172, 16, 0, 9)]))
+                .chain(named(vec![v4(192, 168, 1, 1)]))
+                .chain(named(vec![v4(100, 64, 0, 1)]))
+                .chain(named(vec![v6([0, 0, 0, 0, 0, 0, 0, 1])]))
+                .chain(named(vec![v6([0xfe80, 0, 0, 0, 0, 0, 0, 1])]))
+                .chain(named(vec![v6([0, 0, 0, 0, 0, 0xffff, 0x7f00, 1])]))
+                .chain(named(vec![v6([0xfd00, 0, 0, 0, 0, 0, 0, 1])]))
+                .chain(named(vec![v6([0xff02, 0, 0, 0, 0, 0, 0, 1])]))
+                .next()
+                .is_none(),
+            "none of the refused ranges is ever kept"
+        );
+        assert!(
+            dial_list(
+                &[("other.example".to_string(), vec![at("93.184.216.34")])],
+                "api.example"
+            )
+            .is_empty(),
+            "the addresses brought for another name are no list for this one"
+        );
+        // And the wire says so before any socket opens.
+        let wire = Direct::new(&[origin("api", "api.example", false)]).expect("one host");
+        assert_eq!(
+            call(
+                &wire,
+                "https://api.example/x",
+                None,
+                &[("api.example", &[at("127.0.0.1")])]
+            )
+            .err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "a refused address alone leaves nothing to dial, with nothing sent"
+        );
+    }
+
+    /// A token goes to a host of the entry that takes one alone: to a
+    /// file host it is refused before any socket opens, with nothing
+    /// sent.
+    #[test]
+    fn the_token_is_put_on_a_credentialed_origin_alone() {
+        let wire = Direct::new(&[
+            origin("api", "api.example", true),
+            origin("files", "files.example", false),
+        ])
+        .expect("two hosts");
+        assert_eq!(
+            call(
+                &wire,
+                "https://files.example/x",
+                Some(&token()),
+                &[("files.example", &[at("93.184.216.34")])]
+            )
+            .err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "a token never leaves for a host that takes none"
+        );
+    }
+
+    /// The wire the entry cannot give is no wire: no origin, more than
+    /// the most of them, a host that is no name, and a host named
+    /// twice all hold the adapter instead.
+    #[test]
+    fn an_entry_the_wire_cannot_read_holds_it() {
+        assert!(Direct::new(&[]).is_err(), "no origin is no wire");
+        let many: Vec<Origin> = (0..9)
+            .map(|n| origin(&format!("o{n}"), &format!("h{n}.example"), false))
+            .collect();
+        assert!(Direct::new(&many).is_err(), "nine hosts is a misread");
+        assert!(
+            Direct::new(&[origin("o", "not a name", false)]).is_err(),
+            "a host no handshake can show"
+        );
+        assert!(
+            Direct::new(&[origin("o", "192.0.2.7", false)]).is_err(),
+            "an address is no name"
+        );
+        assert!(
+            Direct::new(&[
+                origin("a", "api.example", true),
+                origin("b", "api.example", false),
+            ])
+            .is_err(),
+            "one host named twice answers two ways"
+        );
+        assert!(
+            Direct::new(&[origin("o", "api.example", true)]).is_ok(),
+            "one credentialed host makes a wire"
+        );
+    }
+
+    /// The wire of no entry dials nothing at all, and says so: it is no
+    /// upstream either way.
+    #[test]
+    fn the_wire_of_no_entry_dials_nothing() {
+        let wire = Direct::empty();
+        assert!(!wire.upstream());
+        assert_eq!(
+            call(&wire, "https://api.example/x", None, &[]).err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "a wire of no host dials nothing"
+        );
+    }
+}

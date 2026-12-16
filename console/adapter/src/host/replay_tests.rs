@@ -37,7 +37,7 @@ const COPIED: [(&str, &str); 3] = [
     ),
     (
         ROUTES,
-        "658fff111cce58b4705e5a9e9e2c1a2590a1244d59d7e8fbc1a6ec2a50bd7f6c",
+        "bbffb84969f118e109a6c0c55970fd69742c9e511b54056e66b8ae0fedebc48c",
     ),
     (
         OPERATIONS,
@@ -115,6 +115,7 @@ fn table(repository: &str) -> Table {
         routes.to_string().as_bytes(),
         Some(OPERATIONS.as_bytes()),
         None,
+        Some(&super::table_tests::corpus_reach()),
         Some(repository),
     )
     .expect("the plugin's table loads")
@@ -700,6 +701,7 @@ fn the_plugins_own_table_loads_as_it_is_and_routes_nothing() {
         ROUTES.as_bytes(),
         Some(OPERATIONS.as_bytes()),
         None,
+        Some(&super::table_tests::corpus_reach()),
         Some("acme/widget"),
     )
     .expect("the plugin's own table loads");

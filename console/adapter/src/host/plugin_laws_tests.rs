@@ -513,6 +513,7 @@ fn table(dist: &Path, repository: &str) -> Table {
         all.to_string().as_bytes(),
         operations.as_deref(),
         None,
+        Some(&super::table_tests::changes_reach()),
         Some(repository),
     )
     .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))

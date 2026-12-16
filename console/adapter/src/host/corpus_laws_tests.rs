@@ -1372,7 +1372,7 @@ fn recorded_repository(bytes: &[u8]) -> String {
 /// alone decides: no reading of the file votes on a refusal or a cut.
 #[test]
 fn every_recorded_graphql_answer_replays_through_the_host() {
-    let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
+    let base = format!("{}/tests/fixtures/recorded", env!("CARGO_MANIFEST_DIR"));
     let mut seen = 0;
     let mut held = 0;
     let mut cut_files = 0;
@@ -1635,7 +1635,7 @@ fn closer_match(whole: &Value, cut: &Value, root: Option<u64>, repository: &str,
 /// The cut added a reading beside the mint's and changed none of it.
 #[test]
 fn the_recorded_answers_read_alike_by_the_mint_and_the_span_reader() {
-    let base = format!("{}/../github/tests/recorded", env!("CARGO_MANIFEST_DIR"));
+    let base = format!("{}/tests/fixtures/recorded", env!("CARGO_MANIFEST_DIR"));
     for file in recorded_files(&base) {
         let bytes = std::fs::read(&file).expect("the answer reads");
         let name = file
