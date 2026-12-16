@@ -17,19 +17,19 @@
 //! leaves them (tehasbot loads them), $TEHAS_HOME, and gh, systemctl, curl,
 //! docker and $TEHAS_HOME/libexec/store from the PATH and the home.
 //!
-//! The poll's ports come from the operator's adapter: the adapter is on,
-//! $TEHAS_HOME's libexec directory holds `tehas-adapter`, where install.sh
-//! puts it, and the host's own units give the poll its socket directory
-//! (the units give it where the plugin part is installed, `bootstrap.sh
-//! plugins <user>` writes the drop in). The ports come over the
-//! dispatcher's own caller socket (console/adapter-api, 10.5): the realm
-//! question is asked on the bare connection before the poll runs, and a
-//! host that is down, silent or unreadable stops the command there. A poll
-//! whose preflight kept no site opens no handle: the program makes no site
-//! of its own and hands no runner, and its steps stop with the words they
-//! already have for it. The mark word map stays host side: the host builds
-//! it at the site open and the poll's answers flow over the seam unchanged
-//! (#3325).
+//! The poll's ports come from the operator's adapter only where the adapter
+//! host is installed and the host's own units give the poll its socket
+//! directory: the adapter is on and $TEHAS_HOME's libexec directory holds
+//! `tehas-adapter`, where install.sh puts it. The units give it where the
+//! plugin part is installed (`bootstrap.sh plugins <user>` writes the drop
+//! in). The ports come over the dispatcher's own caller socket
+//! (console/adapter-api, 10.5): the realm question is
+//! asked on the bare connection before the poll runs, and a host that is
+//! down, silent or unreadable stops the command there. A poll whose
+//! preflight kept no site opens no handle, and its steps stop with the
+//! words they already have for it. The mark word map stays
+//! host side on both paths: the host builds it at the site open and the
+//! poll's answers flow over the seam unchanged (#3325).
 //!
 //! Exit: poll ends as tehasbot dispatch does, and so does poll --once: the
 //! named pass shares the plain pass's statuses and its stop words, one for
@@ -181,8 +181,7 @@ fn main() {
         eprintln!("tehas-dispatch: the adapter is not reachable: {why}");
         std::process::exit(78);
     }
-    // The guard is taken in a statement of its own: one kept alive across
-    // the pass would deadlock the poll on its own wiring.
+    // A statement of its own: this lock kept across the pass would deadlock the poll.
     let gh_on_host = OPERATOR.lock().unwrap().is_none();
     std::process::exit(tehas_dispatch::poll::run_poll(
         &PathBuf::from(&home),
@@ -205,9 +204,8 @@ fn main() {
 /// branch. The poll's wiring is a set of plain functions, so this is where
 /// the answer of the one preflight is kept for the process: every handle of
 /// the poll opens on it, and the poll asks the operator no second realm
-/// question. It is set in `main`'s preflight, before the poll runs, as the
-/// taken lock and the token are; a run whose preflight kept none keeps it
-/// empty, and the wiring opens no handle.
+/// question. It is set in `main`'s preflight, as the taken lock and the
+/// token are; a run that kept none opens no handle.
 static OPERATOR: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
     std::sync::Mutex::new(None);
 
@@ -260,14 +258,10 @@ fn dispatch_lender(
     tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Dispatch, lookup)
 }
 
-/// The site the poll's handles open on: the operator's site the preflight
-/// kept. The program builds no site of its own and hands no runner: the
-/// operator runs the gh it holds, under the bounds it serves, so the poll's
-/// bound and token go unused there. A run whose preflight kept none answers
-/// the one refused outcome: its steps stop with the words they already have
-/// for a handle that cannot be made. The mark word map of `mark_of` flows
-/// over the seam unchanged: the host builds it at the site open and answers
-/// the words as it does today (#3325).
+/// The operator's site the preflight kept, or the one refused outcome when
+/// none was kept: the program builds no site of its own and hands no
+/// runner, and its steps stop with the words they already have for a
+/// handle that cannot be made.
 fn poll_site() -> tehas_ports::Got<std::sync::Arc<dyn tehas_ports::Site>> {
     match OPERATOR.lock().unwrap().clone() {
         Some(site) => Ok(site),
@@ -296,9 +290,9 @@ fn mark_of(
     marks_of()
 }
 
-/// The map of `mark_of` on the kept site. Where the preflight kept none no
-/// word names a mark: every word answers None, which is the answer a word
-/// no mark names already gets, and the refusal at the send stands (#3325).
+/// The map of `mark_of` on the kept site. With none kept every word answers
+/// None, as a word no mark names already does, and the refusal at the send
+/// stands (#3325).
 fn marks_of() -> tehas_dispatch::apply::MarkOf {
     let marks = poll_site()
         .ok()
@@ -307,24 +301,23 @@ fn marks_of() -> tehas_dispatch::apply::MarkOf {
 }
 
 /// A mark as the label word it is spelled by, for the queue's mapping of
-/// marks back to the words the snapshot names them by. The words are the
-/// table's on both paths today, and the site's answers name other words:
-/// they go over when the served law reads the plugin's words (T2), not here.
+/// marks back to the words the snapshot names them by. The table's words,
+/// on both paths, until the served law reads the plugin's words (T2).
 fn mark_name(mark: &tehas_ports::Mark) -> String {
     tehas_github::table::mark_name(mark)
 }
 
 /// A marker as the site writes it, for the comment mapping: no text for a
-/// marker the site does not write. The table's words as `mark_name`'s.
+/// marker the site does not write.
 fn marker_text(marker: &tehas_ports::Marker) -> String {
     tehas_github::table::marker_text(marker).unwrap_or_default()
 }
 
-/// `TEHAS_ASSIGNEE`'s account through the kept site's identity, once a
-/// poll: None with no such setting, Err with why when it cannot be
-/// resolved. The operator's site answers the identity of the realm when the
-/// preflight kept one; a run that kept none answers the refusal's line,
-/// which the poll says and goes on without an assignee.
+/// `TEHAS_ASSIGNEE`'s account through the site's identity, once a poll:
+/// None with no such setting, Err with why when it cannot be resolved.
+/// The operator's site answers the identity of the realm when the preflight
+/// kept one; a run that kept none answers the refusal's line, which the
+/// poll says and goes on without an assignee.
 fn assignee() -> Option<Result<tehas_ports::AccountId, String>> {
     let login = std::env::var("TEHAS_ASSIGNEE").unwrap_or_default();
     let login = login.trim();
@@ -348,8 +341,7 @@ fn assignee_of(login: &str) -> Option<Result<tehas_ports::AccountId, String>> {
     })
 }
 
-/// The board the poll reads the blockers' states through, from the kept
-/// site. Its calls are counted into the poll's cost, as the handles' are.
+/// The board the poll reads the blockers' states through, from the site.
 fn board(
     _home: &Path,
     _repo: &str,
@@ -372,7 +364,7 @@ fn board_of() -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
     poll_site()?.board(&Actor::Ours(Scope::Full), Caller::new("poll"))
 }
 
-/// The handles a poll writes and settles through, from the kept site.
+/// The handles a poll writes and settles through, from the site.
 fn handles(
     _home: &Path,
     _repo: &str,
@@ -595,8 +587,7 @@ mod tests {
         std::env::temp_dir().join(format!("ds-{}-nohome", std::process::id()))
     }
 
-    /// The serial of the tests that keep a site for the process: the kept
-    /// site is the process's one answer, so one such test runs at a time.
+    /// The serial of the tests that keep a site for the process.
     static ADAPTER_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Empty the kept site: the state of a run whose preflight kept none.
@@ -790,10 +781,8 @@ mod tests {
         let found = lookup(&on(&[(name, dir.to_str().unwrap())]));
         let home = installed();
         preflight(&found, &home).expect("the operator answers");
-        assert!(
-            OPERATOR.lock().unwrap().is_some(),
-            "the preflight kept the site"
-        );
+        let kept = OPERATOR.lock().unwrap().is_some();
+        assert!(kept, "the preflight kept the site");
         // The realms came from the question on the bare connection.
         assert!(!poll_site().expect("the kept site").realms().is_empty());
         let counted = calls();
@@ -811,8 +800,8 @@ mod tests {
         );
         assert_eq!(marks("no*word"), None, "a word no mark names stays None");
         // A read answers from the world the host is served from, over the
-        // seam, and the poll's own count stayed at nothing: the program
-        // made no site of its own and ran no runner.
+        // seam, and the poll's own count of calls of gh stayed at nothing:
+        // no site of its own was made and no runner ran.
         let made = poll_site().expect("the kept site");
         let mut tickets = made
             .tickets(&Actor::Ours(Scope::Full), Caller::new("poll"))
@@ -832,9 +821,8 @@ mod tests {
         assert!(handles.board.take_reports().is_empty());
         assert_eq!(counted.load(Ordering::Relaxed), 0);
         // `TEHAS_ASSIGNEE`'s account is the operator's identity's answer:
-        // alice's id comes over the socket, and the program made no site of
-        // its own to ask it. The read is the identity port's
-        // `account_by_login`, which the plugin answers.
+        // alice's id comes over the socket, and no site of the repository
+        // was made to ask it.
         assert!(
             matches!(assignee_of("alice"), Some(Ok(_))),
             "the operator names the assignee"
@@ -1073,9 +1061,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The wiring builds no site of its own: a poll whose preflight kept
-    /// none opens no handle, and every wiring stops with the one refused
-    /// outcome its steps already answer for a handle that cannot be made.
+    /// The wiring builds no site of its own: with none kept every wiring
+    /// stops with the one refused outcome its steps already answer.
     #[test]
     fn the_wiring_opens_no_handle_without_a_kept_site() {
         let _serial = ADAPTER_TEST.lock().unwrap();
@@ -1095,8 +1082,6 @@ mod tests {
             Some(Err(refused.to_string())),
             "the assignee resolves to the refusal's line, which the poll says"
         );
-        // No word names a mark, which is the answer a word no mark names
-        // already gets: the refusal at the send stands.
         let marks = marks_of();
         assert_eq!(marks("mark:epic"), None);
     }
