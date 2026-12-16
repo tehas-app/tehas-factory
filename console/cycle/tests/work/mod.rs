@@ -19,10 +19,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Once;
+use std::sync::{Arc, Once};
+use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, GIT_BIN};
+use tehas_ports::fake::{FakeSite, World as FakeWorld};
+use tehas_ports::Relation;
 
 #[path = "../docker_args/mod.rs"]
 mod docker_args;
@@ -564,6 +567,35 @@ pub struct Run {
     pub out: String,
 }
 
+/// The issue site the attachment checker reads #7 through on an instance
+/// the adapter host serves: the ports' fake behind served sockets, as the
+/// laws of the served read drive it (console/attach, laws from #5262). A
+/// law records the issue with `issue_is`; every later run then asks the
+/// site where the checker reads the issue for its images. Until one does,
+/// nothing is served and the checker answers its callers as on a host
+/// without the adapter host.
+struct Site {
+    /// What the site holds of #7. The served host of a run answers from a
+    /// clone of it, so the world can go on holding the issue for the next
+    /// law and the next run.
+    world: FakeWorld,
+    /// The served hosts alive for this test: each holds its socket directory
+    /// open until the test ends.
+    served: RefCell<Vec<Served>>,
+    /// Whether a law recorded an issue: the switch of the served branch.
+    on: Cell<bool>,
+}
+
+impl Site {
+    fn new() -> Site {
+        Site {
+            world: FakeWorld::new(),
+            served: RefCell::new(vec![]),
+            on: Cell::new(false),
+        }
+    }
+}
+
 #[allow(dead_code)] // each test file uses a part of this module
 /// One host with issue #7 of acme/widget, as work_lib.sh leaves it.
 pub struct World {
@@ -609,6 +641,7 @@ pub struct World {
     always: RefCell<Vec<(String, String)>>,
     instance_on: Cell<bool>,
     record: RefCell<Value>,
+    site: Site,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -660,6 +693,7 @@ impl World {
             always: RefCell::new(vec![]),
             instance_on: Cell::new(false),
             record: RefCell::new(Value::Null),
+            site: Site::new(),
         };
         for name in tehas_core::testing::DENIED {
             write_exe(
@@ -1164,6 +1198,33 @@ impl World {
         }
         c.envs(self.env.borrow().iter().map(|(k, v)| (k, v)))
             .envs(self.always.borrow().iter().map(|(k, v)| (k, v)));
+        if self.site.on.get() {
+            // A site for this run: the attachment checker reads the issue
+            // for its images as the tickets port of this fake answers it
+            // (the served read of console/attach/src/take.rs).
+            let world = self.site.world.clone();
+            let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+            let (name, dir) = served.env();
+            let dir = dir.to_path_buf();
+            self.site.served.borrow_mut().push(served);
+            c.env(name, dir);
+            // The adapter joins the features a case named rather than
+            // taking their place: a law that names `lean` keeps it.
+            let have = self
+                .env
+                .borrow()
+                .iter()
+                .chain(self.always.borrow().iter())
+                .rev()
+                .find(|(k, _)| k == tehas_core::features::TEST_VAR)
+                .map(|(_, v)| v.clone());
+            let names = match have {
+                Some(have) if have.split_whitespace().any(|n| n == "adapter") => have,
+                Some(have) => format!("{have} adapter"),
+                None => "adapter".to_string(),
+            };
+            c.env(tehas_core::features::TEST_VAR, names);
+        }
         c
     }
 
@@ -1395,6 +1456,27 @@ impl World {
             v["title"] = json!(title);
         }
         self.fx("issue.json", format!("{v}\n"));
+        // As the site holds it too: from now on the checker reads the
+        // issue for its images there, over the adapter host's sockets
+        // (console/attach/src/take.rs, the served read).
+        let relation = match who {
+            "OWNER" => Relation::Owner,
+            "MEMBER" => Relation::Member,
+            "COLLABORATOR" => Relation::Collaborator,
+            _ => Relation::Outside,
+        };
+        let title = if title.is_empty() { "The issue" } else { title };
+        self.site
+            .world
+            .clone()
+            .relation("author", relation)
+            .ticket(7, |t| t.title(title).text(body).raw(body).author("author"));
+        // The evidence of the installed adapter host: the program every
+        // release install leaves in the home's libexec
+        // (tehas_core::features::adapter_installed_in).
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        self.site.on.set(true);
     }
 
     /// The account that applied tehas:ready last.
