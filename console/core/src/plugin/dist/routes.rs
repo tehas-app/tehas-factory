@@ -206,6 +206,8 @@ words! {
         Argument,
         /// A field of the typed intent core sends with the call.
         Intent,
+        /// The component gives it, held to its type. Never on a write.
+        Adapter,
     }
 }
 

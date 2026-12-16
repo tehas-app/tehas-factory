@@ -379,20 +379,40 @@ pub fn try_begin(
     )
 }
 
+/// The search rule of the reach the kit makes its operations under: the
+/// words the corpus's searches qualify by, as the factory's corpus rule
+/// spells them. `Operation::new` judges every text's search against the
+/// vetted entry's rule; the kit's entry holds this one.
+pub fn search_rule() -> p::Search {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    p::Search {
+        scope: "repo".to_string(),
+        plain: words(&["is", "label", "sort", "in", "state", "no"]),
+        dated: words(&["closed", "created", "updated"]),
+        refused: vec![],
+        field: Some("search".to_string()),
+        argument: Some("query".to_string()),
+        key: Some("q".to_string()),
+        order: None,
+    }
+}
+
 /// The persisted operation of `name` and `kind`, held to the sha256 of
-/// its own text: the kit gives the host what `dist/operations.json`
-/// would, and the laws ask what the gate does with it.
+/// its own text and judged by the search rule `search`: the kit gives
+/// the host what `dist/operations.json` would, and the laws ask what the
+/// gate does with it.
 pub fn operation(
     name: &str,
     kind: tehas_adapter_api::http::grant::Kind,
     text: &str,
+    search: &p::Search,
 ) -> Result<tehas_adapter_api::http::grant::Operation, String> {
     use sha2::{Digest, Sha256};
     let sum: String = Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    tehas_adapter_api::http::grant::Operation::new(name, kind, &sum, text)
+    tehas_adapter_api::http::grant::Operation::new(name, kind, &sum, text, search)
 }
 
 /// As [`begin`], with the person's token and without unwrapping: the

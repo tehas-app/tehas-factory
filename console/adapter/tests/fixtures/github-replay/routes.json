@@ -2829,6 +2829,118 @@
           "source": "argument"
         }
       ]
+    },
+    {
+      "operation": "git.get_ref",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/git/ref/tags/{name}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "tag",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "commits.check_runs",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/commits/{sha}/check-runs",
+      "origin": "api",
+      "keys": [
+        [
+          "filter",
+          "text(32)"
+        ],
+        [
+          "check_name",
+          "text(255)"
+        ],
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "sha",
+          "ty": "sha",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "commits.statuses",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/commits/{sha}/status",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "sha",
+          "ty": "sha",
+          "source": "adapter"
+        }
+      ]
     }
   ]
 }

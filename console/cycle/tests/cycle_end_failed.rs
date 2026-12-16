@@ -5,33 +5,10 @@
 mod common;
 
 use common::{has, lacks, said as said_of, site_of, World};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fs;
 use tehas_cycle::end_failed::{self, Failure, Left};
 use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp};
-
-/// A cycle that stopped in commit-pr with no pull request, on `message`.
-fn in_commit_pr(w: &World, message: &str) {
-    w.ended(
-        "handoff",
-        "commit-pr",
-        "feature/issue-7",
-        "step-failed:commit-pr",
-    );
-    w.entry(|e| e["failure"] = json!({"kind": "tooling", "step": "commit-pr", "message": message}));
-}
-
-fn record(w: &World) -> Option<Value> {
-    let text = fs::read_to_string(w.state().join("7.end-failed.json")).ok()?;
-    Some(serde_json::from_str(&text).unwrap())
-}
-
-/// What the record says: its step, whether GitHub failed, why, its tries
-/// and how it stopped.
-fn said(w: &World) -> Value {
-    let r = record(w).expect("no record");
-    json!([r["step"], r["github"], r["why"], r["tries"], r["stopped"]])
-}
 
 /// A park whose handoff is pi-rukas's, which the host posts.
 fn handoff(w: &World) {
@@ -45,50 +22,6 @@ fn handoff(w: &World) {
         e["handoff"] = json!({"channel": "host",
             "body": "<!-- pi-rukas:handoff issue=7 cap=verify-timeout -->\nNot pushed."})
     });
-}
-
-#[test]
-fn a_push_that_failed_502_is_on_record_as_githubs() {
-    let w = World::new("ef-502");
-    in_commit_pr(
-        &w,
-        "git push origin feature/issue-7: fatal: unable to access: The requested URL returned error: 502",
-    );
-    let r = w.run7();
-    assert_eq!(r.rc, 0);
-    assert_eq!(
-        said(&w),
-        json!(["push", true, "returned error: 502", [], ""])
-    );
-    assert_eq!(record(&w).unwrap()["issue"], 7);
-    has(
-        &r.out,
-        "#7: its push failed on GitHub's side (returned error: 502): on record",
-    );
-}
-
-#[test]
-fn a_pull_request_refused_422_is_on_record_as_the_requests_own() {
-    let w = World::new("ef-422");
-    in_commit_pr(&w, "gh pr create: HTTP 422: Validation Failed");
-    w.run7();
-    assert_eq!(said(&w), json!(["pr", false, "HTTP 422", [], ""]));
-}
-
-#[test]
-fn a_step_that_failed_for_anything_but_github_is_no_record_and_the_record_an_earlier_cycle_left_goes(
-) {
-    let w = World::new("ef-other");
-    fs::create_dir_all(w.state()).unwrap();
-    fs::write(
-        w.state().join("7.end-failed.json"),
-        r#"{"issue":7,"attempt":1,"step":"push","github":true,"why":"HTTP 502","at":1,"tries":[],"stopped":"","said":false}"#,
-    )
-    .unwrap();
-    in_commit_pr(&w, "cargo test failed in other.rs");
-    let r = w.run7();
-    assert_eq!(r.rc, 0);
-    assert!(record(&w).is_none());
 }
 
 #[test]

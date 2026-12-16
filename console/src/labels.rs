@@ -189,7 +189,14 @@ pub fn main(given: &[String]) -> u8 {
         return rc;
     }
     let before = ids(&mut |name| node_id(&repo, name));
-    let made = make(&mut *crate::wiring::tickets(&repo, GH, call::GH_BOUND));
+    let mut tickets = match crate::wiring::tickets(&repo, GH, call::GH_BOUND, "labels") {
+        Ok(handle) => handle,
+        Err(why) => {
+            eprintln!("console labels: {why}");
+            return 78;
+        }
+    };
+    let made = make(&mut *tickets);
     let made_at = created(&repo);
     let pinned = pin(
         Path::new(&home),
