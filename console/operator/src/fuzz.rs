@@ -111,26 +111,32 @@ fn sweep(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// The body of the `door_ask` target: the door's ask reader over arbitrary
-/// bytes, fed through the socketpair the door reads on. No bytes make it
-/// panic, and every ask it accepts rides back out through its own writer
-/// and reads again as the same ask: the reader and the writer of the door
-/// agree, and nothing past the ask's limits is ever accepted.
-pub fn door_ask(data: &[u8]) {
+/// The bytes one door read sees: the ask a frame carries, or none when
+/// they are no ask the door takes. The whole input goes out before the
+/// reader starts and the writer closes after it: a short or malformed
+/// frame ends at its end of the stream, as a peer that stopped talking
+/// would. The fuzz body and the corpus law read through here, so the law
+/// judges exactly the read the target runs.
+fn read_one(data: &[u8]) -> Option<tehas_core::plugin::door::Ask> {
     let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
     theirs
         .set_write_timeout(Some(WAIT))
         .expect("a bounded writer");
     let mut ours = ours;
     ours.set_read_timeout(Some(WAIT)).expect("a bounded reader");
-    // The whole input goes out before the reader starts and the writer
-    // closes after it: a short or malformed frame ends at its end of the
-    // stream, as a peer that stopped talking would.
     let _ = theirs.write_all(data);
     drop(theirs);
-    let first = match service::read_ask(&mut ours) {
-        Ok(ask) => ask,
-        Err(_) => return,
+    service::read_ask(&mut ours).ok()
+}
+
+/// The body of the `door_ask` target: the door's ask reader over arbitrary
+/// bytes, fed through the socketpair the door reads on. No bytes make it
+/// panic, and every ask it accepts rides back out through its own writer
+/// and reads again as the same ask: the reader and the writer of the door
+/// agree, and nothing past the ask's limits is ever accepted.
+pub fn door_ask(data: &[u8]) {
+    let Some(first) = read_one(data) else {
+        return;
     };
     // Every accepted ask stands within the door's own caps: nothing past
     // them reads.
@@ -1004,11 +1010,65 @@ mod corpora {
         }
     }
 
+    /// The door's corpus, run as the fuzz body runs it, with the laws a
+    /// corpus of frames the reader refuses would leave untested: a
+    /// majority of the seeds must read as asks (an accepted seed writes
+    /// back as the same bytes, which `door_ask` holds for every seed it
+    /// takes), one accepted seed must carry the script form of the code
+    /// with two files, one must carry modules, and the seed claiming more
+    /// modules than a run could load must be refused. The seeds are
+    /// written by `fuzz/make_corpora.py`.
     #[test]
     fn the_door_ask_corpus_reads_and_writes_the_same_asks() {
-        run("door_ask", door_ask);
+        use tehas_core::plugin::door::{Code, MODULES_MAX};
+        let files = corpus("door_ask");
+        let mut accepted = Vec::new();
+        for file in &files {
+            let bytes = std::fs::read(file)
+                .unwrap_or_else(|why| panic!("{} does not read: {why}", file.display()));
+            door_ask(&bytes);
+            if let Some(ask) = super::read_one(&bytes) {
+                accepted.push(ask);
+            }
+        }
+        assert!(
+            accepted.len() * 2 > files.len(),
+            "the door_ask corpus holds {} accepted seeds of {}: a majority must read as an ask, or the reader is never shown one",
+            accepted.len(),
+            files.len(),
+        );
+        assert!(
+            accepted.iter().any(|ask| matches!(
+                &ask.code,
+                Code::Script { files, .. } if files.len() >= 2
+            )),
+            "no accepted seed carries a script of two files: Code::decode would read no script form",
+        );
+        assert!(
+            accepted.iter().any(|ask| !ask.modules.is_empty()),
+            "no accepted seed carries a module: the ask's modules field would read nowhere",
+        );
+        let over = files
+            .iter()
+            .find(|file| {
+                file.file_name()
+                    .is_some_and(|name| name == "modules-over-cap.bin")
+            })
+            .expect("the door_ask corpus must hold modules-over-cap.bin");
+        let bytes = std::fs::read(over)
+            .unwrap_or_else(|why| panic!("{} does not read: {why}", over.display()));
+        assert!(
+            super::read_one(&bytes).is_none(),
+            "an ask claiming {} modules was accepted",
+            MODULES_MAX + 1,
+        );
     }
 
+    /// The joiner's corpus: the body already holds that an accepted join
+    /// ends with the driver and that the walk answers the same yes or no
+    /// as the join. The seeds reach every refusal shape of the joiner
+    /// and the file-count rule at its boundary; `fuzz/make_corpora.py`
+    /// writes them.
     #[test]
     fn the_link_join_corpus_joins_or_refuses_with_words() {
         run("link_join", link_join);
