@@ -45,8 +45,10 @@
 //! gives a request past its grant. The wire is the upstream's where the
 //! host's settings name one (`egress::config`, 10.4, 10.5): each request
 //! leaves through it on a connection of its own, to an address core
-//! resolved for its name; with none named, the wire sends nothing, and
-//! neither path falls back to the other. A remote answers
+//! resolved for its name; with none named, the direct wire of the
+//! vetted entry dials the origin's host itself, held to the roots
+//! compiled into the binary and never to a refused address
+//! (`egress::direct`), and neither path falls back to the other. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
 //! own origin rule (10.7); with no site named yet, no remote crosses.
 
@@ -75,6 +77,7 @@ use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::config::Config;
 use crate::egress::config::Upstream;
+use crate::egress::{direct, Way};
 use crate::peer;
 
 include!("host/table.rs");
@@ -117,25 +120,12 @@ pub const MAX_LIVE: usize = 8;
 /// caps of part 1.4, kept small until the settings name it).
 const LOG_LIMIT: u64 = 1 << 20;
 
-/// The way out, until the settings give the grant it sends under: a
-/// gate with no origin asks it for nothing, and it sends nothing.
-struct NoWire;
+/// The gate's way out, whichever wire it is: one of the host's two
+/// wires (`egress::Way`), or a wire of the laws' own in the laws that
+/// prove what a request that left the host counts.
+struct Egress(Box<dyn Wire + Send>);
 
-impl Wire for NoWire {
-    fn send(&mut self, _: &Outgoing<'_>) -> Result<Incoming, Fault> {
-        Err(Fault::Unavailable(Sent::No))
-    }
-    fn upstream(&self) -> bool {
-        false
-    }
-}
-
-/// The gate's way out, whichever wire it is: [`NoWire`] in the host
-/// until the settings give the grant it sends under, a wire of the laws'
-/// own in the laws that prove what a request that left the host counts.
-struct Way(Box<dyn Wire + Send>);
-
-impl Wire for Way {
+impl Wire for Egress {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.0.send(out)
     }
@@ -258,7 +248,7 @@ impl Minter for CycleMint {
 /// flight, the files of the write call in flight, the limits of the
 /// instance's memory, and the count of what its log has taken.
 pub struct Data {
-    gate: Gate<Way, Desk>,
+    gate: Gate<Egress, Desk>,
     files: Files,
     limits: StoreLimits,
     /// The bytes the instance's linear memories have grown by, all of
@@ -330,15 +320,16 @@ impl Data {
         table: Option<Arc<Table>>,
         site_hosts: &[String],
         desk: Desk,
-        upstream: Option<&Upstream>,
+        way: Way,
     ) -> Result<Data, String> {
-        // The table's origins are granted. The wire is the upstream's
-        // where the settings name one, and sends nothing where they name
-        // none: no fallback in either direction.
-        let wire = upstream.map_or_else(
-            || Box::new(NoWire) as Box<dyn Wire + Send>,
-            |u| Box::new(u.clone()),
-        );
+        // The table's origins are granted. The way out is the one the
+        // settings gave: the upstream's client where they name an
+        // upstream, the direct wire where they name none. No fallback
+        // in either direction.
+        let wire: Box<dyn Wire + Send> = match way {
+            Way::Upstream(up) => Box::new(up),
+            Way::Direct(direct) => Box::new(direct),
+        };
         Data::with_wire(plugin, instance, Vec::new(), table, wire, site_hosts, desk)
     }
 
@@ -369,7 +360,7 @@ impl Data {
                 repository.as_deref(),
                 grant,
                 limits(),
-                Way(wire),
+                Egress(wire),
                 desk,
             ),
             files: Files::default(),
@@ -920,7 +911,7 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 pub fn instance(
     rt: &Runtime,
     desk: &Desk,
-    upstream: Option<&Upstream>,
+    way: Option<Way>,
 ) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
@@ -928,6 +919,9 @@ pub fn instance(
         .ok_or_else(|| rt.held().unwrap_or("no component").to_string())?;
     let mut linker = Linker::new(&rt.engine);
     link(&mut linker).map_err(|why| why.to_string())?;
+    // Given no way out at all, the pass gets the direct wire of no
+    // entry: it dials nothing, as the pass of a held adapter must.
+    let way = way.unwrap_or_else(|| Way::Direct(direct::Direct::empty()));
     let store = Store::new(
         &rt.engine,
         Data::new(
@@ -936,7 +930,7 @@ pub fn instance(
             rt.table.clone(),
             &rt.site_hosts,
             desk.clone(),
-            upstream,
+            way,
         )?,
     );
     // The adapter host reads no state store: the links and the bot id are
@@ -1030,9 +1024,26 @@ pub fn bind_and_serve_minting(
 /// adapter per connection, or, where the adapter is held, a site that
 /// answers as a host that cannot be reached (10.7).
 pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
-    let upstream = cfg.upstream.clone();
+    // The way out is decided once, by the setting that exists: the
+    // upstream's client where the settings name an upstream, the direct
+    // wire of the release's own entry where they name none. A direct
+    // wire the entry cannot give holds the adapter: every call then
+    // answers as a host that cannot be reached, and no request leaves
+    // on a wire the entry did not build.
+    let way: Result<Way, String> = match cfg.upstream.clone() {
+        Some(up) => Ok(Way::Upstream(up)),
+        None => direct::Direct::from_release(ADAPTER_PLUGIN, DEFAULT_ENTRIES).map(Way::Direct),
+    };
     bind_and_serve_with(cfg, move |desk| {
-        match instance(&rt, desk, upstream.as_ref()) {
+        let way = match &way {
+            Ok(way) => way.clone(),
+            Err(why) => {
+                return Arc::new(Unreached {
+                    why: format!("the adapter is held: {why}"),
+                }) as Arc<dyn p::Site>
+            }
+        };
+        match instance(&rt, desk, Some(way)) {
             Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
             Err(why) => Arc::new(Unreached {
                 why: format!("the adapter is held: {why}"),
@@ -1146,7 +1157,7 @@ mod tests {
     #[test]
     fn the_way_says_upstream_as_its_wire_does() {
         for up in [true, false] {
-            assert_eq!(Way(Box::new(Says(up))).upstream(), up);
+            assert_eq!(Egress(Box::new(Says(up))).upstream(), up);
             let d = Data::with_wire(
                 "p",
                 "i",
@@ -1159,9 +1170,16 @@ mod tests {
             .expect("the data starts");
             assert_eq!(d.gate.wire().upstream(), up);
         }
-        assert!(!NoWire.upstream());
-        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
-            .expect("the data starts");
+        assert!(!direct::Direct::empty().upstream());
+        let d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
         assert!(
             !d.gate.wire().upstream(),
             "the host's own wire sends direct"
@@ -1169,8 +1187,8 @@ mod tests {
     }
 
     /// A host whose settings name an upstream gives each pass a wire to
-    /// it, and one whose settings name none the wire that sends nothing:
-    /// neither falls back to the other.
+    /// it, and one whose settings name none the direct wire of the
+    /// entry: neither falls back to the other.
     #[test]
     fn a_host_with_an_upstream_sends_through_it() {
         let fixtures =
@@ -1194,17 +1212,31 @@ mod tests {
         let up = crate::egress::config::load(&lookup);
         let _ = std::fs::remove_dir_all(&dir);
         let up = up.expect("the upstream loads").expect("an upstream");
-        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), Some(&up))
-            .expect("the data starts");
+        let d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Upstream(up),
+        )
+        .expect("the data starts");
         assert!(
             d.gate.wire().upstream(),
             "the pass sends through the upstream"
         );
-        let d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
-            .expect("the data starts");
+        let d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
         assert!(
             !d.gate.wire().upstream(),
-            "no upstream, the wire sends nothing"
+            "no upstream, the pass gets the direct wire, which dials none of the refused addresses"
         );
     }
 
@@ -1330,7 +1362,14 @@ mod tests {
     /// its own rules.
     #[test]
     fn a_request_without_time_left_inside_the_call_is_answered_unsent() {
-        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
             .expect("the data starts");
         // One second to its end: the margin each hop keeps, so a call
         // this short of its deadline sends nothing. The count is written
@@ -1359,7 +1398,14 @@ mod tests {
     /// call made.
     #[test]
     fn a_failed_growth_takes_back_its_own_bytes_alone() {
-        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
             .expect("the data starts");
         let page = 64 << 10;
         assert!(d.memory_growing(0, 10 * page, None).expect("asked"));
@@ -1387,7 +1433,14 @@ mod tests {
     /// clean as each call enters.
     #[test]
     fn the_count_of_requests_is_the_calls_own() {
-        let mut d = Data::new("p", "i", None, &[], Desk::new(limits().renew), None)
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
             .expect("the data starts");
         d.bounded(At::new(now_secs() + 30), None);
         assert!(wh::Host::request(&mut d, outbound()).is_err());

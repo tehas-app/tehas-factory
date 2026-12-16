@@ -32,7 +32,8 @@ use hyper::body::Bytes;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
-use rustls::AlertDescription;
+use rustls::pki_types::ServerName;
+use rustls::{AlertDescription, ClientConfig};
 use tehas_adapter_api::http::grant::Credential;
 use tehas_adapter_api::http::wire::{dns_name, unservable, Cause, Fault, Incoming, Outgoing, Wire};
 use tehas_ports::Sent;
@@ -78,6 +79,26 @@ const REFUSED: &[&str] = &[
 /// The adapter header name prefixes the wire never sends.
 const REFUSED_PREFIXES: &[&str] = &["proxy-", "tehas-", "x-forwarded-"];
 
+/// One destination of a request, whichever way out it goes: the name
+/// the handshake shows, the port to dial, and the client config that
+/// holds. Both wires build one, so the connection, the handshake, the
+/// one exchange and the answer read are this client's one code.
+pub(crate) struct Dial {
+    pub(crate) name: ServerName<'static>,
+    pub(crate) port: u16,
+    pub(crate) tls: Arc<ClientConfig>,
+}
+
+impl From<&Inner> for Dial {
+    fn from(inner: &Inner) -> Dial {
+        Dial {
+            name: inner.name.clone(),
+            port: inner.port,
+            tls: inner.tls.clone(),
+        }
+    }
+}
+
 /// What the answer said before its body was read: its status and
 /// headers, whether it is gzip, and the address it came from.
 struct Answered {
@@ -96,7 +117,7 @@ impl Wire for Upstream {
         }
         let request = head(inner, out, (inner.clock)())?;
         let addresses = resolved_addresses(inner, out.resolved)?;
-        answered(inner, request, out.deadline, out.answer, addresses)
+        answered(&Dial::from(inner), request, out.deadline, out.answer, addresses)
     }
 
     fn upstream(&self) -> bool {
@@ -107,9 +128,10 @@ impl Wire for Upstream {
 /// One formed request's connection, handshake, one exchange and answer
 /// read to `cap`, on a runtime of its own that drops with it: the gate's
 /// calls go through here, and so does the cycle mint's request of the
-/// upstream (#4421 G2a).
-fn answered(
-    inner: &Inner,
+/// upstream (#4421 G2a). Both wires come through here, each with the
+/// destination it dials.
+pub(crate) fn answered(
+    dial: &Dial,
     request: Request<Full<Bytes>>,
     deadline: Instant,
     cap: u32,
@@ -126,7 +148,7 @@ fn answered(
     let got = rt.block_on(async {
         tokio::time::timeout_at(
             until,
-            exchange(inner, &addresses, request, cap, wrote.clone()),
+            exchange(dial, &addresses, request, cap, wrote.clone()),
         )
         .await
     });
@@ -191,7 +213,7 @@ fn resolved_addresses(
 /// judged and kept in its canonical form, so a `::ffff:` address of four
 /// written in six is dialled as four, and none unspecified, multicast
 /// or broadcast is dialled in either form.
-fn dialed(resolved: &[(String, Vec<IpAddr>)], host: &str) -> Vec<IpAddr> {
+pub(crate) fn dialed(resolved: &[(String, Vec<IpAddr>)], host: &str) -> Vec<IpAddr> {
     resolved
         .iter()
         .find(|(name, _)| name == host)
@@ -245,15 +267,15 @@ mod tests {
 /// The request's connection, its handshake and its one exchange, read to
 /// the answer's cap.
 async fn exchange(
-    inner: &Inner,
+    dial: &Dial,
     addresses: &[IpAddr],
     request: Request<Full<Bytes>>,
     cap: u32,
     wrote: Arc<AtomicBool>,
 ) -> Result<Answered, Fault> {
-    let (tcp, peer) = dial(inner.port, addresses).await?;
-    let tls = TlsConnector::from(inner.tls.clone())
-        .connect(inner.name.clone(), tcp)
+    let (tcp, peer) = dial_at(dial.port, addresses).await?;
+    let tls = TlsConnector::from(dial.tls.clone())
+        .connect(dial.name.clone(), tcp)
         .await
         .map_err(|e| shaken(&e))?;
     // rustls takes a server that picks no protocol: the upstream must.
@@ -352,7 +374,7 @@ async fn exchange(
 
 /// A connection to the first of `addresses` to take one on `port`, each
 /// given at most `CONNECT_MAX`; the call's deadline bounds them all.
-async fn dial(port: u16, addresses: &[IpAddr]) -> Result<(TcpStream, IpAddr), Fault> {
+async fn dial_at(port: u16, addresses: &[IpAddr]) -> Result<(TcpStream, IpAddr), Fault> {
     for &ip in addresses {
         let tried =
             tokio::time::timeout(CONNECT_MAX, TcpStream::connect(SocketAddr::new(ip, port)));
@@ -597,7 +619,7 @@ fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>
 pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fault> {
     let request = mint_head(inner, ask, (inner.clock)())?;
     let addresses = resolved_addresses(inner, ask.resolved)?;
-    answered(inner, request, ask.deadline, ask.answer, addresses)
+    answered(&Dial::from(inner), request, ask.deadline, ask.answer, addresses)
 }
 
 /// The mint's request: the same name, authority, deadline header and
@@ -655,8 +677,9 @@ fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
 }
 
 /// An adapter header's name, as the wire sends it: an RFC 9110 token,
-/// and none of the names the wire keeps for itself.
-fn adapter_header(name: &str) -> Option<HeaderName> {
+/// and none of the names the wire keeps for itself. The direct wire
+/// keeps the gate's headers to the same list (`egress::direct`).
+pub(crate) fn adapter_header(name: &str) -> Option<HeaderName> {
     let token = !name.is_empty()
         && name
             .bytes()
