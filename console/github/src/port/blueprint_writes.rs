@@ -229,10 +229,6 @@ impl BlueprintWrites for GitHub {
             _ => Err(failed),
         }
     }
-
-    fn close(&mut self, _: BlueprintNo, _: bool) -> Did {
-        unsupported()
-    }
 }
 
 impl GitHub {

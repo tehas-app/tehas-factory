@@ -456,12 +456,6 @@ mod tests {
         ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
             panic!("the approval read takes no recent page")
         }
-        fn recently_closed(
-            &mut self,
-            _first: std::num::NonZeroU32,
-        ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::ClosedTicket>> {
-            panic!("the approval read takes no closed page")
-        }
         fn count(&mut self, _filter: &tehas_ports::Filter) -> tehas_ports::Got<u64> {
             panic!("the approval read counts nothing")
         }
@@ -565,19 +559,6 @@ mod tests {
             _bound: tehas_ports::Bound,
         ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Target>> {
             panic!("the approval read asks no targets")
-        }
-        fn members(
-            &mut self,
-            _target: &tehas_ports::TargetId,
-            _bound: tehas_ports::Bound,
-        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketDigest>> {
-            panic!("the approval read asks no target")
-        }
-        fn changed(
-            &mut self,
-            _since: Option<&tehas_ports::ChangeToken>,
-        ) -> tehas_ports::Got<(bool, tehas_ports::ChangeToken)> {
-            panic!("the approval read does not ask what changed")
         }
         fn delta(
             &mut self,

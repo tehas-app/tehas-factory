@@ -43,6 +43,14 @@
 # The npm trees are the build context named npm (sandbox/build.sh passes
 # host/npm as it is installed on the host).
 
+# Where the image takes vipune and oo from: the stage cargo-tools-out below by
+# default, or the context prebuilt-tools, a directory holding the two binaries
+# a release built once and carries in its tarball (libexec/tools; release.yml
+# builds them with this file's cargo-tools-out). sandbox/build.sh sets it when
+# the installed release has them; then the stage that compiles them is not
+# built at all.
+ARG TOOLS_FROM=cargo-tools-out
+
 FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5 AS cargo-tools
 ARG VIPUNE_VERSION
 ARG OO_VERSION
@@ -76,6 +84,13 @@ RUN test -n "$VIPUNE_VERSION" && test -n "$OO_VERSION" \
 # as the sandbox layer's check does; its embeddings are read there.
 RUN db=$(mktemp -d) && /out/bin/vipune version --db-path "$db/v.db" && rm -rf "$db" \
  && /out/bin/oo --help >/dev/null
+
+# The two binaries alone, at the root: what release.yml exports into the
+# tarball, and what the image copies when nothing ready made is given.
+FROM scratch AS cargo-tools-out
+COPY --from=cargo-tools /out/bin/vipune /out/bin/oo /
+
+FROM ${TOOLS_FROM} AS tools
 
 FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
 ARG TEHAS_UID
@@ -162,7 +177,16 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 "https://static.rust-lang.org/rustup/a
  && rm -f /tmp/rustup-init \
  && chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"
 
-COPY --from=cargo-tools /out/bin/vipune /out/bin/oo /usr/local/bin/
+COPY --from=tools /vipune /oo /usr/local/bin/
+# Built here or ready made, they start in this image's distro and answer the
+# versions pinned: one that does not stops the base build rather than the
+# first cycle.
+ARG VIPUNE_VERSION
+ARG OO_VERSION
+RUN db=$(mktemp -d) \
+ && test "$(vipune version --db-path "$db/v.db" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)" = "$VIPUNE_VERSION" \
+ && rm -rf "$db" \
+ && test "$(oo --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)" = "$OO_VERSION"
 
 # Each npm tool from its pinned tree, as bootstrap.sh installs it: the lockfile
 # has to be the file whose sha256 versions.env records, and package.json and the

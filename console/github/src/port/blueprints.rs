@@ -37,8 +37,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use tehas_ports::{
     At, Attachment, AttachmentId, Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, Blueprints,
-    Bound, ChangeToken, Comment, CommentId, Cursor, Depth, Did, Edit, Got, Outcome, Pool, Refusal,
-    TicketDigest, TicketKey, Took, Unread, Whole, Window, Within, ALL_MAX,
+    Bound, Comment, CommentId, Cursor, Depth, Did, Edit, Got, Outcome, Pool, Refusal, TicketDigest,
+    TicketKey, Took, Unread, Whole, Window, Within, ALL_MAX,
 };
 
 /// The comments one page of an issue's comments asks for, the most GitHub
@@ -121,11 +121,6 @@ impl Blueprints for GitHub {
         one(self.body_edits_of(&[no], bound))
     }
 
-    /// `comment_edits_of` of the one id.
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        one(self.comment_edits_of(std::slice::from_ref(id), bound))
-    }
-
     /// One GraphQL question for each `edits::BODIES` numbers, each number
     /// asked once (`edits`).
     fn body_edits_of(
@@ -146,17 +141,6 @@ impl Blueprints for GitHub {
             (_, Some(o)) => Err(o),
             (each, None) => Ok(each),
         }
-    }
-
-    /// One GraphQL question for each `edits::CHUNK` comments, each asked
-    /// once, after a REST read of each comment whose node id no read of
-    /// comments on this handle found (`edits`).
-    fn comment_edits_of(
-        &mut self,
-        ids: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        self.comments_edits(ids, bound)
     }
 
     /// The files `text` links to on GitHub's store, by tehas's one link
@@ -256,10 +240,6 @@ impl Blueprints for GitHub {
     }
 
     fn fetch(&mut self, _: &AttachmentId, _: u64, _: &mut dyn std::io::Write) -> Did {
-        unsupported()
-    }
-
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         unsupported()
     }
 

@@ -830,9 +830,6 @@ impl GhRunner for Unasked {
 #[test]
 fn what_no_caller_asks_yet_is_unsupported_before_any_request() {
     let mut gh = GitHub::new(PROJECT, Box::new(Unasked));
-    let no = Outcome::Refused(Refusal::Unsupported);
-    let id = AccountId::new("101");
-    assert_eq!(gh.account(&id), Err(no));
     assert!(matches!(
         gh.token(Scope::Full),
         Err(Outcome::Refused(Refusal::Unsupported))
@@ -895,14 +892,6 @@ fn a_bot_is_asked_by_its_whole_login_and_never_by_the_bare_slug() {
     assert_eq!(
         by_login("acme-factory[bot]").0,
         account("acme-factory", 932, AccountKind::Bot)
-    );
-    let (mut gh, _) = adapter("none");
-    assert_eq!(gh.is_organisation(&Login::new("tehas-app")), Ok(true));
-    assert_eq!(gh.is_organisation(&Login::new("tehas-app[bot]")), Ok(false));
-    assert_eq!(gh.is_organisation(&Login::new("acme-factory")), Ok(false));
-    assert_eq!(
-        gh.is_organisation(&Login::new("acme-factory[bot]")),
-        Ok(false)
     );
 }
 

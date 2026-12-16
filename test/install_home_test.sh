@@ -88,6 +88,20 @@ t_eq "$([ -f "$other/libexec/setup" ] && echo there)" "there"
 # removes: with the mark there, this is a home it was asked to install under.
 t_contains "$t_out" "removed: $other/docs/gone.md"
 
+t_case "the tools a release carries ready made are installed, and a run without them takes them back"
+mkdir -p "$fixture/libexec/tools"
+for f in vipune oo; do
+  printf '#!/bin/sh\n' >"$fixture/libexec/tools/$f"
+  chmod 755 "$fixture/libexec/tools/$f"
+done
+t_run "TEHAS_HOME='$other' '$install'"
+t_eq "$t_rc" 0
+t_eq "$([ -x "$other/libexec/tools/vipune" ] && [ -x "$other/libexec/tools/oo" ] && echo there)" "there"
+rm -rf "$fixture/libexec/tools"
+t_run "TEHAS_HOME='$other' '$install'"
+t_eq "$t_rc" 0
+t_eq "$([ -e "$other/libexec/tools" ] && echo there)" ""
+
 t_case "a home with a docs/ of its own and no marker is refused"
 # The case the guard is for: a directory that is not tehas's, whose pages this
 # run would have called stale and removed. Neither of the two ways an install of

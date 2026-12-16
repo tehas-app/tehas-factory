@@ -299,10 +299,6 @@ fn tickets(h: &mut dyn p::Tickets, method: &str, a: &Item) -> Answer {
             let (filter, first): (p::Filter, _) = arg(a)?;
             out(&h.recent(&filter, first))
         }
-        "recently-closed" => {
-            let (first,) = arg(a)?;
-            out(&h.recently_closed(first))
-        }
         "count" => {
             let (filter,): (p::Filter,) = arg(a)?;
             out(&h.count(&filter))
@@ -361,14 +357,6 @@ fn tickets(h: &mut dyn p::Tickets, method: &str, a: &Item) -> Answer {
         "targets" => {
             let (bound,) = arg(a)?;
             out(&h.targets(bound))
-        }
-        "members" => {
-            let (target, bound): (p::TargetId, p::Bound) = arg(a)?;
-            out(&h.members(&target, bound))
-        }
-        "changed" => {
-            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
-            out(&p::Tickets::changed(h, since.as_ref()))
         }
         "delta" => {
             let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
@@ -434,17 +422,9 @@ fn ticket_writes(h: &mut dyn p::TicketWrites, method: &str, a: &Item) -> Answer 
             ) = arg(a)?;
             out(&h.edit(&key, title.as_deref(), text.as_deref(), &markers, &since))
         }
-        "reopen" => {
-            let (key,): (p::TicketKey,) = arg(a)?;
-            out(&h.reopen(&key))
-        }
         "set-kind" => {
             let (key, kind): (p::TicketKey, Option<p::Kind>) = arg(a)?;
             out(&h.set_kind(&key, kind.as_ref()))
-        }
-        "set-priority" => {
-            let (key, priority): (p::TicketKey, p::Priority) = arg(a)?;
-            out(&h.set_priority(&key, priority))
         }
         "wait-on" => {
             let (key, on): (p::TicketKey, p::Item) = arg(a)?;
@@ -461,10 +441,6 @@ fn ticket_writes(h: &mut dyn p::TicketWrites, method: &str, a: &Item) -> Answer 
         "add-part" => {
             let (parent, child): (p::TicketKey, p::TicketKey) = arg(a)?;
             out(&h.add_part(&parent, &child))
-        }
-        "remove-part" => {
-            let (parent, child): (p::TicketKey, p::TicketKey) = arg(a)?;
-            out(&h.remove_part(&parent, &child))
         }
         "new-target" => {
             let (title, due): (String, Option<p::At>) = arg(a)?;
@@ -504,10 +480,6 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
             let (no, bound): (p::BlueprintNo, p::Bound) = arg(a)?;
             out(&h.body_edits(no, bound))
         }
-        "comment-edits" => {
-            let (id, bound): (p::CommentId, p::Bound) = arg(a)?;
-            out(&h.comment_edits(&id, bound))
-        }
         "body-edits-of" => {
             let (nos, bound): (Vec<p::BlueprintNo>, p::Bound) = arg(a)?;
             out(&h.body_edits_of(&nos, bound))
@@ -515,10 +487,6 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
         "body-edits-together" => {
             let (nos, bound): (Vec<p::BlueprintNo>, p::Bound) = arg(a)?;
             out(&h.body_edits_together(&nos, bound))
-        }
-        "comment-edits-of" => {
-            let (ids, bound): (Vec<p::CommentId>, p::Bound) = arg(a)?;
-            out(&h.comment_edits_of(&ids, bound))
         }
         "search" => {
             let (words, within, open, first): (String, p::Within, Option<bool>, _) = arg(a)?;
@@ -535,10 +503,6 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
         "fetch" => {
             let (id, limit): (p::AttachmentId, u64) = arg(a)?;
             streamed(|into| h.fetch(&id, limit, into))
-        }
-        "changed" => {
-            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
-            out(&p::Blueprints::changed(h, since.as_ref()))
         }
         "delta" => {
             let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
@@ -573,10 +537,6 @@ fn blueprint_writes(h: &mut dyn p::BlueprintWrites, method: &str, a: &Item) -> A
                 arg(a)?;
             out(&h.edit_comment(&id, &body, &markers, &since))
         }
-        "close" => {
-            let (no, done): (p::BlueprintNo, bool) = arg(a)?;
-            out(&h.close(no, done))
-        }
         _ => blueprints(h, method, a),
     }
 }
@@ -587,10 +547,6 @@ fn code_host(h: &mut dyn p::CodeHost, method: &str, a: &Item) -> Answer {
         "branch" => {
             let (name,): (p::Branch,) = arg(a)?;
             out(&h.branch(&name))
-        }
-        "compare" => {
-            let (base, head): (p::CommitId, p::CommitId) = arg(a)?;
-            out(&h.compare(&base, &head))
         }
         "file" => {
             let (path, at, limit): (p::RepoPath, p::Rev, u64) = arg(a)?;
@@ -673,10 +629,6 @@ fn code_host(h: &mut dyn p::CodeHost, method: &str, a: &Item) -> Answer {
             let (at, limit): (p::CommitId, u64) = arg(a)?;
             streamed(|into| h.archive(&at, limit, into))
         }
-        "changed" => {
-            let (since,): (Option<p::ChangeToken>,) = arg(a)?;
-            out(&p::CodeHost::changed(h, since.as_ref()))
-        }
         "delta" => {
             let (from, bound): (Option<p::Cursor>, p::Bound) = arg(a)?;
             out(&p::CodeHost::delta(h, from.as_ref(), bound))
@@ -739,22 +691,6 @@ fn code_host_writes(
             let (name, at): (p::TagName, p::CommitId) = arg(a)?;
             out(&h.tag(&name, &at))
         }
-        "set-status" => {
-            let (at, status): (p::CommitId, p::Status) = arg(a)?;
-            out(&h.set_status(&at, &status))
-        }
-        "new-release" => {
-            let (new,): (p::NewRelease,) = arg(a)?;
-            out(&h.new_release(&new))
-        }
-        "upload" => {
-            let (release, name, file): (p::ReleaseId, p::FileName, p::Sum) = arg(a)?;
-            out(&h.upload(&release, &name, &file, &Held::of(blobs)))
-        }
-        "publish-release" => {
-            let (release,): (p::ReleaseId,) = arg(a)?;
-            out(&h.publish_release(&release))
-        }
         _ => code_host(h, method, a),
     }
 }
@@ -766,17 +702,9 @@ fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
             let (who,): (p::AccountId,) = arg(a)?;
             out(&h.standing(&who))
         }
-        "account" => {
-            let (who,): (p::AccountId,) = arg(a)?;
-            out(&h.account(&who))
-        }
         "account-by-login" => {
             let (login,): (p::Login,) = arg(a)?;
             out(&h.account_by_login(&login))
-        }
-        "is-organisation" => {
-            let (name,): (p::Login,) = arg(a)?;
-            out(&h.is_organisation(&name))
         }
         "assignable" => {
             let (who,): (p::AccountId,) = arg(a)?;

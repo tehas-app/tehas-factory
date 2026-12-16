@@ -186,7 +186,7 @@ fn the_world_is_tehas_adapter_and_imports_its_type_owner_alone() {
         text.contains(&format!("\npackage {};\n", package())),
         "{text}"
     );
-    assert!(package().ends_with(":adapter@2.0.0"), "{}", package());
+    assert!(package().ends_with(":adapter@3.0.0"), "{}", package());
     assert_eq!(
         block(&text, "world adapter {"),
         "world adapter {\n  import outcome;\n  export site;\n}"
@@ -469,8 +469,8 @@ fn the_ports_board_holds_its_joined_reads_and_the_provided_as_blockers() {
 }
 
 /// The real ports: the code host's `download` and `archive` are sinks,
-/// its `remote` answers the URL alone, and its writes that send files
-/// name them by sum, the bytes read through `blobs`, which the world
+/// its `remote` answers the URL alone, and its write that sends files
+/// names them by sum, the bytes read through `blobs`, which the world
 /// imports last.
 #[test]
 fn the_ports_code_host_streams_as_sinks_and_its_writes_read_blobs() {
@@ -486,15 +486,11 @@ fn the_ports_code_host_streams_as_sinks_and_its_writes_read_blobs() {
         assert!(reads.contains(line), "{line} is not in:\n{reads}");
     }
     let writes = block(&text, "resource code-host-writes {");
-    for line in [
-        "    propose: func(p: proposal) -> result<proposed, applied-proposal-part>;\n",
-        "    upload: func(release: release-id, name: file-name, file: sum) -> result<_, outcome>;\n",
-    ] {
-        assert!(writes.contains(line), "{line} is not in:\n{writes}");
-    }
+    let line = "    propose: func(p: proposal) -> result<proposed, applied-proposal-part>;\n";
+    assert!(writes.contains(line), "{line} is not in:\n{writes}");
     assert_eq!(
         writes.matches(BLOBS_DOCS.lines().next().unwrap()).count(),
-        2
+        1
     );
     assert!(
         text.contains("  import log;\n  import blobs;\n  export site;\n"),
