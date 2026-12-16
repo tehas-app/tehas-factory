@@ -34,7 +34,7 @@ use tehas_adapter_api::lend::Desk;
 use tehas_ports::At;
 
 use super::table_tests::{
-    corpus_reach, given, load, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO,
+    comments, corpus_reach, given, load, loaded, port, rest, rest_table, ENDPOINT, REPO,
 };
 use super::{
     checked_persisted_answer, cut_line, limits, now_secs, read_spans, refused_persisted_answer,
@@ -372,7 +372,7 @@ fn a_connection_of_subissues_with_its_page_window_walks() {
 /// rest route answers as it did before the check, untouched.
 #[test]
 fn a_rest_answer_is_not_walked() {
-    let route = rest("comments.list", "GET", COMMENTS, &[]);
+    let route = rest("comments.list", "GET", comments(), &[]);
     let table = rest_table(&[route]);
     let t = load(&table, None, &corpus_reach(), Some(REPO)).expect("the table loads");
     let foreign = br#"{"user":{"login":"mallory"},"repository":{"nameWithOwner":"other/things"}}"#;
@@ -395,7 +395,7 @@ fn a_rest_answer_is_not_walked() {
         wh::Outbound {
             origin: "api".to_string(),
             method: "GET".to_string(),
-            path: COMMENTS.to_string(),
+            path: comments().to_string(),
             args: Vec::new(),
             query: Vec::new(),
             headers: Vec::new(),

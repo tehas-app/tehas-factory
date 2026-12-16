@@ -9,6 +9,7 @@
 //! when it is loaded, never at a call.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use tehas_adapter_api::http::grant::{Body, Call, Grant, Kind, Operation, Type, Var};
@@ -41,6 +42,35 @@ const ROUTE: &str = include_str!("../../tests/fixtures/persisted-route.json");
 /// beside a table is a copy a law may edit, and the entry's is the one
 /// the load reads.
 const LAWS_OPS: &[u8] = include_bytes!("../../tests/fixtures/laws-operations.json");
+
+/// The path and document shapes the table's laws write into their tables
+/// and reaches: one list keyed by name, beside the table files the host
+/// loads. The instance's words stand as `{%OWNER%}` and `{%REPO%}` until
+/// a read fills them; the holes a caller fills stand as `{%VARS%}`,
+/// `{%SOURCE%}`, `{%METHOD%}` and `{%WRITES%}`.
+const LAWS_PATHS: &str = include_str!("../../tests/fixtures/laws-paths.json");
+
+/// The laws' shape named `key`, the instance's words filled in.
+pub(super) fn laws_doc(key: &str) -> String {
+    laws_shapes()[key]
+        .as_str()
+        .expect("the laws' shapes name the key")
+        .replace("{%OWNER%}", OWNER)
+        .replace("{%REPO%}", REPO_WORD)
+}
+
+/// One plain word of the laws' shapes, unfilled: the laws hold it as
+/// their own text, not the instance's.
+pub(super) fn laws_word(key: &str) -> &'static str {
+    laws_shapes()[key]
+        .as_str()
+        .expect("the laws' shapes name the key")
+}
+
+fn laws_shapes() -> &'static serde_json::Value {
+    static SHAPES: OnceLock<serde_json::Value> = OnceLock::new();
+    SHAPES.get_or_init(|| serde_json::from_str(LAWS_PATHS).expect("the laws' shapes are JSON"))
+}
 
 /// Every operation of the laws' list, by the sha256 the list gives it:
 /// the documents a law's vetted entry holds.
@@ -103,7 +133,7 @@ pub(super) fn corpus_search() -> tehas_ports::Search {
 /// The comment path of the laws, under their root, its id the component
 /// gives: the authored shape the edit writes back.
 pub(super) fn comment_path() -> String {
-    format!("/repos/{{{OWNER}}}/{{{REPO_WORD}}}/issues/comments/{{id}}")
+    laws_doc("comment")
 }
 
 /// The laws' provider: the reach their entry holds for the origin their
@@ -116,6 +146,7 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
     let var = |ty: &str, source: tehas_ports::Source| tehas_ports::Var {
         ty: ty.to_string(),
         source,
+        after: None,
     };
     let keys = |list: &[(&str, &str)]| {
         list.iter()
@@ -125,7 +156,7 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
     tehas_ports::Reach {
         roots: vec![tehas_ports::Root {
             origin: "api".to_string(),
-            path: format!("/repos/{{{OWNER}}}/{{{REPO_WORD}}}"),
+            path: laws_doc("root"),
             barred: vec!["repos".to_string(), "networks".to_string()],
         }],
         locators: vec!["nameWithOwner".to_string()],
@@ -133,7 +164,7 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
             tehas_ports::Exact {
                 origin: "api".to_string(),
                 method: "GET".to_string(),
-                path: "/user/{id}".to_string(),
+                path: laws_doc("account_of_id"),
                 vars: [("id".to_string(), var("bigid", tehas_ports::Source::Adapter))]
                     .into_iter()
                     .collect(),
@@ -145,11 +176,18 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
                     "code-host.account_of_id".to_string(),
                     "code-host.account_of_id_var".to_string(),
                 ],
+                at: None,
+                answer: None,
+                app: None,
+                grants: None,
+                needs: None,
+                pages: None,
+                form: None,
             },
             tehas_ports::Exact {
                 origin: "api".to_string(),
                 method: "GET".to_string(),
-                path: "/users/{who}".to_string(),
+                path: laws_doc("account_of_who"),
                 vars: [(
                     "who".to_string(),
                     var("login", tehas_ports::Source::Adapter),
@@ -164,6 +202,13 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
                     "code-host.account_of_login".to_string(),
                     "code-host.account_of_login_var".to_string(),
                 ],
+                at: None,
+                answer: None,
+                app: None,
+                grants: None,
+                needs: None,
+                pages: None,
+                form: None,
             },
             tehas_ports::Exact {
                 origin: "api".to_string(),
@@ -181,6 +226,13 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
                 credential,
                 search: Some(true),
                 methods: vec!["code-host.delta".to_string()],
+                at: None,
+                answer: None,
+                app: None,
+                grants: None,
+                needs: None,
+                pages: None,
+                form: None,
             },
         ],
         chosen: vec![
@@ -194,7 +246,7 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
             },
             tehas_ports::Chosen {
                 method: "DELETE".to_string(),
-                path: format!("/repos/{{{OWNER}}}/{{{REPO_WORD}}}/items/{{no}}/marks/{{label}}"),
+                path: laws_doc("unmark"),
             },
         ],
         persisted: Some(tehas_ports::Persisted {
@@ -532,7 +584,7 @@ fn a_persisted_route_sends_the_entrys_operation_under_the_persisted_cap() {
     assert!(!r.write && r.idempotent && r.query.is_empty());
     assert!(loaded().persists("api", "POST", ENDPOINT));
     assert!(
-        !loaded().persists("api", "POST", "/repos/acme/widgets/graphql/v1"),
+        !loaded().persists("api", "POST", &laws_doc("persisted_probe")),
         "a path not ending on the document's word is not the document"
     );
     assert!(
@@ -697,9 +749,7 @@ fn a_variable_of_no_source_or_a_source_of_no_variable_is_refused_at_load() {
         "{why}"
     );
     let rest = |vars: &str| {
-        let route = format!(
-            "{{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/repos/{{owner}}/{{repo}}/items/{{item}}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{vars}]}}"
-        );
+        let route = laws_doc("items_get").replace("{%VARS%}", vars);
         table_file(&[route], &[("tickets.item", &["items.get"])])
     };
     let owner = "{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}";
@@ -881,7 +931,7 @@ fn a_repository_named_past_the_first_segment_is_refused() {
 #[test]
 fn the_table_loads_with_no_repository() {
     let route = table_file(
-        &["{\"operation\": \"AccountOfId\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/user/{id}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{\"name\": \"id\", \"ty\": \"bigid\", \"source\": \"adapter\"}]}".to_string()],
+        &[laws_doc("account_of_id_a")],
         &[],
     );
     let t = load(&route, None, &corpus_reach(), None).expect("no instance word, no repository");
@@ -1177,11 +1227,7 @@ fn a_ticket_key_of_no_number_is_refused_where_its_route_binds_no() {
 /// list names the route (H14a).
 #[test]
 fn a_write_item_of_the_adapters_refuses_the_table() {
-    let item = |source: &str| {
-        format!(
-            "{{\"operation\": \"items.close\", \"kind\": \"rest\", \"method\": \"POST\", \"path\": \"/repos/{{owner}}/{{repo}}/items/{{no}}\", \"origin\": \"api\", \"pools\": [\"writes\"], \"credential\": \"none\", \"variables\": [{{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}}, {{\"name\": \"no\", \"ty\": \"number\", \"source\": \"{source}\"}}]}}"
-        )
-    };
+    let item = |source: &str| laws_doc("items_close").replace("{%SOURCE%}", source);
     let write_table = |source: &str| {
         format!(
             "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{\"ticket-writes.close\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"items.close\"]}}}}}}",
@@ -1199,7 +1245,7 @@ fn a_write_item_of_the_adapters_refuses_the_table() {
         "the call's intent fills the item"
     );
     // The chosen route alone may take the component's word in its path.
-    let unmark = "{\"operation\": \"marks.remove\", \"kind\": \"rest\", \"method\": \"DELETE\", \"path\": \"/repos/{owner}/{repo}/items/{no}/marks/{label}\", \"origin\": \"api\", \"pools\": [\"writes\"], \"credential\": \"none\", \"variables\": [{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"no\", \"ty\": \"number\", \"source\": \"intent\"}, {\"name\": \"label\", \"ty\": \"label\", \"source\": \"adapter\"}]}".to_string();
+    let unmark = laws_doc("unmark_doc");
     let table = format!(
         "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{unmark}], \"methods\": {{\"ticket-writes.unmark\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"marks.remove\"]}}}}}}"
     );
@@ -1224,9 +1270,9 @@ fn a_write_item_of_the_adapters_refuses_the_table() {
 #[test]
 fn a_reading_method_with_a_write_refuses_the_table() {
     let write = |method: &str, writes: u32| {
-        format!(
-            "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{{\"operation\": \"items.create\", \"kind\": \"rest\", \"method\": \"POST\", \"path\": \"/repos/{{owner}}/{{repo}}/items\", \"origin\": \"api\", \"pools\": [\"writes\"], \"credential\": \"none\", \"variables\": [{{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}}]}}], \"methods\": {{\"{method}\": {{\"credential\": \"none\", \"writes\": {writes}, \"operations\": [\"items.create\"]}}}}}}"
-        )
+        laws_doc("items_create")
+            .replace("{%METHOD%}", method)
+            .replace("{%WRITES%}", &writes.to_string())
     };
     let why = load(
         &write("tickets.create", 1),
@@ -1264,7 +1310,7 @@ fn a_reading_method_with_a_write_refuses_the_table() {
 /// host, and carries a credential only where the entry gives one (H12).
 #[test]
 fn an_origin_is_the_entrys_own() {
-    let read = "{\"operation\": \"issues.list\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/repos/{owner}/{repo}/issues\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}]}";
+    let read = laws_doc("issues_list");
     let table = |credential: &str| {
         format!(
             "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"{credential}\"}}], \"routes\": [{read}], \"methods\": {{}}}}"
@@ -1381,16 +1427,22 @@ pub(super) fn rest_table(routes: &[String]) -> String {
 }
 
 /// The path of issue 7's comments, under the instance's repository.
-pub(super) const COMMENTS: &str = "/repos/{owner}/{repo}/issues/7/comments";
+pub(super) fn comments() -> &'static str {
+    laws_word("comments_list")
+}
 
 /// The path of comment 9, under the instance's repository. The gate holds
 /// every write of it but the PATCH of the edit call, so a law that tests
 /// a write of its verb and not its path goes elsewhere.
-pub(super) const COMMENT: &str = "/repos/{owner}/{repo}/issues/comments/{id}";
+pub(super) fn comment() -> &'static str {
+    laws_word("comment_edit")
+}
 
 /// The path of issue 7's lock, under the instance's repository: a write
 /// shape the comment rule does not hold.
-pub(super) const LOCK: &str = "/repos/{owner}/{repo}/issues/7/lock";
+pub(super) fn lock() -> &'static str {
+    laws_word("lock")
+}
 
 /// The laws' table of rest writes and reads: a comment posted, edited and
 /// put, the comments read, a comment deleted, a lock put and released,
@@ -1398,12 +1450,12 @@ pub(super) const LOCK: &str = "/repos/{owner}/{repo}/issues/7/lock";
 pub(super) fn writes_table() -> Table {
     let id = ("id", "bigid", "adapter");
     let routes = vec![
-        rest("comments.create", "POST", COMMENTS, &[]),
-        rest_vars("comments.edit", "PATCH", COMMENT, &[], &[id]),
-        rest("lock.put", "PUT", LOCK, &[]),
-        rest("comments.list", "GET", COMMENTS, &[]),
-        rest_vars("comments.delete", "DELETE", COMMENT, &[], &[id]),
-        rest("lock.delete", "DELETE", LOCK, &[]),
+        rest("comments.create", "POST", comments(), &[]),
+        rest_vars("comments.edit", "PATCH", comment(), &[], &[id]),
+        rest("lock.put", "PUT", lock(), &[]),
+        rest("comments.list", "GET", comments(), &[]),
+        rest_vars("comments.delete", "DELETE", comment(), &[], &[id]),
+        rest("lock.delete", "DELETE", lock(), &[]),
         persisted(
             "BoardOnePull",
             &[
@@ -1459,7 +1511,7 @@ fn an_origin_is_granted_the_largest_cap_of_its_routes() {
     let body = |t: &Table| t.origins.iter().find(|o| o.id == "api").map(|o| o.body);
     assert_eq!(body(&writes_table()), Some(Body::Bounded(REST_WRITE_BODY)));
     assert_eq!(body(&loaded()), Some(Body::Bounded(PERSISTED_BODY)));
-    let reads = rest_table(&[rest("comments.list", "GET", COMMENTS, &[])]);
+    let reads = rest_table(&[rest("comments.list", "GET", comments(), &[])]);
     let t = load(&reads, None, &corpus_reach(), Some(REPO)).expect("the table loads");
     assert_eq!(body(&t), Some(Body::None));
 }
@@ -2041,10 +2093,9 @@ fn the_fit_refuses_an_undeclared_variable_on_the_account_read_by_id() {
 /// the row's list is refused: the row is the route the method may send.
 #[test]
 fn an_exact_route_is_refused_outside_its_methods() {
-    let route =
-        "{\"operation\": \"AccountOfId\", \"kind\": \"rest\", \"origin\": \"api\", \"method\": \"GET\", \"path\": \"/user/{id}\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{\"name\": \"id\", \"ty\": \"bigid\", \"source\": \"adapter\"}]}";
+    let route = laws_doc("account_of_id_b");
     let table = table_file(
-        &[route.to_string()],
+        &[route],
         &[("code-host.other", &["AccountOfId"])],
     );
     let why = load(&table, None, &corpus_reach(), Some(REPO)).expect_err("outside the row");

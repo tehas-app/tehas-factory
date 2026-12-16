@@ -169,12 +169,11 @@ const LAWS_OPS: &[u8] = include_bytes!("../fixtures/laws-operations.json");
 /// The route table installed beside the fixture component: one read of
 /// the instance's repository under the laws' reach, of an operation the
 /// laws' list names, and no port method of its own.
-const LAWS_TABLE: &str = r#"{"mapping": 1, "origins": [{"id": "api", "host": "api.example.com", "credential": "none"}], "routes": [{"operation": "BoardOnePull", "kind": "rest", "method": "GET", "path": "/repos/{owner}/{repo}/issues", "origin": "api", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}], "methods": {}}"#;
+const LAWS_TABLE: &str = include_str!("../fixtures/laws-table.json");
 
 /// The reach the laws' entry holds: the one root of the one origin, on
 /// the instance's repository.
-const LAWS_REACH: &str =
-    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}]}"#;
+const LAWS_REACH: &str = include_str!("../fixtures/laws-reach.json");
 
 /// The pin and default entries rewritten to the laws' installed files:
 /// the pin's component sha and the entry's wasm hash become the
@@ -197,7 +196,10 @@ fn laws_release(wasm: &[u8]) -> (String, Vec<u8>) {
     entry["routes_sha256"] = serde_json::json!(routes);
     entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(&sha);
     entry.insert("label".to_string(), serde_json::json!("adapter"));
-    entry.insert("operations".to_string(), laws_ops());
+    entry.insert(
+        "operations".to_string(),
+        serde_json::from_str(&laws_ops()).expect("the laws' list is JSON"),
+    );
     entry.insert(
         "origins".to_string(),
         serde_json::json!([{"id": "api", "host": "api.example.com", "credential": true}]),
@@ -209,9 +211,10 @@ fn laws_release(wasm: &[u8]) -> (String, Vec<u8>) {
     (pin, all.to_string().into_bytes())
 }
 
-/// The laws' whole list, each operation by the sha256 the list gives it:
-/// the documents the entry holds.
-fn laws_ops() -> serde_json::Value {
+/// The laws' whole list as text, each operation by the sha256 the list
+/// gives it: the documents the entry holds, read whole by whoever needs
+/// it as a value.
+fn laws_ops() -> String {
     let all: serde_json::Value = serde_json::from_slice(LAWS_OPS).expect("the laws' list reads");
     let mut map = serde_json::Map::new();
     for op in all["operations"]
@@ -221,7 +224,7 @@ fn laws_ops() -> serde_json::Value {
         let name = op["name"].as_str().expect("an operation names itself");
         map.insert(name.to_string(), op["sha256"].clone());
     }
-    serde_json::Value::Object(map)
+    serde_json::Value::Object(map).to_string()
 }
 
 pub fn bound(n: u32) -> Bound {

@@ -22,7 +22,7 @@ use tehas_ports::{
 
 use super::loaded_tests::{data, Seen};
 use super::sent_tests::common::{bound, full, shim, Kind, C, GRAPHQL};
-use super::table_tests::{all_ops, load_at, provider};
+use super::table_tests::{all_ops, laws_doc, laws_word, load_at, provider};
 use super::Table;
 
 /// The plugin's files, copied byte for byte (the fixture's README).
@@ -95,7 +95,8 @@ where
 /// grant them: the hosts the table asks, which the entry of these laws
 /// grants id for id and host for host (H12). An origin of no credential
 /// asks none.
-pub(super) fn provider_origins(all: &serde_json::Value) -> Vec<tehas_core::plugin::vetted::Origin> {
+pub(super) fn provider_origins(text: &str) -> Vec<tehas_core::plugin::vetted::Origin> {
+    let all = json(text, tehas_core::call::store_failed);
     all["origins"]
         .as_array()
         .expect("a list of origins")
@@ -110,7 +111,7 @@ pub(super) fn provider_origins(all: &serde_json::Value) -> Vec<tehas_core::plugi
 
 /// The origins of the replay's own `routes.json`.
 fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
-    provider_origins(&json(ROUTES, tehas_core::call::store_failed))
+    provider_origins(ROUTES)
 }
 
 /// The reach of the replay laws' entry: the provider's, whose chosen list
@@ -120,7 +121,7 @@ pub(super) fn replay_reach() -> tehas_ports::Reach {
     let mut reach = provider(tehas_ports::Class::None);
     reach.chosen.push(tehas_ports::Chosen {
         method: "PATCH".to_string(),
-        path: "/repos/{owner}/{repo}/labels/{name}".to_string(),
+        path: laws_doc("labels_write"),
     });
     reach
 }
@@ -131,10 +132,11 @@ pub(super) fn replay_reach() -> tehas_ports::Reach {
 /// reads the component's word. That is the one edit the plugin's own file
 /// still owes the load laws, until the pass that re-files it says so;
 /// every other byte stands as the file has it.
-pub(super) fn fix_component_words(all: &mut serde_json::Value) {
+pub(super) fn fix_component_words(text: &str) -> String {
+    let mut all = json(text, tehas_core::call::store_failed);
     let routes = all["routes"].as_array_mut().expect("a list of routes");
     for r in routes {
-        if r["kind"].as_str() == Some("graphql") {
+        if r["kind"].as_str() == Some(laws_word("kind_graphql")) {
             continue;
         }
         if let Some(vars) = r["variables"].as_array_mut() {
@@ -145,13 +147,12 @@ pub(super) fn fix_component_words(all: &mut serde_json::Value) {
             }
         }
     }
+    all.to_string()
 }
 
 /// The replay's `routes.json` as the load laws read it.
-fn replay_routes_text() -> serde_json::Value {
-    let mut all = json(ROUTES, tehas_core::call::store_failed);
-    fix_component_words(&mut all);
-    all
+fn replay_routes_text() -> String {
+    fix_component_words(ROUTES)
 }
 
 /// The plugin's route table with the `methods` of `METHODS` added, and
@@ -168,7 +169,7 @@ fn table(repository: &str) -> Table {
             )
         })
         .collect();
-    let mut routes = replay_routes_text();
+    let mut routes = json(&replay_routes_text(), tehas_core::call::store_failed);
     let top = routes.as_object_mut().expect("the routes are one object");
     let methods = json(
         &format!("{{{}}}", methods.join(", ")),
@@ -773,7 +774,7 @@ fn a_held_call_names_its_reason() {
 /// route, and its request is refused as one off the call's routes.
 #[test]
 fn the_plugin_table_loads_on_the_laws_reach_and_routes_nothing() {
-    let t = load_table(&replay_routes_text().to_string(), "acme/widgets");
+    let t = load_table(&replay_routes_text(), "acme/widgets");
     assert!(t.methods.is_empty(), "no method is routed");
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);
