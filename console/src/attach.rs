@@ -101,25 +101,30 @@ fn empty_manifest(issue: &str) -> String {
     attach::manifest::nothing(issue, "null", false)
 }
 
+/// The issue as the operator's site reads it, as the cycle work path does.
+fn guide(issue: &str, ask: crate::wiring::Settle) -> Option<tehas_ports::Blueprint> {
+    use tehas_ports::{Actor, BlueprintNo, Caller, Depth, Scope};
+    let no = issue.parse::<u64>().ok().and_then(BlueprintNo::new)?;
+    let (home, pin) = crate::wiring::home_pin();
+    let lookup = tehas_core::features::env_lookup;
+    let site = match crate::wiring::settle(&lookup, home.as_deref(), pin, ask) {
+        crate::wiring::Settled::Site(site) => site,
+        _ => return None,
+    };
+    site.blueprints(&Actor::Ours(Scope::Full), Caller::new("attach"))
+        .ok()?
+        .blueprint(no, Depth::Cut { notes: 0 })
+        .ok()
+}
+
 // With no program nothing can be checked, so a text that links a file stops and
 // one that links nothing goes on. Err is why.
-fn gives_nothing(issue: &str, dir: &str) -> Result<(), String> {
+fn gives_nothing(issue: &str, dir: &str, ask: crate::wiring::Settle) -> Result<(), String> {
     let unread = "the issue could not be read for its images";
-    let args = [
-        "api".to_string(),
-        format!("repos/{}/issues/{issue}", var("TEHAS_REPO")),
-    ];
-    let ran = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-    if !ran.ok() {
-        return Err(unread.to_string());
-    }
-    let data = ran.out;
-    let doc: Value = serde_json::from_str(&data).map_err(|_| unread)?;
-    let body = doc.as_object().map(|o| o.get("body"));
-    if !matches!(body, Some(None | Some(Value::Null | Value::String(_)))) {
-        return Err(unread.to_string());
-    }
-    if may_link(&data) {
+    let body = guide(issue, ask)
+        .map(|b| b.body)
+        .ok_or_else(|| unread.to_string())?;
+    if may_link(&body) {
         return Err(NOT_INSTALLED.to_string());
     }
     let manifest = Path::new(dir).join("manifest.json");
@@ -138,7 +143,7 @@ fn gives_nothing(issue: &str, dir: &str) -> Result<(), String> {
 pub fn issue_images(issue: &str, dir: &str, approved: &str) -> Result<(), String> {
     match program() {
         Some(bin) => take(&bin, issue, dir, approved),
-        None => gives_nothing(issue, dir),
+        None => gives_nothing(issue, dir, tehas_ops::operator::operator_site_in),
     }
 }
 
@@ -330,6 +335,47 @@ mod tests {
         let none = br#"{"api":1,"ok":true,"verb":"said","text":null}"#;
         assert_eq!(said_text(none, b""), None);
         assert_eq!(said_text(b"{}\n{}", b""), None);
+    }
+
+    thread_local! {
+        static ATTACH_WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn law_settle(
+        _lookup: &dyn Fn(&str) -> Option<String>,
+        _home: Option<&std::path::Path>,
+        _pin: Result<Option<tehas_ports::ProjectId>, String>,
+    ) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+        let world = ATTACH_WORLD.with(|w| w.borrow().clone());
+        Ok(world.map(|world| {
+            Box::new(tehas_ports::fake::FakeSite::new(&world)) as Box<dyn tehas_ports::Site>
+        }))
+    }
+
+    /// The reading of `gives_nothing` goes to the operator's site: linking a
+    /// file stops on the missing checker, linking nothing goes on, no site
+    /// cannot be read.
+    #[test]
+    fn gives_nothing_reads_the_issue_on_the_operators_site() {
+        let d = tehas_core::testdir::TestDir::new("attach-site-read");
+        let dir = d.join("images").display().to_string();
+        let plant = |body: Option<&str>| {
+            ATTACH_WORLD.with(|w| {
+                *w.borrow_mut() =
+                    body.map(|body| tehas_ports::fake::World::new().blueprint(7, |b| b.body(body)))
+            })
+        };
+        plant(Some("see https://github.com/user-attachments/assets/1"));
+        assert_eq!(
+            gives_nothing("7", &dir, law_settle),
+            Err(NOT_INSTALLED.to_string())
+        );
+        plant(Some("plain text, no links"));
+        assert_eq!(gives_nothing("7", &dir, law_settle), Ok(()));
+        plant(None);
+        let why = gives_nothing("7", &dir, law_settle).err().unwrap();
+        assert!(why.starts_with("the issue could not be read"), "{why}");
     }
 
     const SESSION_TOKEN: &str = "ghs_core_minted_session";
