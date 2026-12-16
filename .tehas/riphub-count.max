@@ -5,11 +5,11 @@
   ".tehas": 88,
   "api": 170,
   "console": 5,
-  "console/adapter": 501,
+  "console/adapter": 2002,
   "console/adapter-api": 104,
   "console/analytics": 18,
   "console/attach": 197,
-  "console/core": 1216,
+  "console/core": 1217,
   "console/cycle": 1922,
   "console/dispatch": 3564,
   "console/github": 7737,
@@ -20,7 +20,7 @@
   "console/plugin": 63,
   "console/plugin-api": 5,
   "console/plugin-gate": 59,
-  "console/ports": 465,
+  "console/ports": 473,
   "console/src": 854,
   "console/store": 111,
   "console/tests": 1170,
@@ -52,7 +52,7 @@
   "host": 3059,
   "name": 9021,
   "path": 1034,
-  "token": 867,
+  "token": 879,
   "total": 22563
  }
 }
