@@ -533,7 +533,7 @@ exec {alive_w}>"$tmp/alive"
 exec {alive_rw}>&-
 rm -f "$tmp/alive"
 watch_gate() { # a job's first step
-  local root=$BASHPID watcher
+  local root=$BASHPID
   (
     exec {alive_w}>&-
     read -r -u "$alive_r" _
@@ -545,9 +545,8 @@ watch_gate() { # a job's first step
   ) </dev/null >/dev/null 2>&1 &
   watcher=$!
   exec {alive_w}>&- {alive_r}<&-
-  # The id goes into the trap now: the local is gone when the job exits.
-  # shellcheck disable=SC2064
-  trap "kill $watcher 2>/dev/null" EXIT
+  # Not a local: the trap reads it when the job exits, after this returns.
+  trap 'kill "$watcher" 2>/dev/null' EXIT
 }
 
 # The workspace's tests run with a TMPDIR of their own, which must be empty
