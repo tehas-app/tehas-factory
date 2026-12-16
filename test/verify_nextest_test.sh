@@ -115,13 +115,13 @@ t_case "a child of a failed step that lost its parent is ended too"
 fresh && touch "$T/on.shell" "$T/on.orphan"
 t_run "$gate --changed"
 t_eq "$t_rc" 1
-t_eq "$(kill -0 "$(cat "$T/orphan")" 2>/dev/null && echo alive)" ""
+t_eq "$(ps -o stat= -p "$(cat "$T/orphan")" | grep -v '^Z' | sed 's/.*/alive/')" "" # a zombie is dead
 
 t_case "a gate killed with its whole process group takes its jobs with it"
 fresh && touch "$T/on.slow" "$T/on.slowshell"
 running() { pgrep -f "^sleep 60$" -u "$(id -u)" -a | while read -r p _; do readlink "/proc/$p/cwd"; done | grep -cF "$tree"; }
 mkdir -p "$T/tmp"
-env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >"$T/killed.out" 2>&1 &
+env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" TEHAS_VERIFY_MEMORY= setsid bash -c "$gate" >"$T/killed.out" 2>&1 &
 gpid=$!
 for _ in $(seq 150); do [ "$(running)" = 2 ] && break; sleep 0.1; done
 t_eq "$(running)" 2
