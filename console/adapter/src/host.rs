@@ -1082,6 +1082,9 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
                     )
                 }
             })?;
+            vetted::default_reach_is_kept(&one.entry).map_err(|why| {
+                format!("the default adapter entry of {} is held: {why}", one.plugin)
+            })?;
             direct::Direct::from_release(&one.plugin, &pin.commit, DEFAULT_ENTRIES)
         })()
         .map(Way::Direct),

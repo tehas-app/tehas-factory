@@ -601,6 +601,22 @@ pub fn policy_is_adapter(policy: &str) -> bool {
     Policy::parse(policy).is_some_and(|p| p.world == WORLD_ADAPTER)
 }
 
+/// Where a default entry names its reach, the reach keeps its own laws
+/// and a persisted document names its operations: what taking the
+/// adapter's entry always asked, kept whole for the reader that filters
+/// by world and pin itself. An entry may name no reach while the table
+/// still holds none: then there is nothing here to keep.
+pub fn default_reach_is_kept(entry: &Entry) -> Result<(), String> {
+    let Some(reach) = entry.reach.as_ref() else {
+        return Ok(());
+    };
+    reach.check().map_err(|why| format!("its reach is refused, {why}"))?;
+    if reach.persisted.is_some() && !entry.operations.as_ref().is_some_and(|o| !o.is_empty()) {
+        return Err("it persists a document with no operations named".to_string());
+    }
+    Ok(())
+}
+
 /// The policy world and version of an entry, one world at one version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
