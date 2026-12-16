@@ -83,7 +83,8 @@ WantedBy'
 # keys. A home outside /home brings the tmpfs line of the template, which the
 # law then reads as a key too.
 mkdir -p "$T/h/tehas/libexec"
-: >"$T/h/tehas/libexec/tehas-adapter"; : >"$T/h/tehas/libexec/tehas-operator"
+: >"$T/h/tehas/libexec/tehas-adapter"
+: >"$T/h/tehas/libexec/tehas-operator"
 chmod +x "$T/h/tehas/libexec/tehas-adapter" "$T/h/tehas/libexec/tehas-operator"
 for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; do
   plugin_var=/var/lib plugin_unit_text "$templates/$name" deadbeef /srv/inst tuser "$T/h" 1000 acme/widget >"$T/$name"
