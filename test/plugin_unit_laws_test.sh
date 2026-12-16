@@ -34,6 +34,7 @@ Description
 Environment
 ExecStart
 Group
+IPAddressDeny
 InaccessiblePaths
 LimitCORE
 LockPersonality
