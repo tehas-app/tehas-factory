@@ -743,7 +743,9 @@ impl World {
             });
         // The evidence of the installed adapter host: the program every
         // release install leaves in the home's libexec
-        // (tehas_core::features::adapter_installed_in).
+        // (tehas_core::features::adapter_installed_in). The directory
+        // makes itself first, as the cycle harness's twin does.
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);
     }
