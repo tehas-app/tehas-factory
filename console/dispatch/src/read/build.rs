@@ -407,7 +407,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // keyword, by number, whatever base it targets. GitHub's own links are
     // kept to the same pull requests.
     if let Some(pulls) = &q.open_pulls {
-        names_from_bodies(&mut s, pulls, &q.open, c);
+        let host = src.code_host.as_deref();
+        names_from_bodies(&mut s, pulls, &q.open, c, host);
     }
     let mut issues = Map::new();
     for o in &q.open {
@@ -1266,13 +1267,22 @@ fn own_pull(p: &Value, c: &Settings) -> bool {
 }
 
 /// Which open pull requests name an open issue with a closing keyword in their
-/// own description, written to `pulls_name` of the snapshot by issue number.
+/// own description, written to `pulls_name` of the snapshot by issue number,
+/// and what the code host's handle says of each named pull request, written
+/// to `pulls_cite` by pull request: where a handle stands, rule 6 takes the
+/// address from it rather than spell it.
 ///
 /// A body is read once per keyword it holds, not once per open issue: a page of
 /// 25 issues over 100 bodies is 2500 matches otherwise, and most descriptions
 /// hold no keyword at all. The nodes are what the page answered: a list of no
 /// shape a rule reads holds nothing, and no issue is held on a body no poll read.
-fn names_from_bodies(s: &mut Value, pulls: &Value, open: &[github::Open], c: &Settings) {
+fn names_from_bodies(
+    s: &mut Value,
+    pulls: &Value,
+    open: &[github::Open],
+    c: &Settings,
+    host: Option<&(dyn tehas_ports::CodeHost + '_)>,
+) {
     let Some(nodes) = pulls.as_array() else {
         return;
     };
@@ -1288,6 +1298,7 @@ fn names_from_bodies(s: &mut Value, pulls: &Value, open: &[github::Open], c: &Se
         })
         .collect();
     let mut names: Map<String, Value> = Map::new();
+    let mut named: BTreeSet<u64> = BTreeSet::new();
     for o in open {
         let hits: Vec<u64> = mentions
             .iter()
@@ -1295,11 +1306,35 @@ fn names_from_bodies(s: &mut Value, pulls: &Value, open: &[github::Open], c: &Se
             .map(|(pr, _)| *pr)
             .collect();
         if !hits.is_empty() {
+            named.extend(hits.iter().copied());
             names.insert(o.number.to_string(), json!(hits));
+        }
+    }
+    // The pull request is a change of the code host: its handle holds the
+    // link the change's own read gives and the text that names it, both made
+    // without a request. A handle that stands nowhere, or one that cannot
+    // link the pull request, writes nothing: rule 6 then spells the address
+    // as it did before the handle carried it.
+    let mut cites: Map<String, Value> = Map::new();
+    if let Some(h) = host {
+        for pr in named {
+            let Some(no) = tehas_ports::ChangeNo::new(pr) else {
+                continue;
+            };
+            let what = tehas_ports::Cite::Change(tehas_ports::Ref::Here(no));
+            if let Some(link) = h.link(&what) {
+                cites.insert(
+                    pr.to_string(),
+                    json!({"link": link.as_str(), "cite": h.cite(&what)}),
+                );
+            }
         }
     }
     if !names.is_empty() {
         s["pulls_name"] = Value::Object(names);
+    }
+    if !cites.is_empty() {
+        s["pulls_cite"] = Value::Object(cites);
     }
 }
 
@@ -1643,7 +1678,7 @@ mod tests {
         assert_eq!(read(Some(handle.as_mut()))["failed"], json!(true));
         assert_eq!(read(None)["failed"], json!(true));
     }
-    use crate::snapshot::{ClosingPr, Snapshot};
+    use crate::snapshot::{ClosingPr, PullCite, Snapshot};
 
     /// What separates two calls in a stub's record: a word of nothing that no
     /// argument of a real gh or store call contains, named once so that neither
@@ -3574,6 +3609,122 @@ esac"#,
             !parsed.pulls_name.contains_key(&23),
             "an issue no body names is absent: {:?}",
             parsed.pulls_name
+        );
+    }
+
+    /// A standing handle answers the address of each named pull request at
+    /// the read: `pulls_cite` carries the link of the change's own read and
+    /// the text the site cites it by, by pull request, and rule 6 gets
+    /// those words instead of spelling an address. They are the handle's:
+    /// the read carries what the same world's handle gives, unchanged.
+    #[test]
+    fn the_named_pull_requests_carry_the_link_and_the_cite_of_their_handle() {
+        use tehas_ports::fake::FakeSite;
+        use tehas_ports::{Actor, Caller, ChangeNo, Cite, Ref, Scope, Site};
+        let w = world();
+        let queue = blocked()
+            .change(90, "feature/other-90", |c| {
+                c.body("Closes #21").author("app/tehas-bot")
+            })
+            .change(91, "feature/other-91", |c| {
+                c.body("Fixes #21 and #22").author("alice")
+            });
+        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        assert_eq!(snap["pulls_name"], json!({"21": [90, 91], "22": [91]}));
+        // The same world through the same port: what the handle answers is
+        // what the snapshot must carry, link and cite alike.
+        let h = FakeSite::new(&queue)
+            .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .expect("the fake opens every handle");
+        let said = |pr: u64| {
+            let what = Cite::Change(Ref::Here(ChangeNo::new(pr).expect("a number")));
+            PullCite {
+                link: h
+                    .link(&what)
+                    .expect("a change of this project links")
+                    .as_str()
+                    .to_string(),
+                cite: h.cite(&what),
+            }
+        };
+        let parsed = Snapshot::parse(&snap);
+        assert_eq!(
+            parsed.pulls_cite[&90],
+            said(90),
+            "the pull request that names #21"
+        );
+        assert_eq!(
+            parsed.pulls_cite[&91],
+            said(91),
+            "the one that names #21 and #22"
+        );
+        assert!(
+            !parsed.pulls_cite.contains_key(&92),
+            "a pull request that names nobody is cited nowhere: {:?}",
+            parsed.pulls_cite
+        );
+    }
+
+    /// Where the wiring made no code host handle, the read names the pull
+    /// requests and cites nothing: rule 6 then spells the address itself,
+    /// the words it had before a handle ever stood beside the read.
+    #[test]
+    fn no_handle_stands_at_the_read_so_no_named_pull_request_is_cited() {
+        let mut s = json!({});
+        let pulls = json!([{"number": 90, "body": "Closes #21",
+            "author": {"login": "alice"}, "isCrossRepository": false,
+            "headRepository": {"nameWithOwner": "acme/widget"}}]);
+        let open = [github::Open {
+            number: 21,
+            labels: Vec::new(),
+            node: json!({}),
+        }];
+        names_from_bodies(&mut s, &pulls, &open, &settings(), None);
+        assert_eq!(
+            s["pulls_name"],
+            json!({"21": [90]}),
+            "the body still names it"
+        );
+        assert_eq!(
+            s.get("pulls_cite"),
+            None,
+            "no handle stood, so nothing is cited"
+        );
+    }
+
+    /// The entries of `pulls_cite` are read the way every other object of
+    /// the snapshot is: an entry of no link or no cite text reads as none,
+    /// never as a link no handle gave, and the rest of the list is kept.
+    #[test]
+    fn the_entries_of_pulls_cite_read_as_the_snapshot_reads_an_object() {
+        let snap = json!({"pulls_cite": {
+            "90": {"link": "https://site.test/acme/widget/pull/90", "cite": "#90"},
+            "91": {"link": "https://site.test/acme/widget/pull/91"},
+            "92": {"cite": "#92"},
+            "x": {"link": "https://site.test/a", "cite": "x"},
+        }});
+        let parsed = Snapshot::parse(&snap);
+        assert_eq!(
+            parsed.pulls_cite[&90],
+            PullCite {
+                link: "https://site.test/acme/widget/pull/90".to_string(),
+                cite: "#90".to_string(),
+            }
+        );
+        assert_eq!(
+            parsed.pulls_cite.get(&91),
+            None,
+            "an entry of no cite text reads as none"
+        );
+        assert_eq!(
+            parsed.pulls_cite.get(&92),
+            None,
+            "an entry of no link reads as none"
+        );
+        assert!(
+            !parsed.pulls_cite.contains_key(&0),
+            "a key of no number cites no pull request: {:?}",
+            parsed.pulls_cite
         );
     }
 
