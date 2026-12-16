@@ -467,13 +467,17 @@ fn the_list_covers_the_code_that_is_installed_and_run() {
 // The console calls the store in its own process (console/ops/src/store.rs).
 // The program stays installed for the shell, the cycle and the dispatcher, so
 // the console names its path only where it asks whether it is there: ready
-// and the absent refusal through store::program, and clean's upkeep check. The
-// update installs the program and never runs it.
+// and the absent refusal through store::program, clean's upkeep check, and
+// the operator's read of the project pin, which asks the installed program
+// `project-pin --show` for the id the served site's handles pin to
+// (console/ops/src/operator.rs, project_pin). The update installs the program
+// and never runs it.
 #[test]
 fn the_console_names_the_store_program_only_to_see_that_it_is_installed() {
     let allowed = [
         r#"console/ops/src/store.rs:    home.join("libexec").join("store")"#,
         r#"console/ops/src/clean.rs:        let bin = self.home.join("libexec").join("store");"#,
+        r#"console/ops/src/operator.rs:    let program = home.join("libexec").join("store");"#,
     ];
     // The tests of console/ops/src/update/programs.rs make the programs a home
     // holds, the store among them, so the lines of its #[cfg(test)] module are
