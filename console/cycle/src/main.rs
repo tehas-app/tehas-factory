@@ -608,8 +608,8 @@ fn ports_start(home: &Path) {
 
 /// Whether the verb's preflight kept the operator's site, which then serves
 /// its ports and the start holds no app GH_TOKEN. The cycle token is still
-/// minted and the finish still finds gh. The attach fetch runs with no token,
-/// a named limit until it moves to the ports.
+/// minted. The attach fetch runs with no token, a named limit until it moves
+/// to the ports.
 fn served() -> bool {
     OPERATOR.lock().unwrap().is_some()
 }
@@ -644,14 +644,13 @@ fn writes(
     Ok(writes)
 }
 
-/// The host a finish run asks, from a `PATH` value: the two lookups decide
-/// on whether the preflight kept the operator's site. Where it did, the
-/// finish builds its host and asks its ports with the tool not on the path,
-/// and a call that names the tool is refused by the host itself; the push
-/// keeps the host's git credential either way. Where it did not, both
-/// lookups and every run stay as they are.
+/// The host a finish run asks, from a `PATH` value: git is the one lookup,
+/// whatever the preflight kept. The tool of the command line client is
+/// wanted nowhere: the preflight's site answers the rest through the ports,
+/// and a call that names the tool is refused by the host itself. The push
+/// keeps the host's git credential.
 fn finish_host(path: &str) -> Result<finish::Live, String> {
-    finish::Live::on_path(path, served())
+    finish::Live::on_path(path)
 }
 
 /// What a finish asks of the code host, from the operator's site acting as
@@ -1561,9 +1560,10 @@ mod tests {
         bin.display().to_string()
     }
 
-    /// The finish's host follows the verb's preflight: served, the lookups
-    /// build it with the tool not on the path; direct, they refuse the run
-    /// before it begins, as they do today.
+    /// The finish's host and its ports follow the verb's preflight: served,
+    /// the host is built with the tool not on the path and the ports give
+    /// their handles; with no site kept the host still builds, the tool
+    /// wanted nowhere, and it is the ports that refuse the run.
     #[test]
     fn the_finish_host_follows_the_verb_preflight() {
         let _serial = ADAPTER_TEST.lock().unwrap();
@@ -1578,25 +1578,30 @@ mod tests {
             .expect("the operator answers");
         assert!(super::served());
         super::finish_host(&path).expect("served, the finish builds its host without the tool");
-        // Direct: the lookup refuses the run before it begins, as today.
+        super::finish_ports(&home, accounts()).expect("served, the finish gets its handles");
+        // With no site kept the host still builds: the tool is wanted
+        // nowhere. The ports are what stops the run, refused closed.
         clear();
-        let why = super::finish_host(&path).expect_err("direct, the tool is wanted");
-        assert!(why.contains("gh is not on PATH"), "{why}");
+        super::finish_host(&path).expect("the host builds with no site kept");
+        let Err(e) = super::finish_ports(&home, accounts()) else {
+            panic!("a finish over no kept site opened a handle");
+        };
+        assert_eq!(e.line(), "refused: not supported here");
         clear();
         drop(served);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The host the finish built served without the tool still refuses a
-    /// call that names it, in the words the host has always used for a tool
-    /// that is not there. The name of the tool comes from its one owner, as
-    /// every caller takes it.
+    /// The host the finish built without the tool refuses a call that names
+    /// it, in the words the host has always used for a tool that is not
+    /// there. The name of the tool comes from its one owner, as every caller
+    /// takes it.
     #[test]
     fn a_served_host_built_without_the_tool_refuses_a_call_that_names_it() {
         let dir = temp("served-no-tool-call");
-        let mut host = super::finish::Live::on_path(&toolless_path(&dir), true)
-            .expect("served, the tool's absence is no refusal");
+        let mut host = super::finish::Live::on_path(&toolless_path(&dir))
+            .expect("the tool's absence is no refusal");
         let d = super::finish::Host::run(&mut host, tehas_github::host_gh(), &[], &dir);
         assert!(!d.ok(), "{d:?}");
         assert!(d.err.contains("gh is not on PATH"), "{}", d.err);

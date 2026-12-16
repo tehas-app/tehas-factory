@@ -132,6 +132,16 @@
 # chain run of another repository reads the adapter's default entries and
 # the blessed list from a release alone.
 #
+# The tag gate of the RipHub plan reads the rest of the head's tree before
+# it tags, by the stage it has chosen: a beta, a release candidate and a
+# final are refused without the fixture proof .tehas/riphub-neutral.proof
+# and without a live ledger with a day on every row
+# (.tehas/riphub-live-ledger.tsv); a release candidate and a final are
+# refused further while the built-in code host crate still stands among the
+# members of the console workspace, while .tehas/riphub-count.max is
+# absent, or while .tehas/riphub-red.list holds a row. An alpha carries no
+# extra refusal, and a dry run checks the same head.
+#
 # Exit: 0 tagged, or the head already carries the newest tag; 1 git, the
 #       remote, GitHub or docker failed, the newest tag is not on the branch,
 #       CHANGELOG.md has no Changes or no Adopter action for the release,
@@ -143,7 +153,8 @@
 #       has no live upstream issue and pull request, a pinned tool could not be
 #       moved, the fragments could not be collected, or the gate failed, or
 #       no green release gate came within the bound, or --pre names a stage
-#       before one already out for that version;
+#       before one already out for that version, or a head that does not
+#       hold the release measures of the RipHub plan for its stage;
 #       2 nothing tagged: a pull request, named on stderr, removes polyfills,
 #       collects the changelog fragments or names the release's section, or
 #       moves the pinned tools first;
