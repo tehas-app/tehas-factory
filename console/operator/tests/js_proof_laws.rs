@@ -69,15 +69,24 @@ fn probe_bytes() -> &'static [u8] {
     })
 }
 
-/// The door's answer to one run of `bytes` under `plugin`.
-fn ask(service: &Service, plugin: &str, bytes: &[u8]) -> (Answer, Duration) {
-    let ask = Ask::new(
+/// The door's answer to one run of `bytes` under `plugin`, its timing,
+/// and the record of the entry the door stored for them, if any: the
+/// next ask of the same bytes must carry it, or the entry is dropped
+/// and compiled again (H5).
+fn ask(
+    service: &Service,
+    plugin: &str,
+    bytes: &[u8],
+    record: Option<door::CacheEntry>,
+) -> (Answer, Duration, Option<door::CacheEntry>) {
+    let mut ask = Ask::new(
         plugin.to_string(),
         Vec::new(),
         30_000,
         json!({"trigger": "proof"}).to_string(),
         Code::Component(bytes.to_vec()),
     );
+    ask.cache = record;
     let (mut ours, mut theirs) = UnixStream::pair().expect("the ask's connection");
     let (gift, _calls) = UnixStream::pair().expect("the run's channel");
     let at = Instant::now();
@@ -86,12 +95,28 @@ fn ask(service: &Service, plugin: &str, bytes: &[u8]) -> (Answer, Duration) {
         // The bound carries the cold compile of the probe, which on a
         // loaded dev build of this size runs past ten minutes; the
         // proof asks twice and the second ask is the cache's own.
-        match door::ask(&mut ours, &ask, &gift, Duration::from_secs(900)) {
-            Ok(bytes) => Answer::Returned(bytes),
+        match door::ask_receipt_at(
+            &mut ours,
+            &ask,
+            &gift,
+            Duration::from_secs(900),
+            door::COMPONENT_MAX,
+        ) {
+            Ok(receipt) => match receipt.entry {
+                Some(entry) => Answer::Stored {
+                    returned: receipt.bytes,
+                    entry,
+                },
+                None => Answer::Returned(receipt.bytes),
+            },
             Err(stopped) => Answer::of(&stopped),
         }
     });
-    (answer, at.elapsed())
+    let stored = match &answer {
+        Answer::Stored { entry, .. } => Some(entry.clone()),
+        _ => None,
+    };
+    (answer, at.elapsed(), stored)
 }
 
 #[test]
@@ -110,9 +135,13 @@ fn the_componentize_js_probe_answers_through_the_door() {
         })
         .unwrap_or_default();
     let before = service.compiles();
-    let (first, t_first) = ask(service, "js-proof", bytes);
-    let (second, t_second) = ask(service, "js-proof", bytes);
+    let (first, t_first, record) = ask(service, "js-proof", bytes, None);
+    let (second, t_second, _) = ask(service, "js-proof", bytes, record.clone());
     let after = service.compiles();
+    assert!(
+        record.is_some(),
+        "the storing ask reported no entry to carry"
+    );
     eprintln!(
         "PROOF {name}: first ask {t_first:?} answer {first:?}\n\
          PROOF {name}: second ask {t_second:?} answer {second:?}, compiles {before}->{after}"

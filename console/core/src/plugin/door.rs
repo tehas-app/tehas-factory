@@ -352,6 +352,13 @@ pub struct Ask {
     /// `run.module` runs only a program carried here. A compiled
     /// component's ask carries none: a component loads no other module.
     pub modules: Vec<ModuleBytes>,
+    /// The record of this component's cache entry, which core keeps
+    /// where the operator's user cannot write (H5). The operator checks
+    /// the entry's bytes against it before it deserializes; no record,
+    /// or an entry that does not match its record, is dropped and the
+    /// component is compiled again from the audited bytes. An ask of
+    /// JavaScript carries none: only a compiled component has an entry.
+    pub cache: Option<CacheEntry>,
 }
 
 /// One core module the ask carries: the name the manifest gives it, and
@@ -367,6 +374,68 @@ pub struct ModuleBytes {
     /// The module's bytes: [`MODULE_BYTES_MAX`] at most, and the ask's
     /// modules together the ask's component cap at most.
     pub bytes: Vec<u8>,
+}
+
+/// The record of one compile the operator's cache kept (spec 10.8 H5):
+/// the entry's name in the operator's cache, and the sha256 of the
+/// entry's bytes. The operator reports it in its answer when it stores
+/// a new entry; core keeps the record where the operator's user cannot
+/// write, and carries it on the next ask of the same bytes so the
+/// operator can check the entry against it before it deserializes. A
+/// shape beyond these two texts is no record: the door's decoder
+/// refuses it, and an entry the record does not vouch for is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheEntry {
+    /// The entry's name: the sha256 of the audited bytes, the engine's
+    /// compatibility tag, and the `.cwasm` ending, as
+    /// `tehas_operator::compile` writes it.
+    pub name: String,
+    /// The sha256 of the entry's bytes, sixty-four lowercase hex.
+    pub sha256: String,
+}
+
+/// The longest entry name the wire carries: the name itself is
+/// sixty-four hex, a dash, sixteen hex and `.cwasm`; the bound leaves
+/// room for a longer compatibility tag should the engine's grow.
+pub const ENTRY_NAME_MAX: usize = 256;
+
+/// The length of a sha256 in hex text.
+pub const SHA256_HEX: usize = 64;
+
+/// Whether `text` is exactly `len` lowercase hex digits.
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// Whether `name` is the shape of a cache entry's name: sixty-four
+/// lowercase hex, a dash, sixteen lowercase hex, and `.cwasm`.
+pub fn entry_shape(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() == 87
+        && is_hex(&name[..64], 64)
+        && b[64] == b'-'
+        && is_hex(&name[65..81], 16)
+        && &name[81..] == ".cwasm"
+}
+
+/// Whether `text` reads as the sha256 of an entry's bytes.
+pub fn sha_shape(text: &str) -> bool {
+    is_hex(text, SHA256_HEX)
+}
+
+/// What the asker got back from one ask: the run's answer bytes, and
+/// the record of a compile the door newly stored, if the answer named
+/// one (H5): the asker's reader records it where the operator's user
+/// cannot write, and the next ask of these bytes carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    /// The bytes the run returned.
+    pub bytes: Vec<u8>,
+    /// The entry the door says it newly stored, or none.
+    pub entry: Option<CacheEntry>,
 }
 
 /// The code of one run.
@@ -468,6 +537,7 @@ impl Ask {
             given: None,
             code: code.into(),
             modules: Vec::new(),
+            cache: None,
         }
     }
 
@@ -518,6 +588,15 @@ impl Ask {
             bounded32(&mut body, &module.bytes, MODULE_BYTES_MAX.min(left))?;
             left -= module.bytes.len();
         }
+        // The record of this entry, when core has one (H5). It rides
+        // behind the modules, and a frame without it reads as "no
+        // record": the field is added at the tail, so the shape every
+        // asker wrote before it stands decodes as it did.
+        if let Some(entry) = &self.cache {
+            body.push(1);
+            bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+            bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+        }
         // The body's own bound is the door's reading bound: the code and
         // the modules, each held to the cap, always fit it, so a frame
         // that passes the parts' bounds passes this one too.
@@ -563,6 +642,25 @@ impl Ask {
             left -= bytes.len();
             modules.push(ModuleBytes { name, bytes });
         }
+        // The record behind the modules, when the asker has one: its
+        // shapes are the wire's own, and a record of another shape is
+        // no ask. A body that ends at the modules is the old shape and
+        // reads as no record.
+        let cache = if r.at_end() {
+            None
+        } else {
+            match r.u8()? {
+                1 => {
+                    let name = r.text(ENTRY_NAME_MAX)?;
+                    let sha256 = r.text(SHA256_HEX)?;
+                    if !entry_shape(&name) || !sha_shape(&sha256) {
+                        return Err(DOOR_REFUSALS[0]);
+                    }
+                    Some(CacheEntry { name, sha256 })
+                }
+                _ => return Err(DOOR_REFUSALS[0]),
+            }
+        };
         if !r.at_end() {
             return Err(DOOR_REFUSALS[0]);
         }
@@ -579,6 +677,7 @@ impl Ask {
             given,
             code,
             modules,
+            cache,
         })
     }
 }
@@ -590,6 +689,16 @@ impl Ask {
 pub enum Answer {
     /// The run returned these bytes.
     Returned(Vec<u8>),
+    /// The run returned these bytes, and the door says it kept a new
+    /// compile in its cache (spec 10.8 H5): the entry's name and the
+    /// sha256 of its bytes. The asker's reader records the entry where
+    /// the operator's user cannot write; the next ask of these bytes
+    /// carries it, and the door checks its entry against it before it
+    /// deserializes.
+    Stored {
+        returned: Vec<u8>,
+        entry: CacheEntry,
+    },
     /// The peer is not the instance's. The reason is one of `REFUSALS`.
     Peer(&'static str),
     /// The door never took the ask. The reason is one of `DOOR_REFUSALS`.
@@ -627,6 +736,12 @@ impl Answer {
                 body.push(0);
                 bounded32(&mut body, bytes, ANSWER_MAX_BYTES)?;
             }
+            Answer::Stored { returned, entry } => {
+                body.push(6);
+                bounded32(&mut body, returned, ANSWER_MAX_BYTES)?;
+                bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+                bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+            }
             Answer::Peer(why) => {
                 body.push(1);
                 body.push(index(&REFUSALS, why)?);
@@ -657,6 +772,18 @@ impl Answer {
         let mut r = Reader::new(body);
         let answer = match r.u8()? {
             0 => Answer::Returned(r.bytes(ANSWER_MAX_BYTES)?),
+            6 => {
+                let returned = r.bytes(ANSWER_MAX_BYTES)?;
+                let name = r.text(ENTRY_NAME_MAX)?;
+                let sha256 = r.text(SHA256_HEX)?;
+                if !entry_shape(&name) || !sha_shape(&sha256) {
+                    return Err(DOOR_REFUSALS[0]);
+                }
+                Answer::Stored {
+                    returned,
+                    entry: CacheEntry { name, sha256 },
+                }
+            }
             1 => Answer::Peer(r.at(&REFUSALS)?),
             2 => Answer::Refused(r.at(&DOOR_REFUSALS)?),
             3 => Answer::Full,
@@ -1018,9 +1145,13 @@ pub fn gate_of(answer: Result<&[u8], &Stopped>) -> Gated {
 /// The door's own answer of one ask, for the asker: mapped from the
 /// door's frame to the asker's endings. The one mapping, kept here where
 /// the asker reads, so no caller shapes the hold on its own.
-fn mapped(answer: Answer) -> Result<Vec<u8>, Stopped> {
+fn mapped(answer: Answer) -> Result<Receipt, Stopped> {
     match answer {
-        Answer::Returned(bytes) => Ok(bytes),
+        Answer::Returned(bytes) => Ok(Receipt { bytes, entry: None }),
+        Answer::Stored { returned, entry } => Ok(Receipt {
+            bytes: returned,
+            entry: Some(entry),
+        }),
         Answer::Peer(why) => Err(Stopped::Peer(why)),
         Answer::Refused(why) => Err(Stopped::Refused(why)),
         Answer::Full => Err(Stopped::Ended(Ended::Full)),
@@ -1054,7 +1185,8 @@ pub fn ask(
 
 /// [`ask`] with the asker's component cap: the cap the setting names, so
 /// the frame the asker writes is the frame the door of the same instance
-/// reads.
+/// reads. The door's report of a newly stored entry, if any, is dropped:
+/// an asker that keeps records asks with [`ask_receipt_at`].
 pub fn ask_at(
     stream: &mut UnixStream,
     a: &Ask,
@@ -1062,6 +1194,20 @@ pub fn ask_at(
     limit: Duration,
     component_max: usize,
 ) -> Result<Vec<u8>, Stopped> {
+    ask_receipt_at(stream, a, channel, limit, component_max).map(|r| r.bytes)
+}
+
+/// [`ask_at`] keeping the door's report: the answer's bytes and the
+/// record of a compile the door newly stored, if its answer named one.
+/// The asker records it where the operator's user cannot write, and the
+/// next ask of these bytes carries it (H5).
+pub fn ask_receipt_at(
+    stream: &mut UnixStream,
+    a: &Ask,
+    channel: &UnixStream,
+    limit: Duration,
+    component_max: usize,
+) -> Result<Receipt, Stopped> {
     let deadline = Instant::now() + limit;
     stream
         .set_read_timeout(Some(limit))
@@ -1114,10 +1260,10 @@ pub fn ask_at(
 #[cfg(test)]
 mod tests {
     use super::{
-        ask, component_max_of, connect, door_sock_path, gate_of, read_answer, read_head, write_ask,
-        Answer, Ask, Bad, Cause, Code, Ended, ModuleBytes, Stopped, BODY_MAX, COMPONENT_MAX,
-        COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, HEAD_LEN, KIND_ASK, MODULES_MAX,
-        MODULE_BYTES_MAX, REFUSALS,
+        ask, ask_receipt_at, component_max_of, connect, door_sock_path, entry_shape, gate_of,
+        read_answer, read_head, sha_shape, write_ask, Answer, Ask, Bad, CacheEntry, Cause, Code,
+        Ended, ModuleBytes, Stopped, BODY_MAX, COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS,
+        DOOR_SOCKET, HEAD_LEN, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -1578,6 +1724,122 @@ mod tests {
         let back = gate_of(Ok(br#"{"api":1,"answer":"allow"}"#));
         assert_eq!(back, Gated::Allow, "an answer that came back is read whole");
         assert!(!back.holds(), "an allow does not hold the act");
+    }
+
+    /// A record of a stored entry rides the ask whole, and the shape
+    /// without one still reads as no record (H5, expand before
+    /// contract): the frame an asker wrote before the record stood is
+    /// read as it was.
+    #[test]
+    fn an_ask_carries_its_record_and_the_old_shape_still_reads() {
+        let mut a = law_ask(11);
+        a.cache = Some(CacheEntry {
+            name: entry_name(),
+            sha256: "b".repeat(64),
+        });
+        let frame = a.encode().expect("an ask with a record frames");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask reads back");
+        assert_eq!(back.cache, a.cache, "the record rode wrong");
+        // The old shape: no trailing byte at all. The record stands
+        // behind the modules, so what a former asker wrote simply ends
+        // at the module count and reads as no record.
+        let plain = law_ask(11);
+        let frame = plain.encode().expect("an ask without a record frames");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the old shape still reads");
+        assert_eq!(back.cache, None, "an absent record read as one");
+    }
+
+    /// A record of a shape the wire does not name is refused on the way
+    /// in: a name that is no entry's, and a sha of other than sixty-four
+    /// lowercase hex, are no record and no ask.
+    #[test]
+    fn a_record_of_another_shape_is_refused() {
+        let text = |s: &str| -> Vec<u8> {
+            let mut out = (s.len() as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(s.as_bytes());
+            out
+        };
+        let body_of = |name: &str, sha: &str| -> Vec<u8> {
+            let mut body = law_ask(1).encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+            body.push(1);
+            body.extend_from_slice(&text(name));
+            body.extend_from_slice(&text(sha));
+            body
+        };
+        assert_eq!(
+            Ask::decode(&body_of(&entry_name(), &"b".repeat(64)))
+                .expect("a whole record reads")
+                .cache
+                .expect("the record reads back")
+                .name,
+            entry_name()
+        );
+        assert!(
+            Ask::decode(&body_of("nope.cwasm", &"b".repeat(64))).is_err(),
+            "a name of no entry's shape was taken"
+        );
+        assert!(
+            Ask::decode(&body_of(&entry_name(), &"B".repeat(64))).is_err(),
+            "uppercase hex read as a sha"
+        );
+        assert!(
+            Ask::decode(&body_of(&entry_name(), &"b".repeat(63))).is_err(),
+            "a short sha read as one"
+        );
+    }
+
+    /// The door's report of a newly stored entry rides the answer whole
+    /// and comes back to the asker's reader: `ask_receipt_at` keeps the
+    /// entry the door named, and the plain reader of the same frame sees
+    /// the run's bytes (H5).
+    #[test]
+    fn the_doors_report_of_a_stored_entry_reaches_the_asks_reader() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let entry = CacheEntry {
+            name: entry_name(),
+            sha256: "c".repeat(64),
+        };
+        let frame = Answer::Stored {
+            returned: b"allow".to_vec(),
+            entry: entry.clone(),
+        }
+        .encode(42, 1)
+        .expect("a stored answer frames");
+        door_end.write_all(&frame).expect("the answer goes out");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let receipt = ask_receipt_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(10),
+            COMPONENT_MAX,
+        )
+        .expect("the ask got its answer");
+        assert_eq!(receipt.bytes, b"allow", "the run's bytes came back");
+        assert_eq!(receipt.entry, Some(entry), "the report was lost");
+    }
+
+    /// The two shapes the record vouches for, tested at their owner: an
+    /// entry's name and a sha's hex, and nothing beside them.
+    #[test]
+    fn the_record_shapes_are_theirs_alone() {
+        assert!(entry_shape(&entry_name()));
+        assert!(
+            !entry_shape(&entry_name().to_uppercase()),
+            "hex must be lowercase"
+        );
+        assert!(!entry_shape(&entry_name().replace('-', "_")));
+        assert!(!entry_shape(&entry_name().replace(".cwasm", ".wat")));
+        assert!(sha_shape(&"0".repeat(64)));
+        assert!(!sha_shape(&"0".repeat(65)));
+        assert!(!sha_shape(""));
+    }
+
+    /// The name of a law's own entry: sixty-four hex, the compatibility
+    /// tag's sixteen hex, and the ending, as `compile` writes it.
+    fn entry_name() -> String {
+        format!("{}-{:016x}.cwasm", "a".repeat(64), 0xabcd_u64)
     }
 
     /// The door names its socket once, so the asker and the unit cannot

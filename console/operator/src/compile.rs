@@ -10,12 +10,21 @@
 //! stand: deserializing precompiled bytes can run arbitrary code, so
 //! what is deserialized here is only ever a file this module itself
 //! wrote, from bytes that passed the door's audit, with this operator's
-//! own engine. A `.cwasm` from a plugin is never read: a dist module is
-//! refused at vetting (part 3), and the cache's directory is the
-//! operator's own, standing at 0700 under its data. A cache file that
-//! has been cut, corrupted or replaced by any hand fails to deserialize,
-//! and its ask is answered the old way: compiled afresh from the audited
-//! bytes, which the operator only reads, and rewritten.
+//! own engine — and only when the ask's record vouches for it. A
+//! `.cwasm` from a plugin is never read: a dist module is refused at
+//! vetting (part 3), and the cache's directory is the operator's own,
+//! standing at 0700 under its data. The directory alone is not the
+//! check: the operator's unit gives its user write there and keeps the
+//! program read-only, so a hand with code execution as the operator's
+//! user can plant a file in the cache without touching the program.
+//! The record is the check: when this module stores an entry its ask
+//! answers with the entry's name and its bytes' sha256, core keeps the
+//! record where the operator's user cannot write, and every later ask
+//! of those bytes carries it. An entry is deserialized only when its
+//! bytes match the record it carries; a mismatch, or an entry standing
+//! with no record at all, is deleted and the ask is answered the way
+//! it was before the cache: compiled afresh from the audited bytes,
+//! which the operator only reads, and rewritten.
 //!
 //! Entries are written atomically, a temp file renamed into place, and
 //! the cache as a whole is held to [`CACHE_MAX`] bytes: the oldest
@@ -29,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
+use tehas_core::plugin::door;
 use tehas_core::sum::sha256_hex;
 use wasmtime::component::Component;
 use wasmtime::Engine;
@@ -84,14 +94,36 @@ impl Cache {
     }
 
     /// The component of these audited bytes: the cached compile when the
-    /// cache holds it and it reads, a fresh compile otherwise, kept for
-    /// the next ask of the same bytes. `bytes` are the ask's component,
-    /// which the caller has audited; they are the only bytes ever
-    /// compiled or deserialized here.
-    pub(crate) fn component(&self, engine: &Engine, bytes: &[u8]) -> Result<Component, String> {
+    /// cache holds it, its bytes match the record the ask carries, and it
+    /// deserializes; a fresh compile otherwise, kept for the next ask of
+    /// the same bytes. `bytes` are the ask's component, which the caller
+    /// has audited; they are the only bytes ever compiled or deserialized
+    /// here. `record` is what core keeps of the entry (H5): no record, a
+    /// record of another name, or bytes that do not match it, and the
+    /// entry is deleted and the bytes compiled afresh. When this call
+    /// stores a new entry it answers with its record, so the ask can
+    /// carry it to core: the second half of the pair.
+    pub(crate) fn component(
+        &self,
+        engine: &Engine,
+        bytes: &[u8],
+        record: Option<&door::CacheEntry>,
+    ) -> Result<(Component, Option<door::CacheEntry>), String> {
         let name = self.name(bytes);
-        if let Some(component) = self.read(engine, &name) {
-            return Ok(component);
+        let vouched = record
+            .filter(|r| r.name == name && door::entry_shape(&r.name) && door::sha_shape(&r.sha256));
+        if let Some(record) = vouched {
+            if let Some(component) = self.read(engine, &name, &record.sha256) {
+                return Ok((component, None));
+            }
+        } else {
+            // An entry with no record is no entry of this cache, whatever
+            // its name says: it goes, and the bytes are compiled afresh
+            // (H5). The name is derived from the audited bytes and the
+            // engine, so only this module's own store writes it; a file
+            // standing under it that core does not vouch for is a plant
+            // or an orphan, and is never deserialized.
+            self.drop(&name);
         }
         let component = Component::new(engine, bytes)
             .map_err(|e| format!("the plugin's gate component does not compile: {e}"))?;
@@ -99,9 +131,22 @@ impl Cache {
         // The cache never stops an ask: what cannot be kept is simply
         // not kept, and the next ask of these bytes compiles again.
         if let Ok(cwasm) = component.serialize() {
-            self.store(&name, &cwasm);
+            let entry = door::CacheEntry {
+                name: name.clone(),
+                sha256: sha256_hex(&cwasm),
+            };
+            if self.store(&name, &cwasm) {
+                return Ok((component, Some(entry)));
+            }
         }
-        Ok(component)
+        Ok((component, None))
+    }
+
+    /// Take an entry away: a file that no record vouches for, or whose
+    /// bytes do not match the record, or that does not deserialize. The
+    /// fresh compile below the ask rewrites it whole.
+    fn drop(&self, name: &str) {
+        let _ = fs::remove_file(self.dir.join(name));
     }
 
     /// The entry's name: the sha256 of the audited bytes and the
@@ -113,21 +158,28 @@ impl Cache {
     }
 
     /// The entry, deserialized; None when it is not there, does not
-    /// read, or does not deserialize. A file that fails is taken away,
-    /// so the caller's fresh compile rewrites it clean.
-    fn read(&self, engine: &Engine, name: &str) -> Option<Component> {
+    /// read, does not match `expect`, or does not deserialize. A file
+    /// that fails is taken away, so the caller's fresh compile rewrites
+    /// it clean.
+    fn read(&self, engine: &Engine, name: &str, expect: &str) -> Option<Component> {
         let path = self.dir.join(name);
         let Ok(bytes) = fs::read(&path) else {
             return None;
         };
-        // The one unsafe of deserialization, and its right to stand
-        // here: the bytes are a file this Cache's own `store` wrote, in
-        // this directory, from bytes that passed the audit — never
-        // bytes a plugin sent, never a `.cwasm` a dist holds. The
-        // directory is under the operator's 0700 data, so a hand that
-        // could plant another file there could as well replace this
-        // program; against every lesser hand, an unreadable entry
-        // falls back to a compile of the audited bytes below it.
+        // The check before the one unsafe of deserialization (H5): these
+        // bytes are only ever deserialized when they are the bytes core
+        // recorded under this entry's name, when this cache stored it.
+        // The record stands where the operator's user cannot write and
+        // is handed back read-only with each ask, so a hand that can
+        // write this directory cannot answer for a file it plants: it
+        // fails here, is deleted, and the audited bytes are compiled
+        // afresh. wasmtime's own header and ELF checks catch what
+        // corruption leaves past a match, but a match is what lets the
+        // bytes reach it at all.
+        if sha256_hex(&bytes) != expect {
+            let _ = fs::remove_file(&path);
+            return None;
+        }
         match unsafe { Component::deserialize(engine, &bytes) } {
             Ok(component) => Some(component),
             Err(_) => {
@@ -138,10 +190,11 @@ impl Cache {
     }
 
     /// The entry, written atomically: a temp file of this cache's own,
-    /// renamed into place, then the whole held to [`CACHE_MAX`].
-    fn store(&self, name: &str, cwasm: &[u8]) {
+    /// renamed into place, then the whole held to [`CACHE_MAX`]. True
+    /// when the entry stands: the ask that stored it may report it.
+    fn store(&self, name: &str, cwasm: &[u8]) -> bool {
         if fs::create_dir_all(&self.dir).is_err() {
-            return;
+            return false;
         }
         let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
         let temp = self.dir.join(format!(
@@ -150,7 +203,7 @@ impl Cache {
             self.made.fetch_add(1, Ordering::Relaxed)
         ));
         let Ok(mut file) = fs::File::create(&temp) else {
-            return;
+            return false;
         };
         if file
             .write_all(cwasm)
@@ -159,14 +212,15 @@ impl Cache {
         {
             drop(file);
             let _ = fs::remove_file(&temp);
-            return;
+            return false;
         }
         drop(file);
         if fs::rename(&temp, self.dir.join(name)).is_err() {
             let _ = fs::remove_file(&temp);
-            return;
+            return false;
         }
         self.evict();
+        true
     }
 
     /// The cache's bound: the whole of it is held to [`CACHE_MAX`]
@@ -230,9 +284,10 @@ mod tests {
         names
     }
 
-    /// The second ask of one component deserializes: the compile counter
-    /// stands at one after two asks of the same bytes, and the entry
-    /// that answered the second stands under the key of their sha256.
+    /// The second ask of one component deserializes when it carries the
+    /// record the first ask reported: the compile counter stands at one
+    /// after both asks, and the entry that answered the second stands
+    /// under the key of their sha256.
     #[test]
     fn the_second_ask_of_one_component_deserializes_and_does_not_compile() {
         let keep = tempfile::tempdir().expect("the operator's place");
@@ -240,15 +295,19 @@ mod tests {
         let engine = operator.engine();
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, None)
+            .expect("the first ask compiles");
+        assert_eq!(cache.compiled(), 1, "the first ask did not compile");
+        let report = report.expect("the storing ask reported its entry");
         drop(
             cache
-                .component(engine, &bytes)
-                .expect("the first ask compiles"),
+                .component(engine, &bytes, Some(&report))
+                .expect("the second ask"),
         );
-        assert_eq!(cache.compiled(), 1, "the first ask did not compile");
-        drop(cache.component(engine, &bytes).expect("the second ask"));
         assert_eq!(cache.compiled(), 1, "the second ask compiled again");
         let name = format!("{}-{}.cwasm", sha256_hex(&bytes), cache.compat);
+        assert_eq!(report.name, name, "the report named another entry");
         assert_eq!(
             entry_names(keep.path()),
             vec![name],
@@ -257,8 +316,9 @@ mod tests {
     }
 
     /// A cache file that has been cut or filled with rubbish never
-    /// answers: its ask is compiled afresh from the audited bytes, and
-    /// the entry is rewritten whole for the asks after it.
+    /// answers: the record check falls on it first, its ask is compiled
+    /// afresh from the audited bytes, and the entry is rewritten whole
+    /// for the asks after it.
     #[test]
     fn a_cut_or_corrupt_entry_falls_back_to_a_compile_and_is_rewritten() {
         let keep = tempfile::tempdir().expect("the operator's place");
@@ -266,36 +326,141 @@ mod tests {
         let engine = operator.engine();
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
-        drop(
-            cache
-                .component(engine, &bytes)
-                .expect("the first ask compiles"),
-        );
+        let (_, report) = cache
+            .component(engine, &bytes, None)
+            .expect("the first ask compiles");
+        let report = report.expect("the storing ask reported its entry");
         let path = keep.path().join("cache").join(cache.name(&bytes));
-        // Corrupt: rubbish where the compile stood.
+        // Corrupt: rubbish where the compile stood. Its sha no longer
+        // matches the record, so it is dropped before deserialization.
         fs::write(&path, b"not a cwasm at all").expect("the rubbish goes in");
-        drop(
-            cache
-                .component(engine, &bytes)
-                .expect("a corrupt entry still answers its ask"),
-        );
+        let (_, fresh) = cache
+            .component(engine, &bytes, Some(&report))
+            .expect("a corrupt entry still answers its ask");
         assert_eq!(cache.compiled(), 2, "the corrupt entry did not fall back");
+        let report = fresh.expect("the rewrite was reported afresh");
         // Truncate: half a compile, cut where it stands.
         let whole = fs::read(&path).expect("the rewrite happened");
         fs::write(&path, &whole[..whole.len() / 2]).expect("the cut goes in");
-        drop(
-            cache
-                .component(engine, &bytes)
-                .expect("a cut entry still answers its ask"),
-        );
+        let (_, fresh) = cache
+            .component(engine, &bytes, Some(&report))
+            .expect("a cut entry still answers its ask");
         assert_eq!(cache.compiled(), 3, "the cut entry did not fall back");
+        let report = fresh.expect("the second rewrite was reported too");
         // Rewritten whole: the ask after the falls back to a
         // deserialization, and no new compile stands behind it.
-        drop(cache.component(engine, &bytes).expect("the ask after"));
+        drop(
+            cache
+                .component(engine, &bytes, Some(&report))
+                .expect("the ask after"),
+        );
         assert_eq!(
             cache.compiled(),
             3,
             "the rewritten entry did not answer by itself"
+        );
+    }
+
+    /// An entry standing under the right name with no record is never
+    /// deserialized (H5): the file is the whole compile a prior ask
+    /// kept, but an ask that carries no record deletes it and compiles
+    /// from the audited bytes. A plant of a hostile hand and an orphan
+    /// of a half-recorded core meet the same door.
+    #[test]
+    fn an_entry_with_no_record_is_never_deserialized() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = component("(component)");
+        let (_, first) = cache
+            .component(engine, &bytes, None)
+            .expect("the first ask compiles");
+        assert!(first.is_some(), "the first ask reported no entry");
+        assert_eq!(cache.compiled(), 1);
+        // A second cache of the same directory, as an operator restart
+        // makes it: the entry stands, and the ask carries no record.
+        let cache = Cache::new(engine, keep.path());
+        let (_, report2) = cache
+            .component(engine, &bytes, None)
+            .expect("the ask is answered anyway");
+        assert_eq!(
+            cache.compiled(),
+            1,
+            "an entry with no record was deserialized, not compiled"
+        );
+        assert!(report2.is_some(), "the compile did not re-report its entry");
+    }
+
+    /// A record whose sha256 does not match the entry's bytes drops the
+    /// entry and recompiles: the file on disk is a valid compile, of
+    /// these very bytes, but it is not the compile the record knows.
+    #[test]
+    fn a_record_that_does_not_match_the_entry_drops_it_and_recompiles() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, None)
+            .expect("the first ask compiles");
+        let report = report.expect("the storing ask reported its entry");
+        // The record of another bytes: right name, another sha256 — what
+        // a plant under the popular key, or a cache file replaced by a
+        // hostile writer, meets.
+        let lie = door::CacheEntry {
+            name: report.name.clone(),
+            sha256: sha256_hex(b"another compile entirely"),
+        };
+        let path = keep.path().join("cache").join(&report.name);
+        assert!(path.is_file(), "the entry stood before the ask");
+        let (_, fresh) = cache
+            .component(engine, &bytes, Some(&lie))
+            .expect("the ask is answered by a compile");
+        assert_eq!(
+            cache.compiled(),
+            2,
+            "a mismatching record fell through to a deserialization"
+        );
+        assert!(fresh.is_some(), "the recompile did not re-report");
+        // The rewritten entry matches its own new record again.
+        let right = fresh.expect("the report");
+        drop(
+            cache
+                .component(engine, &bytes, Some(&right))
+                .expect("the ask after"),
+        );
+        assert_eq!(cache.compiled(), 2, "the rewrite did not answer by itself");
+    }
+
+    /// A record that matches its entry is what lets the bytes reach
+    /// deserialization at all: the second ask of the same bytes with
+    /// its record compiles nothing, and the report of a storing ask
+    /// names the entry's bytes truly.
+    #[test]
+    fn a_matching_record_deserializes_and_the_report_tells_the_truth() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, None)
+            .expect("the first ask compiles");
+        let report = report.expect("the storing ask reported its entry");
+        let file = fs::read(keep.path().join("cache").join(&report.name)).expect("the entry");
+        assert_eq!(report.sha256, sha256_hex(&file), "the report lied");
+        let cache = Cache::new(engine, keep.path());
+        drop(
+            cache
+                .component(engine, &bytes, Some(&report))
+                .expect("the ask with its record"),
+        );
+        assert_eq!(
+            cache.compiled(),
+            0,
+            "a recorded entry compiled instead of deserializing"
         );
     }
 
@@ -309,16 +474,24 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let one = component("(component)");
         let two = component("(component (type (instance)))");
-        drop(cache.component(engine, &one).expect("the first"));
-        drop(cache.component(engine, &two).expect("the second"));
+        let (_, r1) = cache.component(engine, &one, None).expect("the first");
+        let (_, r2) = cache.component(engine, &two, None).expect("the second");
         assert_eq!(cache.compiled(), 2, "the two bytes did not each compile");
         assert_eq!(
             entry_names(keep.path()).len(),
             2,
             "the two bytes did not each keep an entry"
         );
-        drop(cache.component(engine, &one).expect("one again"));
-        drop(cache.component(engine, &two).expect("two again"));
+        drop(
+            cache
+                .component(engine, &one, r1.as_ref())
+                .expect("one again"),
+        );
+        drop(
+            cache
+                .component(engine, &two, r2.as_ref())
+                .expect("two again"),
+        );
         assert_eq!(cache.compiled(), 2, "an old bytes ask compiled again");
     }
 

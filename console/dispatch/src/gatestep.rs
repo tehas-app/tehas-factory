@@ -61,6 +61,7 @@ use serde_json::json;
 
 use tehas_core::features;
 use tehas_core::hold::{Held as ReportHeld, HELD_GATE};
+use tehas_core::plugin::cache;
 use tehas_core::plugin::channel::{serve, ErrorName, Reply};
 use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{
@@ -927,6 +928,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         }
         Some(modules)
     };
+    let mut code_key_of: Option<String> = None;
     let (code, modules) = if entry.ends_with(".js") {
         match link::reaches(&entry, &read) {
             Err(_) => return Gated::Unavailable(NoAnswer::Failed),
@@ -950,9 +952,14 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         let Some(code) = read_bytes(&entry, component_max) else {
             return Gated::Unavailable(NoAnswer::Failed);
         };
+        // The key of the record: the sha256 of these very bytes, the
+        // one word the asker and the operator agree on without the
+        // engine (H5). The entry the operator keeps is named by it.
+        let code_key = tehas_core::sum::sha256_hex(&code);
         let Some(modules) = the_modules() else {
             return Gated::Unavailable(NoAnswer::Failed);
         };
+        code_key_of = Some(code_key);
         (Code::Component(code), modules)
     };
     let mut stream = match door::connect(sock) {
@@ -996,11 +1003,26 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     a.key = (now.unsigned_abs() << 8) ^ issue;
     a.id = 1;
     a.modules = modules;
+    // The record of the entry, when core kept one for these bytes
+    // (H5): the ask carries it so the door may deserialize only what
+    // it matches. A component the door has never stored carries
+    // nothing, compiles, and its answer reports the new record.
+    if let Some(key) = &code_key_of {
+        a.cache = cache::look(home, &pin.name, key);
+    }
     // The ask's own time, and never more than the time the poll has left.
     let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS)).min(left);
-    let answer = door::ask_at(&mut stream, &a, &gifted, limit, component_max);
+    let receipt = door::ask_receipt_at(&mut stream, &a, &gifted, limit, component_max);
     drop(gifted);
-    let gated = door::gate_of(answer.as_ref().map(|b| b.as_slice()));
+    let gated = door::gate_of(receipt.as_ref().map(|r| r.bytes.as_slice()));
+    // An entry the door newly stored is recorded here, where the
+    // operator's user cannot write, for the next ask to carry. A note
+    // that cannot land is a missed record, never a failed ask.
+    if let (Some(key), Ok(r)) = (&code_key_of, &receipt) {
+        if let Some(entry) = &r.entry {
+            let _ = cache::note(home, &pin.name, key, entry);
+        }
+    }
     // The ask is over: the channel ends with it, however quiet the door
     // was, and its server ends with the channel.
     let _ = end.shutdown(Shutdown::Both);

@@ -22,8 +22,8 @@ use serde_json::{json, Value};
 use tehas_core::hold::{Held as ReportHeld, Report, HELD_GATE};
 use tehas_core::home::Home;
 use tehas_core::plugin::door::{
-    door_sock_path, read_exact, read_head, write_frame, Answer, Ask, Cause, Code, Grant,
-    ModuleBytes, DOOR_SOCKET,
+    door_sock_path, read_exact, read_head, write_frame, Answer, Ask, CacheEntry, Cause, Code,
+    Grant, ModuleBytes, DOOR_SOCKET,
 };
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::exec::fake::{exited, fails, ok, Fake};
@@ -3403,5 +3403,87 @@ fn an_unreadable_component_cap_holds_every_start() {
         door.connects.load(Ordering::SeqCst),
         0,
         "a cap the poll cannot reads asks the door nothing"
+    );
+}
+
+/// The record pair at the asker's end (H5): an answer that reported a
+/// newly stored entry is noted under the plugin's own directory in the
+/// instance's home, where the operator's user cannot write, and the
+/// next tick's ask of the same component bytes carries it. The first
+/// ask of a plugin carries nothing: there is nothing to carry yet.
+#[test]
+fn an_answer_that_stored_an_entry_is_recorded_and_the_next_ask_carries_it() {
+    let home = TestDir::new("gate-record");
+    served(home.path(), PLUGIN);
+    let entry = CacheEntry {
+        name: format!(
+            "{}-0123456789abcdef.cwasm",
+            tehas_core::sum::sha256_hex(COMPONENT)
+        ),
+        sha256: "ab".repeat(32),
+    };
+    let door = a_door(
+        "gate-record",
+        Script::Frame(Answer::Stored {
+            returned: ALLOW.to_vec(),
+            entry: entry.clone(),
+        }),
+    );
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(40)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the storing answer allows as any other"
+    );
+    // The record stands in the plugin's own directory under the home.
+    let record = home.path().join("plugins").join(PLUGIN).join("cache.json");
+    let text = fs::read_to_string(&record).expect("the record of the entry stands");
+    assert!(
+        text.contains(&entry.name) && text.contains(&entry.sha256),
+        "the record does not name the entry: {text}"
+    );
+    // The next tick's ask of the same bytes carries it.
+    let step = the_gate_in(home.path(), vec![start(41)], &door, true, &mut x);
+    assert_eq!(step.proceed, vec![0], "the recorded start proceeds");
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 2, "the door saw two asks");
+    assert_eq!(
+        asks[0].cache, None,
+        "the first ask carried a record of nothing"
+    );
+    assert_eq!(
+        asks[1].cache,
+        Some(entry.clone()),
+        "the next ask carried no record"
+    );
+}
+
+/// A record file that is no record is no record: the ask carries
+/// nothing, and the gate still asks the door as it did before the
+/// record was there. A plant of rubbish in the home costs a compile,
+/// never a hold and never a deserialization.
+#[test]
+fn a_record_of_another_shape_is_carried_as_no_record() {
+    let home = TestDir::new("gate-rubbish");
+    served(home.path(), PLUGIN);
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("cache.json"),
+        "rubbish where a record stands",
+    )
+    .expect("the rubbish goes in");
+    let door = a_door("gate-rubbish", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(40)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the unreadable record held the start"
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door was not asked");
+    assert_eq!(
+        asks[0].cache, None,
+        "a record that is no record was carried"
     );
 }

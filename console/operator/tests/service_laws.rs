@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
-use tehas_core::plugin::door::{write_frame, Ended, Grant};
+use tehas_core::plugin::door::{self, write_frame, Ended, Grant};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_operator::ask::{ask, connect, gate_of};
 use tehas_operator::service::{
@@ -214,6 +214,26 @@ fn ask_the_door(
     // closes and its held calls are released; no law needs its joining.
     drop(core_side(scripts, release.clone(), theirs, seen.clone()));
     let answer = ask(&mut stream, a, &ours, limit);
+    drop(ours);
+    (answer, seen)
+}
+
+/// One full ask read the way an asker that keeps records reads it: the
+/// receipt, whose `entry` is the door's report of a compile it newly
+/// stored (H5). The law that carries a record on its second ask asks
+/// through this.
+fn ask_the_door_receipt(
+    path: &Path,
+    a: &Ask,
+    scripts: Vec<Script>,
+    release: &Release,
+    limit: Duration,
+) -> (Result<door::Receipt, Stopped>, Seen) {
+    let mut stream = UnixStream::connect(path).expect("the door's socket");
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    drop(core_side(scripts, release.clone(), theirs, seen.clone()));
+    let answer = door::ask_receipt_at(&mut stream, a, &ours, limit, door::COMPONENT_MAX);
     drop(ours);
     (answer, seen)
 }
@@ -1294,7 +1314,8 @@ fn the_door_reads_asks_at_the_cap_the_setting_names() {
 }
 
 /// The compile cache in the operator's own directory answers the second
-/// ask of one component without compiling it again: the door's counter
+/// ask of one component without compiling it again, when that ask
+/// carries the record the first ask reported (H5): the door's counter
 /// of compiles stands at one after both asks, the cached run still
 /// answers, and the entry that did it stands under the operator's own
 /// directory, named by the sha256 of the audited bytes.
@@ -1306,18 +1327,27 @@ fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
         String::new(),
     );
     let release = Release::new();
-    let (answer, _seen) = ask_the_door(
+    let (receipt, _seen) = ask_the_door_receipt(
         &path,
         &law_ask("cache", 61),
         vec![Script::Say],
         &release,
         Duration::from_secs(30),
     );
-    answer.expect("the first ask answered");
+    let receipt = receipt.expect("the first ask answered");
+    let record = receipt
+        .entry
+        .expect("the storing ask reported its entry to carry");
+    assert_eq!(
+        receipt.bytes, ALLOW,
+        "the first ask lost the driver's answer"
+    );
     assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    let mut second = law_ask("cache", 62);
+    second.cache = Some(record);
     let (answer, _seen) = ask_the_door(
         &path,
-        &law_ask("cache", 62),
+        &second,
         vec![Script::Say],
         &release,
         Duration::from_secs(30),
@@ -1344,4 +1374,68 @@ fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
         "the entry is not keyed by the sha256 of the audited bytes: {}",
         entries[0]
     );
+}
+
+/// What an ask may deserialize is bounded by the record it carries
+/// (H5), end to end through the door: the answer that stored an entry
+/// reports its name and its bytes' sha256 truly; an ask of the same
+/// bytes with no record compiles again instead of deserializing; and so
+/// does an ask whose record does not match the entry's bytes.
+#[test]
+fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes() {
+    let (service, path, keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let ask_again = |key: u64, record: Option<door::CacheEntry>| {
+        let mut a = law_ask("recorded", key);
+        a.cache = record;
+        let (receipt, _seen) = ask_the_door_receipt(
+            &path,
+            &a,
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        receipt.expect("the ask answered")
+    };
+    let first = ask_again(71, None);
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    let entry = first.entry.expect("the storing ask reported its entry");
+    // The report names the standing file truly: the name is the cache's
+    // own, and the sha256 is the sha256 of the bytes that stand there.
+    let file = fs::read(keep.path().join("var/op/cache").join(&entry.name))
+        .expect("the reported entry stands");
+    assert_eq!(
+        entry.sha256,
+        tehas_core::sum::sha256_hex(&file),
+        "the answer's report lied about its entry"
+    );
+    // The same bytes with no record: the entry is deleted and the ask
+    // is answered by a compile, never by the unvouched file.
+    let unrecorded = ask_again(72, None);
+    assert_eq!(service.compiles(), 2, "an unrecorded ask deserialized");
+    assert!(
+        unrecorded.entry.is_some(),
+        "the recompile reported no entry to record afresh"
+    );
+    // A record that does not match the entry's bytes: same ending.
+    let lie = door::CacheEntry {
+        name: entry.name.clone(),
+        sha256: "0".repeat(64),
+    };
+    let recorded_wrong = ask_again(73, Some(lie));
+    assert_eq!(
+        service.compiles(),
+        3,
+        "a mismatching record fell through to a deserialization"
+    );
+    // With the record the recompile just reported, the ask deserializes.
+    let right = recorded_wrong
+        .entry
+        .expect("the recompile reported its entry");
+    let _ = ask_again(74, Some(right));
+    assert_eq!(service.compiles(), 3, "the recorded ask compiled again");
 }

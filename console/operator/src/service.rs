@@ -621,7 +621,7 @@ impl Service {
         ask: &Ask,
         channel: UnixStream,
         body: impl FnOnce(&mut Exports<'_, Host<Bundle>>) -> wasmtime::Result<R>,
-    ) -> Result<R, Stopped> {
+    ) -> Result<(R, Option<door::CacheEntry>), Stopped> {
         let _held = self
             .take_plugin(&ask.plugin)
             .ok_or(Stopped::Ended(door::Ended::Full))?;
@@ -638,6 +638,7 @@ impl Service {
             )))
         })?;
         let compiled;
+        let mut stored = None;
         let mut wasi = None;
         let (component, script) = match &ask.code {
             Code::Component(bytes) => {
@@ -653,14 +654,17 @@ impl Service {
                     ))));
                 }
                 // The compile cache of the operator's own directory
-                // answers the second ask of these bytes: what stands
-                // there is only ever this operator's own compile of
-                // audited bytes, and a cache file that does not read
-                // falls back to the compile below it.
-                compiled = self
+                // answers the second ask of these bytes, and only with
+                // the record core carries (H5): the file there is
+                // deserialized only when its bytes match it, and an ask
+                // whose compile stores a new entry carries its record
+                // back to core in the answer.
+                let (entry_component, report) = self
                     .compiles
-                    .component(self.engine(), bytes)
+                    .component(self.engine(), bytes, ask.cache.as_ref())
                     .map_err(|why| failed(wasmtime::Error::msg(why)))?;
+                compiled = entry_component;
+                stored = report;
                 (&compiled, None)
             }
             Code::Script { entry, files } => {
@@ -742,19 +746,24 @@ impl Service {
                     answer
                 },
             )
+            .map(|answer| (answer, stored))
             .map_err(stopped_of_ended)
     }
 
     /// One ask as the asker's `drive` asks it: the run of the ask's
     /// component, its driver called with its ctx, and the answer's
     /// bytes. An answer past `ANSWER_MAX_BYTES` is a run that failed.
-    fn run(&self, ask: &Ask, channel: UnixStream) -> Result<Vec<u8>, Stopped> {
-        let answer = self.run_with(ask, channel, |exports| {
+    fn run(
+        &self,
+        ask: &Ask,
+        channel: UnixStream,
+    ) -> Result<(Vec<u8>, Option<door::CacheEntry>), Stopped> {
+        let (answer, stored) = self.run_with(ask, channel, |exports| {
             let ctx = Ctx::read(&ask.ctx).expect("run_with read the same ctx first");
             exports.drive(&ctx)
         })?;
         match answer {
-            Ok(text) if text.len() <= door::ANSWER_MAX_BYTES => Ok(text.into_bytes()),
+            Ok(text) if text.len() <= door::ANSWER_MAX_BYTES => Ok((text.into_bytes(), stored)),
             Ok(_) => Err(failed(wasmtime::Error::msg(
                 "the run's answer is past its bytes",
             ))),
@@ -798,7 +807,11 @@ impl Service {
             }
         };
         let out = match self.run(&ask, channel) {
-            Ok(bytes) => Answer::Returned(bytes),
+            Ok((bytes, Some(entry))) => Answer::Stored {
+                returned: bytes,
+                entry,
+            },
+            Ok((bytes, None)) => Answer::Returned(bytes),
             Err(stopped) => Answer::of(&stopped),
         };
         let _ = write_answer(stream, key, id, &out);
