@@ -631,8 +631,13 @@ checkout that fails says which, and gives git's own words, before
 [The host](/host#pi-rukas-comes-from-upstream) says how the sandbox image
 follows the same commit.
 
-Compiling `vipune` and `oo` takes a few minutes. The rest is quick. Rust is
-also what `install.sh` builds the cycle console with.
+A release carries `vipune` and `oo` ready made, in `libexec/tools/` of its
+tarball, built once on Ubuntu 24.04 under the release's signature.
+`bootstrap.sh user` puts them where `cargo install` would, and keeps them when
+they answer their pinned version here. On an older glibc they do not start,
+and `bootstrap.sh` compiles them instead, which takes a few minutes; so does a
+checkout, which carries none. The rest is quick. Rust is also what
+`install.sh` builds the cycle console with.
 
 Deno is no longer installed. A host set up before that still has `~/.deno`;
 nothing uses it and `bootstrap.sh` does not remove it.

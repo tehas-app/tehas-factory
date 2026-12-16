@@ -66,6 +66,10 @@ pub struct Args {
     /// The plugin engine and its WIT listing, empty when not given.
     engine: String,
     engine_wit: String,
+    /// vipune and oo, built once for the sandbox image and the host (the
+    /// base.Dockerfile stage cargo-tools-out), empty when not given.
+    vipune: String,
+    oo: String,
     pub arch: String,
     pub commit: String,
     pub rukas_commit: String,
@@ -100,6 +104,8 @@ pub fn parse(args: &[String]) -> Result<Parsed, Fail> {
             "--front" => a.front = value("a path")?,
             "--engine" => a.engine = value("a path")?,
             "--engine-wit" => a.engine_wit = value("a path")?,
+            "--vipune" => a.vipune = value("a path")?,
+            "--oo" => a.oo = value("a path")?,
             "--arch" => a.arch = value("x86_64 or aarch64")?,
             "--commit" => a.commit = value("a commit")?,
             "--rukas-commit" => a.rukas_commit = value("a commit")?,
@@ -208,6 +214,10 @@ pub fn pin_env(text: &str, key: &str, value: &str) -> Option<String> {
 const FRONT: &str = "front/tehas-front";
 const ENGINE: &str = "engine/engine.wasm";
 const ENGINE_WIT: &str = "engine/engine.wasm.wit";
+/// Where vipune and oo go, under libexec/: host/sandbox/build.sh and
+/// bootstrap.sh look for them there.
+const TOOLS_VIPUNE: &str = "tools/vipune";
+const TOOLS_OO: &str = "tools/oo";
 
 /// The pin of the adapter's component, in the tree.
 const PIN: &str = "api/adapter/component.pin";
@@ -450,7 +460,7 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     for p in a
         .programs
         .iter()
-        .chain([&a.front])
+        .chain([&a.front, &a.vipune, &a.oo])
         .filter(|p| !p.is_empty())
     {
         if !is_file(&here(p)) || !is_exec(&here(p)) {
@@ -668,7 +678,7 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     let name = format!("tehas-{}", a.tag);
     let tarball = format!("{name}-linux-{}.tar.gz", a.arch);
     // The architecture the tarball's name promises is read from the programs.
-    let given_programs: Vec<&String> = [&a.console, &a.front]
+    let given_programs: Vec<&String> = [&a.console, &a.front, &a.vipune, &a.oo]
         .into_iter()
         .chain(a.programs.iter())
         .filter(|p| !p.is_empty())
@@ -772,6 +782,8 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         (&a.front, FRONT, 0o755),
         (&a.engine, ENGINE, 0o644),
         (&a.engine_wit, ENGINE_WIT, 0o644),
+        (&a.vipune, TOOLS_VIPUNE, 0o755),
+        (&a.oo, TOOLS_OO, 0o755),
     ] {
         use std::os::unix::fs::PermissionsExt;
         if from.is_empty() {
