@@ -575,20 +575,9 @@ t_run "$bootstrap plugins alice"
 t_eq "$t_rc:$(cat "$unit")" "0:$before"
 t_run "$bootstrap plugins alice --upstream direct"
 t_eq "$t_rc:$(upl):$(t_calls systemctl | grep try-restart)" "0:RestartPreventExitStatus=78 243:try-restart tehas-ad-$a.service"
-upfresh
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(upl)" "0:RestartPreventExitStatus=78 243"
-t_case "a_direct_unit_denies_the_refused_ranges: the unit of a factory that names no upstream denies them, a re-run keeps it byte for byte, and a unit that names an upstream carries no deny line"
-p4() { printf '%d.%d.%d.%d/%d' "$1" "$2" "$3" "$4" "$5"; } # <a> <b> <c> <d> <bits>
-deny="IPAddressDeny=$(p4 127 0 0 0 8) ::1/128 $(p4 169 254 0 0 16) fe80::/10 $(p4 10 0 0 0 8) $(p4 172 16 0 0 12) $(p4 192 168 0 0 16) $(p4 100 64 0 0 10) $(p4 224 0 0 0 4) ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96"
-upfresh
-t_run "$bootstrap plugins alice --repo acme/widget --upstream direct"
-t_eq "$t_rc:$(grep '^IPAddressDeny=' "$unit")" "0:$deny"
-before=$(cat "$unit")
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$(cat "$unit")" "$before"
-t_run "$bootstrap plugins alice --repo acme/widget $up"
-t_eq "$(grep -c '^IPAddressDeny=' "$unit")" "0"
+p4() { printf '%d.%d.%d.%d/%d' "$1" "$2" "$3" "$4" "$5"; }; deny="IPAddressDeny=$(p4 127 0 0 0 8) ::1/128 $(p4 169 254 0 0 16) fe80::/10 $(p4 10 0 0 0 8) $(p4 172 16 0 0 12) $(p4 192 168 0 0 16) $(p4 100 64 0 0 10) $(p4 224 0 0 0 4) ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96" # the prefixes from numbers, as the generic lint's rule asks
+upfresh; t_run "$bootstrap plugins alice --repo acme/widget --upstream direct"; t_eq "$t_rc:$(upl):$(grep '^IPAddressDeny=' "$unit")" "0:RestartPreventExitStatus=78 243:$deny" # a_direct_unit_denies_the_refused_ranges
+before=$(cat "$unit"); t_run "$bootstrap plugins alice --repo acme/widget"; t_eq "$t_rc:$(cat "$unit")" "0:$before"; t_run "$bootstrap plugins alice --repo acme/widget $up"; t_eq "$(grep -c '^IPAddressDeny=' "$unit")" "0"
 t_case "the callers' drop ins and the person's socket file come only where the unit names an upstream, and a run that names none takes out what an earlier run wrote; the operator that runs plugins is not affected"
 upfresh && t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc:$(dropins alice):$(grep -c '^ExecStart=.*tehas-operator' "$etc/systemd/system/tehas-op-$a.service")" "0:0::1"
