@@ -36,6 +36,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tehas_core::plugin::door::ModuleBytes;
@@ -110,24 +111,81 @@ impl Entries {
     }
 }
 
+/// The most bytes one sink holds in host memory at once: the run's whole
+/// output plus one line's cap. The log port keeps the run's total and
+/// the line's cap over the words that reach the person; the sink's own
+/// bound is the host's: a guest that writes past it is refused, and
+/// nothing it writes stands in the operator's memory beyond this.
+pub const SINK_MAX: usize = crate::lines::TOTAL_MAX + crate::lines::LINE_MAX;
+
 /// Where one instance's writes of 1 and 2 gather, kept between calls:
 /// whole lines wait to be handed to the log by the row that ran the code,
 /// the tail of a burst waits until it is whole, and the instance's own
-/// monotonic clock counts its reads.
+/// monotonic clock counts its reads. The sink is the guest's words in
+/// the host's memory, so it is bound: at most [`SINK_MAX`] bytes stand
+/// in it at once, a write past that is refused rather than gathered,
+/// and the search for a line end never looks at a byte twice.
 #[derive(Clone)]
 pub struct Sink {
     lines: Arc<Mutex<Vec<String>>>,
-    pending: Arc<Mutex<Vec<u8>>>,
+    pending: Arc<Mutex<Pending>>,
     clock: Arc<Mutex<u64>>,
+    kept: Arc<AtomicUsize>,
+    scanned: Arc<AtomicUsize>,
+}
+
+/// The waiting tail, and how far of it the line search has already seen:
+/// the bytes before the offset hold no line end, so a write of a buffer
+/// that ends in none is answered without looking at them again.
+struct Pending {
+    bytes: Vec<u8>,
+    seen: usize,
 }
 
 impl Sink {
     pub fn new() -> Sink {
         Sink {
             lines: Arc::new(Mutex::new(Vec::new())),
-            pending: Arc::new(Mutex::new(Vec::new())),
+            pending: Arc::new(Mutex::new(Pending {
+                bytes: Vec::new(),
+                seen: 0,
+            })),
             clock: Arc::new(Mutex::new(0)),
+            kept: Arc::new(AtomicUsize::new(0)),
+            scanned: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// The bytes the sink holds in host memory right now: the whole
+    /// lines waiting for the log and the tail that is no line yet.
+    pub fn held(&self) -> usize {
+        self.kept.load(Ordering::Relaxed)
+    }
+
+    /// The bytes the sink has looked at for line ends, all told: what a
+    /// run writes is looked at once, so this grows with the bytes
+    /// written and never with their square.
+    pub fn scanned(&self) -> usize {
+        self.scanned.load(Ordering::Relaxed)
+    }
+
+    /// The sink has let go of `bytes` worth of what it held.
+    fn release(&self, bytes: usize) {
+        let _ = self
+            .kept
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |k| {
+                Some(k.saturating_sub(bytes))
+            });
+    }
+
+    /// The tail of a last write burst goes with the module: no line of
+    /// a dropped module is ever logged late.
+    fn discard(&self) {
+        let mut held = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let gone = held.bytes.len();
+        held.bytes.clear();
+        held.seen = 0;
+        self.release(gone);
     }
 }
 
@@ -185,12 +243,7 @@ pub fn add_wasm<P: Log + 'static>(
                 // The tail of a last write burst goes with the module:
                 // no line of a dropped module is ever logged late.
                 if let Some(loaded) = slot.as_mut() {
-                    loaded
-                        .sink
-                        .pending
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clear();
+                    loaded.sink.discard();
                 }
                 *slot = None;
             }
@@ -589,6 +642,10 @@ pub fn flush<P: Log + 'static>(sink: &Sink, host: &mut Host<P>) {
         let mut held = sink.lines.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut *held)
     };
+    // The lines leave the host's memory with the call: the sink's bound
+    // counts what stands in it, and the log port takes these on.
+    let gone: usize = lines.iter().map(|l| l.len() + 1).sum();
+    sink.release(gone);
     for line in lines {
         host.ports_mut().log(line);
     }
@@ -743,27 +800,34 @@ fn fd_write<S: 'static>(
             }
         }
     }
-    let kept = gathered.len() as i32;
-    if !write(&memory, &mut caller, nwritten as usize, &kept.to_le_bytes()) {
-        results[0] = Val::I32(EFAULT);
-        return Ok(());
-    }
-    match out {
-        Out::Log { sink } => {
-            emit(sink, &gathered);
-        }
+    // The sink takes what fits its bound and leaves the rest, the way
+    // the log port leaves what passes the run's total; `nwritten` says
+    // what was taken, and a write past the sink's bound reads as the
+    // too-big call it is.
+    let taken = match out {
+        Out::Log { sink } => emit(sink, &gathered),
         Out::Program { stdout, sink } => {
             if fd == 1 {
                 let mut held = stdout.lock().unwrap_or_else(PoisonError::into_inner);
                 let room = STDOUT_MAX.saturating_sub(held.len());
                 let take = gathered.len().min(room);
                 held.extend_from_slice(&gathered[..take]);
+                gathered.len()
             } else {
-                emit(sink, &gathered);
+                emit(sink, &gathered)
             }
         }
+    };
+    let kept = taken as i32;
+    if !write(&memory, &mut caller, nwritten as usize, &kept.to_le_bytes()) {
+        results[0] = Val::I32(EFAULT);
+        return Ok(());
     }
-    results[0] = Val::I32(if too_much { E2BIG } else { 0 });
+    results[0] = Val::I32(if too_much || taken < gathered.len() {
+        E2BIG
+    } else {
+        0
+    });
     Ok(())
 }
 
@@ -838,19 +902,46 @@ fn clock_time_get<S: 'static>(
     Ok(())
 }
 
-/// Whole lines of `bytes` to the sink, the tail held until whole.
-pub(crate) fn push(sink: &Sink, bytes: &[u8]) {
-    emit(sink, bytes);
+/// Whole lines of `bytes` to the sink, the tail held until whole, and
+/// the count of bytes it took: what will not fit the sink's bound is
+/// left, the way the log port leaves what will not fit the run's
+/// total. The write itself still answers well; the run goes on.
+pub(crate) fn push(sink: &Sink, bytes: &[u8]) -> usize {
+    emit(sink, bytes)
 }
 
-/// Whole lines of `bytes` to the sink, the tail held until whole.
-fn emit(sink: &Sink, bytes: &[u8]) {
+/// [`push`]'s work: the bytes join the tail up to the sink's bound,
+/// whole lines leave for the log, and the search for a line end starts
+/// where the last one stopped, so no byte is looked at twice.
+fn emit(sink: &Sink, bytes: &[u8]) -> usize {
     let mut held = sink.pending.lock().unwrap_or_else(PoisonError::into_inner);
-    held.extend_from_slice(bytes);
+    let room = SINK_MAX.saturating_sub(sink.kept.load(Ordering::Relaxed));
+    let take = bytes.len().min(room);
+    if take == 0 {
+        return 0;
+    }
+    sink.kept.fetch_add(take, Ordering::Relaxed);
     let mut lines = sink.lines.lock().unwrap_or_else(PoisonError::into_inner);
-    while let Some(at) = held.iter().position(|b| *b == b'\n') {
-        let line: Vec<u8> = held.drain(..=at).collect();
-        lines.push(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
+    held.bytes.extend_from_slice(&bytes[..take]);
+    let mut at = held.seen.min(held.bytes.len());
+    loop {
+        match held.bytes[at..].iter().position(|b| *b == b'\n') {
+            Some(rel) => {
+                sink.scanned.fetch_add(rel + 1, Ordering::Relaxed);
+                let line: Vec<u8> = held.bytes.drain(..=at + rel).collect();
+                lines.push(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
+                at = 0;
+            }
+            None => {
+                // The tail from here to the end has no line end either:
+                // the whole of the tail is now seen, and the next write
+                // starts its search at its own first byte.
+                sink.scanned
+                    .fetch_add(held.bytes.len() - at, Ordering::Relaxed);
+                held.seen = held.bytes.len();
+                return take;
+            }
+        }
     }
 }
 
@@ -1032,7 +1123,69 @@ fn declared_memory(bytes: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::audit;
+    use super::{audit, push, Sink, SINK_MAX};
+    use std::sync::PoisonError;
+
+    /// No number of writes raises what the sink holds of the host's
+    /// memory past its bound: what will not fit is left out whole, the
+    /// way the log port leaves what passes the run's total, and the
+    /// host stands holding the bound and nothing beyond it.
+    #[test]
+    fn the_sink_holds_no_more_than_its_bound() {
+        let sink = Sink::new();
+        let chunk = vec![b'x'; 4096];
+        let mut taken = 0usize;
+        for _ in 0..10_000 {
+            taken += push(&sink, &chunk);
+            assert!(sink.held() <= SINK_MAX, "the sink grew past its bound");
+        }
+        assert_eq!(taken, SINK_MAX, "the sink did not fill to its bound");
+        assert_eq!(sink.held(), SINK_MAX, "bytes beyond the bound stood");
+        assert_eq!(sink.scanned(), taken, "a byte was looked at twice");
+    }
+
+    /// A stream with no line ends is looked at once through: the search
+    /// for a line end starts where the last one stopped, so ten
+    /// mebibytes of newless writing cost ten mebibytes of scanning, not
+    /// their square, and nothing is kept past the drain.
+    #[test]
+    fn a_stream_with_no_line_ends_is_scanned_once_through() {
+        let sink = Sink::new();
+        let chunk = vec![b'y'; 64 << 10];
+        let mut written = 0usize;
+        for round in 0..160 {
+            let got = push(&sink, &chunk);
+            assert_eq!(got, chunk.len(), "the sink left bytes at {round}");
+            written += got;
+            if round % 16 == 15 {
+                drain_all(&sink);
+            }
+        }
+        assert_eq!(written, 10 << 20, "the law wrote its ten mebibytes");
+        assert_eq!(
+            sink.scanned(),
+            written,
+            "the scan was not one pass over the written bytes"
+        );
+        assert_eq!(sink.held(), 0, "the drains did not free the host");
+    }
+
+    /// What the row does when the code has ended, over the sink alone:
+    /// the whole lines leave and the tail goes with them, so the next
+    /// burst starts a host of its own.
+    fn drain_all(sink: &Sink) -> Vec<String> {
+        let lines = {
+            let mut held = sink.lines.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *held)
+        };
+        let mut tail = sink.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let gone = lines.iter().map(|l| l.len() + 1).sum::<usize>() + tail.bytes.len();
+        tail.bytes.clear();
+        tail.seen = 0;
+        drop(tail);
+        sink.release(gone);
+        lines
+    }
 
     /// The audit answers any bytes at all with a word, never a panic.
     /// These are the shapes that reach it from a wire: a custom section

@@ -72,6 +72,45 @@ fn wasi_run(ctx: &str) -> (Result<Result<String, Error>, Ended>, Vec<String>) {
     (answer, seen.taken())
 }
 
+/// The sink probe: a hand-written component that writes its standard
+/// output through the door's own `wasi:io/streams`, its text beside it.
+const SINK_PROBE: &[u8] = include_bytes!("wasi_laws/sink_probe.wat");
+
+/// One run of the sink probe with `ctx`, and the sink its writes went
+/// into: the law reads what the run did to the host's memory from the
+/// sink itself.
+fn sink_run(ctx: &str) -> (Result<Result<String, Error>, Ended>, Sink) {
+    let ctx = Ctx::read(ctx).expect("the ctx reads");
+    let operator = Operator::new(1).expect("an operator");
+    let text = std::str::from_utf8(SINK_PROBE).expect("the probe is text");
+    let wat = wat::parse_str(text).expect("the probe is a component");
+    if std::env::var_os("DUMP_SINK_PROBE").is_some() {
+        std::fs::write("/tmp/sink_probe.bin", &wat).expect("dump");
+    }
+    let component = Component::new(operator.engine(), wat).expect("the probe compiles");
+    let mut imports = Imports::new(&operator);
+    add_log(&mut imports).expect("the log function links");
+    let sink = Sink::new();
+    add_wasi(&mut imports, sink.clone()).expect("the WASI functions link");
+    let answer = operator.run(
+        &component,
+        &imports,
+        limits(),
+        Host::new(
+            Grants::new([Grant::Product]),
+            Ports {
+                lines: Lines::new(),
+            },
+        ),
+        |exports| {
+            let answer = exports.drive(&ctx);
+            flush(&sink, exports.data_mut());
+            answer
+        },
+    );
+    (answer, sink)
+}
+
 /// The answer of a run that ended with one: the driver's own result.
 fn answered(runs: Result<Result<String, Error>, Ended>) -> String {
     match runs {
@@ -156,6 +195,45 @@ fn a_flood_of_output_stops_at_the_run_total() {
     assert!(
         kept > 10_000 && kept < 200_000,
         "the flood is cut short: {kept} kept"
+    );
+}
+
+/// A write longer than what `check-write` answered is refused as the
+/// stream error names it, never taken: the bytes of such a write never
+/// stand in the host's memory at all, and the run reads the refusal and
+/// goes on.
+#[test]
+fn a_write_longer_than_check_write_answered_is_refused() {
+    let (runs, sink) = sink_run(r#"{"trigger":"big"}"#);
+    let answer = answered(runs);
+    assert_eq!(answer, "err", "the big write was not refused: {answer}");
+    assert_eq!(sink.held(), 0, "a refused write stood in the host");
+}
+
+/// A loop of writes of all that `check-write` answers holds the host
+/// under the sink's bound: the twelve mebibytes the loop offers leave
+/// what will not fit, the run goes on to answer, and what the sink
+/// holds is the bytes it took — each of them scanned once, the buffer
+/// with no line end never looked at twice.
+#[test]
+fn a_loop_of_writes_holds_the_host_under_the_sink_bound() {
+    let (runs, sink) = sink_run(r#"{"trigger":"many"}"#);
+    let answer = answered(runs);
+    assert_eq!(answer, "ok", "the loop did not go on to answer: {answer}");
+    assert!(
+        sink.held() <= tehas_operator::module::SINK_MAX,
+        "the sink holds past its bound: {}",
+        sink.held()
+    );
+    assert_eq!(
+        sink.held(),
+        tehas_operator::module::SINK_MAX,
+        "the loop did not reach the bound it must stop at"
+    );
+    assert_eq!(
+        sink.scanned(),
+        sink.held(),
+        "a byte of the stream was looked at twice"
     );
 }
 

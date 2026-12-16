@@ -137,6 +137,18 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
     let write =
         move |mut store: Store<'_, T>, _: ComponentFunc, params: &[Val], results: &mut [Val]| {
             drop_self(&mut store, params)?;
+            // A write longer than `check-write` answered is refused as
+            // the stream error names it, never taken: the guest was
+            // told how far it might go without blocking, and the host
+            // keeps its word by holding no more than that at once.
+            let len = match params.get(1) {
+                Some(Val::List(plain)) => plain.len(),
+                _ => 0,
+            };
+            if len as u64 > CHECK_WRITABLE {
+                results[0] = stream_error("last-operation-failed", Some("permanent"));
+                return Ok(());
+            }
             let bytes = match params.get(1) {
                 Some(Val::List(plain)) => plain
                     .iter()
@@ -147,9 +159,12 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
                     .collect::<Vec<u8>>(),
                 _ => Vec::new(),
             };
-            module::push(&sink_write, &bytes);
+            // What passes the sink's bound is left, the way the log
+            // port leaves what passes the run's total: the write
+            // answers well and the bytes never stand in the host.
+            let _ = module::push(&sink_write, &bytes);
             // The guest's own shape: `write` answers with no payload, the
-            // sink having taken the bytes whole.
+            // sink having taken what it could.
             results[0] = Val::Result(Ok(None));
             Ok(())
         };
@@ -314,6 +329,16 @@ fn drop_self<T: 'static>(store: &mut Store<'_, T>, params: &[Val]) -> wasmtime::
     Ok(())
 }
 
+/// The stream error of a refusal: the `closed` case for a stream that
+/// will take no more, and `last-operation-failed` with the error-code
+/// of the operation that failed.
+fn stream_error(case: &str, code: Option<&str>) -> Val {
+    Val::Result(Err(Some(Box::new(Val::Variant(
+        case.to_string(),
+        code.map(|c| Box::new(Val::Enum(c.to_string()))),
+    )))))
+}
+
 /// A read of the input stream, answered at its end.
 fn end_of_stream<T: 'static>(
     mut store: Store<'_, T>,
@@ -325,10 +350,7 @@ fn end_of_stream<T: 'static>(
     // The end of the stream is the `closed` case of its error, not an
     // empty read: a guest reads an empty list as "none now, ask again"
     // and would ask forever.
-    results[0] = Val::Result(Err(Some(Box::new(Val::Variant(
-        "closed".to_string(),
-        None,
-    )))));
+    results[0] = stream_error("closed", None);
     Ok(())
 }
 
