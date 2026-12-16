@@ -1109,8 +1109,7 @@ pub(crate) fn issue_read(
             .ok()
             .map(|w| w.into_items())
             // An answer naming no files says nothing: today's rule
-            // reads the body, never a manifest saying the issue links
-            // nothing when its words say otherwise.
+            // reads the body, never a manifest saying it links nothing.
             .filter(|held| !held.is_empty())
     });
     let names = files
