@@ -181,6 +181,7 @@ fn reach() -> tehas_ports::Reach {
             Kind {
                 ty: s("number"),
                 source: Source::Argument,
+                after: None,
             },
         )]
         .into_iter()
@@ -190,6 +191,13 @@ fn reach() -> tehas_ports::Reach {
         credential: Class::Factory,
         search: None,
         methods: words(&[port]),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
     };
     let comment = format!("/repos/acme/widgets/{ISSUES}/{COMMENTS}/{{id}}");
     tehas_ports::Reach {
