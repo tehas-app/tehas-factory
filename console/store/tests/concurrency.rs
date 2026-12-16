@@ -61,7 +61,11 @@ const HELD_ISSUE: i64 = 0;
 
 /// A home with a store `init` made, as install.sh will leave it.
 fn home(name: &str) -> TestDir {
-    let dir = TestDir::new(&format!("store-{name}"));
+    init_in(TestDir::new(&format!("store-{name}")))
+}
+
+/// The `init` of a home, as install.sh will leave it.
+fn init_in(dir: TestDir) -> TestDir {
     let out = run(
         &dir,
         &[
@@ -78,6 +82,27 @@ fn home(name: &str) -> TestDir {
     );
     assert!(out.status.success(), "init: {}", said(&out));
     dir
+}
+
+/// A store home on the file system Linux keeps in memory, for the cases of
+/// the waits on a lock. Each of them keeps a call of the store out of the
+/// file and judges what it met: the store commits with `synchronous = FULL`
+/// (src/db.rs), so on a disk a commit or a checkpoint of the holder waits
+/// for the drive, and while the host's other programs fill it one wait can
+/// run past the five-second bound the store gives a call on a lock. The
+/// call then answers busy and the case fails on the host's disk, not on the
+/// store. In memory a write moves the file when it is made and no lock is
+/// held past its own work. Where there is no such file system, the home of
+/// the rest of this file, whose holders then also commit without waiting on
+/// the disk (see `held_lock`). Like tehas-app/tehas-factory#4191 did for the
+/// analytics waits.
+fn home_in_memory(name: &str) -> TestDir {
+    let shm = Path::new("/dev/shm");
+    let writable = std::fs::metadata(shm).is_ok_and(|m| m.is_dir() && !m.permissions().readonly());
+    if !writable {
+        return home(name);
+    }
+    init_in(TestDir::new_under(shm, &format!("tehas-store-{name}")))
 }
 
 fn store(home: &Path, args: &[&str]) -> Command {
@@ -138,8 +163,15 @@ impl Drop for Holder {
 fn held_lock(home: &Path, name: &str) -> Holder {
     let conn = Connection::open(db(home)).unwrap();
     conn.busy_timeout(Duration::ZERO).unwrap();
-    conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
-        .unwrap();
+    // No sync for the holder's own commit: where the home falls back to a
+    // disk, the `COMMIT` and checkpoint of `Drop` wait for the drive, and a
+    // release held up that way keeps the waited call out past its bound.
+    // The write still goes: a commit moves the file when it writes, not when
+    // the disk confirms it.
+    conn.execute_batch(
+        "PRAGMA synchronous = OFF; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;",
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO sweep_log (issue, at, action, what, reason) \
          VALUES (?1, 1, 'kept', ?2, 'concurrency')",
@@ -773,7 +805,7 @@ fn gather(
 
 #[test]
 fn eight_writers_and_eight_readers_lose_no_write_and_meet_no_unexplained_wait() {
-    let home = home("load");
+    let home = home_in_memory("load");
     let load = Load::new(&home);
     let (writers, readers) = press(load, None);
     // A busy database is exit 1 with the word on stderr: a writer that met
@@ -855,7 +887,7 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
     // the case shows is the load's recovery from a starved holder; a store
     // that is the trouble rather than a starved holder is named by the busy
     // bound of the case above, not proven away here.
-    let home = home("starved");
+    let home = home_in_memory("starved");
     // The facts the release and the retried askings wait on, with the
     // queue and waker of the turn that lets one call of the load hold the
     // store to itself at a time, given to the load before it starts: the
@@ -877,9 +909,13 @@ fn a_write_lock_held_past_the_busy_bound_is_asked_again_and_no_write_is_lost() {
     );
     let holder = Connection::open(db(&home)).unwrap();
     holder.busy_timeout(Duration::ZERO).unwrap();
+    // No sync for this holder, as in `held_lock`: the rollback and the
+    // checkpoint the close owes on a disk home wait for the drive, and a
+    // release held up that way makes the askings again meet the store's
+    // busy bound for the disk's reason, not the case's.
     holder
         .execute_batch(
-            "BEGIN IMMEDIATE; INSERT INTO sweep_log (issue, at, action, what, reason) \
+            "PRAGMA synchronous = OFF; BEGIN IMMEDIATE; INSERT INTO sweep_log (issue, at, action, what, reason) \
              VALUES (0, 1, 'kept', 'starved', 'concurrency');",
         )
         .unwrap();
@@ -1013,7 +1049,7 @@ fn a_call_kept_out_by_a_held_lock_reports_its_wait() {
     // would make the load test pass on a store that was nothing but locks, which
     // is the failure it exists to catch. Both kinds of call are asked: the writer
     // for the load, the reader because `check` is what the load runs beside it.
-    let held = home("held-lock");
+    let held = home_in_memory("held-lock");
     let out = run(&held, &["test-write", "--batch", "1", "--rows", "1"]);
     assert!(out.status.success(), "{}", said(&out));
     let holder = held_lock(&held, "held");
@@ -1023,7 +1059,7 @@ fn a_call_kept_out_by_a_held_lock_reports_its_wait() {
     // after a write -- is what a `check` can be kept out of, and the writer's own
     // wait would otherwise be over before the reader was asked. The unit case for
     // the same fact is `verbs_tests::a_reader_waits_out_a_short_lock`.
-    let read_home = home("held-lock-read");
+    let read_home = home_in_memory("held-lock-read");
     assert!(
         run(&read_home, &["test-write", "--batch", "1", "--rows", "1"])
             .status
