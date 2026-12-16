@@ -15,3 +15,5 @@ console preview_notice
 console preview_notice_errors
 console preview_remove
 console preview_settle
+console preview_sweep
+console preview_sweep_names

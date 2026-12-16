@@ -4,7 +4,6 @@
 use super::verdict::{self, Pull};
 use super::{choose, list, Choice, Pull as Row, Verdict};
 use crate::{disk, edge, notice};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
@@ -22,11 +21,6 @@ pub const NET: &str = "tehas-previews";
 /// by; where it is meant, it is asked for by name.
 pub const MAIN: &str = "main";
 const LIST_MAX: u32 = 1000;
-/// The open pull requests are read in pages, newest first, and 100 is what
-/// GitHub answers with at most. Beyond PAGES of them the run has not read the
-/// list, and it does not remove anything on a list it has not read.
-const PAGE_SIZE: usize = 100;
-const PAGES: usize = 10;
 const SWEEP_WAIT: Duration = Duration::from_secs(1800);
 
 /// The settings of one run, and what it has measured.
@@ -107,13 +101,6 @@ fn domain_name(name: &str) -> bool {
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
     };
     name.contains('.') && name.split('.').all(label)
-}
-
-/// The answer of `gh api`, its errors going nowhere.
-pub fn gh(path: &str) -> Option<String> {
-    let args = ["api".to_string(), path.to_string()];
-    let out = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-    out.ok().then_some(out.out)
 }
 
 /// What Docker printed, whatever came of it: a listing that failed lists
@@ -311,27 +298,15 @@ impl Preview {
         }
     }
 
-    /// One page as GitHub answered it, and how many pull requests it holds. An
-    /// answer that is not an array is no page: read as a page of none it would
-    /// make every preview look closed and build nothing of ours.
-    fn page(&self, number: usize) -> Option<(String, usize)> {
-        let answer = gh(&format!(
-            "repos/{}/pulls?state=open&sort=created&direction=desc&per_page={PAGE_SIZE}&page={number}",
-            self.repo
-        ))?;
-        match serde_json::from_str(&answer).ok()? {
-            Value::Array(page) => Some((answer, page.len())),
-            _ => None,
-        }
-    }
-
     /// All the open pull requests, as the code host answers them whole, each
     /// row off its digest. None when the list was not read.
     fn read_list(&self, host: &mut super::Host) -> Option<Vec<super::Pull>> {
         let host = host.as_mut()?;
         let bound = Bound::new(LIST_MAX)?;
-        let mut filter = ChangeFilter::default();
-        filter.states = ChangeStates::Open;
+        let filter = ChangeFilter {
+            states: ChangeStates::Open,
+            ..Default::default()
+        };
         let mut digests = match host.changes(&filter, bound) {
             Ok(list) => list.into_items(),
             // An answer cut past the bound is no list.
