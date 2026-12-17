@@ -368,32 +368,39 @@ fn credential_item(
     let number =
         |name: &str| -> Option<i64> { row.number(name).and_then(|n| i64::try_from(n).ok()) };
     let token = || -> Option<p::Token> {
-        let secret = row.secret("token")?.clone();
-        Some(p::Token::new(secret, At::new(number("until")?)))
+        Some(p::Token::new(
+            row.secret(cred::row::TOKEN)?.clone(),
+            cred::row::until(row)?,
+        ))
     };
     match method {
         Method::App => {
             let account = account_of(row, p::AccountKind::Bot)?;
             let grants = row
-                .map("granted")
+                .map(cred::row::GRANTED)
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
             let on = row
-                .map("installed")
+                .map(cred::row::INSTALLED)
                 .map(|m| m.keys().map(|k| p::Login::new(k.clone())).collect())
                 .unwrap_or_default();
             let mut facts = p::AppFacts::new(account, grants, on);
-            facts.here = number("here").map(|n| n != 0).ok_or_else(unread)?;
+            facts.here = number(cred::row::HERE).map(|n| n != 0).ok_or_else(unread)?;
             Ok(cred::end_app(&facts))
         }
         Method::IsGroup => {
-            let group = number("group").map(|n| n != 0).ok_or_else(unread)?;
+            let group = number(cred::row::GROUP)
+                .map(|n| n != 0)
+                .ok_or_else(unread)?;
             Ok(Item::Bool(group))
         }
         Method::Mint => {
             let scope = scope.ok_or_else(unread)?;
             let name = p::ProjectName::new(project.to_string());
-            let id = row.text("id").map(p::ProjectId::new).ok_or_else(unread)?;
+            let id = row
+                .number(cred::row::PROJECT_ID)
+                .map(|n| p::ProjectId::new(n.to_string()))
+                .ok_or_else(unread)?;
             let minted = p::Minted::new(token().ok_or_else(unread)?, scope, name, id);
             cred::end_mint(&minted).ok_or_else(unread)
         }
@@ -403,11 +410,20 @@ fn credential_item(
             Ok(cred::end_signed_in(&signed))
         }
         Method::AppMade => {
-            let app = row.text("app").map(str::to_string).ok_or_else(unread)?;
-            let login = row.text("login").map(p::Login::new).ok_or_else(unread)?;
-            let key = row.secret("key").cloned().ok_or_else(unread)?;
+            let app = row
+                .text(cred::row::APP)
+                .map(str::to_string)
+                .ok_or_else(unread)?;
+            let login = row
+                .text(cred::row::LOGIN)
+                .map(p::Login::new)
+                .ok_or_else(unread)?;
+            let key = row.secret(cred::row::KEY).cloned().ok_or_else(unread)?;
             let mut made = p::AppMade::new(app, login, key);
-            made.client = match (row.text("client-id"), row.secret("client-secret")) {
+            made.client = match (
+                row.text(cred::row::CLIENT_ID),
+                row.secret(cred::row::CLIENT_SECRET),
+            ) {
                 (Some(id), Some(secret)) if !id.is_empty() => {
                     Some(p::Client::new(id.to_string(), secret.clone()))
                 }
@@ -422,8 +438,11 @@ fn credential_item(
 /// its kind and stable id where the row names them.
 fn account_of(row: &edge::Taken, kind: p::AccountKind) -> Result<p::Account, p::Outcome> {
     let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
-    let login = row.text("login").map(p::Login::new).ok_or_else(unread)?;
-    let kind = match row.text("kind") {
+    let login = row
+        .text(cred::row::LOGIN)
+        .map(p::Login::new)
+        .ok_or_else(unread)?;
+    let kind = match row.text(cred::row::KIND) {
         Some("ours") => p::AccountKind::Ours,
         Some("bot") => p::AccountKind::Bot,
         Some("person") => p::AccountKind::Person,
@@ -431,7 +450,10 @@ fn account_of(row: &edge::Taken, kind: p::AccountKind) -> Result<p::Account, p::
         None => kind,
     };
     let mut account = p::Account::new(p::Realm::CodeHost, login, kind);
-    account.id = row.text("account-id").map(p::AccountId::new);
+    // The id a row proves is a number; the ports' id is its text.
+    account.id = row
+        .number(cred::row::ACCOUNT_ID)
+        .map(|n| p::AccountId::new(n.to_string()));
     Ok(account)
 }
 
@@ -2106,5 +2128,275 @@ mod tests {
         d.asked = true;
         d.bounded(At::new(now_secs() + 30), None);
         assert!(!d.made_request(), "the entry count begins clean");
+    }
+
+    // The credential rows read back into the ends' items (#5179): the
+    // reader takes the words the reach row recorded, by the names the
+    // credential contract gives. The taken below is no fixture of its
+    // own: a row takes it from an answer, as the hop of a call does.
+
+    /// The taken of one laws' row: `take` names, per word, the members
+    /// of `answer` it walks to. `perms` is the list the render sent.
+    fn cred_taken(answer: &str, take: &[(&str, &[&str])]) -> edge::Taken {
+        let row = p::Exact {
+            origin: "api".to_string(),
+            method: "POST".to_string(),
+            path: "/x".to_string(),
+            vars: std::collections::BTreeMap::new(),
+            keys: std::collections::BTreeMap::new(),
+            body: None,
+            credential: p::Class::Taken,
+            search: None,
+            methods: vec!["credentials.app".to_string()],
+            at: None,
+            answer: Some(p::reach::Answer {
+                take: take
+                    .iter()
+                    .map(|(w, path)| {
+                        (
+                            w.to_string(),
+                            path.iter()
+                                .map(|m| p::reach::Member::Word(m.to_string()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                equal: Default::default(),
+                standings: Default::default(),
+                show: None,
+            }),
+            app: Some(p::AppSpec {
+                assertion: "jwt-rs256".to_string(),
+                levels: vec!["read".to_string(), "write".to_string()],
+                beside: std::collections::BTreeMap::new(),
+            }),
+            grants: Some(
+                [(
+                    "files".to_string(),
+                    [("metadata".to_string(), "read".to_string())]
+                        .into_iter()
+                        .collect(),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            needs: None,
+            pages: None,
+            form: None,
+        };
+        let reach = p::Reach {
+            roots: Vec::new(),
+            locators: Vec::new(),
+            exact: vec![row.clone()],
+            chosen: Vec::new(),
+            persisted: None,
+            search: None,
+            authored: None,
+            answers: None,
+            headers: Default::default(),
+        };
+        let values = edge::Values {
+            project: "acme/widgets".to_string(),
+            scope: None,
+            code: None,
+            back: None,
+            name: None,
+            client: None,
+        };
+        let rendered = edge::Rendered {
+            path: String::new(),
+            body: None,
+            perms: Vec::new(),
+        };
+        let mut taken = edge::Taken::default();
+        row.take(
+            &reach,
+            &values,
+            &mut taken,
+            now_secs(),
+            &edge::Proof::of(&rendered, 200, answer.as_bytes()),
+        )
+        .expect("the answer proves whole");
+        taken
+    }
+
+    /// The calendar text one hour on, the form a row proves an end in.
+    fn an_hour_on() -> (i64, String) {
+        let secs = now_secs() + 3600;
+        (
+            secs,
+            tehas_ports::events::rfc3339::text(At::new(secs)).expect("the calendar text"),
+        )
+    }
+
+    #[test]
+    fn the_app_item_is_read_from_the_words_the_row_took() {
+        let taken = cred_taken(
+            r#"{"granted":{"metadata":"read"},"here":1,"kind":"bot","login":"tehas-bot","id":7}"#,
+            &[
+                ("granted", &["granted"]),
+                ("here", &["here"]),
+                ("kind", &["kind"]),
+                ("login", &["login"]),
+                ("account-id", &["id"]),
+            ],
+        );
+        let got = credential_item(Method::App, Some(&taken), "acme/widgets", None)
+            .expect("the app reads");
+        let facts = cred::of_app(&got).expect("the caller reads the facts back");
+        assert_eq!(facts.account.login.as_str(), "tehas-bot");
+        assert_eq!(
+            facts.account.id.as_ref().map(|i| i.as_str()),
+            Some("7"),
+            "the id a row proves is a number, and the ports' id is its text"
+        );
+        assert!(facts.here, "a here of one is the App installed here");
+        assert_eq!(
+            facts.grants,
+            vec![("metadata".to_string(), "read".to_string())],
+            "the grant the answer carried is the grant the end gives"
+        );
+    }
+
+    #[test]
+    fn a_group_is_a_bool_and_nothing_else() {
+        let taken = cred_taken(r#"{"group":1}"#, &[("group", &["group"])]);
+        assert_eq!(
+            credential_item(Method::IsGroup, Some(&taken), "acme/widgets", None)
+                .expect("the group reads"),
+            Item::Bool(true)
+        );
+        let no_group = cred_taken(r#"{"other":1}"#, &[("other", &["other"])]);
+        assert_eq!(
+            credential_item(Method::IsGroup, Some(&no_group), "acme/widgets", None),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "a row that took no group answered nothing the call can read"
+        );
+    }
+
+    #[test]
+    fn the_mint_carries_the_token_its_end_and_the_project_whole() {
+        let (secs, cal) = an_hour_on();
+        let taken = cred_taken(
+            &format!(r#"{{"access_token":"m1nt-tok3n","expires_at":"{cal}","id":7}}"#),
+            &[
+                ("token", &["access_token"]),
+                ("until", &["expires_at"]),
+                ("project-id", &["id"]),
+            ],
+        );
+        let got = credential_item(
+            Method::Mint,
+            Some(&taken),
+            "acme/widgets",
+            Some(p::Scope::Files),
+        )
+        .expect("the mint reads");
+        let minted = cred::of_mint(&got).expect("the caller reads the mint back");
+        assert_eq!(minted.token.secret.expose(), "m1nt-tok3n");
+        assert_eq!(
+            minted.token.until.secs(),
+            secs,
+            "the end the row proved as calendar text reads back as the instant it names"
+        );
+        assert_eq!(minted.project.as_str(), "acme/widgets");
+        assert_eq!(
+            minted.id.as_str(),
+            "7",
+            "the project id is the row's number as text"
+        );
+        assert_eq!(minted.scope, p::Scope::Files);
+    }
+
+    #[test]
+    fn the_signed_in_person_comes_with_their_token() {
+        let (secs, cal) = an_hour_on();
+        let taken = cred_taken(
+            &format!(
+                r#"{{"access_token":"p3rson-tok3n","expires_at":"{cal}","login":"tehas-person","id":77}}"#
+            ),
+            &[
+                ("token", &["access_token"]),
+                ("until", &["expires_at"]),
+                ("login", &["login"]),
+                ("account-id", &["id"]),
+            ],
+        );
+        let got = credential_item(Method::SignedIn, Some(&taken), "acme/widgets", None)
+            .expect("the sign-in reads");
+        let signed = cred::of_signed_in(&got).expect("the caller reads the person back");
+        assert_eq!(signed.account.login.as_str(), "tehas-person");
+        assert_eq!(signed.account.id.as_ref().map(|i| i.as_str()), Some("77"));
+        assert_eq!(signed.token.secret.expose(), "p3rson-tok3n");
+        assert_eq!(signed.token.until.secs(), secs);
+    }
+
+    #[test]
+    fn the_made_app_comes_with_its_key_and_its_client() {
+        let taken = cred_taken(
+            r#"{"app":"My App","login":"tehas-bot","key":"-----BEGIN PRIVATE KEY-----\nbmdfc3R1ZmY=\n-----END PRIVATE KEY-----\n","client-id":"Iv1.abc123","client-secret":"s3cr3t-v4lu3"}"#,
+            &[
+                ("app", &["app"]),
+                ("login", &["login"]),
+                ("key", &["key"]),
+                ("client-id", &["client-id"]),
+                ("client-secret", &["client-secret"]),
+            ],
+        );
+        let got = credential_item(Method::AppMade, Some(&taken), "acme/widgets", None)
+            .expect("the made app reads");
+        let made = cred::of_app_made(&got).expect("the caller reads the app back");
+        assert_eq!(made.app, "My App");
+        assert_eq!(made.login.as_str(), "tehas-bot");
+        assert!(made.key.expose().starts_with("-----BEGIN PRIVATE KEY-----"));
+        let client = made.client.expect("the row named a client");
+        assert_eq!(client.id, "Iv1.abc123");
+        assert_eq!(client.secret.expose(), "s3cr3t-v4lu3");
+    }
+
+    #[test]
+    fn a_row_with_no_take_is_an_answer_the_host_cannot_read() {
+        for (method, scope) in [
+            (Method::App, None),
+            (Method::Mint, Some(p::Scope::Files)),
+            (Method::SignedIn, None),
+            (Method::AppMade, None),
+        ] {
+            assert_eq!(
+                credential_item(method, None, "acme/widgets", scope),
+                Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+                "a call whose row took nothing is read as unread, never as empty: {:?}",
+                method.word()
+            );
+        }
+        let no_here = cred_taken(
+            r#"{"granted":{"metadata":"read"},"login":"tehas-bot"}"#,
+            &[("granted", &["granted"]), ("login", &["login"])],
+        );
+        assert_eq!(
+            credential_item(Method::App, Some(&no_here), "acme/widgets", None),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "an App without its here names no installation and reads as unread"
+        );
+        let (_, cal) = an_hour_on();
+        let no_id = cred_taken(
+            &format!(r#"{{"access_token":"m1nt-tok3n","expires_at":"{cal}"}}"#),
+            &[("token", &["access_token"]), ("until", &["expires_at"])],
+        );
+        assert_eq!(
+            credential_item(
+                Method::Mint,
+                Some(&no_id),
+                "acme/widgets",
+                Some(p::Scope::Files)
+            ),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "a mint with no project id is no mint"
+        );
+        assert_eq!(
+            credential_item(Method::Mint, Some(&no_id), "acme/widgets", None),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "a mint that asked no scope is no mint"
+        );
     }
 }

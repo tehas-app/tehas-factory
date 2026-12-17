@@ -477,6 +477,56 @@ pub fn of_client_answer(item: &Item) -> Option<Client> {
     Some(Client::new(id.to_string(), Secret::new(secret)))
 }
 
+/// The words the rows of the credential ports keep: the names their
+/// take records an answer under, named once here for the host's reader
+/// and the gateway's alike, as the ends above are the one shape of the
+/// answers back. A row that keeps none of what its method's end needs
+/// leaves the call unread, never empty.
+pub mod row {
+    use tehas_ports::reach::edge::Taken;
+    use tehas_ports::At;
+
+    /// The minted or exchanged token, a secret.
+    pub const TOKEN: &str = "token";
+    /// Its end, the calendar text the row's proof reads.
+    pub const UNTIL: &str = "until";
+    /// The project's own id, on a mint.
+    pub const PROJECT_ID: &str = "project-id";
+    /// The account's login, of the App and of the person alike.
+    pub const LOGIN: &str = "login";
+    /// The account's stable id, where the row keeps one.
+    pub const ACCOUNT_ID: &str = "account-id";
+    /// The account's kind, in the host's own words.
+    pub const KIND: &str = "kind";
+    /// The permissions held on the repository, names to levels.
+    pub const GRANTED: &str = "granted";
+    /// The projects the App is installed on.
+    pub const INSTALLED: &str = "installed";
+    /// Whether a name is a group and not a person.
+    pub const GROUP: &str = "group";
+    /// Whether the App is installed on this repository.
+    pub const HERE: &str = "here";
+    /// The new App's name.
+    pub const APP: &str = "app";
+    /// The new App's private key, a secret.
+    pub const KEY: &str = "key";
+    /// The exchange client's id.
+    pub const CLIENT_ID: &str = "client-id";
+    /// The exchange client's secret.
+    pub const CLIENT_SECRET: &str = "client-secret";
+
+    /// The end of a taken token: a row proves `until` as the calendar
+    /// text of the answer, and records it so; a row that kept a count
+    /// of seconds stands as it is. None where the row kept no end the
+    /// host can read.
+    pub fn until(row: &Taken) -> Option<At> {
+        if let Some(secs) = row.number(UNTIL) {
+            return i64::try_from(secs).ok().map(At::new);
+        }
+        tehas_ports::events::rfc3339::read(row.text(UNTIL)?)
+    }
+}
+
 /// The refusal a caller with no holder, or a holder with nothing to
 /// give, answers a callback with.
 pub fn refused() -> Body {

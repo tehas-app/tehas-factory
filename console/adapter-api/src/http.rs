@@ -1355,11 +1355,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let taken_token: Option<Token> = (kind == Credential::Taken)
                 .then(|| {
                     let c = f.credential.as_ref()?;
-                    let secret = c.taken.secret("token")?;
-                    let until = c.taken.number("until")?;
+                    let secret = c.taken.secret(crate::credential::row::TOKEN)?;
                     Some(Token::new(
                         secret.clone(),
-                        tehas_ports::At::new(i64::try_from(until).unwrap_or(i64::MAX)),
+                        crate::credential::row::until(&c.taken)?,
                     ))
                 })
                 .flatten();
