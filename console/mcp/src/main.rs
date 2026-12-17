@@ -319,11 +319,11 @@ fn adapter_site(
 }
 
 /// The MCP server's lender (10.4): the server mints nothing, so on the
-/// upstream path the stamping lender stamps its socket's read bound and
-/// the addresses the factory resolved for the upstream's host, and lends
-/// no token; on the direct path it lends nothing. The law in the tests
-/// below reads the bound this one function gives, so a wrong socket at
-/// the connect site goes red.
+/// upstream path the stamping lender stamps its socket's read scope word
+/// and the addresses the factory resolved for the upstream's host, and
+/// lends no token; on the direct path it lends nothing. The law in the
+/// tests below reads the scope this one function gives, so a wrong
+/// socket at the connect site goes red.
 fn mcp_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
@@ -369,29 +369,20 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// G1: the connect site's lender gives the Mcp socket the reader's
-    /// bound on a real setting, and lends no token: the server stamps
-    /// read levels alone, and a wrong socket at the site reads a
-    /// different bound here.
+    /// scope on a real setting, and lends no token: the server stamps
+    /// read scopes alone, and a wrong socket at the site reads a
+    /// different scope here.
     #[test]
-    fn the_connect_site_lender_stamps_the_mcp_bound() {
+    fn the_connect_site_lender_stamps_the_mcp_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = mcp_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the server stamps its bound");
-        assert!(
-            bound.iter().all(|(_, level)| level == "read"),
-            "the server is a reader: {bound:?}"
-        );
         assert_eq!(
-            bound,
-            vec![
-                ("contents".to_string(), "read".to_string()),
-                ("issues".to_string(), "read".to_string()),
-                ("pull_requests".to_string(), "read".to_string()),
-            ],
-            "the read bound, not the writer's"
+            keys.scope(),
+            Some(Scope::Read),
+            "the reader's scope, not the writer's"
         );
     }
 

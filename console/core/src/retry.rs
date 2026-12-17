@@ -405,6 +405,28 @@ pub fn outcome_of(err: &str, sent: Sent, now: i64) -> tehas_ports::Outcome {
     }
 }
 
+/// A read owed one more ask: a passing failure, never a refusal or a spent
+/// pool. The ports' words for the bad minute a read is asked again on.
+pub fn passing(o: &tehas_ports::Outcome) -> bool {
+    matches!(
+        o,
+        tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server | tehas_ports::Passing::Timeout,
+            ..
+        }
+    )
+}
+
+/// Ask, and once more where the first failure is passing. Reads only: a
+/// caller asks a read again, never a write.
+pub fn again<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_ports::Got<T> {
+    let first = ask();
+    match &first {
+        Err(o) if passing(o) => ask(),
+        _ => first,
+    }
+}
+
 /// How long to wait before the retry of attempt `attempts`: the whole seconds
 /// a caller sleeps for, or None when no retry follows it, or when the clock
 /// cannot be read and so no wait can be measured. `retry_with` hands it to the
@@ -613,6 +635,62 @@ mod tests {
         );
         assert_eq!(said(Some("57"), Some(&*reset), None), None);
         assert_eq!(said(None, None, None), None);
+    }
+
+    /// The rule the poll's reads ask: a passing failure is asked once more,
+    /// and a refusal, a spent pool, an unreachable host and an unread answer
+    /// are not.
+    #[test]
+    fn a_passing_read_is_asked_once_more_and_a_refusal_never() {
+        use tehas_ports::{At, Outcome, Passing, Pool, Refusal, Unread};
+        let passing = [
+            Outcome::Unavailable {
+                why: Passing::Server,
+                sent: Sent::No,
+            },
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+        ];
+        let held = [
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            Outcome::Refused(Refusal::Unknown),
+            Outcome::Spent {
+                pool: Pool::Calls,
+                until: At::new(NOW),
+            },
+            Outcome::Unread(Unread::Malformed),
+        ];
+        for o in &passing {
+            let mut outs = vec![Some(o.clone()), None].into_iter();
+            let mut asks = 0;
+            let got: tehas_ports::Got<u32> = again(|| {
+                asks += 1;
+                match outs.next().flatten() {
+                    Some(o) => Err(o),
+                    None => Ok(7),
+                }
+            });
+            assert_eq!(asks, 2, "{o:?} owed no second ask");
+            assert_eq!(got, Ok(7));
+        }
+        for o in &held {
+            let mut outs = vec![Some(o.clone()), Some(o.clone())].into_iter();
+            let mut asks = 0;
+            let got: tehas_ports::Got<u32> = again(|| {
+                asks += 1;
+                match outs.next().flatten() {
+                    Some(o) => Err(o),
+                    None => Ok(7),
+                }
+            });
+            assert_eq!(asks, 1, "{o:?} was asked again");
+            assert_eq!(got, Err(o.clone()));
+        }
     }
 
     // gh's own form of a status is read by `read_of`, whose cases are below;

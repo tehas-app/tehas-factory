@@ -1120,3 +1120,86 @@ fn a_spool_that_will_not_open_stops_the_run() {
     let why = fetch::run(&run_config(&run)).expect_err("with no spool nothing is fetched");
     assert!(why.contains("fetch"), "the word names the spool: {why}");
 }
+
+// The entry laws of the carried figure: the vetted entry holds the
+// carrier as a field of its chosen row, and the installed table must
+// carry a figure only under the route, the variable, the read and the
+// pair that very row names. A table that carries elsewhere, or not at
+// all where none is named, is refused when the host opens, with the
+// reason the row gives.
+
+/// The carrier's table: the read of one item by its number, and the
+/// remove of one waiting list that carries the figure the read answered,
+/// under the entry's one writing port.
+const CARRIER_TABLE: &str = concat!(
+    r#"{"mapping": 1, "origins": [{"id": "api", "host": "api.example.com", "credential": "none"}], "#,
+    r#""routes": ["#,
+    r#"{"operation": "issues.get", "kind": "rest", "method": "GET", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{number}", "origin": "api", "keys": [], "#,
+    r#""pools": ["calls"], "credential": "none", "variables": ["#,
+    r#"{"name": "owner", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "repo", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "number", "ty": "number", "source": "adapter"}]}, "#,
+    r#"{"operation": "issues.unwait", "kind": "rest", "method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}", "#,
+    r#""origin": "api", "keys": [], "pools": ["writes"], "credential": "none", "variables": ["#,
+    r#"{"name": "owner", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "repo", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "no", "ty": "number", "source": "intent"}, "#,
+    r#"{"name": "issue_id", "ty": "number", "source": "carried"}]}], "#,
+    r#""methods": {"ticket-writes.unwait": {"credential": "none", "writes": 1, "#,
+    r#""operations": ["issues.get", "issues.unwait"]}}}"#,
+);
+
+/// The reach that names the carrier whole.
+const CARRIER_REACH: &str = concat!(
+    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}], "#,
+    r#""chosen": [{"method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}", "#,
+    r#""carried": {"variable": "issue_id", "read": "issues.get", "field": "id", "#,
+    r#""read_arg": "number", "write_arg": "no"}}]}"#,
+);
+
+/// The same reach with the row holding no carrier: the write still
+/// stands, but no figure of the table is the row's.
+const CARRIER_REACH_UNNAMED: &str = concat!(
+    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}], "#,
+    r#""chosen": [{"method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}"}]}"#,
+);
+
+/// The vetted entry holds the carrier row whole: the host opens on the
+/// installed table whose figure the row names, route, variable, read
+/// and pair, and a table whose carrier the reach does not name is
+/// refused at the open, whole, with the row's own reason.
+#[test]
+fn the_entry_holds_the_carrier_row_and_refuses_a_carrier_it_does_not_name() {
+    let dir = temp();
+    let cfg = test_config("carry", &dir.0, dir.0.join("adapter.wasm"));
+    fs::write(&cfg.component, common::component(common::Kind::Ask)).expect("the component goes");
+    let open = |reach: &str| common::runtime_words(&cfg, CARRIER_TABLE, reach);
+    let rt = open(CARRIER_REACH).expect("the engine starts");
+    assert_eq!(rt.held(), None, "the named carrier is held whole");
+    let why = open(CARRIER_REACH_UNNAMED)
+        .expect("the engine starts")
+        .held()
+        .expect("a carrier of no named row holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+    // A row that names the write but not the figure's variable names no
+    // carrier either: the host holds the send to words the row gives,
+    // and a figure the row does not name has none to hold it to.
+    let misspelt = CARRIER_REACH.replace("\"variable\": \"issue_id\"", "\"variable\": \"figure\"");
+    let why = open(&misspelt)
+        .expect("the engine starts")
+        .held()
+        .expect("the figure of no named variable holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+}

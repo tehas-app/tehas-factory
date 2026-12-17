@@ -69,7 +69,7 @@ use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::operator::Unreached;
-use tehas_adapter_api::stamp::Caller;
+use tehas_adapter_api::stamp::permissions;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
 use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -162,7 +162,7 @@ fn limits() -> Limits {
 /// not by that check. Any process of that user can choose the
 /// writable table through the frame, and nothing wider: the frame's
 /// choice is what such a peer controls, and the frame's own
-/// permission entries bind nothing. The
+/// scope word binds nothing. The
 /// token it hands back is the one the contract's checks kept whole;
 /// the host keeps no copy past handing it over the socket, and no
 /// token's bytes reach a line: the line names the host's own cause of a
@@ -202,13 +202,12 @@ impl Minter for CycleMint {
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
-        // The one source of the bound: the cycle's own pair of tables.
-        // The frame's one bool picks between them, a choice every peer
-        // the host's check admits controls: the frame's permission
-        // entries are read nowhere, so no frame can ask wider than the
-        // writable table.
-        let bound: Vec<(String, String)> = Caller::Cycle
-            .permissions(read_only)
+        // The one source of the bound: the cycle's own pair of tables,
+        // the one table beside the stamp. The frame's one bool picks
+        // between them, a choice every peer the host's check admits
+        // controls: the frame's scope word is read nowhere, so no frame
+        // can ask wider than the writable table.
+        let bound: Vec<(String, String)> = permissions(p::Scope::Cycle, read_only)
             .iter()
             .map(|(name, level)| (name.to_string(), level.to_string()))
             .collect();
@@ -300,6 +299,12 @@ pub struct Data {
     /// with no credential and no writes, as the shim says when it arms
     /// the entry (`Given::stranger`).
     stranger: bool,
+    /// The readings of the call in flight a carried send is held to,
+    /// while the installed table holds a carrier and the call is begun:
+    /// reset as each entry enters, so the record stands begin to end of
+    /// one call and no reading of one call serves a write of another
+    /// (`Table::carried_law`, `Table::carried_note`).
+    carried: Option<Readings>,
     /// The call the last entry began the gate with, as the gate got it:
     /// the laws of the stranger's call read it.
     #[cfg(test)]
@@ -397,6 +402,7 @@ impl Data {
             late: false,
             told: None,
             stranger: false,
+            carried: None,
             #[cfg(test)]
             last: None,
         })
@@ -441,6 +447,14 @@ impl Data {
         }
         // The call entering now has made no request yet.
         self.asked = false;
+        // What the last call read for its carried send goes with it: a
+        // carried write is held to the readings of this call alone, from
+        // here to the next entry.
+        self.carried = self
+            .table
+            .as_ref()
+            .and_then(|t| t.carrier.as_ref())
+            .map(|_| Vec::new());
         // A growth of an earlier call has happened by now.
         self.pending = None;
     }
@@ -534,6 +548,17 @@ impl wh::Host for Data {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
         let before = self.gate.records().len();
+        // The carried send's law comes before the gate: a write that
+        // carries a figure the call's own readings do not hold is
+        // refused here, before its first byte, with nothing asked of the
+        // wire. A lawful send keeps no mark of the carrier on its
+        // answer: it inherits the funnel's standing transport laws.
+        if let Some(rule) = self.carried_law(&req) {
+            return Err(wh::Error::Refused(rule));
+        }
+        // The row-named reading is noted from the relayed answer, so the
+        // request is kept while the gate has it.
+        let keeping = self.carried.as_ref().map(|_| req.clone());
         // A persisted read is known by the word the entry's reach gives
         // its document: the request's last segment names the persisted
         // path's last word, in any case or escape (`Table::persists`,
@@ -543,6 +568,9 @@ impl wh::Host for Data {
             .as_ref()
             .is_some_and(|t| t.persists(&req.origin, &req.method, &req.path));
         let mut out = wh::Host::request(&mut self.gate, req);
+        if let Some(req) = keeping {
+            self.carried_note(&req, &out);
+        }
         // The call in flight has sent something when the gate let a
         // request out: a late answer of the call says `sent maybe` then.
         if self.gate.records()[before..]

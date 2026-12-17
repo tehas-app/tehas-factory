@@ -8,7 +8,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use tehas_ports::Access;
+use tehas_ports::{Access, Outcome};
+
+/// The exit of a remote the code host refused: the configuration error.
+/// The refusal is decided where the remote is answered, never here: this
+/// only reads what the code host said. Any other failure keeps the way
+/// it has: no URL, no build, and the run is tried again at the next one.
+fn refused_exit(answer: &Outcome) -> Option<u8> {
+    matches!(answer, Outcome::Refused(_)).then_some(tehas_core::exit::SETTINGS)
+}
 
 const RECIPE: &str = "preview/Dockerfile";
 const BUILD_LIMIT: u64 = 900;
@@ -200,7 +208,20 @@ impl Preview {
             }
             _ => match host.as_mut()?.remote(Access::Fetch) {
                 Ok(remote) => Some(remote.url.as_str().to_string()),
-                Err(_) => None,
+                Err(e) => {
+                    // A refused remote is a settings fault: the command
+                    // ends on the configuration error here, before the
+                    // repository is initialised and before anything is
+                    // fetched or cloned. Any other failure is today's:
+                    // no URL, and the build stops as it did.
+                    if let Some(code) = refused_exit(&e) {
+                        eprintln!(
+                            "console preview: the code host refused the fetch remote; nothing was cloned"
+                        );
+                        std::process::exit(i32::from(code));
+                    }
+                    None
+                }
             },
         }
     }
@@ -466,6 +487,32 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_ports::{Passing, Refusal, Sent, Unread};
+
+    /// A refused remote maps to the configuration error, the exit the
+    /// command ends on with nothing cloned. Every other answer keeps the
+    /// way it has: no exit of its own.
+    #[test]
+    fn a_refused_remote_maps_to_the_settings_exit_and_other_answers_do_not() {
+        assert_eq!(tehas_core::exit::SETTINGS, 78);
+        assert_eq!(refused_exit(&Outcome::Refused(Refusal::Invalid)), Some(78));
+        assert_eq!(
+            refused_exit(&Outcome::Refused(Refusal::Unsupported)),
+            Some(78)
+        );
+        for answer in [
+            Outcome::SignedOut,
+            Outcome::Forbidden,
+            Outcome::NotFound,
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            Outcome::Unread(Unread::Malformed),
+        ] {
+            assert_eq!(refused_exit(&answer), None, "{answer:?} keeps today's way");
+        }
+    }
 
     #[test]
     fn volumes_in_memory_or_none_are_fine() {

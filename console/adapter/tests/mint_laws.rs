@@ -37,7 +37,6 @@ use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
-use tehas_adapter_api::stamp::Caller;
 use tehas_adapter_api::typed::encode;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, Site};
@@ -301,11 +300,10 @@ fn good_answer(read_only: bool) -> Vec<u8> {
     answer_bytes(200, &[], &mint_body(TOKEN, FUTURE, read_only))
 }
 
-/// The bound the caller table gives a cycle, as the request's header
-/// must hold it: the words of `Caller::permissions`, joined by one space.
+/// The bound the cycle's scope names, as the request's header must hold
+/// it: the words of `stamp::permissions`, joined by one space.
 fn bound_words(read_only: bool) -> String {
-    Caller::Cycle
-        .permissions(read_only)
+    tehas_adapter_api::stamp::permissions(p::Scope::Cycle, read_only)
         .iter()
         .map(|(n, l)| format!("{n}:{l}"))
         .collect::<Vec<_>>()
@@ -313,10 +311,12 @@ fn bound_words(read_only: bool) -> String {
 }
 
 /// The stamp entries a frame carries for a call that may go upstream:
-/// the mint's own request id and core's resolved addresses.
+/// the mint's own request id, the cycle's scope word and core's resolved
+/// addresses.
 fn stamped() -> Vec<(String, Item)> {
     vec![
         ("request".to_string(), Item::Bytes(REQ.to_vec())),
+        ("scope".to_string(), Item::Text("cycle".to_string())),
         (
             "resolved".to_string(),
             Item::Map(vec![(
@@ -399,16 +399,6 @@ fn mint_frame(
     until: Option<i64>,
 ) -> Result<End, p::Outcome> {
     mint_call(sock, socket, "cycle", read_only, extra, until)
-}
-
-/// A frame's permission entries as the wire carries them.
-fn levels(pairs: &[(&str, &str)]) -> Item {
-    Item::Map(
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), Item::Text(v.to_string())))
-            .collect(),
-    )
 }
 
 /// The token and expiry a good answer's end carries.
@@ -576,16 +566,13 @@ fn the_host_asks_the_upstream_with_the_tables_bound_alone() {
     }
 }
 
-/// The frame's own permission entries bind nothing: a mint asks what the
-/// table gives, byte for byte, whatever names the frame brings beside it.
+/// The frame's own scope word binds nothing: a mint asks what the table
+/// gives, byte for byte, whatever word the frame brings beside it.
 #[test]
 fn the_frames_own_entries_cannot_widen_a_mint() {
     let (up, f) = Loopback::start(vec![good_answer(false)]);
     let rig = Rig::start(Some(up), Some(REPO));
-    let extra = vec![(
-        "permissions".to_string(),
-        levels(&[("actions", "read"), ("admin", "write")]),
-    )];
+    let extra = vec![("scope".to_string(), Item::Text("full".to_string()))];
     let end = mint_frame(&rig.sock, Socket::Cycle, false, extra, Some(UNTIL))
         .expect("the frame is answered");
     assert!(token_of(&end).is_some(), "odd valid entries are no refusal");
@@ -616,22 +603,14 @@ fn the_frames_own_entries_cannot_widen_a_mint() {
 
 /// A stamp entry the wire cannot read refuses the call before the
 /// upstream is asked: the mint's authority is read, not guessed. A
-/// bound of seventeen names is one past the sixteen the wire reads,
-/// and refuses like the rest, with nothing dialed.
+/// scope word of no table is refused like the rest, with nothing dialed.
 #[test]
 fn an_unreadable_stamp_refuses_before_the_upstream_is_asked() {
-    let wide: Vec<(String, Item)> = {
-        let names: Vec<String> = (0..17u8)
-            .map(|n| format!("perm{}", (b'a' + n) as char))
-            .collect();
-        let pairs: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "read")).collect();
-        vec![("permissions".to_string(), levels(&pairs))]
-    };
     let cases: Vec<Vec<(String, Item)>> = vec![
-        vec![("permissions".to_string(), levels(&[("a,b", "read")]))],
-        vec![("permissions".to_string(), levels(&[("Name", "read")]))],
+        vec![("scope".to_string(), Item::Text("a,b".to_string()))],
+        vec![("scope".to_string(), Item::Text("Name".to_string()))],
+        vec![("scope".to_string(), Item::Text("a".repeat(41)))],
         vec![("request".to_string(), Item::Bytes(vec![9; 17]))],
-        wide,
     ];
     for extra in cases {
         let (up, f) = Loopback::start(vec![good_answer(false)]);
@@ -883,8 +862,8 @@ fn the_mint_needs_no_lent_token() {
 // --- the bound's ceiling, the frame's deadline, and the cap ----------
 
 /// No frame on either socket can get a bound wider than the writable
-/// cycle table: the table's words alone go upstream, whatever names and
-/// levels the frame brings beside them, at either of the two asks.
+/// cycle table: the table's words alone go upstream, whatever scope word
+/// the frame brings beside them, at either of the two asks.
 #[test]
 fn no_frame_asks_wider_than_the_writable_cycle_table() {
     let rank = |level: &str| match level {
@@ -896,15 +875,7 @@ fn no_frame_asks_wider_than_the_writable_cycle_table() {
         for read_only in [false, true] {
             let (up, f) = Loopback::start(vec![good_answer(read_only)]);
             let rig = Rig::start(Some(up), Some(REPO));
-            let extra = vec![(
-                "permissions".to_string(),
-                levels(&[
-                    ("contents", "write"),
-                    ("actions", "write"),
-                    ("admin", "write"),
-                    ("pull_requests", "write"),
-                ]),
-            )];
+            let extra = vec![("scope".to_string(), Item::Text("full".to_string()))];
             let end = mint_frame(&rig.sock, socket, read_only, extra, Some(UNTIL))
                 .expect("the frame is answered");
             assert!(
@@ -928,8 +899,7 @@ fn no_frame_asks_wider_than_the_writable_cycle_table() {
             for pair in line["tehas-permissions: ".len()..].split_whitespace() {
                 let (name, level) = pair.split_once(':').expect("a name and a level");
                 assert!(
-                    Caller::Cycle
-                        .permissions(false)
+                    tehas_adapter_api::stamp::permissions(p::Scope::Cycle, false)
                         .iter()
                         .any(|(n, a)| *n == name && rank(level) <= rank(a)),
                     "nothing crossed beyond the writable table: {pair}, {socket:?} read_only {read_only}"

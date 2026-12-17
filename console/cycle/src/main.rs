@@ -251,7 +251,8 @@
 //! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
 //! cannot be read, or a work, cycle, report or finish verb whose operator's
 //! adapter host is installed, its socket directory is given, and it is
-//! empty, not readable as text, or cannot be reached.
+//! empty, not readable as text, or cannot be reached, or `finish` whose code
+//! host remote is refused.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -568,11 +569,11 @@ fn adapter_site(
 }
 
 /// The cycle supervisor's lender (10.4): on the upstream path the
-/// stamping lender, which stamps the Cycle socket's bound and the
+/// stamping lender, which stamps the Cycle socket's scope word and the
 /// addresses the factory resolved for the upstream's host, and lends no
 /// token; on the direct path it lends nothing: the supervisor cannot
 /// reach the app's mint, which is ops'. The law in the tests below
-/// reads the bound this one function gives, so a wrong socket at the
+/// reads the scope this one function gives, so a wrong socket at the
 /// connect site goes red.
 fn cycle_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -993,10 +994,22 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             finish::say(n, &format!("{}{}", finish::SAID, done.said));
         }
         finish::say(n, &done.why);
-        std::process::exit(1);
+        std::process::exit(exit_of(&done));
     }
     tehas_core::outln!("{}", done.url);
     std::process::exit(0);
+}
+
+/// The exit of a finish that refused: the configuration error when the
+/// code host refused its remote, and the plain 1 for every other why, as
+/// it has been. The refusal is decided where the remote is answered,
+/// never here; this only reads the word that carries it.
+fn exit_of(done: &finish::Finished) -> i32 {
+    if done.why == finish::run::REFUSED_REMOTE {
+        78
+    } else {
+        1
+    }
 }
 
 /// The renewer of a cycle's GitHub token: it runs to the end of the cycle and
@@ -1114,25 +1127,19 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// G1: the connect site's lender gives the Cycle socket the writer's
-    /// bound on a real setting, and lends no token: a wrong socket at
-    /// the site reads a different bound here.
+    /// scope on a real setting, and lends no token: a wrong socket at
+    /// the site reads a different scope here.
     #[test]
-    fn the_connect_site_lender_stamps_the_cycle_bound() {
+    fn the_connect_site_lender_stamps_the_cycle_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = super::cycle_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the cycle stamps its bound");
-        assert!(
-            bound.iter().any(|(_, level)| level == "write"),
-            "the cycle writes: {bound:?}"
-        );
-        assert!(
-            bound
-                .iter()
-                .any(|(name, level)| name == "issues" && level == "write"),
-            "the writer's bound, not the reader's: {bound:?}"
+        assert_eq!(
+            keys.scope(),
+            Some(tehas_ports::Scope::Full),
+            "the writer's scope, not the reader's"
         );
     }
 
@@ -1606,6 +1613,23 @@ mod tests {
         assert!(!d.ok(), "{d:?}");
         assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The verb's exit of a refused remote is the configuration error;
+    /// every other why ends on the plain 1 it has always had.
+    #[test]
+    fn a_refused_remote_exits_the_configuration_error() {
+        let refused = super::finish::Finished {
+            url: String::new(),
+            why: super::finish::run::REFUSED_REMOTE.to_string(),
+            said: String::new(),
+        };
+        assert_eq!(super::exit_of(&refused), 78);
+        let other = super::finish::Finished {
+            why: "the remote could not be named".to_string(),
+            ..refused
+        };
+        assert_eq!(super::exit_of(&other), 1);
     }
 
     #[test]
