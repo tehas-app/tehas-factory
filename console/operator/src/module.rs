@@ -942,17 +942,14 @@ fn emit(sink: &Sink, bytes: &[u8]) -> usize {
     sink.moved.fetch_add(take, Ordering::Relaxed);
     let mut at = held.seen.min(held.bytes.len());
     let mut consumed = 0usize;
-    loop {
-        match held.bytes[at..].iter().position(|b| *b == b'\n') {
-            Some(rel) => {
-                sink.scanned.fetch_add(rel + 1, Ordering::Relaxed);
-                let end = at + rel;
-                lines.push(String::from_utf8_lossy(&held.bytes[consumed..end]).into_owned());
-                consumed = end + 1;
-                at = consumed;
-            }
-            None => break,
-        }
+    let mut rest = &held.bytes[at..];
+    while let Some(rel) = rest.iter().position(|b| *b == b'\n') {
+        sink.scanned.fetch_add(rel + 1, Ordering::Relaxed);
+        let end = at + rel;
+        lines.push(String::from_utf8_lossy(&held.bytes[consumed..end]).into_owned());
+        consumed = end + 1;
+        at = consumed;
+        rest = &held.bytes[at..];
     }
     // The tail from here to the end has no line end either: the whole
     // of it is now seen, and the next write starts its search at its
