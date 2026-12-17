@@ -82,6 +82,10 @@ Then, in this order, stopping at the first step that fails:
   7. enables the dispatch timer and path, starts the docs server, runs
      tehas github check and prints the dashboard's address
 
+The follow-ups install.sh recorded are run on the way, as tehas update
+runs them, and taken off the record, so install.sh --check owes none after
+the run. --no-build leaves the sandbox image's owed.
+
 A second run changes nothing that is right, and a second --new-app on an
 instance that names an app checks that app and makes none. A setting that
 is there and differs is never replaced without --force: the run stops with
