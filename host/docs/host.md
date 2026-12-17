@@ -1474,10 +1474,13 @@ the static MCP binary, in the Caddy image the docs server is pinned to: no
 other image is trusted. It runs as the tehas user with a read-only root, every
 capability dropped, 128m of memory and 512 processes. It connects only to:
 
-- `github.com`, `api.github.com`, `codeload.github.com` and
-  `objects.githubusercontent.com` on 443, for git, gh and downloads;
 - `registry.npmjs.org`, `crates.io`, `static.crates.io` and `index.crates.io`
   on 443, for npm and cargo;
+- the container hosts the release's own default entry names: the
+  `container_hosts` of `api/plugins-default`, compiled into the program,
+  exact lowercase domain names, at most eight, on 443. The entry this
+  release ships names none, so a code host is on the list today only
+  through `TEHAS_EGRESS_HOSTS`;
 - the host and port of every `baseUrl` and `backupBaseUrl` in models.json;
 - the hosts of `TEHAS_EGRESS_HOSTS`, a name on 443 or `name:port`, each word
   read by the one rule the settings load checks it with.

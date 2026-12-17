@@ -1167,9 +1167,12 @@ if ! "$loaded_console" update assets "$host" "$stage"; then
 fi
 copy_files --sync docs --sync fun <<<"$(printf '%s\n' "${files[@]}")"
 # The ready made tools of an older install go once a release or a checkout
-# without them is installed (see the files table above), after the copies, so
-# a run that stops earlier leaves them.
-if [ ! -x "$root/libexec/tools/vipune" ] && [ "$check" != 1 ]; then
+# that does not carry the full pair is installed (see the files table above),
+# after the copies, so a run that stops earlier leaves them. The pair is one:
+# the sandbox build takes the ready made tools only when both are there and
+# compiles both otherwise (sandbox/build.sh), so half a pair is worth nothing.
+if [ "$check" != 1 ] &&
+  { [ ! -x "$root/libexec/tools/vipune" ] || [ ! -x "$root/libexec/tools/oo" ]; }; then
   rm -rf "$TEHAS_HOME/libexec/tools"
 fi
 

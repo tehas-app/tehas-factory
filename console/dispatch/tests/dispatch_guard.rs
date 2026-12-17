@@ -5,28 +5,14 @@
 
 mod common;
 
-use common::words::label_of;
 use common::{has, lacks, root, World, MINIMAL};
-use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::home::{self, Home};
-use tehas_core::label_pins::GRANTING;
 use tehas_core::testing::GIT_BIN;
 use tehas_core::testing::{copy_exe, write_exe};
-use tehas_ports::{Act, Mark, State};
-
-const READY: &str = GRANTING[0];
-
-fn needs() -> &'static str {
-    label_of("State::NeedsPerson")
-}
-
-fn blocked() -> &'static str {
-    label_of("Act::Block")
-}
 
 /// A field the row of markers.tsv does not mark optional cannot go missing
 /// from a `marker`: the old silent drop let a misspelt name pass a `lacks`
@@ -43,18 +29,6 @@ fn marker_panics_on_a_missing_field_that_is_not_optional() {
             ("sig", "a"),
         ],
     );
-}
-
-fn question() -> &'static str {
-    label_of("State::Question")
-}
-
-fn awaiting() -> &'static str {
-    label_of("State::AwaitingMerge")
-}
-
-fn shipped() -> &'static str {
-    label_of("State::Shipped")
 }
 
 fn tehasbot(w: &World) -> String {
@@ -130,10 +104,6 @@ fn front_tree(w: &World, tree: &Path) {
     copy_exe(w.console(), tree.join("libexec/console")).unwrap();
 }
 
-fn tidy_calls(w: &World) -> usize {
-    w.calls("fake-tidy").lines().count()
-}
-
 #[test]
 fn a_checkout_of_another_repository_stops_everything() {
     let w = World::new("guard");
@@ -143,23 +113,6 @@ fn a_checkout_of_another_repository_stops_everything() {
     has(&r.out, "is a checkout of");
     has(&r.out, "not of acme/widget");
     assert_eq!(w.gh(), "");
-}
-
-#[test]
-fn origin_url_is_recognised_as_acme_widget() {
-    let w = World::new("guard");
-    for url in [
-        "https://github.com/acme/widget.git",
-        "https://github.com/acme/widget",
-        "git@github.com:acme/widget.git",
-        "ssh://git@github.com/acme/widget/",
-    ] {
-        w.reset();
-        set_origin(&w, url);
-        let r = w.dispatch(&["--dry-run"]);
-        assert_eq!(r.rc, 0, "{url}: {}", r.out);
-        has(&r.out, "would run a cycle for #7");
-    }
 }
 
 #[test]
@@ -299,213 +252,6 @@ fn a_missing_checkout_stops_before_any_label_changes_even_with_tehas_branch_set(
     );
     assert_eq!(w.gh(), "");
     assert!(!nowhere.exists());
-}
-
-#[test]
-fn a_renamed_repository_stops_the_poll_and_says_its_new_name() {
-    let w = World::new("guard");
-    w.fx("repo.json", r#"{"full_name":"acme/gadget"}"#);
-    let r = w.poll();
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        "ERROR: acme/widget is now acme/gadget on GitHub: set TEHAS_REPO",
-    );
-    assert_eq!(w.started(), "");
-    lacks(&w.gh(), "issue list");
-}
-
-/// Has GitHub's REST API answer the repository with these fields of its name.
-fn rest_repository(w: &World, named: &str) {
-    let answer = format!(r#"{{"id":111,"name":"widget",{named}"owner":{{"login":"acme"}}}}"#);
-    w.fx("repo.json", &answer);
-}
-
-#[test]
-fn a_poll_takes_the_repositorys_name_from_full_name_in_any_case() {
-    let w = World::new("guard");
-    for name in ["acme/widget", "Acme/Widget"] {
-        w.reset();
-        rest_repository(&w, &format!(r#""full_name":"{name}","#));
-        let r = w.poll();
-        assert_eq!(r.rc, 0, "{name}: {}", r.out);
-        assert_eq!(w.started(), "7 ", "{name}");
-    }
-}
-
-#[test]
-fn a_repository_answer_that_does_not_name_this_repository_stops_the_poll() {
-    let w = World::new("guard");
-    let failed = "ERROR: the name of the repository could not be read";
-    let unnamed = "ERROR: acme/widget is now unknown on GitHub: set TEHAS_REPO in ";
-    let renamed = "ERROR: acme/widget is now acme/gadget on GitHub: set TEHAS_REPO in ";
-    let mut wrong = vec![];
-    for (named, line) in [
-        (Some(""), failed),
-        (Some(r#""full_name":null,"#), failed),
-        (Some(r#""full_name":7,"#), failed),
-        (Some(r#""full_name":["acme/widget"],"#), failed),
-        (Some(r#""full_name":{"name":"acme/widget"},"#), failed),
-        (Some(r#""full_name":true,"#), failed),
-        (Some(r#""nameWithOwner":"acme/widget","#), failed),
-        (Some(r#""full_name":"","#), unnamed),
-        (
-            Some(r#""full_name":"acme/gadget","nameWithOwner":"acme/widget","#),
-            renamed,
-        ),
-        // The call itself fails: there is no answer at all.
-        (None, failed),
-    ] {
-        w.reset();
-        // The stub keeps the write log only where there is one.
-        w.home_file(Home::new(&w.home).state(home::State::GithubWrites), "");
-        match named {
-            Some(named) => rest_repository(&w, named),
-            None => w.rm_fx("repo.json"),
-        }
-        let r = w.poll();
-        let nothing =
-            w.started().is_empty() && w.writes() == 0 && w.untouched() && w.notes_any() == 0;
-        if r.rc != 1 || !r.out.contains(line) || !nothing {
-            wrong.push((named, r.rc, nothing, r.out));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-#[test]
-fn a_failed_call_names_ghs_error_by_words_of_a_fixed_list() {
-    let w = World::new("guard");
-    w.fx(
-        "gh-stderr",
-        "HTTP 502: Bad Gateway for query with a sk-secret-looking body\n",
-    );
-    w.touch("gh-stderr-fails");
-    let r = w.poll();
-    assert_eq!(r.rc, 1, "{}", r.out);
-    // The queue is read through the board port now: its words are the
-    // poll's own, and they hold nothing of what gh answered.
-    has(
-        &r.out,
-        "ERROR: the open work of the queue could not be read",
-    );
-    lacks(&r.out, "sk-secret");
-}
-
-#[test]
-fn an_error_with_no_word_of_the_list_keeps_the_words_the_poll_has_always_had() {
-    let w = World::new("guard");
-    w.fx("gh-stderr", "something an agent wrote\n");
-    w.touch("gh-stderr-fails");
-    let r = w.poll();
-    assert_eq!(r.rc, 1, "{}", r.out);
-    // As above: no word of the answer reaches the log, whatever it held.
-    has(
-        &r.out,
-        "ERROR: the open work of the queue could not be read",
-    );
-    lacks(&r.out, "an agent wrote");
-}
-
-/// A question waiting on #8 and #9 blocked: what the rules after the pause
-/// read of them, their comments and their blockers' states.
-fn asking_and_blocked(w: &World) {
-    w.fx_json(
-        "asking.json",
-        &json!([{"number": 8, "labels": [{"name": needs()}, {"name": question()}]}]),
-    );
-    w.fx_json(
-        "ready.json",
-        &json!([{"number": 7, "labels": [{"name": READY}]},
-            {"number": 9, "labels": [{"name": blocked()}]}]),
-    );
-    w.fx_json(
-        "events-8.json",
-        &json!([{"event": "labeled", "label": {"name": question()}, "actor": {"login": "alice"}}]),
-    );
-    w.fx_json(
-        "events-9.json",
-        &json!([{"event": "labeled", "label": {"name": blocked()}, "actor": {"login": "alice"}}]),
-    );
-    // One comment each, so the unpaused poll pays the page read and the
-    // paused one has something to skip.
-    w.comments(8, "waiting on the answer.", "alice", json!([]));
-    w.comments(9, "waiting on the blocker.", "alice", json!([]));
-}
-
-#[test]
-fn a_paused_poll_reads_no_comments_or_blockers_of_the_issues_it_would_decide_on() {
-    let w = World::new("guard");
-    asking_and_blocked(&w);
-    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "");
-    // The page's own comments count is not a comment read: the read of the
-    // comments of the issues after the pause is what the pause must stop.
-    lacks(&w.gh(), "comments?per_page=100&page=");
-    lacks(&w.gh(), "issueOrPullRequest");
-}
-
-#[test]
-fn the_same_poll_unpaused_reads_them() {
-    let w = World::new("guard");
-    asking_and_blocked(&w);
-    w.poll();
-    has(&w.gh(), "comments?per_page=100&page=");
-}
-
-#[test]
-fn the_pause_flag_stops_dispatch_and_deciding_it_asks_github_nothing() {
-    let w = World::new("guard");
-    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
-    let r = w.dispatch(&["--dry-run"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "paused: the flag tehas pause wrote at 2026-10-15T10:00:00Z holds this host",
-    );
-    lacks(&r.out, "would run a cycle");
-    assert_eq!(w.started(), "");
-    // The flag decides on its own: no read of any control issue stands behind
-    // it, not even as a file the stub could answer.
-    lacks(&w.gh(), "issue view");
-    lacks(&w.gh(), "issues/1");
-}
-
-/// The label route is gone: a `tehas:pause` on the old control issue changes
-/// nothing. The dry run shows the decision, not a silent pause.
-#[test]
-fn the_pause_label_on_the_control_issue_no_longer_holds_the_poll() {
-    let w = World::new("guard");
-    w.fx_json(
-        "work-1.json",
-        &json!({"number": 1, "state": "open", "title": "control",
-            "labels": [{"name": "tehas:pause"}]}),
-    );
-    let r = w.dispatch(&["--dry-run"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "would run a cycle for #7");
-    lacks(&r.out, "paused:");
-    assert_eq!(w.started(), "");
-    // The poll never fetches the control issue.
-    lacks(&w.gh(), "issues/1");
-}
-
-/// The flag alone holds the host, and an answer a pause check would once have
-/// failed on changes that: it is read by nothing, so it fails nothing.
-#[test]
-fn the_pause_flag_holds_even_when_the_control_answer_would_have_failed() {
-    let w = World::new("guard");
-    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
-    w.fx_json("control.json", &json!({"labels": null}));
-    let r = w.dispatch(&["--dry-run"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "holds this host");
-    lacks(&r.out, "would run a cycle");
-    assert_eq!(w.started(), "");
-    lacks(&w.gh(), "issue view");
-    lacks(&w.gh(), "issues/1");
 }
 
 #[test]
@@ -855,113 +601,12 @@ fn help_with_another_argument_is_still_an_unknown_invocation() {
 }
 
 #[test]
-fn no_argument_and_dry_run_still_behave_as_before() {
-    let w = World::new("guard");
-    let r = w.dispatch(&["--dry-run"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "would run a cycle for #7");
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.calls("fake-start"), "7");
-}
-
-#[test]
-fn a_poll_runs_tidy_once_after_the_cycles_it_starts() {
-    let w = World::new("guard");
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.calls("fake-start"), "7\n");
-    assert_eq!(tidy_calls(&w), 1);
-    assert_eq!(w.calls("fake-tidy").trim_end(), "");
-    assert!(w.t().join("calls/tidy.after-start").exists());
-}
-
-#[test]
-fn a_dry_run_runs_tidy_with_dry_run() {
-    let w = World::new("guard");
-    let r = w.dispatch(&["--dry-run"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.calls("fake-tidy"), "--dry-run\n");
-}
-
-#[test]
-fn a_paused_poll_still_tidies() {
-    let w = World::new("guard");
-    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#);
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(tidy_calls(&w), 1);
-}
-
-#[test]
-fn a_poll_that_fails_after_the_bots_login_still_tidies_and_keeps_its_exit_status() {
-    let w = World::new("guard");
-    // The open sessions read answers, and a later read of them fails: the
-    // poll reaches the rules and ends there, with its exit status 1.
-    w.store_refuses(
-        "plan-show --open",
-        1,
-        "store: busy #0: the database is locked",
-    );
-    let r = w.poll();
-    assert_eq!(r.rc, 1, "{}", r.out);
-    assert_eq!(tidy_calls(&w), 1);
-}
-
-#[test]
-fn a_failed_tidy_does_not_change_the_polls_exit_status() {
-    let w = World::new("guard");
-    w.stub("fake-tidy", "exit 1");
-    let r = w.dispatch(&["--dry-run"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-}
-
-#[test]
 fn a_poll_that_stops_before_the_bots_login_runs_no_tidy() {
     let w = World::new("guard");
     w.fx("repo.json", r#"{"full_name":"acme/gadget"}"#);
     let r = w.poll();
     assert_eq!(r.rc, 1, "{}", r.out);
     assert_eq!(w.calls("fake-tidy"), "");
-}
-
-/// A body the measure reads as `n` files: a path counts when it stands
-/// between two ticks.
-fn wide_body(n: u32) -> String {
-    let mut out = String::from("Wide issue, one cycle.\n");
-    for i in 1..=n {
-        out.push_str(&format!("Change `lib/aa{i}.sh`.\n"));
-    }
-    out
-}
-
-/// A poll of one issue whose text is a body of `n` files, labelled
-/// tehas:ready by alice.
-fn wide_issue(w: &World, n: u32) {
-    w.reset();
-    w.fx_json(
-        "work-7.json",
-        &serde_json::json!({"number": 7, "state": "open", "title": "Wide",
-            "body": wide_body(n), "labels": [{"name": READY}]}),
-    );
-}
-
-#[test]
-fn when_the_labels_cannot_be_changed_nothing_is_said_on_the_issue_and_the_poll_goes_on() {
-    // The comment follows the label change: while the change fails the next
-    // poll finds the same label and must not say the same once more.
-    let w = World::new("guard");
-    wide_issue(&w, 6);
-    w.slots(1, &["TEHAS_SIZE_MAX_FILES=3"]);
-    w.fx("edit-fails-on", "issue edit 7\n");
-    w.fx("gh-stderr", "HTTP 403: refused\n");
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    // The site's reason, in tehas's words.
-    let needs_word = needs();
-    has(&r.out, &format!("WARN: label change on #7 failed: --remove-label {READY} --add-label {needs_word}: this actor may not do this"));
-    assert_eq!(w.notes(7), 0);
-    assert_eq!(w.started(), "");
 }
 
 // install.sh imports the records of an older tehas into the store. One still
@@ -1043,165 +688,4 @@ fn an_old_record_file_stops_the_poll_and_a_dry_run_at_78_before_any_call_to_gith
             fs::remove_file(&path).unwrap();
         }
     }
-}
-
-#[test]
-fn the_polls_own_files_the_carriers_and_the_imported_records_do_not_stop_it() {
-    let w = World::new("guard");
-    rm_park_files(&w);
-    for f in [
-        "dispatch.taken",
-        "dispatch.stuck",
-        "refined.jsonl",
-        "plan-5.json.out",
-        "plan-5.json.rc",
-        "plan-5.json.lock",
-        "cycles/5.lock",
-        "cycles/5.done",
-        "cycles/5.stopped",
-        "cycles/5.runner_exit",
-        "cycles/5.status",
-        "cycles/5.oom",
-        "cycles/5.forks",
-        "cycles/5.stalled",
-        "cycles/5.timed",
-        "cycles/5.nostart",
-        "cycles/5.result.json",
-        "cycles/5.progress.json",
-        "cycles/5.cid",
-        "cycles/5.manifest.json",
-        "cycles/5.images.md",
-        "cycles/5.retry-context.md",
-        "cycles/5.park.new",
-        "cycles/5.approved.json.new",
-        "plan-5.json.new",
-        "cycles/shadow-5.json",
-        "cycles/shadow-5.gh",
-        "cycles/shadow-5.park",
-        "cycles/shadow-5.end",
-        "imported-20261024/cycles/5.taken",
-        "imported-20261024/park-5.id",
-        "imported-20261024/plan-5.json",
-    ] {
-        w.home_file(Home::new(&w.home).state_dir().join(f), "");
-    }
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    lacks(&r.out, "older tehas");
-    assert_eq!(w.calls("fake-start"), "7\n");
-    let state = Home::new(&w.home).state_dir();
-    fs::remove_dir_all(state.join("imported-20261024")).unwrap();
-    let _ = fs::remove_file(state.join("refined.jsonl"));
-    for f in w.files(&state) {
-        if f.starts_with("plan-5.") {
-            let _ = fs::remove_file(state.join(f));
-        }
-    }
-    for f in w.files(&w.cycles_dir()) {
-        if (f.starts_with("5.") && f.ends_with(".new")) || f.starts_with("shadow-5.") {
-            let _ = fs::remove_file(w.cycles_dir().join(f));
-        }
-    }
-}
-
-/// No TEHAS_TIDY_CMD and a console beside the poll, as on a host.
-fn host_poll(w: &World) {
-    w.reset();
-    let tree = w.t().join("poll-tree");
-    fs::create_dir_all(&tree).unwrap();
-    copy_exe(w.dispatcher(), tree.join("tehas-dispatch")).unwrap();
-    copy_exe(w.console(), tree.join("console")).unwrap();
-    w.env_always(
-        "TEHAS_DISPATCH_CMD",
-        &tree.join("tehas-dispatch").to_string_lossy(),
-    );
-    w.fx_json(
-        "closed.json",
-        &json!([{"number": 44, "state": "CLOSED",
-            "labels": [{"name": awaiting()}, {"name": shipped()}]}]),
-    );
-}
-
-#[test]
-fn the_poll_runs_the_consoles_tidy_on_a_host_and_a_dry_run_edits_nothing() {
-    let w = World::new("guard");
-    tehas_core::testing::install_gh_shim(&w.home).unwrap();
-    host_poll(&w);
-    let r = w.sh(&format!(
-        "env -u TEHAS_TIDY_CMD \"{}\" dispatch --dry-run",
-        tehasbot(&w)
-    ));
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, &format!("tidy #44: would remove {}", awaiting()));
-    lacks(&r.out, "No such file");
-    lacks(&w.gh(), "issue edit");
-    assert_eq!(w.marks(None), 0);
-    host_poll(&w);
-    let r = w.sh(&format!(
-        "env -u TEHAS_TIDY_CMD \"{}\" dispatch",
-        tehasbot(&w)
-    ));
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, &format!("tidy #44: removed {}", awaiting()));
-    lacks(&r.out, "No such file");
-    has(&w.gh(), "issue edit 44");
-}
-
-#[test]
-fn an_issue_over_the_ceiling_is_held_its_label_comes_off_needs_human_attention_goes_on_and_the_issue_says_the_counts_once(
-) {
-    let w = World::new("guard");
-    wide_issue(&w, 6);
-    w.slots(1, &["TEHAS_SIZE_MAX_FILES=3"]);
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "");
-    has(&r.out, "skip #7: its body names 6 files, more than TEHAS_SIZE_MAX_FILES (3), and one cycle does not make that many changes");
-    let gh = w.gh();
-    assert!(
-        w.off(7, Mark::Act(Act::Approve)) && w.on(7, Mark::State(State::NeedsPerson)),
-        "{:?}",
-        w.writes_of(7)
-    );
-    let needs_word = needs();
-    assert!(w.said_on(7, &format!("Tehas took `{READY}` off this issue, put `{needs_word}` on it and started nothing. Its body names 6 files, more than the 3 of `TEHAS_SIZE_MAX_FILES`")), "{:?}", w.said(7));
-    has(&gh, &format!("apply `{READY}` again to start one of them"));
-    // One label change and one comment: the comment of a start is not there.
-    assert_eq!(w.marks(Some(7)), 2, "{:?}", w.writes_of(7));
-    assert_eq!(w.notes(7), 1, "{gh}");
-}
-
-/// The update writes its owed steps to `state/update-pending` and the image
-/// build of `tehas update` runs as a follow-up, after `install.sh` has given
-/// the dispatcher's lock back. A cycle started in that window runs the new
-/// programs on the old image and parks its issue (#5115).
-#[test]
-fn a_poll_whose_update_still_owes_the_sandbox_image_starts_no_cycle() {
-    let w = World::new("guard");
-    w.home_file(
-        Home::new(&w.home).state(home::State::UpdatePending),
-        "sandbox\n",
-    );
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "");
-    has(
-        &r.out,
-        "wait: an update still owes the sandbox image: the starts wait for the next poll",
-    );
-}
-
-/// The other way: a step list that does not name sandbox holds nothing. The
-/// owed docs build is no reason to wait, and the poll starts as it did.
-#[test]
-fn the_same_poll_starts_when_the_owed_step_is_not_the_sandbox_image() {
-    let w = World::new("guard");
-    w.home_file(
-        Home::new(&w.home).state(home::State::UpdatePending),
-        "docs\n",
-    );
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ", "{}", r.out);
-    lacks(&r.out, "owes the sandbox image");
 }

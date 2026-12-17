@@ -2746,10 +2746,28 @@ fn full_list() -> VettedList {
 /// holds it.
 fn fixture_reach() -> tehas_ports::Reach {
     use tehas_ports::{
-        AnswerIdentity, AnswerRoot, Answers, Authored, Chosen, Class, Exact, Headers, Persisted,
-        Reach, Root, Search, Source, Var,
+        Answer, AnswerIdentity, AnswerRoot, Answers, AppSpec, Authored, Chosen, Class, Exact, Form,
+        Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source, StandingLevel,
+        Var,
     };
     let w = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let text = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let take = |pairs: &[(&str, &[&str])]| -> BTreeMap<String, Vec<Member>> {
+        pairs
+            .iter()
+            .map(|(k, p)| {
+                (
+                    k.to_string(),
+                    p.iter().map(|m| Member::Word(m.to_string())).collect(),
+                )
+            })
+            .collect()
+    };
     let mut roots_map = BTreeMap::new();
     roots_map.insert("note".to_string(), AnswerRoot::Own);
     let mut order = BTreeMap::new();
@@ -2761,11 +2779,20 @@ fn fixture_reach() -> tehas_ports::Reach {
         Var {
             ty: "text(200)".to_string(),
             source: Source::Argument,
+            after: Some("[bot]".to_string()),
         },
     );
     let mut keys = BTreeMap::new();
     keys.insert("q".to_string(), "text(2000)".to_string());
     keys.insert("sort".to_string(), "text(16)".to_string());
+    // The row that reads an answer is one of the credential ports, and
+    // it carries the App's shape, its grant tables and the entry's
+    // pages: every field the reader has, so the schema names them all.
+    let page = |path: &str, query: &[(&str, &str)]| Page {
+        origin: "depot.example".to_string(),
+        path: path.to_string(),
+        query: text(query),
+    };
     Reach {
         roots: vec![Root {
             origin: "depot".to_string(),
@@ -2782,7 +2809,81 @@ fn fixture_reach() -> tehas_ports::Reach {
             body: None,
             credential: Class::Person,
             search: Some(true),
-            methods: w(&["depot.seek"]),
+            methods: w(&["credentials.seek"]),
+            at: Some(vec![Member::Word("note".to_string())]),
+            answer: Some(Answer {
+                take: take(&[
+                    ("granted", &["permissions"]),
+                    ("level", &["role"]),
+                    ("account-id", &["id"]),
+                    ("account-login", &["login"]),
+                ]),
+                equal: text(&[("kind", "seeking")]),
+                standings: {
+                    let mut s = BTreeMap::new();
+                    s.insert("member".to_string(), StandingLevel::Read);
+                    s.insert("admin".to_string(), StandingLevel::Admin);
+                    s
+                },
+                show: Some(w(&["kind"])),
+            }),
+            app: Some(AppSpec {
+                assertion: "jwt-rs256".to_string(),
+                levels: w(&["read", "write", "admin"]),
+                beside: text(&[("metadata", "read")]),
+            }),
+            grants: {
+                let mut g = BTreeMap::new();
+                g.insert(
+                    "full".to_string(),
+                    text(&[
+                        ("contents", "write"),
+                        ("issues", "write"),
+                        ("metadata", "read"),
+                    ]),
+                );
+                g.insert(
+                    "session".to_string(),
+                    text(&[("contents", "read"), ("issues", "read")]),
+                );
+                g.insert("read".to_string(), text(&[("contents", "read")]));
+                Some(g)
+            },
+            needs: Some(text(&[("contents", "write"), ("issues", "write")])),
+            pages: Some(Pages {
+                sign_in: Some(page(
+                    "/login/oauth/authorize",
+                    &[("client_id", "{client-id}"), ("state", "{state}")],
+                )),
+                new_app: Some(page("/settings/apps/new", &[("manifest", "config")])),
+                new_app_group: Some(page(
+                    "/organizations/{owner}/settings/apps/new",
+                    &[("manifest", "config")],
+                )),
+                install: Some(page(
+                    "/apps/{login}/installations/new",
+                    &[("client_id", "{client-id}")],
+                )),
+                app: Some(page(
+                    "/settings/apps/depot",
+                    &[("client_id", "{client-id}")],
+                )),
+                app_group: Some(page(
+                    "/organizations/{owner}/settings/apps/depot",
+                    &[("client_id", "{client-id}")],
+                )),
+                home: Some(page("/", &[("tab", "apps")])),
+            }),
+            form: Some(Form {
+                field: "config".to_string(),
+                state: "state".to_string(),
+                body: Shape::Map(
+                    [("name", "depot")]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), Shape::Text(v.to_string())))
+                        .collect(),
+                ),
+            }),
         }],
         chosen: vec![Chosen {
             method: "POST".to_string(),

@@ -68,6 +68,7 @@ jobs:
         run: |
           # Only a yes from a script that ended well skips the gate; anything
           # else is a no, and the step itself never fails.
+          set -eo pipefail
           passed=false
           if scripts/seen-tree.sh "$REPO" "$SHA" "$BRANCH" | tee "$RUNNER_TEMP/seen" &&
             grep -qx 'passed=true' "$RUNNER_TEMP/seen"; then
