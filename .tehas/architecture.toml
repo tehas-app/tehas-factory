@@ -298,7 +298,18 @@ why = "New at T11.1, as docs/specs/2026-11-22-events.md says in \"Why it cannot 
 
 # R8: only a program's wiring names the GitHub adapter (T4.2), as
 # docs/specs/2026-11-22-ports.md says in "Who depends on whom". The link
-# rule row left with the built-in code host crate: nothing counts now.
+# rule row stays whole at zero: the crate it counted left, and the row
+# keeps the gate so a counted line cannot come back quietly.
+
+[[check]]
+id = "adapter-link-rule"
+rule = "R1"
+what = "the GitHub adapter takes the link rule from console/attach, its one written place, and from no other crate"
+pattern = '^\s*attach\s*='
+files = ["console/github/Cargo.toml", "console/attach/Cargo.toml"]
+comment = "#"
+max = 0
+why = "The built-in code host crate left the workspace with tehas-app/tehas-factory#5178, so the file this row was written for, console/github/Cargo.toml, is gone; the count would run empty, so the row names a tracked file too: console/attach/Cargo.toml, whose attach line of its own would break the second half of the what (the adapter takes the rule and no other crate, and attach never names itself). The row stays whole at zero on purpose: a check that is in the base must stay here, and with max at zero any counted line or file returning under this scope exceeds at once, so the knowledge cannot come back quietly. Its history stands in the base record: the one match was the adapter's attach line, its only way to the rule written once, and the way to zero ran through moving the readers behind the ports. Should a crate at the first path return, it must earn its own raised max with its why, in the open, not reopen this row."
 
 [[check]]
 id = "adapter-wiring"
