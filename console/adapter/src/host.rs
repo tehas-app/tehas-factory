@@ -69,7 +69,7 @@ use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::operator::Unreached;
-use tehas_adapter_api::stamp::Caller;
+use tehas_adapter_api::stamp::permissions;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
 use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -162,7 +162,7 @@ fn limits() -> Limits {
 /// not by that check. Any process of that user can choose the
 /// writable table through the frame, and nothing wider: the frame's
 /// choice is what such a peer controls, and the frame's own
-/// permission entries bind nothing. The
+/// scope word binds nothing. The
 /// token it hands back is the one the contract's checks kept whole;
 /// the host keeps no copy past handing it over the socket, and no
 /// token's bytes reach a line: the line names the host's own cause of a
@@ -202,13 +202,12 @@ impl Minter for CycleMint {
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
-        // The one source of the bound: the cycle's own pair of tables.
-        // The frame's one bool picks between them, a choice every peer
-        // the host's check admits controls: the frame's permission
-        // entries are read nowhere, so no frame can ask wider than the
-        // writable table.
-        let bound: Vec<(String, String)> = Caller::Cycle
-            .permissions(read_only)
+        // The one source of the bound: the cycle's own pair of tables,
+        // the one table beside the stamp. The frame's one bool picks
+        // between them, a choice every peer the host's check admits
+        // controls: the frame's scope word is read nowhere, so no frame
+        // can ask wider than the writable table.
+        let bound: Vec<(String, String)> = permissions(p::Scope::Cycle, read_only)
             .iter()
             .map(|(name, level)| (name.to_string(), level.to_string()))
             .collect();
