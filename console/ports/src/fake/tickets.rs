@@ -628,14 +628,13 @@ fn what_is(s: &State, number: NonZeroU64) -> Got<Item> {
     Err(Outcome::NotFound)
 }
 
-/// Mark a ticket: `Refused(Invalid)` on a closed ticket or an unknown mark;
-/// a mark already on is done with no event.
+/// Mark a ticket: `Refused(Invalid)` on an unknown mark; a mark already
+/// on is done with no event. A closed ticket takes its marks as an open
+/// one does: the site this fake models answers the label of a closed
+/// issue, as tehas's shipped mark needs and a host answers.
 fn mark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
     known_mark(m)?;
     let at = at_ticket(s, key)?;
-    if !s.items[at].open {
-        return Err(Outcome::Refused(Refusal::Invalid));
-    }
     if s.items[at].put_mark(m) {
         event(s, at, ctx, Happened::Marked(m.clone()));
     }

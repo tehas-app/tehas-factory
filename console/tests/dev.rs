@@ -626,7 +626,7 @@ exit $?"#,
         // timeline of the case.
         write(
             self.w.at().state(State::LabelPins),
-            &format!("{}\tLA_ready\n", label_of("Act::Approve")),
+            &format!("{}\tLA_act:approve\n", label_of("Act::Approve")),
         );
         self.w.fx("fx/timeline.json", &timeline_answer(&[]));
         self.w.fx(
@@ -693,8 +693,9 @@ exit $?"#,
     }
 
     /// As `labelled_by`, and the actor carries `databaseId`: `uid(who)` is
-    /// the one the vouch counts, any other it doubts. The timeline names the
-    /// event and the label by the site's own ids.
+    /// the one the vouch counts, any other it doubts. The judged read asks
+    /// the site's history: the same application is seeded there, the event
+    /// and the label named by the site's own ids.
     fn labelled_by_id(&self, who: &str, id: u64) {
         self.w.fx(
             "fx/timeline.json",
@@ -709,6 +710,19 @@ exit $?"#,
                 )])
             ),
         );
+        let ready = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
+        let mut by = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            tehas_ports::Login::new(who),
+            tehas_ports::AccountKind::Person,
+        );
+        by.id = Some(tehas_ports::AccountId::new(id.to_string()));
+        let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(ready.clone()));
+        e.by = Some(by);
+        e.at = Some(tehas_ports::At::new(1_791_676_800)); // 2026-10-11T00:00:00Z
+        e.mark_id = Some(tehas_ports::MarkId::new("LA_act:approve"));
+        e.event_id = Some(tehas_ports::EventId::new(format!("LE_{who}")));
+        self.w.site_world().ticket(7, |t| t.mark(ready).seeded(e));
     }
 
     /// Where the images of the session `main` are.

@@ -384,7 +384,6 @@ dependencies = [
  "tehas-core",
  "tehas-cycle",
  "tehas-dispatch",
- "tehas-github",
  "tehas-mcp",
  "tehas-ops",
  "tehas-ports",
@@ -4297,7 +4296,6 @@ dependencies = [
  "signal-hook",
  "tehas-adapter-api",
  "tehas-core",
- "tehas-github",
  "tehas-ports",
 ]
 
@@ -4321,7 +4319,6 @@ dependencies = [
  "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
- "tehas-github",
  "tehas-ports",
 ]
 
@@ -4330,18 +4327,6 @@ name = "tehas-front"
 version = "0.1.0"
 dependencies = [
  "tehas-core",
-]
-
-[[package]]
-name = "tehas-github"
-version = "0.1.0"
-dependencies = [
- "attach",
- "comrak",
- "serde",
- "serde_json",
- "tehas-core",
- "tehas-ports",
 ]
 
 [[package]]
@@ -4372,7 +4357,6 @@ dependencies = [
  "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
- "tehas-github",
  "tehas-ports",
 ]
 
@@ -4445,7 +4429,6 @@ version = "0.1.0"
 dependencies = [
  "tehas-adapter-api",
  "tehas-core",
- "tehas-github",
  "tehas-ops",
  "tehas-plugin",
  "tehas-ports",
@@ -4491,7 +4474,6 @@ dependencies = [
  "syn 2.0.119",
  "tehas-adapter-api",
  "tehas-core",
- "tehas-github",
  "tehas-ops",
  "tehas-ports",
  "wasmtime",

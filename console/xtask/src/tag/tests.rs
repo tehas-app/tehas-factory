@@ -2504,7 +2504,7 @@ fn the_workspace_read_names_members_and_sees_the_crate_leave() {
         workspace_members(WORKSPACE_HELD),
         ["core", "github", "xtask"]
     );
-    let gone = "[workspace]\nmembers = [\n  \"core\",\n  \"xtask\"\n]\ndefault-members = [\".\"]\n[dependencies]\ntehas-github = { path = \"github\" }\n";
+    let gone = "[workspace]\nmembers = [\n  \"core\",\n  \"xtask\"\n]\ndefault-members = [\".\"]\n[dependencies]\ntehas-store = { path = \"store\" }\n";
     assert!(
         !workspace_members(gone).iter().any(|m| m == "github"),
         "{gone}"
