@@ -19,6 +19,24 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.1.3 (2026-12-17)
+
+The last planned patch of tehas 2.1: the 2.1 line takes critical fixes only after it. It pairs with tehas-industry v2.1.3.
+
+### Changes
+
+- The release installer refuses a staging base that is not an absolute
+  path, and says why, where before the check of the directories above it
+  never ended. A run ended by SIGINT or SIGTERM now removes its staged
+  tree under `/var/lib/tehas-install` and ends with status 130 or 143
+  (#5034).
+- When GitHub gives the host no token, the line now names the repository of `TEHAS_REPO` and says that a rename on GitHub can be the cause, with the setting to change. A repository renamed on GitHub can make the token fail first, and the poll that names the new name never ran, so the line gave no hint of the rename (#5119).
+- `tehas setup` runs the follow-ups its install recorded (unit restarts, the docs and edge containers, the labels, the sandbox image) and takes them off the record, so `install.sh --check` after a fresh setup exits 0 instead of saying `Follow-ups: NOT DONE` until `tehas update --pending` ran. With `--no-build` the sandbox image stays owed, as it is not built (#5144).
+
+### Adopter action
+
+None.
+
 ## v2.1.2 (2026-12-17)
 
 The first patch of tehas 2.1. There is no tehas v2.1.1: the 2.1.1 patch was tehas-industry v2.1.1 and Obeya v2.0.0 only, so the fixes made since v2.1.0 come here. It pairs with tehas-industry v2.1.2.
