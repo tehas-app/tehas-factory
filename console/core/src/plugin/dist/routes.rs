@@ -653,9 +653,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         {
             return say("a status is 100 to 599");
         }
-        let name = |b: u8| lower(b) || b.is_ascii_digit() || b == b'_';
+        let name = |b: u8| lower(b) || b.is_ascii_digit() || b == b'_' || b == b'-';
         if r.variables.iter().any(|v| !word(&v.name, lower, name)) {
-            return say("a variable's name is a-z, then a-z, 0-9 and _");
+            return say("a variable's name is a-z, then a-z, 0-9, _ and -");
         }
         if r.variables.iter().any(|v| !ty(&v.ty)) {
             return say("a variable's ty is a word of host/docs/contract.md");
@@ -1052,6 +1052,7 @@ mod tests {
             ("/routes/0/when/status", json!(600)),
             ("/routes/0/when/after", json!("_issues")),
             ("/routes/0/variables/0/name", json!("Owner")),
+            ("/routes/0/variables/0/name", json!("-owner")),
             ("/routes/0/variables/0/source", json!("env")),
             ("/methods", json!([])),
             ("/methods/tickets.extras/credential", json!("nobody")),
@@ -1609,6 +1610,25 @@ mod tests {
             None,
             "the carried word on its one row"
         );
+    }
+
+    /// The plugin's credential rows name their variables with a hyphen
+    /// after the first letter: the bot's account read asks
+    /// `account-login`, the sign in's client pair `client-id` and
+    /// `client-secret`, and the factory reads that very table through
+    /// [`super::read_adapter`]. So a name hyphenated in its body reads,
+    /// schema and reader alike: the sample with such a name fits the
+    /// schema and is not refused. The bent list above holds the twin: a
+    /// name beginning with a hyphen, refused by both.
+    #[test]
+    fn a_variable_name_hyphenated_after_its_first_letter_reads() {
+        let schema = api("adapter-routes.schema.json");
+        for name in ["account-login", "client-id", "client-secret"] {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][0]["variables"][0]["name"] = json!(name);
+            assert!(fits(&t, &schema), "the schema left {name}");
+            assert_eq!(refused(t.to_string().as_bytes()), None, "{name}");
+        }
     }
 
     /// A route of kind GraphQL sends a persisted operation, its text and
