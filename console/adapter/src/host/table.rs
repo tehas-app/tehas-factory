@@ -829,6 +829,16 @@ fn planned_of(
             (routes::Source::Carried, true, false) => {
                 return Err(format!("{}: a carried figure stands on no persisted route", v.name))
             }
+            // The credential ports' own words: the reader of the table
+            // refuses a route that binds either, and these arms keep the
+            // refusal whole on this side too, each naming its source and
+            // no other.
+            (routes::Source::Taken, _, _) => {
+                return Err(format!("{}: a taken value stands in no route", v.name))
+            }
+            (routes::Source::Holder, _, _) => {
+                return Err(format!("{}: a holder value stands in no route", v.name))
+            }
             (routes::Source::Intent, _, false) => (Var::Intent(String::new()), Fill::Intent),
             (_, _, true) => return Err(format!("{}: a list the gate cannot fill", v.name)),
         };
