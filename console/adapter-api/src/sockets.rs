@@ -156,10 +156,13 @@ impl Socket {
 /// gate holds none of).
 pub fn serves(socket: Socket, port: Port) -> bool {
     match socket {
-        Socket::Cycle | Socket::Console => true,
-        // The mint and the credential calls are no dispatcher's ports:
-        // the two sockets a cycle works on serve them (10.5, #4421 G2a,
-        // tehas-app/tehas-factory#5179).
+        // The cycle's and the console's sockets serve every handle the
+        // world exports (10.5) beside the cycle mint (#4421 G2a); the
+        // credential port is no handle the world exports, it is the
+        // world's own answer, and a cycle's caller holds no App
+        // credentials to give (tehas-app/tehas-factory#5179).
+        Socket::Cycle | Socket::Console => !matches!(port, Port::Credential),
+        // The mint and the credential calls are no dispatcher's ports.
         Socket::Dispatch => !matches!(port, Port::Mint | Port::Credential),
         Socket::Mcp => !matches!(
             port,
