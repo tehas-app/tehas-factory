@@ -1,39 +1,78 @@
 //! tehasbot dispatch without the test seams, filling the slots, stopping
 //! finished cycles and the retry after a provider outage: the cases that
-//! need the process. The decisions are the fixtures of finish.json.
+//! need the process. The issues, the bot's changes and the asking list
+//! answer from the ports' fake, served as the operator's site: a poll of
+//! these laws runs no gh.
 
 mod common;
 
 use common::*;
-use serde_json::json;
 use std::fs;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
+use tehas_ports::fake::{CodeHostOp, FakeSite, Faulty, Op};
+use tehas_ports::{At, ChangeState, Mark, State};
 
-fn world() -> World {
-    let w = World::new("finish");
-    w.mesh_curl();
-    w
+/// The site of a finish law: issue 7 ready by alice's event and issue 9
+/// carrying the running mark, the two issues the laws run a poll over.
+fn site_with(nine: bool) -> tehas_ports::fake::World {
+    let site = tehas_ports::fake::World::new();
+    let ready = ready_mark(&site);
+    let asked = credited_mark(
+        &site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    let mut world = site.clone().ticket(7, |t| {
+        t.title("Seven").text("Words.").mark(ready).seeded(asked)
+    });
+    if nine {
+        world = world.ticket(9, |t| {
+            t.title("Nine")
+                .text("Words.")
+                .mark(Mark::State(State::Running))
+        });
+    }
+    world
 }
 
-/// Pull requests of the bot's, each `(no, n, state, at)`: from issue `n`'s
-/// own branch, in a state, opened and last updated at a time, written to
-/// `file` as the code host's list gives them, in the order given.
-fn own_prs(w: &World, file: &str, prs: &[(u64, u64, &str, &str)]) {
-    let all: Vec<_> = prs
-        .iter()
-        .map(|&(no, n, state, at)| {
-            let mut p = json!({"number": no, "state": state, "body": format!("Fixes #{n}"),
-                "headRefName": format!("feature/issue-{n}-x"), "createdAt": at, "updatedAt": at,
-                "author": {"login": "tehas-bot[bot]", "databaseId": 903}});
-            match state {
-                "MERGED" => p["mergedAt"] = json!(at),
-                "CLOSED" => p["closedAt"] = json!(at),
-                _ => {}
-            }
-            p
-        })
-        .collect();
-    w.fx_json(file, &json!(all));
+/// The laws' host: `world` served, one slot, the bot named, the ready pin
+/// saved and the model endpoint answered. The last serve runs behind a
+/// `Faulty`, so a law can count each port method the poll asks for: the
+/// queue read is the one ask of the code host's changes that a poll always
+/// makes, and the bot's own list for stopping a cycle is the ask the rules
+/// make only when a cycle runs.
+fn host(name: &str, world: &tehas_ports::fake::World) -> (World, Served, Arc<Faulty<FakeSite>>) {
+    let (w, first) = served_world(world, name, 1);
+    drop(first);
+    w.env("TEHAS_BOT_LOGIN", "tehas-bot");
+    w.mesh_curl();
+    pin_ready(&w);
+    let site = Arc::new(Faulty::new(FakeSite::new(world)));
+    let served = Served::temp(Arc::new(CleanIds::new(site.clone()))).expect("the sockets bind");
+    let (sock, dir) = served.env();
+    w.env(sock, &dir.to_string_lossy());
+    (w, served, site)
+}
+
+/// The bot's change `no` from issue 9's own branch, opened and last
+/// updated at `at`, in `state`: as the code host's list gives it.
+fn bot_pr(
+    world: tehas_ports::fake::World,
+    no: u64,
+    state: ChangeState,
+    at: &str,
+) -> tehas_ports::fake::World {
+    world.set_now(At::new(epoch(at)));
+    world.change(no, "feature/issue-9-x", |c| {
+        c.title("Work")
+            .body("Fixes #9")
+            .author("factory")
+            .state(state)
+    })
 }
 
 /// A running cycle of #9: its lock held, its start on record by hand, and
@@ -41,35 +80,54 @@ fn own_prs(w: &World, file: &str, prs: &[(u64, u64, &str, &str)]) {
 fn running_9(w: &World) {
     w.stub("fake-stop", "");
     w.env("TEHAS_CYCLE_STOP_CMD", "fake-stop");
-    w.ready(&[7]);
     w.hold(9);
     let r = w.store(&["cycle-start", "9", "--by-hand"]);
     assert_eq!(r.rc, 0, "{}", r.out);
 }
 
-/// The file of the list the poll read before the code host did, by gh
-/// with `--limit`: what a case writes there is all that read saw.
-const CUT_LIST: &str = "prlist.json";
+/// The one ask of the code host's changes that every queue read makes.
+const QUEUE_READS: u32 = 1;
 
 #[test]
 fn an_older_merged_pull_request_does_not_stop_a_cycle_whose_newer_one_is_open() {
-    let w = world();
+    let world = site_with(true);
+    let (w, served, asked) = host("finish-merged", &world);
     running_9(&w);
-    let older = (90, 9, "MERGED", "2099-01-01T00:00:00Z");
-    let newer = (91, 9, "OPEN", "2099-02-01T00:00:00Z");
-    // The whole list, newest updated first, as the code host pages it.
-    own_prs(&w, "pulls.json", &[newer, older]);
-    own_prs(&w, CUT_LIST, &[older]);
+    // The whole list, the newer open change made after the merged one, as
+    // the code host pages it.
+    let world = bot_pr(
+        world,
+        90,
+        ChangeState::Merged {
+            at: At::new(epoch("2099-01-01T00:00:00Z")),
+            by: None,
+            commit: None,
+        },
+        "2099-01-01T00:00:00Z",
+    );
+    bot_pr(world, 91, ChangeState::Open, "2099-02-01T00:00:00Z");
     let r = w.poll();
+    drop(served);
     lacks(&r.out, "stop #9");
     assert_eq!(w.calls("fake-stop"), "");
+    // The rules did reach the bot's list: beyond the queue read the poll
+    // asked the code host for it, and with both changes before it the
+    // cycle of #9 stood.
+    assert!(
+        asked.calls(Op::CodeHost(CodeHostOp::Changes)) > QUEUE_READS,
+        "the bot's list was never asked for"
+    );
 }
 
 #[test]
 fn with_no_cycle_running_the_bot_s_pull_requests_are_not_asked_for() {
-    let w = world();
+    let world = tehas_ports::fake::World::new();
+    let (w, served, asked) = host("finish-noprs", &world);
     w.poll();
-    lacks(&w.gh(), "pr list");
+    // Only the queue read went out: with no cycle on record to stop, the
+    // bot's own list was never asked for.
+    assert_eq!(asked.calls(Op::CodeHost(CodeHostOp::Changes)), QUEUE_READS);
+    drop(served);
 }
 
 // --- A cycle a provider outage parked ---------------------------------------
@@ -93,16 +151,25 @@ fn store_locked(w: &World, n: u64, args: &[&str]) {
 
 /// Issue 7 was parked on `reason` after a cycle `by` started at 02:00 ("-"
 /// for by hand), its question unticked, and the endpoint answers again.
-fn outage_parked(by: &str, reason: &str) -> World {
-    let w = world();
-    w.fx("ready.json", "[]");
-    w.fx(
-        "asking.json",
-        r#"[{"number":7,"labels":[{"name":"needs-human-attention"},{"name":"tehas:question"}]}]"#,
-    );
-    w.comments(7, &park_body(&[" ", " "]), "", json!([]));
-    w.mesh(Some(MESH));
+/// The issue answers as the open issue it is, stopped on the site with its
+/// question 4001 asked.
+fn outage_parked(by: &str, reason: &str) -> (World, Served, tehas_ports::fake::World) {
+    let site = tehas_ports::fake::World::new();
     let s = epoch("2026-01-01T02:00:00Z");
+    let world = site.ticket(7, |t| {
+        t.title("Seven")
+            .text("Words.")
+            .mark(Mark::State(State::NeedsPerson))
+            .mark(Mark::State(State::Question))
+            .note(4001, "tehas-bot", At::new(s + 60), &park_body(&[" ", " "]))
+    });
+    let (w, served) = served_world(&world, "finish-outage", 1);
+    // The bot is known by its login alone, so the park question of the
+    // bot's own note counts as asked.
+    bot_by_login(&w);
+    w.env("TEHAS_BOT_LOGIN", "tehas-bot");
+    w.mesh_curl();
+    w.mesh(Some(MESH));
     if by == "-" {
         w.t_started(7, Some(s), &["--by-hand"]);
     } else {
@@ -126,11 +193,7 @@ fn outage_parked(by: &str, reason: &str) -> World {
         ],
     );
     w.t_park(7, reason, "4001", &[]);
-    w.fx(
-        "issue-7.json",
-        r#"{"state":"OPEN","labels":[{"name":"needs-human-attention"},{"name":"tehas:question"}]}"#,
-    );
-    w
+    (w, served, world)
 }
 
 fn park_is(w: &World, filter: &str) -> String {
@@ -139,10 +202,17 @@ fn park_is(w: &World, filter: &str) -> String {
 
 #[test]
 fn an_outage_park_of_a_cycle_started_by_hand_asks_for_no_retry_nothing_starts_nothing_is_said() {
-    let w = outage_parked("-", "provider-outage");
+    let (w, served, world) = outage_parked("-", "provider-outage");
     let r = w.poll();
+    drop(served);
     assert_eq!(w.calls("fake-start"), "");
-    lacks(&w.gh(), "issue edit");
+    // Nothing was said or changed on the site: no note of the ports, no
+    // edit, and the rules touched no mark.
+    assert!(said_of(&world, 7).is_empty(), "{:?}", said_of(&world, 7));
+    assert!(
+        patched_of(&world, 7).is_empty(),
+        "the issue text was edited"
+    );
     assert_eq!(w.marks(None), 0);
     lacks(&r.out, "provider outage");
     assert_eq!(park_is(&w, "[.automatic, .retries]"), "[false,0]");
