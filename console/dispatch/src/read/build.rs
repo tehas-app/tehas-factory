@@ -16,6 +16,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use tehas_core::events::Events;
 use tehas_core::home::{Home, State};
+use tehas_core::retry::{again, passing};
 use tehas_ports::{
     BlockerState, BlueprintNo, Board, Bound, Got, Outcome, TicketEvent, Took, Unread,
 };
@@ -183,7 +184,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
             ran: None,
         })?;
-        read(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?
+        again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?
     };
     let mark_name = src.mark_name;
     let (closed_running, labels, marks) = {
@@ -193,7 +194,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         })?;
         // The closed issues that still carry the running mark, as the page
         // gave their numbers. A key that is no number names no issue.
-        let closed_running: Vec<u64> = (read(|| {
+        let closed_running: Vec<u64> = (again(|| {
             tickets.list(
                 &Filter {
                     open: Some(false),
@@ -211,7 +212,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
             TicketKey::Key(_) => None,
         })
         .collect();
-        let marks = read(|| tickets.marks(bound)).map_err(|o| fail("repository's marks", o))?;
+        let marks = again(|| tickets.marks(bound)).map_err(|o| fail("repository's marks", o))?;
         let labels: Vec<Value> = (marks.items().iter())
             .filter_map(|h| {
                 let name = mark_name(&h.mark);
@@ -229,7 +230,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
                 line: "ERROR: the poll has no tickets handle to read the queue by".to_string(),
                 ran: None,
             })?;
-            read(|| tickets.kinds())
+            again(|| tickets.kinds())
                 .map(|w| w.into_items())
                 .map_err(|o| fail("the owner's issue types", o))
         })
@@ -238,7 +239,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         .code_host
         .as_mut()
         .map(|h| {
-            read(|| {
+            again(|| {
                 h.changes(
                     &ChangeFilter {
                         bodies: true,
@@ -285,28 +286,6 @@ struct Queued {
     unread: Vec<(u64, String)>,
     work: tehas_ports::OpenWork,
     marks: tehas_ports::Got<tehas_ports::Whole<tehas_ports::MarkHeld>>,
-}
-
-/// A read the queue owes a retry to: the ports' words for the bad minute
-/// the page read retried once, and never for a refusal.
-fn owed(o: &tehas_ports::Outcome) -> bool {
-    matches!(
-        o,
-        tehas_ports::Outcome::Unavailable {
-            why: tehas_ports::Passing::Server | tehas_ports::Passing::Timeout,
-            ..
-        }
-    )
-}
-
-/// A read of the queue, asked again on a bad minute, once. The attempts go
-/// through the handle's counter, so the poll's cost counts them.
-fn read<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_ports::Got<T> {
-    let first = ask();
-    match &first {
-        Err(o) if owed(o) => ask(),
-        _ => first,
-    }
 }
 
 /// The page's events for the whole history it read for the judge: Some of
@@ -1027,7 +1006,7 @@ fn known_of(
         .chain(off(e.owed))
         .collect();
     let asked = super::own::asked(&needs, &off(e.left), (now.max(0) as u64) / 60);
-    let (answers, asking) = super::own::read_asking(tickets.as_deref_mut(), &asked, owed);
+    let (answers, asking) = super::own::read_asking(tickets.as_deref_mut(), &asked, passing);
     let mut known = BTreeMap::new();
     for &n in e
         .locks
@@ -1385,7 +1364,7 @@ fn refreshing_list(
         activity: None,
     };
     let bound = tehas_ports::Bound::new(1000).expect("1000 is a bound");
-    match read(|| b.open_changes(&ask, bound)) {
+    match again(|| b.open_changes(&ask, bound)) {
         Ok(items) => Value::Array(board::refreshing_items(items.items(), &mark_name)),
         Err(_) => json!({"failed": true}),
     }
@@ -1407,7 +1386,7 @@ fn activity_all(
             let Some(no) = tehas_ports::ChangeNo::new(*n) else {
                 return json!({"failed": true});
             };
-            match read(|| h.activity(no, tehas_ports::Window::Whole(tehas_ports::ALL_MAX))) {
+            match again(|| h.activity(no, tehas_ports::Window::Whole(tehas_ports::ALL_MAX))) {
                 Ok(took) if !took.more => board::change_activity(&took.items, &mark_name),
                 _ => json!({"failed": true}),
             }
@@ -1453,7 +1432,7 @@ fn pull_from_host(
         return json!({"failed": true});
     };
     let bound = tehas_ports::Bound::new(u32::MAX).expect("a count is a bound");
-    match read(|| h.change(no, bound)) {
+    match again(|| h.change(no, bound)) {
         Ok(ch) => board::pull(&ch.digest, work, words),
         Err(o) => json!({"failed": true, "line": o.line()}),
     }
@@ -1497,7 +1476,7 @@ fn bot_prs(host: Option<&mut (dyn tehas_ports::CodeHost + '_)>, since: Option<u6
     let Some(since) = since else {
         return json!([]);
     };
-    let Some(list) = super::own::bot_changes(host, since as i64, owed) else {
+    let Some(list) = super::own::bot_changes(host, since as i64, passing) else {
         return json!({"failed": true});
     };
     list.iter()
