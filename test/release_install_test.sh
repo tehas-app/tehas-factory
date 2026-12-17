@@ -38,7 +38,7 @@ make_release() { # [machine]
   rm -rf "$T/src" "$rel"
   mkdir -p "$src/bin" "$src/libexec/engine" "$src/libexec/front" "$rel"
   echo "$v" >"$src/VERSION"
-  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nprintf "%%s\\n" "$@" >"%s/calls/bootstrap-args"\nexit "${BOOT_RC:-0}"\n' "$T" "$T" >"$src/bootstrap.sh"
+  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nprintf "%%s\\n" "$@" >"%s/calls/bootstrap-args"\n[ -z "${BOOT_SIG:-}" ] || kill -s "$BOOT_SIG" "$PPID"\nexit "${BOOT_RC:-0}"\n' "$T" "$T" >"$src/bootstrap.sh"
   chmod +x "$src/bootstrap.sh"
   for f in bin/tehas libexec/engine/engine.wasm libexec/front/tehas-front; do echo tehas >"$src/$f"; done
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
@@ -205,6 +205,19 @@ check_it() { base_is_root_alone "$1" && echo root || echo loose; }
 t_eq "$(check_it /)" root
 t_eq "$(check_it /usr)" root
 mkdir -p "$T/own/under"; t_eq "$(check_it "$T/own/under")" loose
+
+t_case "a relative staging base is refused with its reason, before anything is made"
+stubs
+t_run "cd '$T' && TEHAS_INSTALL_STAGE=rel sh '$installer' --from '$rel' --version v1.0.0 bob"
+t_eq "$t_rc:$(t_calls bootstrap)$(ls -d "$T/rel" 2>/dev/null)" "1:"
+t_contains "$t_out" "the staging base rel is not an absolute path"
+
+t_case "a run ended by SIGINT or SIGTERM removes its staged tree and ends with the signal's status"
+for sig in INT:130 TERM:143; do
+  stubs
+  t_run "BOOT_SIG=${sig%:*} sh '$installer' --from '$rel' --version v1.0.0 bob"
+  t_eq "$t_rc:$(t_calls bootstrap):$(ls -A "$T/stage")$(ls -A "$bob")" "${sig#*:}:bootstrap root bob:"
+done
 
 t_case "a prerelease is installed when --version names it"
 VER=v1.0.0-beta.1 make_release
