@@ -75,8 +75,9 @@ pub type Renewer<'a> = &'a mut dyn FnMut(u64) -> Option<Item>;
 pub(crate) struct StreamBound<'a> {
     /// The most bytes the call can take.
     pub max_bytes: u64,
-    /// Where the bytes go as they are read; the call's own file.
-    pub into: &'a mut dyn io::Write,
+    /// Where the bytes go as they are read; the call's own file. None
+    /// gathers them beside the end instead, still held to `max_bytes`.
+    pub into: Option<&'a mut dyn io::Write>,
 }
 
 /// One connection to the host's socket for one caller: the frames in
@@ -310,7 +311,7 @@ impl Connection {
     ) -> Result<(End, Vec<u8>), Outcome> {
         let (max_bytes, mut into) = match bound {
             None => (None, None),
-            Some(b) => (Some(b.max_bytes), Some(&mut b.into as &mut dyn io::Write)),
+            Some(b) => (Some(b.max_bytes), b.into.as_deref_mut()),
         };
         let mut bytes = Vec::new();
         let mut seen: u64 = 0;

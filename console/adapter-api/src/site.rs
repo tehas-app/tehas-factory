@@ -1061,7 +1061,7 @@ impl Remote {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let bound = StreamBound {
             max_bytes: limit,
-            into,
+            into: Some(into),
         };
         let (item, _) = self.raw(false, method, vec![("args".to_string(), args)], Some(bound))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
@@ -1479,7 +1479,12 @@ impl p::CodeHost for Remote {
         // the ports' too large with nothing taken.
         let args =
             encode(&(path, at, limit)).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, bytes) = self.raw(false, "file", vec![("args".to_string(), args)], None)?;
+        let bound = StreamBound {
+            max_bytes: limit,
+            into: None,
+        };
+        let (item, bytes) =
+            self.raw(false, "file", vec![("args".to_string(), args)], Some(bound))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
         did?;
         Ok(bytes)
