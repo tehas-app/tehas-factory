@@ -34,9 +34,9 @@
 //! src/polyfills.rs; its default tree is the checkout two levels above the
 //! --script. pins is the release's move of the pinned tools to the newest
 //! release of the major each has: src/pins/; its anonymous code host reads
-//! come from the wiring in this file, the budget kept in the home's ledger
-//! where a home is set and in a place of its own under the system's temp
-//! directory where none is. test
+//! are plain `gh` calls of src/pins/gh.rs, run with no credential, the
+//! budget of one releases read and one tags read per named project kept
+//! in the run. test
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
 //! `xtask test-task`, a process of this program's own. kani-shard is the
 //! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
@@ -498,25 +498,13 @@ fn polyfills(args: &[String]) -> ExitCode {
 }
 
 /// `pins check|move --root <dir> [--release <tag>]`: src/pins/. Its
-/// anonymous code host reads come from [`anon_code_host`], the wiring of
-/// this program's own.
+/// anonymous code host reads are plain `gh` calls of this program's own
+/// (src/pins/gh.rs), run with no credential, with the run's budget of
+/// one releases read and one tags read per named project.
 fn pins_task(args: &[String]) -> ExitCode {
-    ExitCode::from(pins::main(args, &anon_code_host))
-}
-
-/// The code host handle of the pins move for the public project `repo`
-/// (`owner/name`), for its releases and tags. This release carries no
-/// anonymous reads: they ride the code host port road of
-/// tehas-app/tehas-factory#5444, so the handle answers the refusal
-/// outcome with nothing sent and a pins run fails closed with a clear
-/// word on its stderr.
-fn anon_code_host(_repo: &str) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
-    use tehas_ports::{Outcome, Refusal};
-    eprintln!(
-        "xtask: pins: this release carries no anonymous release reads; \
-         they ride the code host port road of tehas-app/tehas-factory#5444"
-    );
-    Err(Outcome::Refused(Refusal::Unsupported))
+    let gh = pins::Gh::on_path();
+    let anon = gh.anon();
+    ExitCode::from(pins::main(args, &*anon))
 }
 
 fn test(args: &[String]) -> ExitCode {
