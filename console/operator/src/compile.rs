@@ -378,15 +378,28 @@ impl Cache {
             .union(OFlags::NOCTTY)
             .union(OFlags::CLOEXEC);
         let handle = rfs::openat(&dir, name, open, Mode::empty()).ok()?;
-        if rfs::fstat(&handle)
-            .map(|stat| FileType::from_raw_mode(stat.st_mode))
-            .ok()
-            != Some(FileType::RegularFile)
-        {
+        let stat = rfs::fstat(&handle).ok()?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return None;
+        }
+        // A file is judged at the size it claims before a byte of it is
+        // read: no entry of a whole cache is wider than the cache's own
+        // bound, and nothing standing here is trusted. A sparse plant
+        // or a file that swells after this moment costs the reader the
+        // bound at most, never the claim; either way the sha check
+        // falls on it and it goes.
+        if stat.st_size as u64 > CACHE_MAX {
+            let _ = rfs::unlinkat(&dir, name, AtFlags::empty());
             return None;
         }
         let mut bytes = Vec::new();
-        if fs::File::from(handle).read_to_end(&mut bytes).is_err() {
+        if fs::File::from(handle)
+            .take(CACHE_MAX + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > CACHE_MAX
+        {
+            let _ = rfs::unlinkat(&dir, name, AtFlags::empty());
             return None;
         }
         // The check before the one unsafe of deserialization (H5): these
@@ -731,6 +744,42 @@ mod tests {
             cache.compiled(),
             3,
             "the rewritten entry did not answer by itself"
+        );
+    }
+
+    /// A file wider than the cache's own bound is refused at the size
+    /// it claims, before a byte of it is read: a sparse plant of a
+    /// hostile hand costs the reader the bound at most, never the
+    /// claim. It is taken away as the rubbish is, and the ask compiles
+    /// afresh and rewrites the entry.
+    #[test]
+    fn a_file_wider_than_the_cache_is_refused_and_taken_away() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, &[])
+            .expect("the first ask compiles");
+        let report = report.expect("the storing ask reported its entry");
+        let path = keep.path().join("cache").join(cache.name(&bytes));
+        // A sparse claim of more than the whole cache's bound: a seed
+        // byte and a size the file has never touched.
+        fs::write(&path, b"x").expect("the seed goes in");
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("the plant opens")
+            .set_len(CACHE_MAX + 1)
+            .expect("the claim goes in");
+        let (_, fresh) = cache
+            .component(engine, &bytes, std::slice::from_ref(&report))
+            .expect("the wide claim still answers its ask");
+        assert_eq!(cache.compiled(), 2, "the wide claim was not refused");
+        assert!(
+            fresh.is_some(),
+            "the ask past the wide claim stored nothing"
         );
     }
 
