@@ -3,9 +3,17 @@
 //! version, what it imports and exports, its handles, no 64-bit unsigned
 //! integer, no recursive type, the realms of revision 12, `unknown` last
 //! where an enum may grow, and no function that hands a secret across.
+//! The credential interface of `api/adapter/credential.wit` is held to
+//! its shape here too, and the laws of the ports' credential port run
+//! over the ports' own fake.
 
 use std::path::PathBuf;
 
+use tehas_ports::fake::{FakeSite, World, FAKE_APP, FAKE_CLIENT, FAKE_KEY, TOKEN_LIFE};
+use tehas_ports::{
+    AccountKind, Credentials, Keyring, Login, Outcome, Passing, PersonKey, PortName, ProjectId,
+    Reports, Scope, Sent, SetupCode, SignInCode, Standing, WebLink,
+};
 use wit_parser::{PackageId, Resolve, Type, TypeDefKind, WorldId, WorldItem};
 
 fn world() -> (Resolve, PackageId, WorldId) {
@@ -202,16 +210,38 @@ fn an_enum_that_may_grow_ends_in_unknown_and_an_outcome_is_closed() {
     assert!(v.cases.iter().all(|c| c.name != "unknown"));
 }
 
+/// Whether `f` answers `result<_, outcome>`: it carries nothing across
+/// but the outcome itself.
+fn answers_only_the_outcome(resolve: &Resolve, f: &wit_parser::Function) -> bool {
+    let Some(Type::Id(answer)) = f.result else {
+        return false;
+    };
+    let TypeDefKind::Result(r) = &resolve.types[answer].kind else {
+        return false;
+    };
+    r.ok.is_none()
+        && r.err.is_some_and(
+            |e| matches!(e, Type::Id(id) if resolve.types[id].name.as_deref() == Some("outcome")),
+        )
+}
+
 #[test]
 fn no_function_hands_a_secret_across() {
     let (resolve, _, _) = world();
     for (_, i) in resolve.interfaces.iter() {
-        for (name, _) in i.functions.iter() {
+        for (name, f) in i.functions.iter() {
             for secret in ["token", "token-over", "signed-in", "secret"] {
-                assert!(
-                    !name.ends_with(&format!(".{secret}")) && name != secret,
-                    "{name} crosses"
-                );
+                if name.ends_with(&format!(".{secret}")) || name == secret {
+                    // A credential call may be named for a secret it
+                    // exchanges: asked so, it crosses nothing, taking
+                    // no argument and answering nothing but the
+                    // outcome. The host fills the row and reads the
+                    // answer.
+                    assert!(
+                        f.params.is_empty() && answers_only_the_outcome(&resolve, f),
+                        "{name} crosses"
+                    );
+                }
             }
         }
         for name in i.types.keys() {
@@ -1013,4 +1043,347 @@ fn no_type_holds_itself_and_a_marker_read_again_is_never_bare() {
     let mut want = names(marker);
     want.retain(|c| c != "bare");
     assert_eq!(names(inner), want);
+}
+
+/// The credential interface of `api/adapter/credential.wit`.
+fn credential(resolve: &Resolve) -> &wit_parser::Interface {
+    resolve
+        .interfaces
+        .iter()
+        .find(|(_, i)| i.name.as_deref() == Some("credential"))
+        .map(|(_, i)| i)
+        .expect("the credential interface")
+}
+
+/// The credential interface holds the ports' `Credentials`, one function
+/// per method, in the port's order, each taking nothing: the host fills
+/// every row. Only `app` answers a payload, the App's facts, and
+/// `is-group` a bool; the rest answer the outcome alone, since the host
+/// takes the token, the code answer and the made App out of the rows.
+#[test]
+fn the_credential_interface_holds_the_ports_calls_taking_nothing() {
+    let (resolve, _, _) = world();
+    let c = credential(&resolve);
+    let functions: Vec<Method> = c
+        .functions
+        .values()
+        .map(|f| {
+            (
+                f.name.clone(),
+                f.params
+                    .iter()
+                    .map(|p| (p.name.clone(), shape(&resolve, &p.ty)))
+                    .collect(),
+                f.result
+                    .as_ref()
+                    .map(|t| shape(&resolve, t))
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            m("app", &[], "result<app-facts, outcome>"),
+            m("is-group", &[], "result<bool, outcome>"),
+            m("mint", &[], "result<_, outcome>"),
+            m("signed-in", &[], "result<_, outcome>"),
+            m("app-made", &[], "result<_, outcome>"),
+        ]
+    );
+}
+
+/// The credential interface holds one record of its own, the App's
+/// facts, and takes its login and outcome from the type owner. The
+/// facts hold no account: the host reads that itself.
+#[test]
+fn the_credential_interface_adds_one_record_and_uses_the_type_owner() {
+    let (resolve, _, _) = world();
+    let c = credential(&resolve);
+    let mut types: Vec<(Option<String>, Option<String>)> = c
+        .types
+        .values()
+        .map(|id| owner_of(&resolve, Type::Id(*id)))
+        .collect();
+    types.sort();
+    assert_eq!(
+        types,
+        [
+            (Some("credential".into()), Some("app-facts".into())),
+            (Some("outcome".into()), Some("login".into())),
+            (Some("outcome".into()), Some("outcome".into())),
+        ]
+    );
+    let id = c.types.get("app-facts").expect("the app-facts record");
+    let TypeDefKind::Record(facts) = &resolve.types[*id].kind else {
+        panic!("app-facts is no record");
+    };
+    let fields: Vec<(String, String)> = facts
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), shape(&resolve, &f.ty)))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (
+                "grants".to_string(),
+                "list<tuple<string, string>>".to_string()
+            ),
+            ("on".to_string(), "list<login>".to_string()),
+            ("here".to_string(), "bool".to_string()),
+        ]
+    );
+}
+
+/// The credential interface stands in the package while its socket is
+/// still being built: the world exports the site alone, and the
+/// credential functions cross once the host and the component both
+/// answer them.
+#[test]
+fn the_credential_interface_stands_in_the_package_until_the_socket_lands() {
+    let (resolve, package, world) = world();
+    let exports = names(
+        &resolve,
+        package,
+        resolve.worlds[world].exports.keys().cloned(),
+    );
+    assert_eq!(exports, ["site"]);
+    assert_eq!(
+        credential(&resolve).package,
+        Some(package),
+        "the credential interface is the package's own"
+    );
+}
+
+// The port's laws, run over the ports' own fake.
+
+/// A mint answers a fresh token of the fixed shape, good for an hour of
+/// the world's clock, under the asked scope and this project alone, with
+/// the id the installation recorded. Each mint is a fresh row of the
+/// world and a request.
+#[test]
+fn a_mint_answers_a_fresh_token_narrowed_to_one_scope_and_project() {
+    let world = World::new()
+        .install("fake/project", "proj-1")
+        .with_app("factory-app", &[("repo", "write")]);
+    let project = world.project();
+    let mut site = FakeSite::new(&world);
+    let sent = world.sent();
+    let minted = site.mint(Scope::Read).expect("a token");
+    assert_eq!(
+        minted.token.secret.expose(),
+        format!("fake-read-{}-1", project.as_str())
+    );
+    assert_eq!(minted.token.until.secs(), world.now().secs() + TOKEN_LIFE);
+    assert_eq!(minted.scope, Scope::Read);
+    assert_eq!(minted.project, project);
+    assert_eq!(minted.id, ProjectId::new("proj-1"));
+    assert_eq!(world.minted(), [(Scope::Read, project.clone())]);
+    assert_eq!(world.sent(), sent + 1, "a mint is a request");
+    let again = site.mint(Scope::Read).expect("a second token");
+    assert_eq!(
+        again.token.secret.expose(),
+        format!("fake-read-{}-2", project.as_str())
+    );
+    assert_eq!(
+        world.minted(),
+        [(Scope::Read, project.clone()), (Scope::Read, project)]
+    );
+}
+
+/// A project the App is not installed on is `not-found` and a scope
+/// whose grant is lost is `forbidden`, each before any request: the
+/// site never sees a call it means to refuse.
+#[test]
+fn an_uninstalled_project_and_a_lost_grant_refuse_before_any_request() {
+    let world = World::new().with_app("app", &[]);
+    let mut site = FakeSite::new(&world);
+    assert!(matches!(site.mint(Scope::Read), Err(Outcome::NotFound)));
+    assert_eq!(world.sent(), 0, "a refusal sends nothing");
+    let world = world.install("fake/project", "1");
+    world.lose_grant(Scope::Cycle);
+    let mut site = FakeSite::new(&world);
+    assert!(matches!(site.mint(Scope::Cycle), Err(Outcome::Forbidden)));
+    assert_eq!(world.sent(), 0, "a refused grant sends nothing");
+    assert!(site.mint(Scope::Read).is_ok(), "every other scope stands");
+    assert_eq!(world.sent(), 1);
+}
+
+/// The facts name the App's account and kind, its permissions with
+/// their levels, the accounts it is installed on, and this project among
+/// them. A site that knows no App answers `not-found`.
+#[test]
+fn the_app_facts_answer_the_installed_app_and_none_for_a_site_that_knows_it() {
+    let world = World::new()
+        .with_app("my-app", &[("repo", "write"), ("metadata", "read")])
+        .install("fake/project", "1")
+        .install("other/project", "2");
+    let mut site = FakeSite::new(&world);
+    let facts = site.app().expect("the facts");
+    assert_eq!(facts.account.login, Login::new("my-app"));
+    assert_eq!(facts.account.kind, AccountKind::Bot);
+    assert_eq!(
+        facts.grants,
+        [
+            ("repo".to_string(), "write".to_string()),
+            ("metadata".to_string(), "read".to_string()),
+        ]
+    );
+    assert_eq!(
+        facts.on,
+        [Login::new("fake/project"), Login::new("other/project")]
+    );
+    assert!(facts.here, "this instance's project is installed");
+    let plain = World::new();
+    let mut plain = FakeSite::new(&plain);
+    assert!(matches!(plain.app(), Err(Outcome::NotFound)));
+}
+
+/// A permission taken away is gone from the facts, and a `full` mint
+/// still stands: a full token may lack what the caller's need does not
+/// name.
+#[test]
+fn a_lost_permission_leaves_the_facts_and_a_full_mint_still_stands() {
+    let world = World::new()
+        .install("fake/project", "1")
+        .with_app("app", &[("repo", "write")]);
+    world.lose_permission("repo");
+    let mut site = FakeSite::new(&world);
+    assert!(site.app().expect("the facts").grants.is_empty());
+    assert!(
+        site.mint(Scope::Full).is_ok(),
+        "full is fitted to what the App holds"
+    );
+}
+
+/// A code works once: the exchange hands back the person and a token of
+/// its shape, good for an hour; the same code may then have been spent,
+/// and a code never handed out is `forbidden`.
+#[test]
+fn an_exchange_code_works_once_and_a_spent_answer_may_have_been_sent() {
+    let back = WebLink::new("https://fake.test/back").expect("a link");
+    let world = World::new().with_code("code-1", "alice");
+    let mut site = FakeSite::new(&world);
+    let signed = site
+        .signed_in(&SignInCode::new("code-1"), &back)
+        .expect("a person");
+    assert_eq!(signed.account.login, Login::new("alice"));
+    assert_eq!(signed.token.secret.expose(), "fake-person-alice-1");
+    assert_eq!(signed.token.until.secs(), world.now().secs() + TOKEN_LIFE);
+    assert!(matches!(
+        site.signed_in(&SignInCode::new("code-1"), &back),
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe
+        })
+    ));
+    assert!(matches!(
+        site.signed_in(&SignInCode::new("never"), &back),
+        Err(Outcome::Forbidden)
+    ));
+    let spent = World::new().with_code("code-2", "bo");
+    spent.spend_code("code-2");
+    let mut spent = FakeSite::new(&spent);
+    assert!(matches!(
+        spent.signed_in(&SignInCode::new("code-2"), &back),
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe
+        })
+    ));
+}
+
+/// A setup code makes the App once, with the fixed key that begins as a
+/// key begins and is none, and a client beside it; asked again, or for
+/// a code never handed out, the exchange is `forbidden`.
+#[test]
+fn a_setup_code_makes_the_app_once_with_a_key_that_is_none() {
+    let world = World::new().with_setup_code("setup-1");
+    let mut site = FakeSite::new(&world);
+    let made = site.app_made(&SetupCode::new("setup-1")).expect("an App");
+    assert_eq!(made.app, FAKE_APP);
+    assert_eq!(made.login, Login::new(FAKE_APP));
+    assert_eq!(made.key.expose(), FAKE_KEY);
+    assert!(made.key.expose().starts_with("-----BEGIN"));
+    let client = made.client.expect("a client");
+    assert_eq!(client.id, FAKE_CLIENT);
+    assert!(matches!(
+        site.app_made(&SetupCode::new("setup-1")),
+        Err(Outcome::Forbidden)
+    ));
+    assert!(matches!(
+        site.app_made(&SetupCode::new("never")),
+        Err(Outcome::Forbidden)
+    ));
+}
+
+/// A name the world holds as an organisation is a group, a person is
+/// not, and a name nobody holds is `not-found`.
+#[test]
+fn a_group_is_a_group_a_person_is_not_and_a_name_nobody_is_not_found() {
+    let world = World::new().organisation("tehas-org").with_account(
+        "alice",
+        AccountKind::Person,
+        Standing::Read,
+    );
+    let mut site = FakeSite::new(&world);
+    assert_eq!(site.is_group(&Login::new("tehas-org")), Ok(true));
+    assert_eq!(site.is_group(&Login::new("alice")), Ok(false));
+    assert!(matches!(
+        site.is_group(&Login::new("nobody")),
+        Err(Outcome::NotFound)
+    ));
+}
+
+/// Every world carries its own credential rows: a fresh world knows no
+/// App, no installation and no minted token, whatever its neighbour
+/// holds.
+#[test]
+fn the_credential_rows_are_fresh_with_each_world() {
+    let seeded = World::new()
+        .install("fake/project", "1")
+        .with_app("app", &[("repo", "write")])
+        .with_setup_code("setup-1");
+    let mut seeded = FakeSite::new(&seeded);
+    assert!(seeded.mint(Scope::Read).is_ok());
+    let fresh = World::new();
+    let mut fresh_site = FakeSite::new(&fresh);
+    assert!(matches!(
+        fresh_site.mint(Scope::Read),
+        Err(Outcome::NotFound)
+    ));
+    assert!(matches!(fresh_site.app(), Err(Outcome::NotFound)));
+    assert!(fresh.minted().is_empty(), "a fresh world minted nothing");
+    assert!(matches!(
+        fresh_site.app_made(&SetupCode::new("setup-1")),
+        Err(Outcome::Forbidden)
+    ));
+}
+
+/// The keyring lends a person their credential as a token, with its end
+/// an hour ahead of the asking.
+#[test]
+fn the_keyring_lends_a_person_credential_that_ends() {
+    let world = World::new().person("k", "alice");
+    let lent = Keyring::secret(&world, &PersonKey::new("k")).expect("a token");
+    assert_eq!(lent.secret.expose(), "secret-alice");
+    assert_eq!(lent.until.secs(), world.now().secs() + TOKEN_LIFE);
+    assert!(Keyring::secret(&world, &PersonKey::new("none")).is_none());
+}
+
+/// The site folds what the credential port answered into its reports:
+/// each outcome once with its count, and nothing after a take.
+#[test]
+fn the_site_folds_its_credential_reports() {
+    let world = World::new();
+    let mut site = FakeSite::new(&world);
+    assert!(matches!(site.mint(Scope::Read), Err(Outcome::NotFound)));
+    assert!(matches!(site.mint(Scope::Read), Err(Outcome::NotFound)));
+    let reports = site.take_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].port, PortName::Identity);
+    assert_eq!(reports[0].outcome, Outcome::NotFound);
+    assert_eq!(reports[0].calls, 2);
+    assert!(site.take_reports().is_empty(), "taken once");
 }
