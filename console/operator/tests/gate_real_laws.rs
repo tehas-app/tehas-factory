@@ -146,12 +146,28 @@ fn start(issue: u64) -> Action {
 /// in for the compiled module at the path the hook names.
 fn a_fake(entry: &[u8]) -> Fake {
     let mut x = Fake::new();
+    let manifest = manifest_text();
     x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
+    // The poll asks the size of each file before its bytes, as the
+    // updater reads a file: a law that lets a file be read names both
+    // answers.
+    x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        ok(&manifest.len().to_string()),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
-        ok(&manifest_text()),
+        ok(&manifest),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:{DRIVER}"),
+        ok(&DRIVER_JS.len().to_string()),
     );
     x.on(&format!("cat-file blob {COMMIT}:{DRIVER}"), ok(DRIVER_JS));
+    x.on(
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        ok(&entry.len().to_string()),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:{ENTRY}"),
         Done {
@@ -325,7 +341,21 @@ fn past_the_polls_bound_the_standing_door_is_asked_nothing() {
     let door = open_door();
     let home = TestDir::new("gate-real-bound");
     let mut x = a_fake(PROBE);
-    let step = the_gate(home.path(), &door, &mut x, &|| Duration::from_secs(2_000));
+    // The tick spends its bound after the pins are read and before the
+    // ask: a clock already past the bound at the pins is the tick's own
+    // bound spent while reading (a law of the dispatch side), not the
+    // bound that forestalls the ask. The poll reads the clock at the
+    // pins and again before each ask: the first reading is whole, the
+    // second is past.
+    let readings = std::cell::Cell::new(0u32);
+    let step = the_gate(home.path(), &door, &mut x, &|| {
+        readings.set(readings.get() + 1);
+        if readings.get() <= 1 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(2_000)
+        }
+    });
     assert!(
         step.proceed.is_empty(),
         "past the bound no ask went, so no start goes"
@@ -439,7 +469,13 @@ impl Units {
                 .replace("@ID@", &id)
                 .replace("@UID@", &me().0.to_string())
                 .replace("@HOME@", &keep.path().display().to_string())
-                .replace("@VAR@", &var.display().to_string());
+                .replace("@VAR@", &var.display().to_string())
+                // bootstrap.sh renders this one from the setting of the
+                // same name; the law gives the door the default.
+                .replace(
+                    "@COMPONENT_MAX@",
+                    &tehas_core::plugin::door::COMPONENT_MAX.to_string(),
+                );
             assert!(!text.contains('@'), "a placeholder is left: {text}");
             let file = dir.join(format!("tehas-op-{id}.{kind}"));
             fs::write(&file, text).expect("the unit is written");
