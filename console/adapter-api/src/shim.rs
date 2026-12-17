@@ -537,6 +537,11 @@ pub struct Adapter<T: 'static> {
     pin: Option<ProjectId>,
     /// Where each handle reads the factory's own account id as it opens.
     bot: Arc<dyn BotId>,
+    /// The naming the host gave this instance: the project's owner and
+    /// name, exactly the words the instance's setting carries. A code
+    /// host remote's path is held to them. None until the host names the
+    /// instance, or where it names none, which holds no path.
+    project: Arc<Mutex<Option<InstanceWords>>>,
 }
 
 pub use crate::lend::BotId;
@@ -615,6 +620,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             links,
             pin,
             bot,
+            project: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -713,6 +719,11 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 bot: self.bot.bot_id(),
                 ours: matches!(by, Actor::Ours(_)),
                 bare: matches!(by, Actor::Anonymous),
+                project: self
+                    .project
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
             }),
             Ok(Err(o)) => Err(from::outcome(o)),
             Err(fault) => Err(self.failed_at(&Fault::of(&fault))),
@@ -779,6 +790,10 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
     /// (`name_repository`, the build recipe); a copy that has no export
     /// to hear it hears nothing and serves as it did.
     fn configure_instance(&self, words: &InstanceWords) {
+        // The words stand beside the pass for the rest of the instance's
+        // life: each handle opened after the naming carries them, and a
+        // code host remote is held to the project they name.
+        *self.project.lock().unwrap_or_else(|p| p.into_inner()) = Some(words.clone());
         self.name_repository(&words.owner, &words.name);
     }
 
@@ -927,6 +942,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Ada
             links: Arc::clone(&self.links),
             pin: self.pin.clone(),
             bot: Arc::clone(&self.bot),
+            project: Arc::clone(&self.project),
         })
     }
 }
@@ -965,6 +981,9 @@ struct Handle<T: 'static> {
     /// The handle was opened by no one: a stranger's calls enter bare,
     /// with no credential and no writes (`Given::stranger`).
     bare: bool,
+    /// The naming the site carried when the handle opened: the project
+    /// its code host remotes are held to. None where the host named none.
+    project: Option<InstanceWords>,
 }
 
 /// What a pinned write handle compares: the project's id the instance has
@@ -2807,7 +2826,9 @@ fn commit(text: String) -> Got<CommitId> {
 /// percent escape in the path moves the host), so only a text that leaves
 /// them nothing to read another way is judged. That leaves one `@` at
 /// most, and only before the host.
-fn remote_authority(text: &str) -> Option<String> {
+/// The remote's authority and its path, read by the grammar over the
+/// whole text, or `None` where the grammar reads no remote.
+fn remote_form(text: &str) -> Option<(String, &str)> {
     let (authority, path) = if let Some(rest) = text.strip_prefix("https://") {
         let (authority, path) = rest.split_once('/')?;
         (host_port(authority)?, path)
@@ -2827,7 +2848,11 @@ fn remote_authority(text: &str) -> Option<String> {
         }
         (host.to_ascii_lowercase(), path)
     };
-    remote_path(path).then_some(authority)
+    remote_path(path).then_some((authority, path))
+}
+
+fn remote_authority(text: &str) -> Option<String> {
+    remote_form(text).map(|(authority, _)| authority)
 }
 
 /// Whether a part of a remote is one or more letters, digits and `more`,
@@ -2884,6 +2909,23 @@ fn remote_holds(hosts: &[String], text: &str) -> bool {
         )
         .is_ok_and(|origin| origin.holds(&url))
     })
+}
+
+/// Whether a remote's path is the instance's project: whole, in any
+/// case, with one last `.git` and one last `/` let go of. The words are
+/// the naming's, exactly as the instance carries them. Where the host
+/// named no project the path is held to nothing, as an unnamed site
+/// serves as it did.
+fn project_holds(project: Option<&InstanceWords>, text: &str) -> bool {
+    let Some(project) = project else {
+        return true;
+    };
+    let Some((_, path)) = remote_form(text) else {
+        return false;
+    };
+    let want = format!("{}/{}", project.owner, project.name).to_ascii_lowercase();
+    let path = path.strip_suffix('/').unwrap_or(path).to_ascii_lowercase();
+    path.strip_suffix(".git").unwrap_or(&path) == want
 }
 
 impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
@@ -3282,7 +3324,10 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     /// answered here holds none. The host of the URL must be one the site
     /// names before the answer leaves the host: the credential is the
     /// site's, and the remote is read with it, so a URL of another host
-    /// answers the refusal outcome and crosses nowhere. A push remote of a
+    /// answers the refusal outcome and crosses nowhere. Its path must be
+    /// the instance's project, the naming's words, fetched or pushed
+    /// alike: a URL of another project answers the same refusal, on the
+    /// spot, before anything is fetched or cloned. A push remote of a
     /// pinned handle confirms the project's id first, once, as a write
     /// handle's first write does.
     fn remote(&mut self, access: Access) -> Got<Remote> {
@@ -3306,6 +3351,9 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
                 remote.url.as_str(),
                 &mut std::io::stderr(),
             ));
+        }
+        if !project_holds(self.0.project.as_ref(), remote.url.as_str()) {
+            return Err(Outcome::Refused(Refusal::Invalid));
         }
         Ok(remote)
     }
@@ -3931,8 +3979,8 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        bound_data, cap, own_comment, refuse_remote, remote_authority, remote_holds, secs, Entry,
-        Outcome, Refusal, MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
+        bound_data, cap, own_comment, project_holds, refuse_remote, remote_authority, remote_holds,
+        secs, Entry, Outcome, Refusal, MARGIN, POLL_BOUND, REMOTE_PORT, SERVED_CALL_CAP,
     };
     use std::num::NonZeroU64;
     use tehas_ports as p;
@@ -4105,6 +4153,64 @@ mod laws {
         ] {
             assert!(!remote_holds(&allowed, text), "the rule let {text} through");
         }
+    }
+
+    /// The naming the laws hold a remote to.
+    fn project(owner: &str, name: &str) -> Option<p::InstanceWords> {
+        Some(p::InstanceWords {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        })
+    }
+
+    /// The instance's project holds the path whole, in any case, with one
+    /// last `.git` or one last `/` let go of.
+    #[test]
+    fn a_remote_of_the_instance_project_holds() {
+        let named = project("tehas-app", "tehas-factory");
+        for text in [
+            "https://good.example/tehas-app/tehas-factory.git",
+            "https://good.example/tehas-app/tehas-factory",
+            "https://good.example/tehas-app/tehas-factory/",
+            "https://good.example/tehas-app/tehas-factory.git/",
+            "https://good.example/Tehas-App/Tehas-Factory.GIT",
+            "ssh://git@good.example/TEHAS-APP/tehas-factory.git",
+            "git@good.example:tehas-app/Tehas-Factory",
+        ] {
+            assert!(
+                project_holds(named.as_ref(), text),
+                "the rule refused {text}"
+            );
+        }
+    }
+
+    /// Another project does not hold, with or without a last `.git`, and
+    /// a path of a third segment past the project name is no whole match.
+    /// An unnamed site holds its paths to nothing, as it web-words
+    /// unwired.
+    #[test]
+    fn a_remote_of_another_project_does_not_hold() {
+        let named = project("tehas-app", "tehas-factory");
+        for text in [
+            "https://good.example/other/repo.git",
+            "https://good.example/other/repo",
+            "git@good.example:other/repo.git",
+            "ssh://git@good.example/tehas-app/other.git",
+            "ssh://git@good.example/other/tehas-factory.git",
+            "https://good.example/tehas-app/tehas-factory/extra.git",
+            "https://good.example/tehas-app.git",
+            "https://good.example/tehas-appx/tehas-factory.git",
+            "https://good.example/tehas-app/tehas-factoryx.git",
+        ] {
+            assert!(
+                !project_holds(named.as_ref(), text),
+                "the rule let {text} through"
+            );
+        }
+        assert!(
+            project_holds(None, "https://good.example/other/repo.git"),
+            "an unnamed site holds no path"
+        );
     }
 
     fn refused(hosts: &[String], text: &str) -> String {

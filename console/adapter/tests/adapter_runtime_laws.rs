@@ -569,8 +569,10 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
 fn a_remote_crosses_only_for_a_host_the_site_names() {
     // The site names `good.example`; the gate's own origin rule judges
     // the host of the URL the adapter answers, and nothing of a remote
-    // of another host leaves the host.
-    let good = "https://good.example/tehas-app/tehas-factory.git";
+    // of another host leaves the host. The path is the laws' own project,
+    // the instance's word: a remote of another project is refused by the
+    // naming's rule, not this one.
+    let good = "https://good.example/acme/widgets.git";
     let sock = temp();
     fs::write(sock.join("adapter.wasm"), component(Kind::Remote(good))).expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
@@ -590,9 +592,7 @@ fn a_remote_crosses_only_for_a_host_the_site_names() {
     let sock = temp();
     fs::write(
         sock.join("adapter.wasm"),
-        component(Kind::Remote(
-            "https://evil.example/tehas-app/tehas-factory.git",
-        )),
+        component(Kind::Remote("https://evil.example/acme/widgets.git")),
     )
     .expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));

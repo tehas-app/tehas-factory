@@ -6,7 +6,7 @@
 
 use super::cmd::Scratch;
 use super::plan::{body, title, Plan};
-use super::run::{has_commits, issue_branch_of, Why};
+use super::run::{has_commits, issue_branch_of, Why, REFUSED_REMOTE};
 use super::{finish, Finished, Ports};
 use crate::finish::cmd::{asked, asked_of_git, within, Done, Live};
 use crate::finish::Host;
@@ -21,7 +21,7 @@ use tehas_ports::fake::{
     ChangeSpec, CodeHostOp, FakeSite, Fault, Faulty, Op, World as FakeWorld, FACTORY,
 };
 use tehas_ports::{
-    Actor, Body, Bound, Caller, ChangeFilter, ChangeStates, NewChange, Scope, Site, Write,
+    Actor, Body, Bound, Caller, ChangeFilter, ChangeStates, NewChange, Refusal, Scope, Site, Write,
 };
 
 /// The scratch root of one case.
@@ -1245,6 +1245,43 @@ fn a_code_host_that_names_no_remote_stops_the_run_before_a_push() {
     let mut ports = w.faulty(Op::CodeHost(CodeHostOp::Remote), fault);
     let got = finish(&plan, &mut h, &mut ports);
     assert_eq!(got.why, "the remote could not be named");
+    assert_eq!(got.said, fault.outcome().line());
+    assert_eq!(got.url, "");
+    let after = git(&[
+        "--git-dir",
+        &w.origin.display().to_string(),
+        "for-each-ref",
+        "refs/heads/",
+    ]);
+    assert_eq!(before, after);
+    assert!(!h.asked("git", "push"), "{:?}", h.calls);
+    assert!(!h.asked("git", "remote"), "{:?}", h.calls);
+    assert!(w.drafts().is_empty());
+    assert!(w.left().is_empty());
+}
+
+/// A remote the code host refused carries the word the verb makes the
+/// configuration error of, and the run stops as it does on a remote it
+/// cannot give: nothing is fetched, named or pushed.
+#[test]
+fn a_refused_remote_stops_the_run_before_a_push() {
+    let w = World::new("refused-remote");
+    w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
+    let plan = Plan {
+        remote: None,
+        ..w.plan()
+    };
+    let before = git(&[
+        "--git-dir",
+        &w.origin.display().to_string(),
+        "for-each-ref",
+        "refs/heads/",
+    ]);
+    let mut h = w.host();
+    let fault = Fault::Refused(Refusal::Invalid);
+    let mut ports = w.faulty(Op::CodeHost(CodeHostOp::Remote), fault);
+    let got = finish(&plan, &mut h, &mut ports);
+    assert_eq!(got.why, REFUSED_REMOTE);
     assert_eq!(got.said, fault.outcome().line());
     assert_eq!(got.url, "");
     let after = git(&[
