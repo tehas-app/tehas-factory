@@ -86,7 +86,7 @@ fn ask(
         json!({"trigger": "proof"}).to_string(),
         Code::Component(bytes.to_vec()),
     );
-    ask.cache = record;
+    ask.cache = record.into_iter().collect();
     let (mut ours, mut theirs) = UnixStream::pair().expect("the ask's connection");
     let (gift, _calls) = UnixStream::pair().expect("the run's channel");
     let at = Instant::now();

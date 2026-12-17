@@ -2442,11 +2442,7 @@ mod tests {
         let mut across_64 = "a".repeat(63);
         across_64.push('é');
         across_64.push_str(&"0".repeat(22));
-        assert_eq!(
-            across_64.as_bytes().len(),
-            87,
-            "the name fills an entry's bytes"
-        );
+        assert_eq!(across_64.len(), 87, "the name fills an entry's bytes");
         // The other part: sixty-four hex, the dash, fifteen hex, and a
         // two-byte character across the byte the ending was cut at.
         let mut across_81 = "a".repeat(64);
@@ -2454,11 +2450,7 @@ mod tests {
         across_81.push_str(&"0".repeat(15));
         across_81.push('é');
         across_81.push_str(&"0".repeat(5));
-        assert_eq!(
-            across_81.as_bytes().len(),
-            87,
-            "the name fills an entry's bytes"
-        );
+        assert_eq!(across_81.len(), 87, "the name fills an entry's bytes");
         for name in [&across_64, &across_81] {
             assert!(
                 !entry_shape(name),
@@ -2487,7 +2479,7 @@ mod tests {
         // sixty-four hex when one of them opens a character.
         let mut wide_sha = "0".repeat(62);
         wide_sha.push('é');
-        assert_eq!(wide_sha.as_bytes().len(), 64);
+        assert_eq!(wide_sha.len(), 64);
         assert!(!sha_shape(&wide_sha), "a wide byte read as a hex digit");
     }
 
