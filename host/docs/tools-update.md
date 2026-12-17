@@ -536,7 +536,9 @@ already happened is harmless. A hand-run install.sh prints its own report only f
 what its files changed: when they all match it says `tehas is up to date` even with
 steps still in the record, so `install.sh --check`, or `tehas update --check`, is
 what names them. There is no command that marks a follow-up done by hand; running
-`tehas update` runs it again and clears it.
+`tehas update` runs it again and clears it. `tehas setup` runs the follow-ups
+its install recorded the same way and takes them off the record, so a fresh
+setup leaves none; with `--no-build` the sandbox image stays owed.
 
 **`--pending`.** `tehas update --pending` runs the lines that record holds and
 nothing else: it takes the update lock, reads `$TEHAS_HOME/state/update-pending`,
