@@ -369,9 +369,10 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             continue;
         }
         let import_params: Vec<&str> = import.params.iter().map(|t| wasm(*t)).collect();
+        let ret = if import.retptr { "" } else { " (result i32)" };
         writeln!(
             imports,
-            "(import \"{site_name}\" \"{}\" (func $f{n} (param {})))",
+            "(import \"{site_name}\" \"{}\" (func $f{n} (param {}){ret}))",
             f.name,
             import_params.join(" "),
         )
@@ -384,7 +385,8 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             FunctionKind::Static(r) | FunctionKind::Method(r) => resolve.types[*r].name.clone(),
             _ => None,
         };
-        assert!(import.retptr, "{} answers through memory", f.name);
+        let flat = matches!(answer, Some(Type::Bool));
+        assert!(flat || import.retptr, "{} answers through memory", f.name);
         if matches!(kind, Kind::Stub) {
             if f.name == "realms" {
                 // The empty list, as the answer's memory: the ok tag and a
@@ -451,11 +453,16 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                 .unwrap();
             }
         }
+        let (pre, post) = if flat {
+            ("(local.set $r ", ")")
+        } else {
+            ("", " (local.get $r)")
+        };
         writeln!(
             funcs,
             "(func (export \"{site_name}#{}\") (param {}) (result i32) (local $r i32)\n\
              \x20 (local.set $r (call $alloc (i32.const {size})))\n\
-             \x20 (call $f{n} {args} (local.get $r))\n\
+             \x20 {pre}(call $f{n} {args}{post})\n\
              \x20 {fix}\n\
              \x20 (local.get $r))",
             f.name,
@@ -658,6 +665,18 @@ pub(crate) fn ours(author: &mut Option<w::Account>) {
         id: Some(tehas_ports::fake::FACTORY_ID.to_string()),
     });
     a.kind = w::AccountKind::Ours;
+}
+
+/// The world's `named`, from the port's.
+fn w_named(n: &tehas_ports::Named) -> w::Named {
+    w::Named {
+        project: n.project.as_str().to_string(),
+        here: n.here,
+        item: cross::to::item(&n.item),
+        link: n.link.as_str().to_string(),
+        at: n.at,
+        len: n.len,
+    }
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -992,6 +1011,25 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             .map(|r| cross::to::realm(*r))
             .collect();
         Ok((realms,))
+    })?;
+    i.func_wrap("names-in", |s: Ctx<'_>, (text,): (String,)| {
+        let named: Vec<w::Named> = s.data().site.names_in(&text).iter().map(w_named).collect();
+        Ok((named,))
+    })?;
+    i.func_wrap("project-of", |s: Ctx<'_>, (remote,): (String,)| {
+        let remote = arg(cross::from::git_remote(remote))?;
+        let name = s.data().site.project_of(&remote);
+        Ok((name.map(|p| p.as_str().to_string()),))
+    })?;
+    i.func_wrap("page", |s: Ctx<'_>, (page,): (w::SitePage,)| {
+        let page = arg(cross::from::site_page(page))?;
+        Ok((s.data().site.page(&page).map(|l| l.as_str().to_string()),))
+    })?;
+    i.func_wrap("holds-marker", |s: Ctx<'_>, (text,): (String,)| {
+        Ok((s.data().site.holds_marker(&text),))
+    })?;
+    i.func_wrap("commit-email", |s: Ctx<'_>, (who,): (w::Account,)| {
+        Ok((s.data().site.commit_email(&arg(cross::from::account(who))?),))
     })?;
     i.func_wrap("meter", |s: Ctx<'_>, (): ()| {
         let rows: Vec<w::MeterRow> = s
