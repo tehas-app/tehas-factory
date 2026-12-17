@@ -1813,9 +1813,12 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         "the download is pinned to the full sha {sha}:\n{step}"
     );
     // The with: block holds the name and the path alone: no run-id, token,
-    // repository, pattern or merge-multiple. The folder the fetch landed
-    // keeps its shape in the artifact, so the component, its table and its
-    // operations keep the places the pack reads them from.
+    // repository, pattern or merge-multiple. The uploader roots the
+    // artifact at the shared parent of the paths it is given, so the
+    // fetched folder arrives with its own name taken off: the download
+    // lands it back under that very folder within the component folder,
+    // and the pin check and the pack read the three where they always
+    // read them.
     let with: Vec<&str> = step
         .lines()
         .skip_while(|l| l.trim_end() != "        with:")
@@ -1826,7 +1829,7 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         with,
         [
             "          name: adapter-component",
-            "          path: ${{ runner.temp }}/component"
+            "          path: ${{ runner.temp }}/component/libexec/adapter"
         ],
         "the download step's with: block:\n{step}"
     );
