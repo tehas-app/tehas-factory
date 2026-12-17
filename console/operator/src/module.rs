@@ -132,6 +132,7 @@ pub struct Sink {
     clock: Arc<Mutex<u64>>,
     kept: Arc<AtomicUsize>,
     scanned: Arc<AtomicUsize>,
+    moved: Arc<AtomicUsize>,
 }
 
 /// The waiting tail, and how far of it the line search has already seen:
@@ -153,6 +154,7 @@ impl Sink {
             clock: Arc::new(Mutex::new(0)),
             kept: Arc::new(AtomicUsize::new(0)),
             scanned: Arc::new(AtomicUsize::new(0)),
+            moved: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -167,6 +169,15 @@ impl Sink {
     /// written and never with their square.
     pub fn scanned(&self) -> usize {
         self.scanned.load(Ordering::Relaxed)
+    }
+
+    /// The bytes the sink has moved through the host's memory: the
+    /// bytes a write laid into the buffer, and the tail a drain
+    /// shifted. A line that leaves takes its own bytes once and shifts
+    /// nothing, so this grows with the bytes written and never with
+    /// their square.
+    pub fn moved(&self) -> usize {
+        self.moved.load(Ordering::Relaxed)
     }
 
     /// The sink has let go of `bytes` worth of what it held.
@@ -910,9 +921,14 @@ pub(crate) fn push(sink: &Sink, bytes: &[u8]) -> usize {
     emit(sink, bytes)
 }
 
-/// [`push`]'s work: the bytes join the tail up to the sink's bound,
-/// whole lines leave for the log, and the search for a line end starts
-/// where the last one stopped, so no byte is looked at twice.
+/// [`push`]'s work: the bytes join the tail up to the sink's bound and
+/// whole lines leave for the log. The search for a line end starts
+/// where the last one stopped, so no byte is looked at twice, and every
+/// line is taken from the buffer as a slice with the search moving
+/// forward through it: one pass over the write's bytes, then one drain
+/// of the consumed prefix. Draining per line, as this once did, shifts
+/// the whole tail once per line — a write of a mebibyte of line ends
+/// moves half a terabyte inside one host call, past any epoch tick.
 fn emit(sink: &Sink, bytes: &[u8]) -> usize {
     let mut held = sink.pending.lock().unwrap_or_else(PoisonError::into_inner);
     let room = SINK_MAX.saturating_sub(sink.kept.load(Ordering::Relaxed));
@@ -923,26 +939,35 @@ fn emit(sink: &Sink, bytes: &[u8]) -> usize {
     sink.kept.fetch_add(take, Ordering::Relaxed);
     let mut lines = sink.lines.lock().unwrap_or_else(PoisonError::into_inner);
     held.bytes.extend_from_slice(&bytes[..take]);
+    sink.moved.fetch_add(take, Ordering::Relaxed);
     let mut at = held.seen.min(held.bytes.len());
+    let mut consumed = 0usize;
     loop {
         match held.bytes[at..].iter().position(|b| *b == b'\n') {
             Some(rel) => {
                 sink.scanned.fetch_add(rel + 1, Ordering::Relaxed);
-                let line: Vec<u8> = held.bytes.drain(..=at + rel).collect();
-                lines.push(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
-                at = 0;
+                let end = at + rel;
+                lines.push(String::from_utf8_lossy(&held.bytes[consumed..end]).into_owned());
+                consumed = end + 1;
+                at = consumed;
             }
-            None => {
-                // The tail from here to the end has no line end either:
-                // the whole of the tail is now seen, and the next write
-                // starts its search at its own first byte.
-                sink.scanned
-                    .fetch_add(held.bytes.len() - at, Ordering::Relaxed);
-                held.seen = held.bytes.len();
-                return take;
-            }
+            None => break,
         }
     }
+    // The tail from here to the end has no line end either: the whole
+    // of it is now seen, and the next write starts its search at its
+    // own first byte.
+    sink.scanned
+        .fetch_add(held.bytes.len() - at, Ordering::Relaxed);
+    if consumed > 0 {
+        // The one shift of the write: only what stands behind the last
+        // line end moves, and it moves once.
+        sink.moved
+            .fetch_add(held.bytes.len() - consumed, Ordering::Relaxed);
+        held.bytes.drain(..consumed);
+    }
+    held.seen = held.bytes.len();
+    take
 }
 
 /// `memory.read` over the store of a caller, `false` when the bytes are
@@ -1168,6 +1193,36 @@ mod tests {
             "the scan was not one pass over the written bytes"
         );
         assert_eq!(sink.held(), 0, "the drains did not free the host");
+    }
+
+    /// A single write of a mebibyte of line ends is work linear in the
+    /// bytes it takes: the lines leave with one pass over the buffer
+    /// and one shift of what stands behind the last line end. Drained
+    /// line by line, the same write shifted the whole tail once per
+    /// line: a million drains of a mebibyte, minutes of host CPU
+    /// inside one host call that no epoch tick can interrupt. The scan
+    /// and the move are both counted: a write's bytes are looked at
+    /// once and moved a bounded few times, not their own number.
+    #[test]
+    fn a_write_of_little_but_line_ends_moves_its_bytes_once() {
+        for pattern in [
+            vec![b'\n'; 1 << 20],
+            "a\n".repeat((1 << 20) / 2).into_bytes(),
+        ] {
+            let sink = Sink::new();
+            let len = pattern.len();
+            assert_eq!(
+                push(&sink, &pattern),
+                len,
+                "the sink left bytes of the write"
+            );
+            assert_eq!(sink.scanned(), len, "a byte was looked at twice");
+            assert!(
+                sink.moved() <= 2 * len,
+                "the write moved {} bytes for {len} taken",
+                sink.moved()
+            );
+        }
     }
 
     /// What the row does when the code has ended, over the sink alone:
