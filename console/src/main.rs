@@ -673,9 +673,9 @@ mod wiring {
     /// the one ready line, and hand the site over the child's socket
     /// (DS4 3.2). The console names these words and no others: the child
     /// answers on the ports, the plugin owns the call to the provider, and
-    /// the site is a second instance beside the operator's. Where the
-    /// starter does not stand in the tree, no child starts and the read
-    /// answers that nothing was sent.
+    /// the site is a second instance beside the operator's. A child that
+    /// does not stand is down, and its read answers that nothing was
+    /// sent.
     pub(crate) type ChildStarter = dyn Fn(
             &std::path::Path,
             &str,
@@ -713,20 +713,42 @@ mod wiring {
             .ok_or_else(|| tehas_core::features::ADAPTER_LEFT_OUT.to_string())
     }
 
-    /// The starter of the run. F-CH stands `Child` beside the site, and
-    /// this becomes its two calls: start the program on the socket for the
-    /// one project, then hand the site over the child's directory with no
-    /// pin (the release project is none of the instance's records), no
-    /// lender (the reads go out as nobody) and no bot. Until it stands, the
-    /// refusal of a child that is down is the answer.
+    /// The children this run has started: each lives as long as the
+    /// process, since dropping one ends the child and takes its directory
+    /// with it (DS4 3.2). A command is short-lived and asks at most two
+    /// projects, so the run's holds stay two.
+    static CHILD_HOLD: std::sync::OnceLock<
+        std::sync::Mutex<Vec<tehas_adapter_api::child::Child>>,
+    > = std::sync::OnceLock::new();
+
+    /// The starter of the run: the two calls the child host gives beside
+    /// the site — start the program on the named socket for the one
+    /// project, as `as_user` when the caller is root, and hand the site
+    /// over the child's directory with no pin (the release project is none
+    /// of the instance's records), no lender (the reads go out as nobody)
+    /// and no bot. The child goes to the run's holds before its site
+    /// leaves this function, so it stands while the command does. A child
+    /// that says nothing, says anything else, or ends before it is ready
+    /// is the down a caller answers with before anything is sent.
     fn start_child(
         program: &std::path::Path,
         socket: &str,
         project: &tehas_ports::RepoName,
         as_user: Option<(u32, u32)>,
     ) -> Result<std::sync::Arc<dyn tehas_ports::Site + Send + Sync>, String> {
-        let _ = (program, socket, project, as_user);
-        Err("this release carries no child starter: the child host comes with tehas-app/tehas-factory#5200".to_string())
+        let socket = tehas_adapter_api::sockets::Socket::parse(socket)
+            .ok_or_else(|| format!("no child socket named {socket}"))?;
+        let child = tehas_adapter_api::child::Child::start(program, socket, project, as_user)
+            .map_err(|down| down.why)?;
+        let site = child
+            .site(Ok(None), None, None)
+            .map_err(|down| down.why)?;
+        CHILD_HOLD
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "the child holds of the run are closed".to_string())?
+            .push(child);
+        Ok(std::sync::Arc::new(site))
     }
 
     /// The projects a release read may ask and no other, the closed set of
