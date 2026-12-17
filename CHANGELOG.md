@@ -19,6 +19,29 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.7 (2026-12-17)
+
+The seventh alpha of the 2.2 line. The served worlds grow: the park and the cycle approval answer from a served world, the console test harness serves the fake beside the stub, the console answer verb and the direct write roads retire into the host's own gh shim, the manifest schema admits the two identity value types, and the code host remote is held to the instance's project. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The bound of a caller stands as one scope word (tehas-app/tehas-factory#5393)
+- The park laws answer from a served world (tehas-app/tehas-factory#5400)
+- The cycle approval laws answer from a served world (tehas-app/tehas-factory#5403)
+- The verify report and the ask test pass the shell lint (tehas-app/tehas-factory#5404)
+- The console test harness serves the fake beside the stub (tehas-app/tehas-factory#5408)
+- The console answer verb and the direct write roads retire, the refusal of a write on a refused host moving into the host's own gh shim (tehas-app/tehas-factory#5402)
+- The manifest schema admits the two identity value types beside the seven shapes, both shipped copies riding the one pattern line as the standing reach law demands (tehas-app/tehas-factory#5409)
+- The code host remote is held to the instance's project, and a refused remote ends as a configuration error (tehas-app/tehas-factory#5420)
+
+### Known issues
+
+- Three laws of the cycle program stand red on the alpha red list while their start comments wait to be read as write records on the fake. Nothing else is known.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.7), since latest never points at a pre-release.
+
 ## v2.2.0-alpha.6 (2026-12-17)
 
 The sixth alpha of the 2.2 line. The console holds no person token and drops its own release reads, the neutral adapter host loads its table on the reach of the vetted entry, the dispatch laws answer on the served site with the pinned tool quiet, the preview laws answer the served reads, the list read fills its states, labels and milestones by the pinned table, and the image and sign-in rows close on the plugin's answers. For test hosts only: interfaces may still change between alphas.

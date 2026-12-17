@@ -589,7 +589,12 @@ fn under_root(
                     .map(|v| v.source);
                 match source {
                     Some(routes::Source::Instance) | Some(routes::Source::Intent) => {}
-                    Some(routes::Source::Adapter)
+                    // The component's word stands under a root where the
+                    // chosen list names the route; the carried figure
+                    // stands there alone where the same row names it as
+                    // its carrier, which the host's load law holds whole
+                    // (`Table::load`).
+                    Some(routes::Source::Adapter) | Some(routes::Source::Carried)
                         if chosen_names(reach, method, r.path.as_deref().unwrap_or_default()) => {}
                     _ => {
                         return Some(format!(
