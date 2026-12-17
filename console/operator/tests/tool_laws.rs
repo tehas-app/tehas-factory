@@ -96,6 +96,13 @@ fn open_door(cap: usize) -> (Arc<Service>, PathBuf, PathBuf, tempfile::TempDir) 
     (service, path, op, keep)
 }
 
+/// The probe's bytes: the audit reads binary and the door compiles
+/// binary, so the law's text becomes a binary component here, before
+/// the ask is built, the way the module laws parse their text.
+fn probe_bytes() -> Vec<u8> {
+    wat::parse_str(PROBE).expect("the probe is a component")
+}
+
 /// One ask of the door: the probe's bytes, this plugin, the model
 /// grant. The run's out, work and state are the door's own and are not
 /// sent on the ask: the door builds them for the run.
@@ -105,7 +112,7 @@ fn law_ask(plugin: &str, key: u64) -> Ask {
         vec![Grant::Model { tokens: 100 }],
         30_000,
         CTX.to_string(),
-        PROBE.as_bytes().to_vec(),
+        probe_bytes(),
     );
     a.key = key;
     a.id = 1;
