@@ -125,6 +125,33 @@ fresh && instance TEHAS_PLUGIN_COMPONENT_MAX=16777216 && TEHAS_PLUGIN_COMPONENT_
 t_run "$install"
 t_eq "$t_rc" 0
 
+no_cap_unit() { # a door unit from before the cap line: it carries no Environment= of it
+  printf '%s\n' '[Unit]' '[Service]' >"$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"
+}
+
+t_case "a door unit from before the cap line runs on the default, so the check compares the default"
+fresh
+instance
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc" 0
+fresh
+instance TEHAS_PLUGIN_COMPONENT_MAX=33554432
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc" 0
+
+t_case "a door unit from before the cap line, with the instance's cap elsewhere, stops the run with 78"
+fresh
+instance TEHAS_PLUGIN_COMPONENT_MAX=16777216
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "78::./tehas/libexec/tehas-operator"
+t_contains "$t_out" "TEHAS_PLUGIN_COMPONENT_MAX is 33554432 on $dev_etc/systemd/system/tehas-op-0a1b2c3d.service and 16777216 in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max 16777216; nothing was installed"
+
 t_case "with no plugin unit or no record there is no upstream check, and the later line carries the upstream"
 fresh
 instance "${up[@]}"
