@@ -2205,6 +2205,28 @@ fn anonymous_reads_public_releases_and_writes_nothing() {
 }
 
 #[test]
+fn a_sink_asked_past_its_limit_gives_no_whole_file() {
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let body = vec![7u8; 64];
+        let w = w
+            .tag("v2.0.0", &at)
+            .release("v2.0.0", &[("tehas.tar.gz", &body)]);
+        let site = FakeSite::new(&w);
+        ok(
+            laws::sinks::a_sink_asked_past_its_limit_gives_no_whole_file(
+                &site,
+                C,
+                &TagName::new("v2.0.0").unwrap(),
+                &FileName::new("tehas.tar.gz").unwrap(),
+                63,
+                &body,
+            ),
+        );
+    }
+}
+
+#[test]
 fn scopes_read_scope_fetches_and_writes_nothing() {
     for w in both() {
         let at = w.head("main").unwrap();

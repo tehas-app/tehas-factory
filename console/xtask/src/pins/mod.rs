@@ -2,8 +2,8 @@
 //! `host/npm/` and `host/sandbox/npm/` to the newest release of the major
 //! version it has, each with what moves with it.
 //!
-//!   console pins check --root <dir>
-//!   console pins move --root <dir> [--release vX.Y.Z[-beta.N]]
+//!   xtask pins check --root <dir>
+//!   xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]
 //!
 //! `check` changes nothing and prints one line per tool:
 //! `<name> <pinned> <newest of that major>`, and `held <newest>` after it when
@@ -30,7 +30,9 @@
 //! back into the release's section of CHANGELOG.md (`--release`'s, else
 //! Unreleased): one line per move under `### Changes`, and `### Held back`.
 //!
-//! scripts/tag-release.sh calls `move` through scripts/pins.sh before it tags.
+//! scripts/tag-release.sh runs `move` through scripts/pins.sh before it
+//! tags, on the heads that carry that script; a head without it moves
+//! nothing.
 //!
 //! Exit: 0 done; 1 a source could not be read, or a move could not be made
 //! (the tree may then be half moved: the caller throws it away); 64 usage.
@@ -92,8 +94,8 @@ pub fn main(given: &[String], anon: &AnonHost) -> u8 {
 }
 
 fn usage() -> u8 {
-    eprintln!("usage: console pins check --root <dir>");
-    eprintln!("       console pins move --root <dir> [--release vX.Y.Z[-beta.N]]");
+    eprintln!("usage: xtask pins check --root <dir>");
+    eprintln!("       xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]");
     64
 }
 
@@ -299,6 +301,12 @@ fn relock(
     Ok(tools::sha256(lock.as_bytes()))
 }
 
+/// The `-w` text that has curl write GitHub's rate headers to standard
+/// error after any answer, `-f` included: an absent header is written empty,
+/// and `retry-after` goes last, since a date holds spaces. The operations
+/// library holds the same text for the factory's own curl reads.
+const LIMIT_OUT: &str = "%{stderr}\\ntehas-limit: %header{x-ratelimit-remaining} %header{x-ratelimit-reset} %header{retry-after}\\n";
+
 /// The world through curl, tar, npm and the code host's anonymous reads.
 struct Curl<'a> {
     anon: &'a AnonHost,
@@ -338,7 +346,7 @@ impl World for Curl<'_> {
                 "-A",
                 "tehas-pins",
                 "-w",
-                crate::curl::LIMIT_OUT,
+                LIMIT_OUT,
                 "-K",
                 "-",
                 url,
@@ -347,8 +355,12 @@ impl World for Curl<'_> {
             .map_err(|e| format!("cannot run curl: {e}"))?;
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
-            let why =
-                crate::curl::failed(out.status.code(), &said, Sent::No, tehas_core::time::now());
+            let why = tehas_ops::curl::failed(
+                out.status.code(),
+                &said,
+                Sent::No,
+                tehas_core::time::now(),
+            );
             return Err(format!("cannot get {url}: {}", why.line()));
         }
         Ok(out.stdout)
