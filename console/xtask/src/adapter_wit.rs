@@ -73,7 +73,11 @@ pub struct World {
     pub later: &'static [(&'static str, &'static str)],
     /// The interfaces the world imports, in its order: `outcome`, written
     /// here, and those written by hand beside it (`http.wit`, `log.wit`,
-    /// `blobs.wit`).
+    /// `blobs.wit`). A fifth file stands beside them, `credential.wit`:
+    /// the credential interface of the ports' `Credentials`, written by
+    /// hand the same way, which this writer leaves alone and the tools
+    /// read with the others. It joins the world's exports with the pass
+    /// that lands the socket answering its calls.
     pub imports: &'static [&'static str],
 }
 
