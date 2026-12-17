@@ -146,11 +146,6 @@
 //! What bin/tehas and bin/tehasbot exec: which command a word names, its text,
 //! and what runs it, see src/front.rs.
 //!
-//!   console gh <real gh> <log> [words]
-//!
-//! What host/shim/gh execs: a read execs gh, a write runs it and leaves a line
-//! in the write log, see github/src/gh_shim.rs.
-//!
 //!   console run <libexec dir> <euid> <bash> tehas|tehasbot <command> ...
 //!
 //! A command under the instance's settings: its check, the load, what it
@@ -746,12 +741,6 @@ mod wiring {
         tehas_github::table::word(label).or_else(|| MarkName::new(label).ok().map(Mark::Project))
     }
 
-    /// `tehas github writes` and `tehasbot github-writes`: the day's writes
-    /// as the gh shim's log tells them.
-    pub(crate) fn github_writes(given: &[String]) -> u8 {
-        tehas_github::gh_writes::main(given)
-    }
-
     #[cfg(test)]
     mod tests {
         /// The console's one ticket write handle carries the pin of the id
@@ -917,10 +906,6 @@ fn main() -> ExitCode {
     if words.first().is_some_and(|w| w == "front") {
         let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         return ExitCode::from(front::main(&given));
-    }
-    if words.first().is_some_and(|w| w == tehas_github::host_gh()) {
-        let given: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
-        return ExitCode::from(tehas_github::gh_shim::main(&given));
     }
     if words.first().is_some_and(|w| w == "run") {
         let text = std::env::args_os().all(|a| a.to_str().is_some());
