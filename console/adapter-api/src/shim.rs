@@ -4177,7 +4177,10 @@ mod laws {
             "ssh://git@good.example/TEHAS-APP/tehas-factory.git",
             "git@good.example:tehas-app/Tehas-Factory",
         ] {
-            assert!(project_holds(named.as_ref(), text), "the rule refused {text}");
+            assert!(
+                project_holds(named.as_ref(), text),
+                "the rule refused {text}"
+            );
         }
     }
 
