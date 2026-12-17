@@ -42,7 +42,7 @@ mod tests {
     #[test]
     fn a_streamed_read_tags_as_the_same_bytes_tag_whole() {
         for bytes in [&b""[..], b"a", &vec![7u8; 200_000][..]] {
-            let mut reader = &bytes[..];
+            let mut reader = bytes;
             assert_eq!(
                 sha256_hex_read(&mut reader),
                 Some(sha256_hex(bytes)),
@@ -54,7 +54,7 @@ mod tests {
         struct Fails;
         impl std::io::Read for Fails {
             fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::new(std::io::ErrorKind::Other, "no"))
+                Err(std::io::Error::other("no"))
             }
         }
         assert_eq!(sha256_hex_read(&mut Fails), None);

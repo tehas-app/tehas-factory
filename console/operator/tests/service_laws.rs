@@ -1965,7 +1965,11 @@ fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
         "the ask of the late entry it reported was not met busy: {:?}",
         second.receipt
     );
-    assert_eq!(service.compiling(), 0, "the busy ask of the late entry took a place");
+    assert_eq!(
+        service.compiling(),
+        0,
+        "the busy ask of the late entry took a place"
+    );
     let entry = second
         .reported
         .expect("the late entry reached the next ask of its bytes");

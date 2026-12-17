@@ -812,10 +812,18 @@ mod tests {
     /// contract, as the first bound's law did.
     #[test]
     fn a_file_wider_than_an_entry_is_refused_at_the_size_it_claims() {
-        // The bound is tied to the setting, and it is not the whole.
-        assert_eq!(ENTRY_READ_MAX, 4 * (door::COMPONENT_MAX_MAX as u64));
+        // The bound is tied to the setting's own admitted greatest,
+        // read through the setting's own parser, and it is not the
+        // whole cache's bound.
+        let admits = door::component_max_of(&door::COMPONENT_MAX_MAX.to_string())
+            .expect("the setting admits its own greatest");
+        assert_eq!(
+            ENTRY_READ_MAX,
+            4 * admits as u64,
+            "the entry's read bound is not four times the largest admitted component"
+        );
         assert!(
-            ENTRY_READ_MAX < CACHE_MAX,
+            ENTRY_READ_MAX <= CACHE_MAX - admits as u64,
             "the entry's read bound is no bound beside the whole cache"
         );
         let keep = tempfile::tempdir().expect("the operator's place");
@@ -843,7 +851,7 @@ mod tests {
                 .expect("the wide claim still answers its ask");
             assert_eq!(
                 cache.compiled(),
-                round as usize + 2,
+                round + 2,
                 "a claim of {claim} was not refused"
             );
             report = fresh.expect("the ask past the wide claim stored nothing");
@@ -1080,7 +1088,9 @@ mod tests {
         let one = component("(component)");
         let two = component("(component (type (instance)))");
         let (_, r1) = cache.component(engine, &one, &[], None).expect("the first");
-        let (_, r2) = cache.component(engine, &two, &[], None).expect("the second");
+        let (_, r2) = cache
+            .component(engine, &two, &[], None)
+            .expect("the second");
         assert_eq!(cache.compiled(), 2, "the two bytes did not each compile");
         assert_eq!(
             entry_names(keep.path()).len(),

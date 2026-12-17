@@ -738,7 +738,9 @@ impl Service {
                             &mut words,
                             ask.key,
                             ask.id,
-                            &Answer::Started { entry: Some(late.clone()) },
+                            &Answer::Started {
+                                entry: Some(late.clone()),
+                            },
                         );
                         Some(late)
                     });
