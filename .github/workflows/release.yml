@@ -345,13 +345,34 @@ jobs:
     # The asset is public, so nothing here needs a credential. The release
     # job waits for this one and takes the component from its artifact.
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The fetch is a program of this workspace: the job builds its own tree
+    # from nothing first, which a cold runner does in more than ten minutes.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: rust at a pinned version, so the fetch command builds
+        run: |
+          # The fetch is cargo xtask adapter-fetch, a program of this
+          # workspace: the job installs the pinned toolchain it builds and
+          # runs on, in homes of its own, so the image's toolchain is not
+          # the one that runs it. The tool is checked against its pinned
+          # sum before it runs, as the release job's own install does.
+          . host/versions.env
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal \
+            --default-toolchain "$RUST_VERSION"
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          version=$("$CARGO_HOME/bin/cargo" --version)
+          [[ $version == "cargo $RUST_VERSION "* ]] || { echo "not cargo $RUST_VERSION: $version" >&2; exit 1; }
       - name: the adapter's component, as the github plugin released it
         run: |
           # The factory never builds the component: it ships the one the
