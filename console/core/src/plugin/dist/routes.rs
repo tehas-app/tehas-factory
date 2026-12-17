@@ -233,6 +233,12 @@ words! {
         Intent,
         /// The component gives it, held to its type. Never on a write.
         Adapter,
+        /// The figure the write takes from the answer of a read this
+        /// very call made. It stands on a write alone, typed number, on
+        /// the one remove route and variable the vetted entry's reach
+        /// names as its carrier; `read` holds every other bound, and the
+        /// host holds the send to the call's own reading.
+        Carried,
     }
 }
 
@@ -247,9 +253,15 @@ impl Source {
             Self::Argument => "argument",
             Self::Intent => "intent",
             Self::Adapter => "adapter",
+            Self::Carried => "carried",
         }
     }
 }
+
+/// The words that name a repository or an account: a carried figure
+/// never wears one of these names, as the plugin's table law holds its
+/// one figure to no locator's name either.
+const LOCATORS: [&str; 7] = ["owner", "name", "repo", "org", "user", "account", "login"];
 
 /// What serde reads: private, so only [`super::read`] builds the types
 /// above, and named as before so a refusal of the shape reads the same.
@@ -749,6 +761,69 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
                 super::super::shown(&r.operation, true)
             ));
         }
+        // The fifth source word holds its one meaning: the write takes
+        // the figure from the answer of a read this very call made. It
+        // is no general licence. The word stands on a route that writes
+        // alone, never on a route of kind GraphQL, on one variable of
+        // the table alone, typed number, of a name that is no locator's
+        // and the very name the route's own path binds. A second
+        // carrier, a text carrier, a carrier of a locator's name, a
+        // carrier on a read, and a carrier the path does not bind each
+        // refuse the whole mapping, fail closed: elsewhere the word
+        // could stand for another item's figure. Which route the table
+        // may carry is the reach's, named beside this read.
+        for v in r.variables.iter().filter(|v| v.source == Source::Carried) {
+            if r.kind == RouteKind::Graphql {
+                return Err(format!(
+                    "{}: a route of kind GraphQL carries no figure",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            if !writes(r) {
+                return Err(format!(
+                    "{}: no read route carries a figure",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            if v.ty != "number" {
+                return Err(format!(
+                    "{}: {}: a carried figure is a number",
+                    super::super::shown(&r.operation, true),
+                    super::super::shown(&v.name, true)
+                ));
+            }
+            if LOCATORS.contains(&v.name.as_str()) {
+                return Err(format!(
+                    "{}: {}: a locator's name carries no figure",
+                    super::super::shown(&r.operation, true),
+                    super::super::shown(&v.name, true)
+                ));
+            }
+            let bound = format!("{{{}}}", v.name);
+            if !r
+                .path
+                .as_deref()
+                .is_some_and(|p| p.split('/').any(|s| s == bound))
+            {
+                return Err(format!(
+                    "{}: {}: the path binds no figure of its name",
+                    super::super::shown(&r.operation, true),
+                    super::super::shown(&v.name, true)
+                ));
+            }
+        }
+    }
+    // One carrier in the table, as one path row stands in the carrier
+    // table: a second figure, here or on another route, refuses the
+    // whole mapping.
+    if t.routes
+        .iter()
+        .flat_map(|r| &r.variables)
+        .filter(|v| v.source == Source::Carried)
+        .count()
+        > 1
+    {
+        return Err("the table carries one figure on the one named remove route".to_string());
     }
     for (name, m) in t.methods.iter().flatten() {
         if !port_method(name) {
@@ -964,14 +1039,23 @@ mod tests {
             Source::Argument,
             Source::Intent,
             Source::Adapter,
+            Source::Carried,
         ]
         .into_iter()
         .map(Source::word)
         .collect();
         assert_eq!(words, read, "schema and reader name one vocabulary");
         // Every word of the schema reads as a table's variable, and no
-        // word outside it does.
-        for word in words.iter().chain(std::iter::once(&"component")) {
+        // word outside it does. `carried` is no word to stand in
+        // anywhere: the reader holds it to the one bound carrier, so it
+        // is read on the carrier row by `the_carried_word_stands_on_the_
+        // one_bound_carrier_alone` and takes here only its place in the
+        // vocabulary.
+        for word in words
+            .iter()
+            .filter(|w| **w != "carried")
+            .chain(std::iter::once(&"component"))
+        {
             let mut t = api("adapter-routes.sample.json");
             t["routes"][0]["variables"][0]["source"] = json!(word);
             let held = refused(t.to_string().as_bytes());
@@ -1479,6 +1563,7 @@ mod tests {
             Source::Argument,
             Source::Intent,
             Source::Adapter,
+            Source::Carried,
         ];
         let words: Vec<String> = variants.iter().map(|v| v.word().to_string()).collect();
         assert_eq!(listed, words, "schema and reader name one vocabulary");
@@ -1538,6 +1623,103 @@ mod tests {
             refused(t.to_string().as_bytes()),
             None,
             "a mutation of the call's argument"
+        );
+    }
+
+    /// The alpha.5 table's one carrier row: the remove of an issue's
+    /// waiting list, whose path carries the figure the call reads of the
+    /// blocking issue (tehas-app/tehas-plugin-github#208). The sample
+    /// with its first route made that row, and of no methods: the load
+    /// reads routes and operations, and the methods go with them.
+    fn carrier_table() -> Value {
+        let mut t = api("adapter-routes.sample.json");
+        t.as_object_mut().unwrap().remove("methods");
+        t["routes"][0] = json!({
+            "operation": "issues.unwait",
+            "kind": "rest",
+            "method": "DELETE",
+            "path": "/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by/{issue_id}",
+            "origin": "api",
+            "pools": ["writes"],
+            "credential": "factory",
+            "variables": [
+                {"name": "owner", "ty": "text(100)", "source": "instance"},
+                {"name": "repo", "ty": "text(100)", "source": "instance"},
+                {"name": "no", "ty": "number", "source": "intent"},
+                {"name": "issue_id", "ty": "number", "source": "carried"}
+            ]
+        });
+        t
+    }
+
+    /// The carrier's load laws, both ways, the plugin's table law read
+    /// whole: the word stands on the one named remove route alone, on
+    /// one variable typed number, of the very name its path binds and
+    /// never a locator's, on a write alone. The shipped alpha.5 row
+    /// validates against the schema and loads; a second figure, a text
+    /// figure, a figure of a locator's name, a figure on a read, a
+    /// figure the path does not bind, and a figure on a route of kind
+    /// GraphQL each refuse the whole mapping, fail closed.
+    #[test]
+    fn the_carried_word_stands_on_the_one_bound_carrier_alone() {
+        let schema = api("adapter-routes.schema.json");
+        let t = carrier_table();
+        assert!(fits(&t, &schema), "the schema left the carrier row");
+        assert_eq!(
+            refused(t.to_string().as_bytes()),
+            None,
+            "the shipped table's one carrier row loads whole"
+        );
+        // A second figure, on another route: one carrier stands in the
+        // table, as one path row stands in the carrier table.
+        let mut second = carrier_table();
+        let again = second["routes"][0].clone();
+        second["routes"]
+            .as_array_mut()
+            .expect("a list of routes")
+            .push(again);
+        second["routes"][1]["operation"] = json!("issues.unwaitAgain");
+        assert_eq!(
+            refused(second.to_string().as_bytes()).as_deref(),
+            Some("the table carries one figure on the one named remove route")
+        );
+        // A figure of no number type.
+        let mut soft = carrier_table();
+        soft["routes"][0]["variables"][3]["ty"] = json!("text(8)");
+        let why = refused(soft.to_string().as_bytes()).unwrap_or_default();
+        assert!(why.contains("a carried figure is a number"), "{why}");
+        // A figure of a locator's name.
+        let mut locator = carrier_table();
+        locator["routes"][0]["path"] =
+            json!("/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by/{user}");
+        locator["routes"][0]["variables"][3]["name"] = json!("user");
+        let why = refused(locator.to_string().as_bytes()).unwrap_or_default();
+        assert!(why.contains("a locator's name carries no figure"), "{why}");
+        // A figure on a read: no read route carries.
+        let mut read = carrier_table();
+        read["routes"][0]["method"] = json!("GET");
+        read["routes"][0]["pools"] = json!(["calls"]);
+        let why = refused(read.to_string().as_bytes()).unwrap_or_default();
+        assert!(why.contains("no read route carries a figure"), "{why}");
+        // A figure the path does not bind: the figure is the position's
+        // very name, and a variable of another name could stand for
+        // another item's figure.
+        let mut unbound = carrier_table();
+        unbound["routes"][0]["variables"][3]["name"] = json!("blocker");
+        let why = refused(unbound.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("the path binds no figure of its name"),
+            "{why}"
+        );
+        // A figure on a route of kind GraphQL: a persisted route
+        // answers by its document and carries none.
+        let mut persisted = carrier_table();
+        persisted["routes"][2]["variables"] =
+            json!([{"name": "issue_id", "ty": "number", "source": "carried"}]);
+        let why = refused(persisted.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("a route of kind GraphQL carries no figure"),
+            "{why}"
         );
     }
 

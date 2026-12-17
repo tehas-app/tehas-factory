@@ -649,6 +649,10 @@ impl wh::Host for AskData {
     }
 }
 
+/// A sink asked of this data reads its answer whole, as the host's fake
+/// answers do.
+impl tehas_adapter_api::shim::Sinks for AskData {}
+
 impl wb::Host for AskData {
     fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
         wb::Host::read(&mut self.files, file, at, len)

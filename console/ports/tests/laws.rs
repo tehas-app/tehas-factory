@@ -2205,6 +2205,28 @@ fn anonymous_reads_public_releases_and_writes_nothing() {
 }
 
 #[test]
+fn a_sink_asked_past_its_limit_gives_no_whole_file() {
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let body = vec![7u8; 64];
+        let w = w
+            .tag("v2.0.0", &at)
+            .release("v2.0.0", &[("tehas.tar.gz", &body)]);
+        let site = FakeSite::new(&w);
+        ok(
+            laws::sinks::a_sink_asked_past_its_limit_gives_no_whole_file(
+                &site,
+                C,
+                &TagName::new("v2.0.0").unwrap(),
+                &FileName::new("tehas.tar.gz").unwrap(),
+                63,
+                &body,
+            ),
+        );
+    }
+}
+
+#[test]
 fn scopes_read_scope_fetches_and_writes_nothing() {
     for w in both() {
         let at = w.head("main").unwrap();
@@ -4533,10 +4555,11 @@ fn the_fake_refuses_as_a_site_would() {
         t.wait_on(&w.key(2), &Item::Ticket(w.key(1))),
         Err(Outcome::Refused(Refusal::Cycle))
     );
-    assert_eq!(
-        t.mark(&w.key(3), &Mark::Epic),
-        Err(Outcome::Refused(Refusal::Invalid))
-    );
+    // A closed ticket takes its marks as an open one does: the host this
+    // fake models answers the label of a closed issue, which is how the
+    // shipped mark of tehas reaches a closed ticket.
+    t.mark(&w.key(3), &Mark::Epic)
+        .expect("a site takes the mark of a closed issue");
     assert_eq!(
         t.mark(&w.key(1), &Mark::Unknown),
         Err(Outcome::Refused(Refusal::Invalid))
@@ -4588,10 +4611,19 @@ fn the_fake_refuses_as_a_site_would() {
         tickets_only.code_host(&full(), C).map(|_| ()),
         Err(Outcome::Refused(Refusal::Unsupported))
     );
-    // Only the writes that were applied are recorded, as the account.
+    // Only the writes that were applied are recorded, as the account: the
+    // wait, and the mark of the closed ticket the site took.
     let wrote: Vec<Wrote> = w.wrote();
-    assert_eq!(wrote.len(), 1);
+    assert_eq!(wrote.len(), 2);
     assert_eq!(wrote[0].by.login.as_str(), FACTORY);
+    assert_eq!(wrote[1].by.login.as_str(), FACTORY);
+    assert!(matches!(
+        wrote[1].what,
+        Write::Mark {
+            ticket: tehas_ports::TicketKey::Number(_),
+            mark: Mark::Epic,
+        }
+    ));
 }
 
 #[test]
