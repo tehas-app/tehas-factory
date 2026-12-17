@@ -56,9 +56,12 @@ impl Tree {
             "tree/host/versions.env",
             "A=1\nPI_RUKAS_FOLLOW=release\nB=2\n",
         );
+        // api/ travels; what [without] names does not, in either package.
+        t.file("tree/api/settings-rules.json", "rules\n");
+        t.file("tree/api/fixtures/manifest/one.json", "fixture\n");
         t.file(
             "tree/lib/release.list",
-            "# the list\n\n[dirs]\nbin\nlibexec\nlib\nhost\n\n[plain]\ninstall.sh\nbootstrap.sh\nCHANGELOG.md\n\n[extra]\ninstances/example\n",
+            "# the list\n\n[dirs]\nbin\nlibexec\nlib\nhost\n\n[plain]\ninstall.sh\nbootstrap.sh\nCHANGELOG.md\n\n[extra]\ninstances/example\napi\n\n[without]\napi/fixtures\n",
         );
         program(&t.path("console"), X86, "the console");
         t
@@ -107,9 +110,13 @@ impl Tree {
         v
     }
 
+    /// One file of a package, read by its path below whichever top the
+    /// tarball's own name carries.
     fn unpacked(&self, tarball: &str, file: &str) -> String {
+        let base = tarball.rsplit('/').next().unwrap_or(tarball);
+        let top = base.split_once("-linux-").map_or(base, |(t, _)| t);
         let out = Command::new("tar")
-            .args(["-xzOf", tarball, &format!("tehas-v9.9.9/{file}")])
+            .args(["-xzOf", tarball, &format!("{top}/{file}")])
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
@@ -250,9 +257,11 @@ fn machine_is_read_at_offset_18() {
 
 #[test]
 fn a_pack_writes_the_tarball_and_its_hash() {
+    // An older tag than the first under the new name: the old file alone,
+    // as it was written before the second name existed.
     let t = Tree::new();
-    let p = t.pack(&["--commit", COMMIT]).unwrap();
-    let tarball = t.path("out/tehas-v9.9.9-linux-x86_64.tar.gz");
+    let p = t.pack_with_tag("v0.9.9", &["--commit", COMMIT]).unwrap();
+    let tarball = t.path("out/tehas-v0.9.9-linux-x86_64.tar.gz");
     assert_eq!(p.tarball, tarball.display().to_string());
     let bytes = fs::read(&tarball).unwrap();
     let hash: String = Sha256::digest(&bytes)
@@ -261,30 +270,35 @@ fn a_pack_writes_the_tarball_and_its_hash() {
         .collect();
     assert_eq!(
         p.sha_line,
-        format!("{hash}  tehas-v9.9.9-linux-x86_64.tar.gz")
+        format!("{hash}  tehas-v0.9.9-linux-x86_64.tar.gz")
     );
     assert_eq!(
-        fs::read_to_string(t.path("out/tehas-v9.9.9-linux-x86_64.tar.gz.sha256")).unwrap(),
+        fs::read_to_string(t.path("out/tehas-v0.9.9-linux-x86_64.tar.gz.sha256")).unwrap(),
         format!("{}\n", p.sha_line)
     );
     assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 2);
     let list = t.listing(&p.tarball);
     for want in [
-        "tehas-v9.9.9/",
-        "tehas-v9.9.9/VERSION",
-        "tehas-v9.9.9/COMMIT",
-        "tehas-v9.9.9/install.sh",
-        "tehas-v9.9.9/bin/tehas",
-        "tehas-v9.9.9/libexec/console",
-        "tehas-v9.9.9/instances/example/settings.env",
+        "tehas-v0.9.9/",
+        "tehas-v0.9.9/VERSION",
+        "tehas-v0.9.9/COMMIT",
+        "tehas-v0.9.9/install.sh",
+        "tehas-v0.9.9/bin/tehas",
+        "tehas-v0.9.9/libexec/console",
+        "tehas-v0.9.9/instances/example/settings.env",
+        "tehas-v0.9.9/api/settings-rules.json",
     ] {
         assert!(list.contains(&want.to_string()), "{want} in {list:?}");
     }
-    assert!(list.iter().all(|f| f.starts_with("tehas-v9.9.9/")));
+    assert!(list.iter().all(|f| f.starts_with("tehas-v0.9.9/")));
+    assert!(
+        !list.iter().any(|f| f.contains("api/fixtures")),
+        "the kept-out files travel nowhere: {list:?}"
+    );
     assert!(!list
         .iter()
         .any(|f| f.contains("release.list.") || f.ends_with("console.partial")));
-    assert_eq!(t.unpacked(&p.tarball, "VERSION"), "v9.9.9\n");
+    assert_eq!(t.unpacked(&p.tarball, "VERSION"), "v0.9.9\n");
     assert_eq!(t.unpacked(&p.tarball, "COMMIT"), format!("{COMMIT}\n"));
     assert!(t
         .unpacked(&p.tarball, "libexec/console")
@@ -515,9 +529,9 @@ fn a_relative_console_is_read_from_the_tree_once_it_is_checked() {
         t.dir.path(),
     )
     .unwrap();
-    assert_eq!(p.tarball, "dist/tehas-v9.9.9-linux-x86_64.tar.gz");
+    assert_eq!(p.tarball, "dist/tehas-factory-v9.9.9-linux-x86_64.tar.gz");
     let full = t
-        .path("tree/dist/tehas-v9.9.9-linux-x86_64.tar.gz")
+        .path("tree/dist/tehas-factory-v9.9.9-linux-x86_64.tar.gz")
         .display()
         .to_string();
     assert!(t
@@ -537,7 +551,9 @@ fn a_program_of_the_other_architecture_is_refused() {
         format!("not a x86_64 program: {arm} (e_machine b700, want 3e00)")
     );
     let p = t.pack(&["--arch", "aarch64", "--console", &arm]).unwrap();
-    assert!(p.tarball.ends_with("tehas-v9.9.9-linux-aarch64.tar.gz"));
+    assert!(p
+        .tarball
+        .ends_with("tehas-factory-v9.9.9-linux-aarch64.tar.gz"));
 }
 
 #[test]
@@ -574,6 +590,254 @@ fn an_out_dir_that_cannot_be_made_is_a_bad_argument() {
         t.dir.path(),
     ));
     assert_eq!((c, msg), (64, format!("cannot make {out}")));
+}
+
+// The two packages of one tree: the one constant that says which tags carry
+// both, and the read back of the written files that keeps them the same.
+
+#[test]
+fn tags_compare_as_tags_for_the_first_release_under_the_new_name() {
+    assert_eq!(FIRST_NEW, "v2.2.0-alpha.6");
+    assert!(packs_both("v2.2.0-alpha.6"));
+    assert!(packs_both("v2.2.0-alpha.7"));
+    // The number is a number: ten follows nine, and is not sorted before
+    // six as text would put it.
+    assert!(packs_both("v2.2.0-alpha.9"));
+    assert!(packs_both("v2.2.0-alpha.10"));
+    assert!(!packs_both("v2.2.0-alpha.5"));
+    // alpha, beta, rc, final, in that order, and the parts of the base too.
+    assert!(packs_both("v2.2.0"));
+    assert!(packs_both("v2.2.0-beta.0"));
+    assert!(packs_both("v2.2.0-rc.1"));
+    assert!(!packs_both("v2.1.999"));
+    assert!(!packs_both("v2.1.999-rc.9"));
+    assert!(packs_both("v2.10.0-alpha.0"));
+    assert!(packs_both("v10.0.0-alpha.0"));
+    assert!(!packs_both("v0.0.1"));
+}
+
+#[test]
+fn a_tag_at_the_first_new_name_packs_both_an_older_tag_the_old_alone() {
+    let t = Tree::new();
+    let p = t.pack_with_tag("v2.2.0-alpha.5", &[]).unwrap();
+    assert_eq!(
+        p.tarball,
+        t.path("out/tehas-v2.2.0-alpha.5-linux-x86_64.tar.gz")
+            .display()
+            .to_string()
+    );
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 2);
+    let t = Tree::new();
+    let p = t.pack_with_tag("v2.2.0-alpha.6", &[]).unwrap();
+    // The caller is told about the new file, as it was told about the one.
+    assert_eq!(
+        p.tarball,
+        t.path("out/tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz")
+            .display()
+            .to_string()
+    );
+    let names: BTreeSet<String> = fs::read_dir(t.path("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        set(&[
+            "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz",
+            "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz.sha256",
+            "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz",
+            "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz.sha256",
+        ]),
+        "four files, each package with its own .sha256"
+    );
+    // Each .sha256 is the hash of the file it names, and each file its own.
+    for f in [
+        "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz",
+        "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz",
+    ] {
+        let bytes = fs::read(t.path(&format!("out/{f}"))).unwrap();
+        let hash: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            fs::read_to_string(t.path(&format!("out/{f}.sha256"))).unwrap(),
+            format!("{hash}  {f}\n")
+        );
+    }
+    assert_eq!(
+        p.sha_line,
+        format!("{}  tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz", {
+            let bytes =
+                fs::read(t.path("out/tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz")).unwrap();
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        })
+    );
+}
+
+#[test]
+fn the_two_packages_hold_the_same_entries_under_their_tops() {
+    let t = Tree::new();
+    let p = t
+        .pack_with_tag("v2.2.0-alpha.6", &["--commit", COMMIT])
+        .unwrap();
+    let new = "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz";
+    let old = "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz";
+    // The listing of one, read back entry by entry, is the listing of the
+    // other under its own top.
+    let old_list = t.listing(&t.path(&format!("out/{old}")).display().to_string());
+    let want: Vec<String> = old_list
+        .iter()
+        .map(|f| f.replacen("tehas-v2.2.0-alpha.6/", "tehas-factory-v2.2.0-alpha.6/", 1))
+        .collect();
+    assert_eq!(t.listing(&p.tarball), want);
+    // And the pack's own read finds no difference between the two.
+    let a = members_of(&t.path(&format!("out/{old}")), "tehas-v2.2.0-alpha.6/").unwrap();
+    let b = members_of(
+        &t.path(&format!("out/{new}")),
+        "tehas-factory-v2.2.0-alpha.6/",
+    )
+    .unwrap();
+    assert_eq!(same_packages(&a, &b).unwrap(), a.len());
+    assert!(a.len() > 10);
+    // The tree's own files are in both, the fixtures in neither.
+    assert!(a.iter().any(|m| m.path == "lib/config.sh"));
+    assert!(!a.iter().any(|m| m.path.starts_with("api/fixtures")));
+}
+
+#[test]
+fn what_the_list_keeps_out_travels_in_neither_package() {
+    // Once from a tag that writes the old file alone, once from a tag that
+    // writes both.
+    for tag in ["v2.1.9", "v2.2.0-alpha.6"] {
+        let t = Tree::new();
+        let p = t.pack_with_tag(tag, &[]).unwrap();
+        let top = if tag == "v2.1.9" {
+            "tehas-v2.1.9"
+        } else {
+            "tehas-factory-v2.2.0-alpha.6"
+        };
+        assert!(
+            p.tarball.ends_with(&format!("{top}-linux-x86_64.tar.gz")),
+            "{p:?}"
+        );
+        let out = t.path("out");
+        for f in fs::read_dir(&out).unwrap() {
+            let f = f.unwrap().file_name().to_string_lossy().into_owned();
+            if !f.ends_with(".tar.gz") {
+                continue;
+            }
+            let list = t.listing(&out.join(&f).display().to_string());
+            assert!(
+                list.iter().any(|e| e.ends_with("api/settings-rules.json")),
+                "{tag} {f}: {list:?}"
+            );
+            assert!(
+                !list.iter().any(|e| e.contains("api/fixtures")),
+                "{tag} {f} carries a kept-out file: {list:?}"
+            );
+        }
+    }
+    // The section has to say something: a release.list without it packs
+    // nothing, rather than packing what another tree keeps out.
+    let t = Tree::new();
+    t.file(
+        "tree/lib/release.list",
+        "[dirs]\nbin\n\n[plain]\ninstall.sh\n\n[extra]\napi\n",
+    );
+    let (c, msg) = code(t.pack(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.contains("[without]"), "{msg}");
+}
+
+#[test]
+fn a_member_too_deep_for_the_new_top_is_refused() {
+    // A member whose full name fits the 100 byte field under tehas-<tag>/
+    // but not under tehas-factory-<tag>/, whose top is six bytes longer:
+    // the old file alone takes it; a pack that writes the new one refuses
+    // the tree before writing either.
+    let deep = format!("lib/{}", "a".repeat(68));
+    assert_eq!(deep.len(), 72);
+    let t = Tree::new();
+    t.file(&format!("tree/{deep}"), "deep\n");
+    let p = t.pack_with_tag("v2.1.9", &[]).unwrap();
+    assert!(t
+        .listing(&p.tarball)
+        .contains(&format!("tehas-v2.1.9/{deep}")));
+    let t = Tree::new();
+    t.file(&format!("tree/{deep}"), "deep\n");
+    let (c, msg) = code(t.pack_with_tag("v2.2.0-alpha.6", &[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.contains("too deep"), "{msg}");
+    assert!(msg.contains(&deep), "{msg}");
+    // Neither file was left behind.
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 0);
+}
+
+#[test]
+fn two_written_packages_that_disagree_are_refused_by_the_read_back() {
+    // The comparison the pack makes of its own two files, taken on two
+    // tarballs built here so the law can be seen: same entries, same order,
+    // and one mode out of line.
+    let dir = TestDir::new("xtask-pack-two");
+    fs::create_dir_all(dir.join("tehas-x/lib")).unwrap();
+    fs::write(dir.join("tehas-x/VERSION"), "v0.0.1\n").unwrap();
+    fs::write(dir.join("tehas-x/lib/a"), "a\n").unwrap();
+    fs::write(dir.join("tehas-x/lib/b"), "b\n").unwrap();
+    let tar = |name: &str, dir: &TestDir| {
+        let out = Command::new("tar")
+            .args([
+                "-czf",
+                &dir.join(name).display().to_string(),
+                "-C",
+                &dir.join(".").display().to_string(),
+                "tehas-x",
+            ])
+            .status()
+            .unwrap();
+        assert!(out.success());
+        dir.join(name)
+    };
+    let good = tar("good.tgz", &dir);
+    let a = members_of(&good, "tehas-x/").unwrap();
+    let again = members_of(&good, "tehas-x/").unwrap();
+    assert_eq!(same_packages(&a, &again).unwrap(), a.len());
+    // A mode of its own: one file readable by all, the other not.
+    fs::set_permissions(dir.join("tehas-x/lib/a"), fs::Permissions::from_mode(0o600)).unwrap();
+    let odd = tar("odd.tgz", &dir);
+    let b = members_of(&odd, "tehas-x/").unwrap();
+    assert_eq!(a.len(), b.len());
+    let (c, msg) = match same_packages(&a, &b) {
+        Ok(n) => panic!("the two were called the same ({n})"),
+        Err(f) => (f.code, f.msg),
+    };
+    assert_eq!(c, 1);
+    assert!(msg.contains("not the same release"), "{msg}");
+    assert!(msg.contains("lib/a"), "{msg}");
+    assert!(msg.contains("mode"), "{msg}");
+    // Fewer entries in one: a refusal by count, before any entry is named.
+    fs::remove_file(dir.join("tehas-x/lib/b")).unwrap();
+    let short = tar("short.tgz", &dir);
+    let d = members_of(&short, "tehas-x/").unwrap();
+    let (_, msg) = match same_packages(&a, &d) {
+        Ok(n) => panic!("the two were called the same ({n})"),
+        Err(f) => (f.code, f.msg),
+    };
+    assert!(msg.contains("entries"), "{msg}");
+    // A member that is no regular file and no directory stops the read: a
+    // release carries those two alone.
+    fs::write(dir.join("tehas-x/lib/c"), "c\n").unwrap();
+    fs::remove_file(dir.join("tehas-x/lib/a")).unwrap();
+    std::os::unix::fs::symlink(dir.join("tehas-x/lib/c"), dir.join("tehas-x/lib/a")).unwrap();
+    let link = tar("link.tgz", &dir);
+    let err = members_of(&link, "tehas-x/").unwrap_err();
+    assert!(
+        err.msg.contains("no regular file and no directory"),
+        "{err:?}"
+    );
 }
 
 /// The packages of the workspace that build a program and that no host is given,
@@ -949,12 +1213,12 @@ fn the_adapter_and_its_component_go_where_the_host_reads_them() {
     let p = t.pack_adapter(&[]).unwrap();
     let list = t.listing(&p.tarball);
     for want in [
-        "tehas-v9.9.9/libexec/tehas-adapter",
-        "tehas-v9.9.9/libexec/adapter/",
-        "tehas-v9.9.9/libexec/adapter/adapter.wasm",
-        "tehas-v9.9.9/libexec/adapter/dist/",
-        "tehas-v9.9.9/libexec/adapter/dist/routes.json",
-        "tehas-v9.9.9/libexec/adapter/dist/operations.json",
+        "tehas-factory-v9.9.9/libexec/tehas-adapter",
+        "tehas-factory-v9.9.9/libexec/adapter/",
+        "tehas-factory-v9.9.9/libexec/adapter/adapter.wasm",
+        "tehas-factory-v9.9.9/libexec/adapter/dist/",
+        "tehas-factory-v9.9.9/libexec/adapter/dist/routes.json",
+        "tehas-factory-v9.9.9/libexec/adapter/dist/operations.json",
     ] {
         assert!(list.contains(&want.to_string()), "{want} in {list:?}");
     }
@@ -981,7 +1245,7 @@ fn the_adapter_and_its_component_go_where_the_host_reads_them() {
         .args([
             "-xzOf",
             &p.tarball,
-            "tehas-v9.9.9/libexec/adapter/adapter.wasm",
+            "tehas-factory-v9.9.9/libexec/adapter/adapter.wasm",
         ])
         .output()
         .unwrap();
@@ -1579,11 +1843,12 @@ impl Tree {
     }
 }
 
-/// The mode column of the member `name` in a verbose listing.
+/// The mode column of the member `name` in a verbose listing, under either
+/// top folder.
 fn mode_of(verbose: &str, name: &str) -> String {
     let line = verbose
         .lines()
-        .find(|l| l.ends_with(&format!(" tehas-v9.9.9/{name}")))
+        .find(|l| l.ends_with(&format!("/{name}")))
         .unwrap_or_else(|| panic!("{name} in\n{verbose}"));
     line.split_whitespace().next().unwrap().to_string()
 }
@@ -1647,13 +1912,15 @@ fn the_engine_and_its_wit_go_to_libexec_engine_as_the_pin_names_them() {
     let t = Tree::with_engine();
     let p = t.pack_engine(&[]).unwrap();
     let verbose = t.verbose(&p.tarball);
+    let base = p.tarball.rsplit('/').next().unwrap().to_string();
+    let top = format!("{}/", base.split_once("-linux-").unwrap().0);
     for (name, bytes) in [
         ("libexec/engine/engine.wasm", ENGINE_WASM),
         ("libexec/engine/engine.wasm.wit", ENGINE_WIT),
     ] {
         assert_eq!(mode_of(&verbose, name), "-rw-r--r--");
         let out = Command::new("tar")
-            .args(["-xzOf", &p.tarball, &format!("tehas-v9.9.9/{name}")])
+            .args(["-xzOf", &p.tarball, &format!("{top}{name}")])
             .output()
             .unwrap();
         assert_eq!(out.stdout, bytes, "{name}");
@@ -1752,17 +2019,29 @@ fn the_engine_and_its_wit_come_together() {
 #[test]
 fn the_tarball_holds_only_files_and_directories_under_one_top() {
     // What every updater and installer since 2.0 takes: no link of either
-    // kind, no member outside tehas-<tag>/ and none that climbs out.
+    // kind, no member outside the one top folder and none that climbs out.
+    // The tag is past FIRST_NEW, so both packages are written; each holds
+    // its files under its own top alone.
     let t = Tree::with_engine();
     let p = t.pack_engine(&["--commit", COMMIT]).unwrap();
-    let verbose = t.verbose(&p.tarball);
-    assert!(verbose.lines().count() > 10, "{verbose}");
-    for line in verbose.lines() {
-        let kind = line.chars().next().unwrap();
-        let name = line.split_whitespace().nth(5).unwrap();
-        assert!(matches!(kind, '-' | 'd'), "{line}");
-        assert!(name.starts_with("tehas-v9.9.9/"), "{line}");
-        assert!(!name.split('/').any(|part| part == ".."), "{line}");
+    for tarball in [
+        &p.tarball,
+        &t.path("out/tehas-v9.9.9-linux-x86_64.tar.gz")
+            .display()
+            .to_string(),
+    ] {
+        let base = tarball.rsplit('/').next().unwrap_or(tarball);
+        let top = format!("{}/", base.split_once("-linux-").unwrap().0);
+        assert!(top.starts_with("tehas-"), "{tarball}");
+        let verbose = t.verbose(tarball);
+        assert!(verbose.lines().count() > 10, "{verbose}");
+        for line in verbose.lines() {
+            let kind = line.chars().next().unwrap();
+            let name = line.split_whitespace().nth(5).unwrap();
+            assert!(matches!(kind, '-' | 'd'), "{line}");
+            assert!(name.starts_with(&top), "{line}");
+            assert!(!name.split('/').any(|part| part == ".."), "{line}");
+        }
     }
     assert_eq!(t.unpacked(&p.tarball, "VERSION"), "v9.9.9\n");
 }
@@ -1819,14 +2098,22 @@ fn every_tarball_member_fits_the_tar_name_field() {
     // tarball as regular files and directories alone, and reads each member
     // name whole from the 100 byte name field: no ustar prefix, no pax or
     // GNU long name header. The longest tag form allowed for is
-    // v2.10.10-beta.10, whose top directory tehas-v2.10.10-beta.10/ is 23
-    // bytes, so every path inside it, a directory with its trailing slash,
-    // is at most 77 bytes.
+    // v2.10.10-beta.10, whose higher top directory,
+    // tehas-factory-v2.10.10-beta.10/, is 31 bytes, so every path inside it,
+    // a directory with its trailing slash, is at most 69 bytes. The test tag
+    // is past FIRST_NEW, so the pack writes both packages: the law binds the
+    // new one, the tighter of the two, and the old one stands beside it.
     let t = Tree::with_engine();
     let p = t
         .pack_engine_tag("v2.10.10-beta.10", &["--commit", COMMIT])
         .unwrap();
-    let top = "tehas-v2.10.10-beta.10/";
+    assert_eq!(
+        p.tarball,
+        t.path("out/tehas-factory-v2.10.10-beta.10-linux-x86_64.tar.gz")
+            .display()
+            .to_string()
+    );
+    let top = "tehas-factory-v2.10.10-beta.10/";
     let headers = raw_headers(&p.tarball);
     assert!(headers.len() > 10, "only {} headers read", headers.len());
     for h in &headers {
@@ -1855,13 +2142,19 @@ fn every_tarball_member_fits_the_tar_name_field() {
             rest.to_string()
         };
         assert!(
-            inner.len() <= 77,
+            inner.len() <= 69,
             "member {name} is {} bytes inside {top}: {NAME_FIELD_WHY}",
             inner.len()
         );
     }
+    let old = t.path("out/tehas-v2.10.10-beta.10-linux-x86_64.tar.gz");
+    assert!(old.is_file(), "the older name is written too");
     let out = Command::new("tar")
-        .args(["-xzOf", &p.tarball, "tehas-v2.10.10-beta.10/VERSION"])
+        .args([
+            "-xzOf",
+            &p.tarball,
+            "tehas-factory-v2.10.10-beta.10/VERSION",
+        ])
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "v2.10.10-beta.10\n");
@@ -1914,21 +2207,37 @@ fn walked(root: &Path, rel: &str, out: &mut Vec<String>) {
 #[test]
 fn every_checkout_path_the_release_ships_fits_the_tar_name_field() {
     // The same law read off the checkout, before a build: what
-    // lib/release.list names and what the pack writes by name must each
-    // fit the name field under the longest allowed top directory,
-    // tehas-v2.10.10-beta.10/ at 23 bytes, so 77 bytes inside it.
+    // lib/release.list names and what the pack writes by name must each fit
+    // the name field under the longest allowed top directory,
+    // tehas-factory-v2.10.10-beta.10/ at 31 bytes, so 69 bytes inside it.
+    // What [without] keeps out of the packages is read by tests in the
+    // source tree alone and travels nowhere, so it stands outside the law.
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let list = fs::read_to_string(repo.join("lib/release.list")).unwrap();
-    let mut paths: Vec<String> = release_list(&list, "plain");
+    let without = release_list(&list, "without");
+    let kept = |p: &str| {
+        !without
+            .iter()
+            .any(|w| p == w || p.starts_with(&format!("{w}/")))
+    };
+    let mut paths: Vec<String> = release_list(&list, "plain")
+        .into_iter()
+        .filter(|p| kept(p))
+        .collect();
     for section in ["dirs", "extra"] {
         for e in release_list(&list, section) {
-            walked(&repo, &e, &mut paths);
+            if !kept(&e) {
+                continue;
+            }
+            let mut sub = Vec::new();
+            walked(&repo, &e, &mut sub);
+            paths.extend(sub.into_iter().filter(|p| kept(p)));
         }
     }
-    paths.extend(pack_written());
+    paths.extend(pack_written().into_iter().filter(|p| kept(p)));
     for p in &paths {
         assert!(
-            p.len() <= 77,
+            p.len() <= 69,
             "released path {p} is {} bytes inside the top directory: {NAME_FIELD_WHY}",
             p.len()
         );
@@ -2036,11 +2345,15 @@ fn the_release_packs_the_front_and_the_carried_engine() {
 }
 
 #[test]
-fn the_release_publishes_the_tarball_its_sum_and_its_signature_alone() {
+fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
     let release = release_yml();
-    // Each architecture's three files, and nothing else, in the header.
+    // Each architecture's six files, the two packages with their sums and
+    // signatures, and nothing else, in the header.
     let (header, _) = release.split_once("\nname: release\n").unwrap();
     for f in [
+        "tehas-factory-vX.Y.Z-linux-<arch>.tar.gz ",
+        "tehas-factory-vX.Y.Z-linux-<arch>.tar.gz.sha256 ",
+        "tehas-factory-vX.Y.Z-linux-<arch>.tar.gz.minisig ",
         "tehas-vX.Y.Z-linux-<arch>.tar.gz ",
         "tehas-vX.Y.Z-linux-<arch>.tar.gz.sha256 ",
         "tehas-vX.Y.Z-linux-<arch>.tar.gz.minisig ",
@@ -2060,26 +2373,46 @@ fn the_release_publishes_the_tarball_its_sum_and_its_signature_alone() {
             );
         }
     }
-    // A path into $DIST is the sign step's alone: the files it checks and
-    // the tarball it signs.
+    // A path into $DIST is the sign step's, and the publish step's one look
+    // at whether the second package exists at all.
     for (name, step) in release_steps(&release) {
         for (i, _) in step.match_indices("$DIST/") {
             let path = step[i..].split('"').next().unwrap();
-            assert!(
-                name == SIGN_STEP && ["$DIST/$f", "$DIST/$tarball"].contains(&path),
-                "{name} names {path}"
-            );
+            let allowed = if name == SIGN_STEP {
+                [
+                    "$DIST/$f",
+                    "$DIST/$f.minisig",
+                    "$DIST/$e",
+                    "$DIST/$new",
+                    "$DIST/$new.sha256",
+                ]
+                .contains(&path)
+            } else {
+                name.contains("publish the release") && ["$DIST/$new", "$DIST/$n"].contains(&path)
+            };
+            assert!(allowed, "{name} names {path}");
         }
     }
-    // The sign step checks the set before it signs, and signs the tarball alone.
+    // The sign step checks the set and every sum before it signs, and signs
+    // each package by its own name.
     let sign = release_step(&release, SIGN_STEP);
     let check = sign.find("nothing was published").expect("the set check");
+    let sums = sign.find("sha256sum -c").expect("the sums before signing");
     let signs: Vec<usize> = sign.match_indices("minisign -S").map(|(i, _)| i).collect();
     assert_eq!(signs.len(), 1, "{sign}");
-    assert!(check < signs[0], "{sign}");
+    assert!(check < sums, "{sign}");
+    assert!(sums < signs[0], "{sign}");
     assert!(!sign.contains("|| continue"), "{sign}");
     let signed = sign[signs[0]..].lines().next().unwrap();
-    assert!(signed.contains("-m \"$DIST/$tarball\" "), "{signed}");
+    assert!(signed.contains("-m \"$DIST/$f\" "), "{signed}");
+    // And the publish step takes the same six, refusing any other file.
+    let publish = release_step(&release, "      - name: publish the release\n");
+    assert!(publish.contains("$tarball.minisig"), "{publish}");
+    assert!(publish.contains("$new.minisig"), "{publish}");
+    assert!(
+        publish.contains("beside its packages; nothing was published"),
+        "{publish}"
+    );
 }
 
 // The engine step's and the sign step's own scripts, as the runner runs them,
@@ -2130,9 +2463,27 @@ impl Carry {
             fs::write(&p, format!("#!/usr/bin/env bash\n{body}")).unwrap();
             fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         };
+        // Like the real one: a signing run writes <file>.minisig whose
+        // trusted comment is the -t it was given, and a verify run is silent.
         stub(
             "minisign",
-            format!("cat >/dev/null\necho \"minisign $*\" >>'{calls}'\n"),
+            r#"cat >/dev/null
+echo "minisign $*" >>'CALLS'
+mode= m= t=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -S) mode=S ;;
+    -V) mode=V ;;
+    -m) m=$2; shift ;;
+    -t) t=$2; shift ;;
+  esac
+  shift
+done
+if [ "$mode" = S ]; then
+  { echo 'untrusted comment: tehas release'; echo 'RWZzdHVi'; echo "trusted comment: $t"; echo 'c3R1Yg=='; } >"$m.minisig"
+fi
+"#
+            .replace("CALLS", &calls),
         );
         stub(
             "curl",
@@ -2286,20 +2637,38 @@ fn a_malformed_pin_or_one_that_names_the_release_itself_downloads_nothing() {
     }
 }
 
-/// $DIST as pack-release leaves it, and `more` beside.
-fn packed_dist(c: &Carry, more: &[&str]) -> String {
-    let tarball = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
+/// $DIST as pack-release leaves it: each name of `packages` with its own
+/// bytes and a .sha256 that matches them, and `more` files beside.
+fn dist_files(c: &Carry, packages: &[&str], more: &[&str]) {
     let dist = c.dir.join("dist");
     let _ = fs::remove_dir_all(&dist);
     fs::create_dir_all(&dist).unwrap();
-    for f in [tarball.clone(), format!("{tarball}.sha256")]
-        .iter()
-        .map(String::as_str)
-        .chain(more.iter().copied())
-    {
+    for p in packages {
+        let bytes = format!("{p} bytes\n").into_bytes();
+        fs::write(dist.join(p), &bytes).unwrap();
+        fs::write(
+            dist.join(format!("{p}.sha256")),
+            format!("{}  {p}\n", sha(&bytes)),
+        )
+        .unwrap();
+    }
+    for f in more {
         fs::write(dist.join(f), "x\n").unwrap();
     }
-    dist.join(&tarball).display().to_string()
+}
+
+fn packed_dist(c: &Carry, more: &[&str]) -> String {
+    let tarball = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
+    dist_files(c, &[&tarball], more);
+    c.dir.join("dist").join(&tarball).display().to_string()
+}
+
+/// $DIST as pack-release leaves it for a tag at or past the first new name:
+/// both packages, each with its own .sha256.
+fn packed_dist_both(c: &Carry, more: &[&str]) {
+    let old = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
+    let new = format!("tehas-factory-{MAKING}-linux-x86_64.tar.gz");
+    dist_files(c, &[&old, &new], more);
 }
 
 #[test]
@@ -2344,6 +2713,63 @@ fn the_sign_step_signs_the_tarball_alone_and_stops_at_any_other_file() {
 }
 
 #[test]
+fn both_packages_are_signed_each_by_its_own_name() {
+    let c = Carry::new();
+    packed_dist_both(&c, &[]);
+    let (code, said) = c.run("../sign.sh", false);
+    assert_eq!(code, 0, "{said}");
+    let calls = c.calls();
+    let old = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
+    let new = format!("tehas-factory-{MAKING}-linux-x86_64.tar.gz");
+    assert_eq!(calls.matches("minisign -S ").count(), 2, "{calls}");
+    assert_eq!(calls.matches("minisign -V ").count(), 2, "{calls}");
+    for (f, word) in [(&old, "tehas"), (&new, "tehas-factory")] {
+        let dist = c.dir.join("dist").display().to_string();
+        assert!(calls.contains(&format!("-m {dist}/{f} ")), "{calls}");
+        assert!(
+            calls.contains(&format!("-t {word} {MAKING} {f}")),
+            "{calls}"
+        );
+        let sig = fs::read_to_string(c.dir.join(format!("dist/{f}.minisig"))).unwrap();
+        assert!(
+            sig.contains(&format!("trusted comment: {word} {MAKING} {f}\n")),
+            "{sig}"
+        );
+    }
+    // Each package is verified with the key kept in the tree, each after it
+    // is signed and before the next is touched.
+    let at = |what: &str| {
+        calls
+            .match_indices(what)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let (s, v) = (at("minisign -S "), at("minisign -V "));
+    assert!(
+        s[0] < v[0] && v[0] < s[1] && s[1] < v[1],
+        "sign, verify, sign, verify: {calls}"
+    );
+    assert!(
+        calls.matches("host/release/minisign.pub").count() == 2,
+        "each signature is checked with the key kept in the tree: {calls}"
+    );
+}
+
+#[test]
+fn a_half_set_of_the_two_packages_is_never_signed() {
+    let c = Carry::new();
+    let old = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
+    let new = format!("tehas-factory-{MAKING}-linux-x86_64.tar.gz");
+    // The new file's .sha256 stands beside a set without the new file: the
+    // pack wrote one and not the other, and no other name is taken.
+    dist_files(&c, &[&old], &[&format!("{new}.sha256")]);
+    let (code, said) = c.run("../sign.sh", false);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("nothing was published"), "{said}");
+    assert_eq!(c.calls(), "", "a half set reaches no key");
+}
+
+#[test]
 fn the_signature_says_the_tag_and_the_asset_it_signs() {
     let step = release_step(&release_yml(), SIGN_STEP);
     let call = step
@@ -2351,17 +2777,28 @@ fn the_signature_says_the_tag_and_the_asset_it_signs() {
         .find(|l| l.contains("minisign -S "))
         .unwrap_or_else(|| panic!("the sign step has no minisign -S:\n{step}"));
     assert!(
-        call.contains(r#"-t "tehas $TAG $tarball""#),
+        call.contains(r#"-t "$comment""#),
         "a reader of the release, in another repository, checks the trusted \
          comment of the signature before it trusts what the release carries, \
-         so the minisign -S call must carry -t \"tehas $TAG $tarball\":\n{call}"
+         so the minisign -S call must carry the comment made for the file it \
+         signs, and not a fixed one:\n{call}"
     );
+    // Each package is signed by its exact name: the two names the release
+    // publishes, the word the comment begins with, and the file the loop
+    // signs is one of the packages taken up front.
+    for given in [
+        "tarball=tehas-$TAG-linux-x86_64.tar.gz",
+        "new=tehas-factory-$TAG-linux-x86_64.tar.gz",
+        "packages+=(\"$new\")",
+        "word=tehas-factory ;;",
+        "*) word=tehas ;;",
+        "comment=\"$word $TAG $f\"",
+    ] {
+        assert!(step.contains(given), "the sign step holds {given}:\n{step}");
+    }
     assert!(
-        step.contains("tarball=tehas-$TAG-linux-x86_64.tar.gz"),
-        "a reader of the release, in another repository, checks the trusted \
-         comment of the signature before it trusts what the release carries, \
-         so $tarball must be assigned the name of the asset the release \
-         publishes, tehas-$TAG-linux-x86_64.tar.gz:\n{step}"
+        step.contains("for f in \"${packages[@]}\"; do"),
+        "each file is signed in its own turn, not one after the other:\n{step}"
     );
 }
 

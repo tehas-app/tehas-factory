@@ -12,6 +12,10 @@
 #            instance, whose values tehas update names when a release asks for
 #            a setting, and api/, whose settings-rules.json holds the rules
 #            of the instance settings for a tool with no factory to ask
+#   without  paths taken out of the stage before the packages are written:
+#            api/fixtures/ is read by tests in the source tree alone, and its
+#            longest names would not fit a tar header's 100 byte name field
+#            under the higher top folder
 #
 # The console/ directory is in neither: the console comes from pack-release.sh's
 # --console, and an adopter has no toolchain to build its source with. If
@@ -37,3 +41,6 @@ CHANGELOG.md
 [extra]
 instances/example
 api
+
+[without]
+api/fixtures
