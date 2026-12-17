@@ -1073,8 +1073,7 @@ use Probe as P;
 /// requests [`MISSED`] names for it, with nothing sent: so a line not run
 /// never stands over a read the plugin serves and the host fills. Every
 /// other law and sample runs. The laws the host's own wiring keeps from a
-/// socket stay outside it (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`,
-/// `NO_SINKS`).
+/// socket stay outside it (`NO_WIRING`, `NO_LEDGER`, `NO_SINKS`).
 #[rustfmt::skip]
 const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
@@ -1804,7 +1803,7 @@ fn an_unrecorded_sample_line_stands_only_over_its_own_misses() {
 /// Every law of `tehas_ports::laws`, read from its source, has a line:
 /// its group's test asks it by name (where a law of [`NOT_RUN`] is not
 /// run), a row of [`NOT_RUN`] names it, or its group's test names it not
-/// run under the host's wiring (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
+/// run under the host's wiring (`NO_WIRING`, `NO_LEDGER`).
 /// Two public functions of the module are no law of their own and have
 /// no line, each for its reason. A law added to the ports with no line
 /// fails here, with no component.
@@ -1870,11 +1869,7 @@ fn every_law_of_the_ports_has_a_line() {
             "{group}::{name}: no such function"
         );
     }
-    for (group, wiring) in [
-        ("identity", "NO_TOKENS"),
-        ("health", "NO_WIRING"),
-        ("ledger", "NO_LEDGER"),
-    ] {
+    for (group, wiring) in [("health", "NO_WIRING"), ("ledger", "NO_LEDGER")] {
         let test = format!("\nfn {group}_laws() {{\n");
         let body = ours.split_once(test.as_str()).map(|(_, b)| b).unwrap_or("");
         let body = body.split("\n}\n").next().unwrap_or("");
@@ -2001,7 +1996,6 @@ fn keys() -> Vec<TicketKey> {
 }
 
 /// Why the laws that need the host's wiring do not run over a socket.
-const NO_TOKENS: &str = "(d) the token store, keyring and mint are the host's; the socket serves no TokenLog and the world mints nothing (10.5)";
 const NO_WIRING: &str = "(d) the law wires the site to a ledger and a sink; the adapter host keeps neither for a component";
 const NO_LEDGER: &str = "(d) the law's subject is the core's Ledger, which no adapter serves";
 const NO_SINKS: &str = "(d) the law's subject is the sink's limit and the caller's writer as the ports' fake keeps them; the law is run there, in the ports' own tests";
@@ -2937,9 +2931,6 @@ fn identity_laws() {
             &[(AccountId::new("id-alice"), Standing::Admin)],
         )
     });
-    score.not_run("a_token_covers_its_set_alone", NO_TOKENS);
-    score.not_run("a_given_token_is_never_minted", NO_TOKENS);
-    score.not_run("a_keyless_site_never_mints", NO_TOKENS);
     score.end();
 }
 

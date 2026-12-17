@@ -209,7 +209,7 @@ impl Minter for CycleMint {
             // The direct path's named refusal, the answer its own wire
             // gives with no upstream to send through: nothing left the
             // host, and no other frame of the connection changes. The
-            // end it makes has one owner, `mint::outcome`, which both
+            // end it makes has one owner, `credential::outcome`, which both
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
@@ -288,10 +288,11 @@ impl CredentialHost for CredentialDesk {
         at: Option<At>,
         desk: &Desk,
     ) -> Result<Item, p::Outcome> {
-        // The gate's socket serves the person's sign-in alone: its
-        // plugin carries no credential export, and the sign-in answer
-        // is the host's own to give.
-        if socket == Socket::PluginGate {
+        // The gate's socket holds the credential port for the person's
+        // sign-in alone: the code exchange is the host's own edge flow,
+        // already the desk's to run, and the other four calls answer
+        // Forbidden there (tehas-app/tehas-factory#5179).
+        if socket == Socket::PluginGate && !matches!(method, Method::SignedIn) {
             return Err(p::Outcome::Forbidden);
         }
         // `for`: the settings row's host alone takes it, on `app` and
@@ -1752,6 +1753,9 @@ mod answer_tests;
 
 #[cfg(test)]
 mod plugin_laws_tests;
+
+#[cfg(test)]
+mod credential_laws;
 
 #[cfg(test)]
 mod tests {
