@@ -1449,62 +1449,99 @@ fn operations_the_host_would_refuse_are_refused_by_the_pack() {
     assert!(!t.path("out").exists());
 }
 
+/// The text of the checkout's fetch command: what the workflow's component
+/// job calls, and what holds the checks of the fetched package.
+fn adapter_fetch_src() -> String {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(repo.join("console/xtask/src/adapter_fetch.rs")).unwrap()
+}
+
 #[test]
 fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let release = fs::read_to_string(repo.join(".github/workflows/release.yml")).unwrap();
-    let name = "      - name: the adapter's component, as the github plugin released it\n";
-    let start = release
-        .find(name)
-        .expect("release.yml: the component's step");
-    let rest = &release[start + name.len()..];
-    let step = &rest[..rest.find("      - name: ").unwrap()];
+    // The fetch of the package is the command the component job calls. The
+    // pin decides before anything is downloaded, the asset's hash decides
+    // before it is unpacked, and the component's own hash after it. The
+    // download is of the public release and carries no credential.
+    let fetch = adapter_fetch_src();
     let at = |what: &str| {
-        step.find(what)
-            .unwrap_or_else(|| panic!("the step has {what:?}:\n{step}"))
+        fetch
+            .find(what)
+            .unwrap_or_else(|| panic!("adapter_fetch.rs has no {what:?}:\n{fetch}"))
     };
-    assert!(step.contains(PIN), "{step}");
-    // The public URL of the pin's tag, and no token.
-    at("\"https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz\"");
-    for word in ["secrets.", "token", "TOKEN", "Authorization", "${{"] {
-        assert!(!step.contains(word), "the step names {word}:\n{step}");
+    let pin = at("read_pin(root)");
+    let dl = at("download(&pin.tag, asset, work)");
+    let asset_sum = at("holds(&bytes, &pin.asset)");
+    let unpack = at("unpack(&tgz, &staging)");
+    let component_sum = at("holds(&component, &pin.component)");
+    assert!(
+        pin < dl,
+        "the pin is read only after the download:\n{fetch}"
+    );
+    assert!(
+        dl < asset_sum && asset_sum < unpack,
+        "the asset is unpacked before its hash decides:\n{fetch}"
+    );
+    assert!(
+        unpack < component_sum,
+        "the component's hash does not decide after the unpack:\n{fetch}"
+    );
+    // The asset is the pin's tag of the plugin's project, asked of the
+    // release site by name, of the public release: no credential of any
+    // kind rides the call.
+    at("Command::new(\"gh\")");
+    at(".arg(\"release\")");
+    at(".arg(\"download\")");
+    at(".arg(\"--repo\")");
+    at(".arg(PLUGIN_REPO)");
+    at(".arg(\"--pattern\")");
+    at(".arg(\"--dir\")");
+    for word in [
+        "secrets",
+        "token",
+        "TOKEN",
+        "Authorization",
+        "Bearer",
+        ".env(",
+    ] {
+        assert!(!fetch.contains(word), "the fetch names {word}:\n{fetch}");
     }
-    // The asset's hash first; tar takes the component out with the table
-    // and the operations the host reads beside it, from the one checked
-    // package.
-    assert!(at("sha256sum -c") < at("tar "), "{step}");
-    assert_eq!(step.matches("tar ").count(), 1, "{step}");
-    let tar = step.lines().find(|l| l.contains("tar ")).unwrap();
+    // The command runs in the component job of the release, and the pack
+    // is given the three files from where the fetch lands them in the
+    // artifact the job hands over.
+    let release = release_yml();
+    let job = release_job(&release, COMPONENT_JOB);
+    let step = release_step(&job, ADAPTER_STEP);
+    assert!(step.contains("cargo xtask adapter-fetch"), "{step}");
     assert!(
-        tar.trim_end()
-            .ends_with(" dist/wasm/adapter.wasm dist/routes.json dist/operations.json"),
-        "{tar}"
+        release.contains(&format!("--component \"{COMPONENT_AT}\"")),
+        "the pack is given the component the fetch landed"
     );
     assert!(
-        release.contains("--component \"$RUNNER_TEMP/component/dist/wasm/adapter.wasm\""),
-        "the pack is given the component the step took out"
+        release.contains("--routes \"$RUNNER_TEMP/component/libexec/adapter/dist/routes.json\""),
+        "the pack is given the table landed beside it"
     );
     assert!(
-        release.contains("--routes \"$RUNNER_TEMP/component/dist/routes.json\""),
-        "the pack is given the table the step took out beside it"
-    );
-    assert!(
-        release.contains("--operations \"$RUNNER_TEMP/component/dist/operations.json\""),
-        "the pack is given the operations the step took out beside the table"
+        release.contains(
+            "--operations \"$RUNNER_TEMP/component/libexec/adapter/dist/operations.json\""
+        ),
+        "the pack is given the operations landed beside the table"
     );
 }
 
-// The component job: the job that touches the downloaded asset holds no
-// write token and no signing secrets, and hands the extracted component to
-// the release job as an artifact. The release job reads the component only
-// from that artifact and checks it against the pin before the pack.
+// The component job: the job that runs the fetch command holds no write
+// token and no signing secrets, installs the toolchain the command builds
+// on, and hands the fetched folder to the release job as an artifact. The
+// release job reads the component only from that artifact and checks it
+// against the pin before the pack.
 
 const COMPONENT_JOB: &str = "component";
+const TOOLCHAIN_STEP: &str =
+    "      - name: rust at a pinned version, so the fetch command builds\n";
 const UPLOAD_STEP: &str = "      - name: the component goes to the release job as an artifact\n";
 const FETCHED_STEP: &str = "      - name: the component, from the job that fetched it\n";
 const PINNAMED_STEP: &str = "      - name: the component is the one the pin names\n";
 const ARTIFACT: &str = "adapter-component";
-const COMPONENT_AT: &str = "$RUNNER_TEMP/component/dist/wasm/adapter.wasm";
+const COMPONENT_AT: &str = "$RUNNER_TEMP/component/libexec/adapter/adapter.wasm";
 
 /// The body of the workflow's job `name`: its lines from the key to the next job.
 fn release_job(release: &str, name: &str) -> String {
@@ -1575,9 +1612,19 @@ fn the_workflow_grants_nothing_and_only_the_release_job_writes_contents() {
 
 #[test]
 fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() {
+    // The component job runs the fetch the checkout shares, and it does so
+    // with no write token and no signing secret anywhere in the job: the
+    // asset is public. Its permissions are read-only contents, whole; no
+    // secret of any kind and no environment reaches it; the step that runs
+    // the fetch carries no credential at all, not even the runner's
+    // default token. Any secret or write credential makes this law fail.
     let release = release_yml();
     let job = release_job(&release, COMPONENT_JOB);
     assert!(job.contains("runs-on: ubuntu-24.04\n"), "{job}");
+    assert!(
+        job.contains("cargo xtask adapter-fetch"),
+        "the component job does not run the fetch itself:\n{job}"
+    );
     // The permissions block whole: every line under the key, up to the next
     // key of the job. Read-only contents is the whole of it.
     let lines: Vec<&str> = job.lines().collect();
@@ -1609,35 +1656,24 @@ fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() 
         !job.contains("id-token"),
         "the component job asks for an identity token:\n{job}"
     );
-    for word in [
-        "environment",
-        "secrets",
-        "token",
-        "TOKEN",
-        "Authorization",
-        "${{ secrets",
-    ] {
+    for word in ["environment", "secrets", "MINISIGN", "Authorization"] {
         assert!(
             !job.contains(word),
             "the component job names {word}:\n{job}"
         );
     }
-    // The checkout of the same ref keeps no credentials, and the job's fetch
-    // of the asset is the step that reads the pin and unpacks.
+    // The checkout of the same ref keeps no credentials.
     assert!(
         job.contains("persist-credentials: false"),
         "the component job's checkout keeps credentials:\n{job}"
     );
+    // The step that runs the fetch asks for none of its own: a credential
+    // in it is this law's refusal, the runner's read-only token included.
     let step = release_step(&job, ADAPTER_STEP);
-    assert!(step.contains(PIN), "{step}");
-    assert!(
-        step.contains("\"https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz\""),
-        "{step}"
-    );
-    assert!(
-        step.find("sha256sum -c").unwrap() < step.find("tar ").unwrap(),
-        "the sum is checked before the unpack:\n{step}"
-    );
+    assert!(step.contains("cargo xtask adapter-fetch"), "{step}");
+    for word in ["secrets", "token", "TOKEN", "Authorization", "${{", "env:"] {
+        assert!(!step.contains(word), "the fetch step names {word}:\n{step}");
+    }
     // The release job alone still waits in the release environment; the
     // component job reaches no signing key.
     let rel = release_job(&release, "release");
@@ -1645,9 +1681,36 @@ fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() 
         rel.contains("environment: release"),
         "the release job still waits in the release environment"
     );
+}
+
+#[test]
+fn the_component_job_installs_the_toolchain_the_fetch_command_builds_on() {
+    // The fetch is a program of this workspace, so the job that calls it
+    // installs the pinned toolchain it builds and runs on: without it the
+    // fetch step calls cargo, which the job does not have. The tool is
+    // checked against its pinned sum before it runs, and the job keeps the
+    // version check of the release job's own install.
+    let release = release_yml();
+    let job = release_job(&release, COMPONENT_JOB);
+    let step = release_step(&job, TOOLCHAIN_STEP);
+    let at = |what: &str| {
+        step.find(what)
+            .unwrap_or_else(|| panic!("the component job's toolchain step has {what:?}:\n{step}"))
+    };
+    at(". host/versions.env");
+    at("rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init");
+    let sum = at("| sha256sum -c -");
+    let run = at("\"$RUNNER_TEMP/rustup-init\" -y");
+    assert!(sum < run, "the tool runs before its sum decides:\n{step}");
+    at("RUSTUP_SHA256");
+    at("--no-modify-path");
+    at("--default-toolchain \"$RUST_VERSION\"");
+    at("not cargo $RUST_VERSION");
+    at("$CARGO_HOME/bin");
+    // The job calls the fetch, and calls it through this toolchain.
     assert!(
-        !job.contains("MINISIGN"),
-        "the component job reaches the signing key:\n{job}"
+        job.contains("cargo xtask adapter-fetch"),
+        "the component job calls the fetch through cargo:\n{job}"
     );
 }
 
@@ -1665,14 +1728,23 @@ fn the_component_job_uploads_the_component_with_its_table_with_a_pinned_action_a
     assert!(step.contains(&format!("name: {ARTIFACT}\n")), "{step}");
     // The component goes with the table and the operations beside it in
     // the package: a host given the component alone has no wire. The three
-    // keep their `dist/` shape in the artifact, which is where the release
-    // job reads them from.
-    for name in ["wasm/adapter.wasm", "routes.json", "operations.json"] {
+    // are taken from the folder the fetch command lands them in, under the
+    // checkout's libexec/, the places the host reads them from.
+    for place in [
+        tehas_core::features::ADAPTER_COMPONENT,
+        tehas_core::features::ADAPTER_ROUTES,
+        tehas_core::features::ADAPTER_OPERATIONS,
+    ] {
+        let want = format!("libexec/{place}");
         assert!(
-            step.contains(&format!("${{{{ runner.temp }}}}/component/dist/{name}\n")),
-            "the upload takes the extracted {name}:\n{step}"
+            step.lines().any(|l| l.trim() == want),
+            "the upload takes the fetched {want}:\n{step}"
         );
     }
+    assert!(
+        !step.contains("runner.temp"),
+        "the upload takes the three from where the fetch lands them, in the checkout:\n{step}"
+    );
     assert!(step.contains("retention-days: 7\n"), "{step}");
     assert_eq!(
         job.matches("uses: actions/upload-artifact@").count(),
@@ -1695,8 +1767,8 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         "the release job still downloads the asset itself:\n{job}"
     );
     assert!(
-        !job.contains("github-$tag.plugin.tgz"),
-        "the release job still unpacks the asset itself:\n{job}"
+        !job.contains("github-$tag.plugin.tgz") && !job.contains("cargo xtask adapter-fetch"),
+        "the release job unpacks the asset or runs the fetch itself:\n{job}"
     );
     let sha = action_sha(&job, "actions/download-artifact");
     let step = release_step(&job, FETCHED_STEP);
@@ -1705,9 +1777,9 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         "the download is pinned to the full sha {sha}:\n{step}"
     );
     // The with: block holds the name and the path alone: no run-id, token,
-    // repository, pattern or merge-multiple. The path is the package's
-    // dist/, so the component, its table and its operations keep the
-    // places the pack reads them from.
+    // repository, pattern or merge-multiple. The folder the fetch landed
+    // keeps its shape in the artifact, so the component, its table and its
+    // operations keep the places the pack reads them from.
     let with: Vec<&str> = step
         .lines()
         .skip_while(|l| l.trim_end() != "        with:")
@@ -1718,7 +1790,7 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         with,
         [
             "          name: adapter-component",
-            "          path: ${{ runner.temp }}/component/dist"
+            "          path: ${{ runner.temp }}/component"
         ],
         "the download step's with: block:\n{step}"
     );
@@ -1727,8 +1799,10 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
         "the pack reads the component only from the artifact:\n{job}"
     );
     assert!(
-        job.contains("--routes \"$RUNNER_TEMP/component/dist/routes.json\"")
-            && job.contains("--operations \"$RUNNER_TEMP/component/dist/operations.json\""),
+        job.contains("--routes \"$RUNNER_TEMP/component/libexec/adapter/dist/routes.json\"")
+            && job.contains(
+                "--operations \"$RUNNER_TEMP/component/libexec/adapter/dist/operations.json\""
+            ),
         "the pack reads the table and the operations only from the artifact:\n{job}"
     );
 }

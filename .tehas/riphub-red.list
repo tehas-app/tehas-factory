@@ -20,11 +20,8 @@ console/cycle work_stop
 # F-M7b (tehas-app/tehas-factory#5218), the release feed onto the plugin's
 # answers, before beta.1. Cure owner: l5-fac-prog.
 console update_release
-# F-FETCH: the adapter's fetch of the release workflow became cargo xtask
-# adapter-fetch, so the six laws that read that file's inline fetch step,
-# its artifact paths and its pack flags stand red with the rewrite of the
-# page they watch; their cure retargets them at the command. The same
-# target stands red for a run of the package alone too: the pins test
-# reads a test helper of the core that the package door opens only in the
-# whole-workspace build; its cure opens the feature at the door.
+# F-FETCH: the package run alone goes red: the pins test reads a test module
+# of the core that the package door opens only in the whole-workspace build.
+# The cure opens that feature at the door (cure owner l5-fac-prog, after
+# tehas-app/tehas-factory#5178, before beta.1).
 console/xtask xtask
