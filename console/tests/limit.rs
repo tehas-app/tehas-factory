@@ -1,8 +1,8 @@
 //! `tehas limit` end to end: setting, showing and clearing the factory's
 //! limit, the file it keeps, the words it refuses, and the console's reading
 //! of it for everything that honours it. The limit's rules are beside its
-//! code in console/ops/src/holds.rs. gh is a stub that answers nothing: a
-//! limit asks GitHub for nothing.
+//! code in console/ops/src/holds.rs. The host is served: its programs reach
+//! the ports' fake over the real sockets, and a limit asks it for nothing.
 
 mod common;
 
@@ -13,10 +13,23 @@ use std::path::PathBuf;
 use tehas_core::home::State;
 use tehas_core::time::{iso, now};
 
-fn host(name: &str) -> World {
+fn host(name: &str) -> (World, Stand) {
     let w = World::new(&format!("limit-{name}"));
-    w.gh_stub("");
-    w
+    let s = w.serve(served_world());
+    (w, s)
+}
+
+/// A law of the served host: the limit took nothing to the site, and no
+/// denied program ran. The harness's Drop checks the record of denied
+/// runs, so a case cannot forget that part.
+#[track_caller]
+fn wrote_nothing(s: &Stand) {
+    assert!(s.writes().is_empty(), "the limit wrote: {:?}", s.writes());
+    assert!(
+        s.asked().iter().all(|c| !c.op.is_write()),
+        "the limit asked a write: {:?}",
+        s.asked()
+    );
 }
 
 /// The world of a case: no home's state, the minimal instance.
@@ -61,17 +74,17 @@ fn kept(w: &World, key: &str) -> String {
 
 #[test]
 fn no_limit_is_none_in_words_and_as_json() {
-    let w = host("none");
+    let (w, s) = host("none");
     let r = limit(&w, &[]);
     assert_eq!((r.rc, r.out.as_str()), (0, "limit     none"));
     let r = limit(&w, &["--json"]);
     assert_eq!((r.rc, r.out.as_str()), (0, r#"{"api":1,"state":"none"}"#));
-    assert_eq!(w.gh(), "");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn set_cycles_is_a_limit_with_planning_on_and_no_expiry() {
-    let w = host("cycles");
+    let (w, s) = host("cycles");
     let r = limit(&w, &["set", "--cycles", "2"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
@@ -99,11 +112,12 @@ fn set_cycles_is_a_limit_with_planning_on_and_no_expiry() {
         })
         .count();
     assert_eq!(temps, 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn set_with_every_flag_has_planning_off_an_expiry_and_a_reason() {
-    let w = host("every");
+    let (w, s) = host("every");
     let r = limit(
         &w,
         &[
@@ -129,11 +143,12 @@ fn set_with_every_flag_has_planning_off_an_expiry_and_a_reason() {
     );
     let left = epoch(until.trim_matches('"')) - now();
     assert!(left > 290 && left <= 300, "{left}");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn set_until_a_time_and_setting_it_twice_leaves_the_same_file() {
-    let w = host("until");
+    let (w, s) = host("until");
     let until = in_secs(3600);
     let r = limit(&w, &["set", "--cycles", "0", "--until", &until, "--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -151,11 +166,12 @@ fn set_until_a_time_and_setting_it_twice_leaves_the_same_file() {
     let first = fs::read_to_string(file(&w)).unwrap();
     assert_eq!(limit(&w, &words).rc, 0);
     assert_eq!(fs::read_to_string(file(&w)).unwrap(), first);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_new_set_replaces_the_whole_limit_and_clear_takes_it_off() {
-    let w = host("replace");
+    let (w, s) = host("replace");
     let old = [
         "set", "--cycles", "1", "--plan", "off", "--for", "60", "--reason", "old",
     ];
@@ -169,11 +185,12 @@ fn a_new_set_replaces_the_whole_limit_and_clear_takes_it_off() {
     assert_eq!((r.rc, r.out.as_str()), (0, "limit     none"));
     assert!(!file(&w).exists());
     assert_eq!(limit(&w, &["clear"]).rc, 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn the_reason_is_one_line_of_at_most_200_characters() {
-    let w = host("reason");
+    let (w, s) = host("reason");
     let r = limit(&w, &["set", "--cycles", "1", "--reason", "a\tb\nc\u{1}d"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(json_at(&show(&w), "/reason"), r#""a b c d""#);
@@ -189,11 +206,12 @@ fn the_reason_is_one_line_of_at_most_200_characters() {
     let r = limit(&w, &["set", "--cycles", "1", "--reason", "--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(kept(&w, "reason"), r#""--json""#);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn bad_arguments_are_64_and_write_nothing() {
-    let w = host("bad");
+    let (w, s) = host("bad");
     let soon = in_secs(600);
     let gone = in_secs(-60);
     let cases: Vec<Vec<&str>> = vec![
@@ -228,11 +246,12 @@ fn bad_arguments_are_64_and_write_nothing() {
         last = r.out;
     }
     has(&last, "usage: tehas limit");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_limit_file_that_cannot_be_written_or_removed_is_exit_1() {
-    let w = host("unwritable");
+    let (w, s) = host("unwritable");
     let state = w.at().state_dir();
     fs::remove_dir_all(&state).unwrap();
     fs::write(&state, "").unwrap();
@@ -245,11 +264,12 @@ fn a_limit_file_that_cannot_be_written_or_removed_is_exit_1() {
     let r = limit(&w, &["clear"]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "tehas limit: could not remove");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn an_expired_limit_is_read_as_expired_and_says_nothing_starts() {
-    let w = host("expired");
+    let (w, s) = host("expired");
     fs::create_dir_all(w.at().state_dir()).unwrap();
     fs::write(
         file(&w),
@@ -265,11 +285,12 @@ fn an_expired_limit_is_read_as_expired_and_says_nothing_starts() {
     let r = limit(&w, &[]);
     has(&r.out, "limit     expired at ");
     has(&r.out, "nothing starts until it is set again or cleared");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_limit_that_cannot_be_read_is_unreadable_never_none() {
-    let w = host("unreadable");
+    let (w, s) = host("unreadable");
     let unreadable = r#"{"api":1,"state":"unreadable"}"#;
     for bad in [
         "not json",
@@ -288,11 +309,12 @@ fn a_limit_that_cannot_be_read_is_unreadable_never_none() {
     fs::remove_file(file(&w)).unwrap();
     fs::create_dir_all(file(&w)).unwrap();
     assert_eq!(limit(&w, &["--json"]).out, unreadable);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn flags_limit_read_is_what_a_reader_is_given() {
-    let w = host("read");
+    let (w, s) = host("read");
     assert_eq!(read_limit(&w, None), r#"{"state":"none"}"#);
     let words = [
         "set",
@@ -314,14 +336,16 @@ fn flags_limit_read_is_what_a_reader_is_given() {
         &read_limit(&w, Some(epoch("2036-01-01T14:05:00Z"))),
         r#""state":"expired""#,
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn without_an_instance_nothing_is_written_exit_78() {
-    let w = host("noinstance");
+    let (w, s) = host("noinstance");
     w.no_instance();
     let r = limit(&w, &["set", "--cycles", "1"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "no instance.env");
     assert!(!file(&w).exists());
+    wrote_nothing(&s);
 }
