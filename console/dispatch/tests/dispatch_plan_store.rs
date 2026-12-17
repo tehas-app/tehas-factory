@@ -475,7 +475,7 @@ fn said_since(site: &tehas_ports::fake::World, from: usize) -> Vec<String> {
                 for m in markers {
                     out.push_str(&format!(
                         "\n<!-- {} -->",
-                        tehas_ports::fake::marker_text(&m)
+                        table_marker_text(&m).unwrap_or_else(|| tehas_ports::fake::marker_text(&m))
                     ));
                 }
                 Some(out)
