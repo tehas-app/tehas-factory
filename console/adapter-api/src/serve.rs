@@ -238,13 +238,50 @@ struct StreamOut<'a, 'b> {
     peer: &'b mut Peer<'a>,
     call: u64,
     buf: Vec<u8>,
+    /// The chunks sent on this call whose ack has not come home: held
+    /// across the writes, so the line runs at its credit instead of one
+    /// chunk to an ack.
+    unacked: usize,
 }
 
 impl StreamOut<'_, '_> {
     /// The call's stream is over: what is left of a chunk goes out, and
-    /// every credit owed comes home before the answer's end.
+    /// every credit owed comes home before the answer's end. A line
+    /// already broken is not waited on again.
     fn finish(&mut self) {
-        let _ = std::io::Write::flush(self);
+        if !self.peer.stream_broke {
+            let _ = std::io::Write::flush(self);
+        }
+    }
+
+    /// One chunk out, waiting for an ack only where the line already
+    /// holds the profile's unacked count: the credit is the stream's
+    /// across the whole call, so the chunks run ahead of their acks to
+    /// the bound of four and no further.
+    fn give(&mut self, chunk: Vec<u8>) -> Option<()> {
+        while self.unacked >= frame::MAX_UNACKED {
+            let ack = self.peer.credit(self.call)?;
+            if ack.kind != Kind::Ack || ack.call != self.call {
+                return None;
+            }
+            self.unacked -= 1;
+        }
+        self.peer.send(Kind::Chunk, self.call, Body::bytes(chunk))?;
+        self.unacked += 1;
+        Some(())
+    }
+
+    /// The line's last credit: every chunk owed comes home before the
+    /// answer's end.
+    fn drain(&mut self) -> Option<()> {
+        while self.unacked > 0 {
+            let ack = self.peer.credit(self.call)?;
+            if ack.kind != Kind::Ack || ack.call != self.call {
+                return None;
+            }
+            self.unacked -= 1;
+        }
+        Some(())
     }
 }
 
@@ -253,7 +290,7 @@ impl std::io::Write for StreamOut<'_, '_> {
         self.buf.extend_from_slice(data);
         while self.buf.len() >= frame::MAX_CHUNK {
             let chunk: Vec<u8> = self.buf.drain(..frame::MAX_CHUNK).collect();
-            if self.peer.stream(self.call, &chunk).is_none() {
+            if self.give(chunk).is_none() {
                 self.buf.clear();
                 self.peer.stream_broke = true;
                 return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
@@ -263,11 +300,14 @@ impl std::io::Write for StreamOut<'_, '_> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if self.buf.is_empty() {
-            return Ok(());
+        if !self.buf.is_empty() {
+            let chunk = std::mem::take(&mut self.buf);
+            if self.give(chunk).is_none() {
+                self.peer.stream_broke = true;
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+            }
         }
-        let chunk = std::mem::take(&mut self.buf);
-        if self.peer.stream(self.call, &chunk).is_none() {
+        if self.drain().is_none() {
             self.peer.stream_broke = true;
             return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
         }
@@ -829,6 +869,11 @@ struct Peer<'a> {
     /// call's upstream request.
     stamp: Option<Stamp>,
     open: HashMap<u64, Open>,
+    /// The handle the call in flight runs on, and its port: it stands
+    /// out of `open` for the length of the call, so that a stream's line
+    /// can reach the peer, and a drop of it read mid call must still be
+    /// held until the call has ended.
+    in_call: Option<(u64, Port)>,
     next: u64,
     /// The handles dropped while a stream waited for its credit, each
     /// held on this connection and named once: they are freed once that
@@ -944,10 +989,10 @@ impl Peer<'_> {
     fn held(&self, body: &Body) -> Option<u64> {
         let port = body.text("port").and_then(Port::parse)?;
         let handle = body.int("handle").and_then(|n| u64::try_from(n).ok())?;
-        self.open
-            .get(&handle)
-            .is_some_and(|o| o.port() == port)
-            .then_some(handle)
+        let in_call = self
+            .in_call
+            .is_some_and(|(number, on)| number == handle && on == port);
+        (in_call || self.open.get(&handle).is_some_and(|o| o.port() == port)).then_some(handle)
     }
 
     /// A drop (#4447): the handle it names, if held, is removed, which
@@ -1022,6 +1067,7 @@ impl Peer<'_> {
             self.open.insert(handle, open);
             return Err(p::Outcome::Forbidden);
         }
+        self.in_call = Some((handle, port));
         let blobs = body.get("blobs");
         // A sink's bytes go out on the line as the handle's read makes
         // them: the file never stands whole in this process (10.2).
@@ -1029,6 +1075,7 @@ impl Peer<'_> {
             peer: self,
             call,
             buf: Vec::new(),
+            unacked: 0,
         };
         let answer = match &mut open {
             Open::Tickets(h) => tickets(h.as_mut(), &method, &args),
@@ -1045,6 +1092,7 @@ impl Peer<'_> {
             Open::Board(h) => board(h.as_mut(), &method, &args),
         };
         drop(out);
+        self.in_call = None;
         self.open.insert(handle, open);
         answer
     }
@@ -1182,6 +1230,7 @@ pub fn answer_with(
         minter: mint,
         stamp: None,
         open: HashMap::new(),
+        in_call: None,
         next: 0,
         later: BTreeSet::new(),
         stream_broke: false,
@@ -1471,7 +1520,8 @@ mod tests {
             self.calls.close(call);
         }
 
-        fn chunk(&mut self) {
+        /// One frame in, held to the profile.
+        fn take(&mut self) -> Frame {
             let mut head = [0u8; 4];
             self.stream.read_exact(&mut head).expect("a frame");
             let mut buffer = vec![0u8; 4 + u32::from_be_bytes(head) as usize];
@@ -1481,7 +1531,11 @@ mod tests {
             self.in_bound
                 .take(&frame, &mut self.calls)
                 .expect("in profile");
-            assert_eq!(frame.kind, Kind::Chunk);
+            frame
+        }
+
+        fn chunk(&mut self) {
+            assert_eq!(self.take().kind, Kind::Chunk);
         }
     }
 
@@ -1506,6 +1560,7 @@ mod tests {
             minter: None,
             stamp: None,
             open: HashMap::new(),
+            in_call: None,
             next: 1,
             later: Default::default(),
             stream_broke: false,
@@ -1571,5 +1626,84 @@ mod tests {
             held,
             "the handle is held through its call, not freed at once"
         );
+    }
+
+    /// The host's end of a sink's stream: the download goes out on the
+    /// line as the handle reads it, chunk frames going out and being
+    /// acked before the call ends, and what the caller reassembles is
+    /// the fake's own file byte for byte. The answer carries no bytes:
+    /// the file never stands whole on either side (10.2).
+    #[test]
+    fn a_sinks_answer_goes_out_chunk_by_chunk_before_the_call_ends() {
+        let whole: Vec<u8> = (0..(2 * frame::MAX_CHUNK + 1000))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let world = World::split().release("v1", &[("tehas.tar.gz", &whole)]);
+        let site = FakeSite::new(&world);
+        let (host, theirs) = UnixStream::pair().expect("a pair");
+        let desk = Desk::new(RENEW);
+        desk.attach(host);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: Socket::Dispatch,
+            site: &site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            in_call: None,
+            next: 1,
+            later: Default::default(),
+            stream_broke: false,
+        };
+        let by = p::Actor::Ours(p::Scope::Full);
+        let handle = site
+            .code_host(&by, p::Caller::new("test.serve"))
+            .expect("a handle");
+        peer.open.insert(0, Open::CodeHost(handle));
+        let mut caller = Caller {
+            stream: theirs,
+            out: Direction::new(),
+            in_bound: Direction::new(),
+            calls: Calls::new(),
+            next: 0,
+        };
+        let args = encode(&(
+            p::TagName::new("v1").expect("a tag"),
+            p::FileName::new("tehas.tar.gz").expect("a name"),
+            1u64 << 20,
+        ))
+        .expect("an ask in the subset");
+        let body = Body::map(vec![
+            ("port".to_string(), Item::Text("code-host".to_string())),
+            ("method".to_string(), Item::Text("download".to_string())),
+            ("handle".to_string(), Item::Int(0)),
+            ("args".to_string(), args),
+        ]);
+        let (answer, have, chunks) = std::thread::scope(|s| {
+            let server = s.spawn(|| peer.answer(&body, 0));
+            let mut have = Vec::new();
+            let mut chunks = 0;
+            // The chunks are read off the line as they come: every one
+            // of them is read and acked before the call's end is known.
+            loop {
+                let frame = caller.take();
+                assert_eq!(frame.kind, Kind::Chunk, "the end came before its stream");
+                have.extend_from_slice(frame.body.item_of().bytes().expect("chunk bytes"));
+                chunks += 1;
+                caller.put(Kind::Ack, 0, Body::empty());
+                if have.len() == whole.len() {
+                    break;
+                }
+            }
+            let answer = server.join().expect("the call ends");
+            (answer, have, chunks)
+        });
+        assert_eq!(chunks, 3, "the file crossed as a stream of three chunks");
+        assert_eq!(have, whole, "the file read back byte for byte");
+        let (item, bytes) = answer.expect("the call answered");
+        assert!(bytes.is_empty(), "the answer carries no bytes of its own");
+        let did: p::Did = decode(&item).expect("the method's answer");
+        assert_eq!(did, Ok(()), "the answer is the download's own");
+        assert!(!peer.stream_broke, "the line held to the end");
     }
 }

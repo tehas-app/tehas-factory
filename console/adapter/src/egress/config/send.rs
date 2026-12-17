@@ -475,7 +475,7 @@ async fn exchange(
     let cap = cap as usize;
     // The frames of a 200 that came plain go to the caller as they
     // come; every other answer is read whole, as ever.
-    let streaming = matches!(&sink, Some(_)) && parts.status.as_u16() == 200 && !gzip;
+    let streaming = sink.is_some() && parts.status.as_u16() == 200 && !gzip;
     let mut got: Vec<u8> = Vec::new();
     loop {
         // An answer whose body breaks after its head is an answer the

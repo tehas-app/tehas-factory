@@ -1298,12 +1298,14 @@ impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
             bound_end(data, end, Some(entry));
             data.request_sink(req, limit, &mut rec)
         };
+        if rec.broke {
+            // The writer refused its bytes: whatever the data says the
+            // call's end was, the file the caller holds is not whole.
+            return Err(Outcome::Unread(Unread::Malformed));
+        }
         let answer = answer.map_err(sink_error)?;
         if answer.status != 200 {
             return Err(refused_status(answer.status));
-        }
-        if rec.broke {
-            return Err(Outcome::Unread(Unread::Malformed));
         }
         Ok(())
     }

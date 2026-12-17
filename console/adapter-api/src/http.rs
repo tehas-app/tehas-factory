@@ -279,21 +279,40 @@ struct HeldBack<'a, K: Keys> {
     longest: usize,
     keys: &'a K,
     /// The bytes read but not passed on: the tail a following round is
-    /// read with.
+    /// read with, so a secret begun in what is passed on and ended in
+    /// what follows is read whole before a byte of it leaves.
     tail: Vec<u8>,
     hit: bool,
     broke: bool,
-    passed: u64,
+    count: u64,
 }
 
 impl<'a, K: Keys> HeldBack<'a, K> {
     fn new(into: &'a mut dyn std::io::Write, keys: &'a K, secrets: Vec<Vec<u8>>) -> Self {
-        let longest = secrets.iter().map(|s| s.len()).max().unwrap_or(0).max(1);
-        HeldBack { into, secrets, longest, keys, tail: Vec::new(), hit: false, broke: false, passed: 0 }
+        let longest = secrets
+            .iter()
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(0)
+            .max(keys.longest_secret())
+            .max(1);
+        HeldBack {
+            into,
+            secrets,
+            longest,
+            keys,
+            tail: Vec::new(),
+            hit: false,
+            broke: false,
+            count: 0,
+        }
     }
 
-    /// The bytes a round may pass on: all but the hold-back tail. The
-    /// tail is what a following round is read with.
+    /// The bytes a round may pass on: all but the hold-back tail. Every
+    /// window of bytes read so far is tested each round, the held-back
+    /// tail among them: a secret begun in bytes that may pass on cannot
+    /// end before the tail, so it is read whole, in the round where its
+    /// last byte arrives, before a byte of it leaves.
     fn check(&mut self, data: &[u8]) {
         if self.hit || self.broke {
             return;
@@ -302,12 +321,7 @@ impl<'a, K: Keys> HeldBack<'a, K> {
         buf.extend_from_slice(data);
         let hold = (self.longest - 1).min(buf.len());
         let cut = buf.len() - hold;
-        // The tail of the passed-on bytes is the bytes a following round
-        // is read with, so it is tested again then: the same bytes can
-        // carry a secret that only the next round completes.
-        let from = cut.saturating_sub(self.longest - 1);
-        let round = &buf[from..cut];
-        if self.found(round) {
+        if self.found(&buf) {
             self.hit = true;
             self.tail = Vec::new();
             return;
@@ -317,7 +331,7 @@ impl<'a, K: Keys> HeldBack<'a, K> {
             self.tail = Vec::new();
             return;
         }
-        self.passed += cut as u64;
+        self.count += cut as u64;
         self.tail = buf[cut..].to_vec();
     }
 
@@ -325,14 +339,23 @@ impl<'a, K: Keys> HeldBack<'a, K> {
     /// one the keys know of.
     fn found(&self, round: &[u8]) -> bool {
         self.keys.secret_in(round)
-            || self.secrets.iter().any(|s| round.windows(s.len()).any(|w| w == s))
+            || self
+                .secrets
+                .iter()
+                .any(|s| round.windows(s.len()).any(|w| w == s))
     }
 
-    /// The hop's stream ended: the held-back tail was tested with the
-    /// round before it and is safe to pass on. The caller writes it only
-    /// for an answer the gate keeps whole.
-    fn finish(self) -> (bool, bool, u64, Vec<u8>) {
-        (self.hit, self.broke, self.passed, self.tail)
+    /// The hop's stream ended: every window of what was read has been
+    /// tested with the round that completed it, and what still stands
+    /// held back carries no secret. The caller writes it only for an
+    /// answer the gate keeps whole.
+    fn finish(self) -> Left {
+        Left {
+            hit: self.hit,
+            broke: self.broke,
+            passed: self.count,
+            tail: self.tail,
+        }
     }
 }
 
@@ -341,11 +364,17 @@ impl<K: Keys> std::io::Write for HeldBack<'_, K> {
         if self.hit || self.broke {
             // The stream is over: the wire stops reading and the gate
             // says why from what this writer left behind.
-            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "held back"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "held back",
+            ));
         }
         self.check(data);
         if self.hit || self.broke {
-            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "held back"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "held back",
+            ));
         }
         Ok(data.len())
     }
@@ -1164,7 +1193,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // A sink stands the longer time in place of the request's
             // bound: the port's own `limit` bounds its bytes, and this
             // bounds its seconds. The call's deadline still holds.
-            let cap = if sink.is_some() { SINK_CALL_CAP } else { self.limits.request };
+            let cap = if sink.is_some() {
+                SINK_CALL_CAP
+            } else {
+                self.limits.request
+            };
             let end = f
                 .deadline
                 .checked_sub(self.limits.margin)
@@ -1320,7 +1353,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     // A stream the checker stopped is a secret, whatever
                     // the wire says the write's end was: the file is not
                     // to be used.
-                    if check.as_ref().is_some_and(|(hit, _, _, _)| *hit) {
+                    if check.as_ref().is_some_and(|check| check.hit) {
+                        self.note(req, &path, Decision::Answered, started);
                         self.refuse_last(Rule::Secret);
                         return Err(Error::RefusedAfterSend(Rule::Secret));
                     }
@@ -1348,7 +1382,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             self.note(req, &path, decision, started);
             // A sink hop's body has left the wire already, into the
             // checker: what was passed on counts beside what stayed.
-            let passed = check.as_ref().map_or(0, |(_, _, passed, _)| *passed);
+            let passed = check.as_ref().map_or(0, |check| check.passed);
             if let Some(r) = self.records.last_mut() {
                 r.peer = incoming.peer;
                 r.status = Some(incoming.status);
@@ -1397,11 +1431,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // joins what the caller already holds. Any other answer
             // streamed nothing: its tail is dropped, the file is not the
             // caller's.
-            if let Some((_, broke, _, rest)) = check.take() {
+            if let Some(Left {
+                broke, tail: rest, ..
+            }) = check.take()
+            {
                 if !broke && incoming.status == 200 {
                     if let Some(s) = sink.as_mut() {
                         if s.into.write_all(&rest).is_err() {
                             return Err(Error::Unavailable(after(Sent::Maybe, hops)));
+                        }
+                        if let Some(r) = self.records.last_mut() {
+                            r.got += rest.len() as u64;
                         }
                     }
                 }
@@ -1642,7 +1682,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             .any(|s| texts.iter().any(|t| t.windows(s.len()).any(|w| w == s)))
             || texts.iter().any(|t| self.keys.secret_in(t))
     }
-
 }
 
 /// The secret bytes a sink hop's stream is checked against: the call's
@@ -1657,13 +1696,20 @@ fn sink_secrets(person: Option<&Token>, carried: &[Token]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// What the checker left behind when a sink's stream ended: whether it
+/// found a secret, whether the caller's writer refused, the bytes it
+/// passed on, and its held-back tail.
+struct Left {
+    hit: bool,
+    broke: bool,
+    passed: u64,
+    tail: Vec<u8>,
+}
+
 /// One sink hop out on the wire: the answer's 200 body is written
 /// through `HeldBack`, which tests every round against the call's token
 /// bytes and the keys' own `secret_in` before passing a byte on. The
-/// wire's end of the stream and what the checker left behind: whether it
-/// found a secret, whether the caller's writer refused, the bytes it
-/// passed on, and its held-back tail.
-#[allow(clippy::type_complexity)]
+/// wire's end of the stream and what the checker left behind.
 fn stream_hop<W: Wire, K: Keys>(
     wire: &mut W,
     keys: &K,
@@ -1671,7 +1717,7 @@ fn stream_hop<W: Wire, K: Keys>(
     limit: u64,
     into: &mut dyn std::io::Write,
     secrets: Vec<Vec<u8>>,
-) -> (Result<wire::Incoming, Fault>, (bool, bool, u64, Vec<u8>)) {
+) -> (Result<wire::Incoming, Fault>, Left) {
     let mut held = HeldBack::new(into, keys, secrets);
     let got = wire.send_into(out, limit, &mut held);
     (got, held.finish())

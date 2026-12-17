@@ -92,8 +92,7 @@ pub trait Wire {
             return Err(Fault::TooLarge);
         }
         let body = std::mem::take(&mut answer.body);
-        std::io::Write::write_all(into, &body)
-            .map_err(|_| Fault::Unavailable(Sent::Maybe))?;
+        std::io::Write::write_all(into, &body).map_err(|_| Fault::Unavailable(Sent::Maybe))?;
         Ok(answer)
     }
     /// Whether the wire sends through an upstream (spec 10.4) rather than

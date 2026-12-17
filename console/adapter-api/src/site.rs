@@ -35,7 +35,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
+use crate::caller::{Connection, Down, End, StreamBound, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
 use crate::lend::{handle_item, links_item, Book};
 use crate::sockets::{self, Port, Socket};
@@ -135,7 +135,7 @@ impl SiteView {
         // connection, from behind the connection's lock.
         let resolved = self.stamp_resolved();
         let mut link = self.link();
-        self.over(&mut link, port, method, args, None, None, resolved)
+        self.over(&mut link, port, method, args, None, resolved)
     }
 
     /// The lender's addresses for one call, asked before the call takes
@@ -257,8 +257,7 @@ impl SiteView {
         port: Port,
         method: &str,
         args: Vec<(String, Wire)>,
-        max_bytes: Option<u64>,
-        into: Option<&mut dyn std::io::Write>,
+        bound: Option<StreamBound<'_>>,
         resolved: Vec<(String, Vec<IpAddr>)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         self.ready(link)?;
@@ -317,8 +316,7 @@ impl SiteView {
             args,
             (self.until, self.until),
             &mut renew,
-            max_bytes,
-            into,
+            bound,
         );
         // Stamped when the answer ends, not before the call: a long call
         // must not leave the link looking idle to the call after it.
@@ -380,7 +378,7 @@ impl SiteView {
         ];
         args.extend(links.map(|l| ("links".to_string(), l)));
         args.extend(self.bot_item().map(|b| ("bot".to_string(), b)));
-        match self.over(link, port, "open", args, None, None, resolved)? {
+        match self.over(link, port, "open", args, None, resolved)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
                 number: n as u64,
@@ -894,14 +892,12 @@ impl Remote {
     /// `max_bytes` is the stream limit of the streaming methods alone. A
     /// write, or a push remote, is `held` to the pin first, on the
     /// connection it is then sent on (`confirm`).
-    #[allow(clippy::too_many_arguments)]
     fn raw(
         &self,
         held: bool,
         method: &str,
         mut entries: Vec<(String, Wire)>,
-        max_bytes: Option<u64>,
-        into: Option<&mut dyn std::io::Write>,
+        bound: Option<StreamBound<'_>>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         let links = self.view.links_for(self.port)?;
         let resolved = self.view.stamp_resolved();
@@ -937,7 +933,7 @@ impl Remote {
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
         entries.extend(links.map(|l| ("links".to_string(), l)));
         self.view
-            .over(&mut link, self.port, method, entries, max_bytes, into, resolved)
+            .over(&mut link, self.port, method, entries, bound, resolved)
     }
 
     /// The pin before a write or a push remote, as the shim and the native
@@ -989,7 +985,6 @@ impl Remote {
             "facts",
             entries,
             None,
-            None,
             resolved.to_vec(),
         )?;
         let facts: p::Got<p::Facts> =
@@ -1010,7 +1005,7 @@ impl Remote {
         args: &A,
     ) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, _) = self.raw(held, method, vec![("args".to_string(), args)], None, None)?;
+        let (item, _) = self.raw(held, method, vec![("args".to_string(), args)], None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
     }
 
@@ -1064,8 +1059,11 @@ impl Remote {
         into: &mut dyn std::io::Write,
     ) -> p::Did {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, _) =
-            self.raw(false, method, vec![("args".to_string(), args)], Some(limit), Some(into))?;
+        let bound = StreamBound {
+            max_bytes: limit,
+            into,
+        };
+        let (item, _) = self.raw(false, method, vec![("args".to_string(), args)], Some(bound))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
         did
     }
@@ -1107,7 +1105,7 @@ impl Remote {
             ("args".to_string(), args),
             ("blobs".to_string(), Wire::List(held)),
         ];
-        let (item, _) = self.raw(true, method, entries, None, None)?;
+        let (item, _) = self.raw(true, method, entries, None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
     }
 }
@@ -1476,8 +1474,14 @@ impl p::CodeHost for Remote {
         self.got("branch", &(name,))
     }
     fn file(&mut self, path: &p::RepoPath, at: &p::Rev, limit: u64) -> p::Got<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.sink("file", &(path, at, limit), limit, &mut bytes)?;
+        // The file is the ports' own value, not a sink's stream: it is
+        // gathered, and a host that streams past the limit is answered
+        // the ports' too large with nothing taken.
+        let args =
+            encode(&(path, at, limit)).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let (item, bytes) = self.raw(false, "file", vec![("args".to_string(), args)], None)?;
+        let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        did?;
         Ok(bytes)
     }
     fn changes(

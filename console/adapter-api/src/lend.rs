@@ -697,6 +697,17 @@ impl Keys for Desk {
             .collect();
         holds_any(bytes, &secrets)
     }
+
+    fn longest_secret(&self) -> usize {
+        let live = lock(&self.inner.live)
+            .as_ref()
+            .map(|l| l.token.secret.expose().len());
+        let watch = lock(&self.inner.watch);
+        live.into_iter()
+            .chain(watch.iter().map(|t| t.secret.expose().len()))
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// Whether `bytes` hold any of `secrets`, empty ones aside: one pass over
