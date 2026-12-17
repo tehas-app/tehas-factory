@@ -177,7 +177,6 @@ fn a_child_busy_for_a_moment_starts_within_the_window() {
     // A writer holds the file busy for a moment, as the volume does
     // when it has not caught up with a fresh script.
     let held = fs::OpenOptions::new()
-        .write(true)
         .append(true)
         .open(&program)
         .expect("the stub stays open to its writer");
@@ -221,7 +220,10 @@ fn the_child_that_rambles_is_ended_as_it_is_refused() {
     while stood.exists() && started.elapsed() < Duration::from_secs(5) {
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(!stood.exists(), "the refused child was ended, not left standing");
+    assert!(
+        !stood.exists(),
+        "the refused child was ended, not left standing"
+    );
 }
 
 /// The starter hands the program the empty environment of the four
