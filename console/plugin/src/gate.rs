@@ -1503,14 +1503,13 @@ mod signin {
             .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
             .map(|(_, v)| v)
             .find(|v| v.starts_with(&format!("{name}=")))
-            .map(|v| {
+            .and_then(|v| {
                 v.split(';')
                     .next()
                     .unwrap_or("")
                     .split_once('=')
                     .map(|(_, x)| x.to_string())
             })
-            .flatten()
     }
 
     fn location(r: &Response) -> String {

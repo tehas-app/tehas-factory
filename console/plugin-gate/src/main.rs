@@ -658,49 +658,11 @@ mod tests {
         }
     }
 
-    /// The gate's socket of a directory of the laws, answered from the
-    /// fake site and the credential desk on a thread of its own: what a
-    /// probe reaches, as the host would answer it. The thread serves to
-    /// the end of the process; the directory goes when the test ends.
-    fn gate_host(dir: &Path, w: &World, cred: Arc<CredHost>) {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir)
-            .expect("the socket directory");
-        let listener = bind(dir)
-            .expect("the sockets bind")
-            .into_bound()
-            .into_iter()
-            .find(|(socket, _)| *socket == Socket::PluginGate)
-            .map(|(_, listener)| listener)
-            .expect("the gate's socket");
-        let world = w.clone();
-        std::thread::spawn(move || {
-            // One thread per connection, as the host's accept loop: an
-            // open handle stays answered while the caller holds it.
-            for stream in listener.incoming().flatten() {
-                let world = world.clone();
-                let cred = cred.clone();
-                std::thread::spawn(move || {
-                    let desk = Desk::new(RENEW);
-                    let site = FakeSite::new(&world);
-                    answer_credentials(
-                        stream,
-                        Socket::PluginGate,
-                        &site,
-                        &desk,
-                        None,
-                        Some(cred.as_ref()),
-                    );
-                });
-            }
-        });
-    }
-
-    /// As [`gate_host`], answering a counted number of connections on a
-    /// scoped thread: the loop returns only when every connection has
-    /// closed, which is the host's own witness that a credential
-    /// connection closed with its call (#5179).
+    /// The gate's socket answered from the fake site and the credential
+    /// desk, a counted number of connections on a scoped thread: the loop
+    /// returns only when every connection has closed, which is the host's
+    /// own witness that a credential connection closed with its call
+    /// (#5179).
     fn answered_by(cred: &CredHost, w: &World, calls: usize, ask: impl FnOnce(&Path)) -> bool {
         let dir = temp("cred-host");
         std::fs::DirBuilder::new()
@@ -805,21 +767,15 @@ mod tests {
         // Every port the world exports, opened as the gate's caller over
         // its own socket, answers exactly as the table of 10.5 says.
         let w = world();
-        let cred = Arc::new(CredHost::new(&w));
-        let dir = temp("ports-walk");
-        gate_host(&dir, &w, cred.clone());
-        let site = tehas_adapter_api::operator::site_at(&dir, Socket::PluginGate, Ok(None));
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let site = served.site(Socket::PluginGate);
         let by = Actor::Ours(Scope::Read);
         let caller = Caller::new("plugin-gate");
         for word in WORLD_PORTS {
             let port = Port::parse(word).expect(word);
-            let opened = opened_port(&site, &by, caller, &dir, Socket::PluginGate, port);
+            let opened = opened_port(&site, &by, caller, served.dir(), Socket::PluginGate, port);
             assert_eq!(opened, serves(Socket::PluginGate, port), "{word}");
         }
-        // The credential row opened on its one reading probe.
-        assert_eq!(cred.asked().len(), 1);
-        assert_eq!(cred.asked()[0].0, "is-group");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -936,21 +892,63 @@ mod tests {
     }
 
     #[test]
-    fn the_socket_refuses_the_exchange() {
-        // A host that keeps no answer to the credential port refuses the
-        // exchange whole, in its own words, and crosses no wire: the
-        // session's secret stays core's (10.1, 10.2), never the host's
-        // and never the gate's.
-        let w = world().with_code("c0de", "alice");
+    fn the_socket_refuses_the_group_read() {
+        // The desk answers the sign-in alone on the gate's socket and
+        // turns the other credential calls away whole, in the host's own
+        // words, and crosses no wire: the person's sign-in is the one
+        // call the table rules answered there (10.1, 10.2), and the
+        // group reading stays the desk's on the sockets that serve it.
+        let w = world();
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let dir = served.dir();
         let mut creds = AdapterCredentials::new(dir, Socket::PluginGate, Arc::new(NoLend), None);
-        let back = WebLink::new(BACK).expect("a web link");
-        let Err(why) = creds.signed_in(&SignInCode::new("c0de"), &back) else {
-            panic!("the socket answered a code exchange");
+        let Err(why) = creds.is_group(&Login::new("tehas-probe")) else {
+            panic!("the socket answered a group read");
         };
         assert!(matches!(why, Outcome::Forbidden), "{why:?}");
         assert_eq!(w.sent(), 0, "the refusal crosses no wire");
+    }
+
+    #[test]
+    fn a_host_with_no_credential_answer_refuses_the_exchange() {
+        // The shape of a host that keeps no answer to the credential
+        // port at all: the sign-in is refused whole, in the host's own
+        // words, and crosses no wire: the session's secret stays core's
+        // (10.1, 10.2), never the host's and never the gate's. Where an
+        // answer is kept, the socket refuses the group reading alone;
+        // where none is kept, the exchange itself is the refusal.
+        let w = world().with_code("c0de", "alice");
+        let dir = temp("no-answer");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("the socket directory");
+        let listener = bind(&dir)
+            .expect("the sockets bind")
+            .into_bound()
+            .into_iter()
+            .find(|(socket, _)| *socket == Socket::PluginGate)
+            .map(|(_, listener)| listener)
+            .expect("the gate's socket");
+        let closed = std::thread::scope(|s| {
+            let host = s.spawn(|| {
+                let (stream, _) = listener.accept().expect("a connection");
+                let desk = Desk::new(RENEW);
+                let site = FakeSite::new(&w);
+                answer_credentials(stream, Socket::PluginGate, &site, &desk, None, None);
+            });
+            let mut creds =
+                AdapterCredentials::new(&dir, Socket::PluginGate, Arc::new(NoLend), None);
+            let back = WebLink::new(BACK).expect("a web link");
+            let Err(why) = creds.signed_in(&SignInCode::new("c0de"), &back) else {
+                panic!("a host with no answer traded a code");
+            };
+            assert!(matches!(why, Outcome::Forbidden), "{why:?}");
+            host.join().is_ok()
+        });
+        assert!(closed, "the connection closed with the refusal");
+        assert_eq!(w.sent(), 0, "the refusal crosses no wire");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
