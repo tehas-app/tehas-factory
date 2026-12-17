@@ -450,6 +450,8 @@ fn fetch_crosses_as_a_request_the_host_sends() {
             let mut exact = Vec::new();
             h.fetch(&file.id, len, &mut exact).unwrap();
             assert_eq!(exact, want);
+            // One byte less is refused by the host holding the file,
+            // which answers the ports' too large and writes nothing.
             let mut short = Vec::new();
             assert_eq!(
                 h.fetch(&file.id, len - 1, &mut short),
@@ -489,12 +491,16 @@ fn a_sinks_answer_is_read_by_the_host() {
         let answer = h.fetch(&id, limit, &mut into);
         (answer, into)
     };
-    // The host's own answer of more than the limit is too large, written
-    // nowhere, though the adapter was asked for no more.
+    // The host's own answer of more than the limit is a file cut short,
+    // written nowhere, though the adapter was asked for no more.
+    let cut = Outcome::Unavailable {
+        why: Passing::Broken,
+        sent: Sent::Maybe,
+    };
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 1 << 20);
     assert_eq!((answer, into), (Ok(()), vec![7; 64]));
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 63);
-    assert_eq!(answer, Err(Outcome::Unread(Unread::TooLarge)));
+    assert_eq!(answer, Err(cut.clone()));
     assert!(into.is_empty());
     for (status, want) in [
         (404, Outcome::NotFound),
@@ -544,7 +550,7 @@ fn a_sinks_answer_is_read_by_the_host() {
                 sent: Sent::No,
             },
         ),
-        (HttpError::TooLarge, Outcome::Unread(Unread::TooLarge)),
+        (HttpError::TooLarge, cut.clone()),
         (HttpError::Cut, Outcome::Unread(Unread::Cut)),
         (HttpError::Spent, Outcome::Unread(Unread::Cut)),
     ] {
