@@ -139,9 +139,43 @@ impl AdapterPin {
     }
 }
 
-/// The plugin the adapter's component is released by: the github plugin,
-/// whose routes the host loads and whose entry holds the hash.
-const ADAPTER_PLUGIN: &str = "github";
+/// The one plugin name the release's default entries hold: the file names
+/// the adapter's plugin, and the code carries none of its own. None when
+/// the entries name no plugin or name two, as none is then singled out.
+fn sole_plugin(read: &crate::plugin::vetted::Defaults) -> Option<String> {
+    let mut names: Vec<&str> = read.entries.iter().map(|d| d.plugin.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    (names.len() == 1).then(|| names[0].to_string())
+}
+
+/// The plugin the release's default entries name as their adapter: the
+/// vetted rule's one entry at the pin where it answers, and the file's one
+/// plugin name where it does not. The code carries no adapter name of its
+/// own; entries that single none out are an error that says why. `pin` is
+/// the release's `api/adapter/component.pin` and `defaults` its
+/// `api/plugins-default`, each caller's own copy.
+pub fn release_adapter_plugin(defaults: &[u8], pin: &str) -> Result<String, String> {
+    let pinned = AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = crate::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    adapter_plugin(&read, &pinned)
+}
+
+/// [`release_adapter_plugin`] over entries and a pin already read.
+fn adapter_plugin(
+    read: &crate::plugin::vetted::Defaults,
+    pinned: &AdapterPin,
+) -> Result<String, String> {
+    crate::plugin::vetted::default_adapter(read, pinned)
+        .map(|d| d.plugin.clone())
+        .or_else(|why| {
+            sole_plugin(read).ok_or(format!(
+                "the release's default entries name no entry of the adapter's plugin: {why}"
+            ))
+        })
+}
 
 /// The name the vetted entry gives the adapter's WebAssembly module.
 const ADAPTER_WASM: &str = "dist/wasm/adapter.wasm";
@@ -182,13 +216,16 @@ pub fn release_routes_sha256(
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
     let read = crate::plugin::vetted::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    // The plugin is named by the entries, never by this code, so the holds
+    // below keep their words for a file that names no adapter at all.
+    let plugin = adapter_plugin(&read, &pinned)?;
     use crate::plugin::vetted::{AcceptedRecord, Now, TakeCase, TakeRefusal};
-    let port = crate::plugin::vetted::ReleaseDefaultVerifier::new(&read, ADAPTER_PLUGIN);
+    let port = crate::plugin::vetted::ReleaseDefaultVerifier::new(&read, &plugin);
     let taken = crate::plugin::vetted::take_release_default(
         &port,
         &TakeCase {
             defaults: &read,
-            plugin: ADAPTER_PLUGIN,
+            plugin: &plugin,
             bundle: &[],
             allowed: &[],
             accepted: &AcceptedRecord::initial(),

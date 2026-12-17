@@ -247,6 +247,9 @@ pub struct Run {
 /// the site where the checker reads the issue for its images. Until one
 /// does, nothing is served and the checker's callers read as they do on a
 /// host without the adapter host.
+/// A law's fault arming: the wrapper from the plain fake to the faulty one.
+type SiteFaults = dyn Fn(Faulty<FakeSite>) -> Faulty<FakeSite> + Send + Sync;
+
 struct Site {
     /// What the site holds of #7. The served host of a run answers from a
     /// clone of it, so the world can go on holding the issue for the next
@@ -257,14 +260,29 @@ struct Site {
     served: RefCell<Vec<Arc<Served>>>,
     /// Whether a law recorded an issue: the switch of the served branch.
     on: Cell<bool>,
+    /// The world `sites_from_fixtures` built: when set it answers the
+    /// served branch in place of `world`, so a law's fixture pages are the
+    /// ports' answer.
+    fixture: RefCell<Option<FakeWorld>>,
+    /// A law's arming of faults: the wrapper applied to the fake on the
+    /// way to the sockets of every later served run.
+    faults: RefCell<Option<Box<SiteFaults>>>,
+    /// The wrapped site of the last served run, for its record of calls.
+    faulty: RefCell<Option<Arc<Faulty<FakeSite>>>>,
 }
 
 impl Site {
     fn new() -> Site {
         Site {
-            world: FakeWorld::new(),
+            // The world of a served case: named, on the clock, with the
+            // accounts standing to write, so a comment or a mark the run
+            // sends through the site reaches its ledger.
+            world: served_world(),
             served: RefCell::new(vec![]),
             on: Cell::new(false),
+            fixture: RefCell::new(None),
+            faults: RefCell::new(None),
+            faulty: RefCell::new(None),
         }
     }
 }
@@ -541,21 +559,63 @@ impl World {
         if self.site.on.get() {
             // A site for this run: the attachment checker reads the issue
             // for its images as the tickets port of this fake answers it
-            // (the served read of console/attach/src/take.rs).
-            let world = self.site.world.clone();
-            let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+            // (the served read of console/attach/src/take.rs). Where a law
+            // called `sites_from_fixtures` its built world answers instead.
+            let world = self
+                .site
+                .fixture
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| self.site.world.clone());
+            let inner = FakeSite::new(&world);
+            let served_site: Arc<dyn tehas_ports::Site> = match self.site.faults.borrow().as_ref() {
+                Some(arm) => {
+                    let faulty = Arc::new(arm(Faulty::new(inner)));
+                    *self.site.faulty.borrow_mut() = Some(Arc::clone(&faulty));
+                    faulty as Arc<dyn tehas_ports::Site>
+                }
+                None => Arc::new(inner) as Arc<dyn tehas_ports::Site>,
+            };
+            let served = Served::temp(served_site).expect("the sockets bind");
             let (name, dir) = served.env();
             let dir = dir.to_path_buf();
             self.site.served.borrow_mut().push(Arc::new(served));
             c.env(name, dir);
-            c.env(tehas_core::features::TEST_VAR, self.joined_features());
+            // The site stands on its evidence and the socket directory
+            // alone (`features::served`), no naming of the adapter feature:
+            // naming it here would make the health file say lab build of
+            // every case that never asked for a feature. A case that names
+            // features keeps its naming, with the adapter joined to it.
+            if self
+                .env
+                .borrow()
+                .iter()
+                .chain(self.always.borrow().iter())
+                .any(|(k, _)| k == tehas_core::features::TEST_VAR)
+            {
+                c.env(tehas_core::features::TEST_VAR, self.joined_features());
+            }
         }
         if let Some((name, dir)) = self.serving.borrow().as_ref() {
             // The served host: every run is answered by the fake behind
             // these sockets, and no run may reach for the gh of the PATH.
             c.env(name, dir.as_path());
             c.env(tehas_core::features::GH_STUB_VAR, "");
-            c.env(tehas_core::features::TEST_VAR, self.joined_features());
+            // The adapter's health and served checks stand on their
+            // evidence and the socket directory, not on a naming in the
+            // features variable: naming the adapter here would make the
+            // health file say lab build of every served case that never
+            // asked for a feature. A case that names features keeps its
+            // naming, with the adapter joined to it.
+            if self
+                .env
+                .borrow()
+                .iter()
+                .chain(self.always.borrow().iter())
+                .any(|(k, _)| k == tehas_core::features::TEST_VAR)
+            {
+                c.env(tehas_core::features::TEST_VAR, self.joined_features());
+            }
         }
         c.stdin(Stdio::null());
         c
@@ -750,7 +810,90 @@ impl World {
         // makes itself first, as the cycle harness's twin does.
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        // The stub is no longer claimed: the programs stand the operator's
+        // site for their port reads, and keep the gh of the PATH only for
+        // the reads the ports do not answer.
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        // The App's token program, as `serve_with` and `sites_from_fixtures`
+        // write one: a write of a run mints its token here, and without it
+        // it is refused before it reaches the world.
+        let token = self.home.join("bin/tehasbot");
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        write_exe(
+            &token,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+        )
+        .unwrap();
         self.site.on.set(true);
+    }
+
+    /// The drained read of the GitHub sides: a fresh fake answers the ports
+    /// for every later run, built from the fixture pages the law has just
+    /// written (`issues-page.json`, `closed-marks.json`, `shipped.json`), so
+    /// the law seeds once and the stub gh stands on for the reads the ports
+    /// do not yet own (the epics graphql). Call it after the last fixture
+    /// write. It returns the world, for a law that seeds past the pages.
+    pub fn sites_from_fixtures(&self) -> FakeWorld {
+        // The world of a served case: the repository named and the
+        // accounts standing to write, so the mark writes of a run reach
+        // the ledger instead of being refused.
+        let world = served_world();
+        for rel in ["issues-page.json", "closed-marks.json", "shipped.json"] {
+            if let Ok(text) = fs::read_to_string(self.t.join(rel)) {
+                mirror_page(&world, &text);
+            }
+        }
+        *self.site.fixture.borrow_mut() = Some(world.clone());
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        self.site.on.set(true);
+        // The programs keep the gh of the PATH for the epics graphql, but
+        // they stand the operator's site only where no test gh stub is
+        // claimed (`gh_stub_in`): the variable goes, the stub file stays.
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        // The App's token program, as the dispatch pattern and `serve_with`
+        // write one: the mark writes of a run mint their token here, and
+        // without it they are refused before they reach the world.
+        let token = self.home.join("bin/tehasbot");
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        write_exe(
+            &token,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+        )
+        .unwrap();
+        world
+    }
+
+    /// Arm faults on the site the served branch answers from: `faults`
+    /// wraps the fake on the way to the sockets of every later run, as
+    /// `serve_with` does for a served host. The gh stub stays for the
+    /// reads the ports do not own.
+    pub fn site_faults(
+        &self,
+        faults: impl Fn(Faulty<FakeSite>) -> Faulty<FakeSite> + Send + Sync + 'static,
+    ) {
+        *self.site.faults.borrow_mut() = Some(Box::new(faults));
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        self.site.on.set(true);
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        let token = self.home.join("bin/tehasbot");
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        write_exe(
+            &token,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+        )
+        .unwrap();
+    }
+
+    /// How many calls of `op` the faulted site of the last run was handed.
+    pub fn site_calls(&self, op: tehas_ports::fake::Op) -> u32 {
+        self.site
+            .faulty
+            .borrow()
+            .as_ref()
+            .expect("a faulted site stands")
+            .calls(op)
     }
 
     /// Serve the fake `site` to every program this host runs from here on:
@@ -760,6 +903,48 @@ impl World {
     /// A second call takes the place of the first; every served host stays
     /// alive, and the host's Drop checks the record of denied runs, so a
     /// served case cannot forget `denied_nothing`.
+    /// The site stands beside the gh stub: the sockets of this world's fake
+    /// answer the ports for every later run, and the stub gh of the PATH
+    /// stays for the reads the ports do not yet answer (the epics graphql).
+    /// The law seeds the world through `site_world`.
+    pub fn site_beside_gh(&self) {
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        self.site.on.set(true);
+    }
+
+    /// The fake world the site beside the gh stub answers from: seed the
+    /// issues, their marks and the code host's answers here.
+    pub fn site_world(&self) -> FakeWorld {
+        self.site.world.clone()
+    }
+
+    /// `serve`, keeping the stub gh on the PATH for the reads the ports do
+    /// not yet answer: the sockets stand, the adapter evidence stands, and
+    /// the denied recorder still records any other program's run.
+    pub fn serve_keeping_gh(&self, site: FakeWorld) -> Stand {
+        let faulty = Arc::new(Faulty::new(FakeSite::new(&site)));
+        let served = Arc::new(
+            Served::temp(faulty.clone() as Arc<dyn tehas_ports::Site>).expect("the sockets bind"),
+        );
+        let (name, dir) = served.env();
+        let dir = dir.to_path_buf();
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        // The stub gh file stays on the PATH for the epics graphql; the
+        // variable that claims it is cleared, so the programs stand the
+        // operator's site (`gh_stub_in` asks the variable, not the file).
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        self.site.served.borrow_mut().push(Arc::clone(&served));
+        *self.serving.borrow_mut() = Some((name.to_string(), dir));
+        Stand {
+            world: site,
+            site: faulty,
+            _served: served,
+            from: (0, 0),
+        }
+    }
+
     pub fn serve(&self, site: FakeWorld) -> Stand {
         self.serve_with(site, |f| f)
     }
@@ -1506,6 +1691,106 @@ pub fn label_of(word: &str) -> String {
             (cols.last() == Some(&word)).then(|| cols[0].to_string())
         })
         .unwrap_or_else(|| panic!("no label for {word} in host/labels.tsv"))
+}
+
+/// The typed mark the table says a label word is; None for a word the
+/// table does not carry. The mirror of the fixture pages asks it, so it is
+/// never dead.
+pub fn typed_mark(word: &str) -> Option<Mark> {
+    let table = fs::read_to_string(root().join("host/labels.tsv")).ok()?;
+    let typ = table
+        .lines()
+        .find(|l| l.split('\t').next() == Some(word))?
+        .split('\t')
+        .next_back()?
+        .to_string();
+    use tehas_ports::{Act, Choice, State};
+    Some(match typ.as_str() {
+        "Act::Approve" => Mark::Act(Act::Approve),
+        "Act::Plan" => Mark::Act(Act::Plan),
+        "Act::Refine" => Mark::Act(Act::Refine),
+        "Act::Finish" => Mark::Act(Act::Finish),
+        "Act::Block" => Mark::Act(Act::Block),
+        "Act::Pause" => Mark::Act(Act::Pause),
+        "State::Running" => Mark::State(State::Running),
+        "State::Planning" => Mark::State(State::Planning),
+        "State::AwaitingMerge" => Mark::State(State::AwaitingMerge),
+        "State::Shipped" => Mark::State(State::Shipped),
+        "State::NeedsPerson" => Mark::State(State::NeedsPerson),
+        "State::Question" => Mark::State(State::Question),
+        "State::Replaced" => Mark::State(State::Replaced),
+        "State::Refined" => Mark::State(State::Refined),
+        "State::Escalated" => Mark::State(State::Escalated),
+        "State::Refreshing" => Mark::State(State::Refreshing),
+        "State::Proposal" => Mark::State(State::Proposal),
+        "Choice::Lean" => Mark::Choice(Choice::Lean),
+        "Choice::Classic" => Mark::Choice(Choice::Classic),
+        "Mark::Epic" => Mark::Epic,
+        _ => return None,
+    })
+}
+
+/// One search page as the fake's world: each node becomes the ticket of
+/// its number, carrying the marks its label names have in the table, and
+/// closed when its state says so (a merged closing pull request closes it
+/// as a merged change). Rows the text cannot be read as are left: a law
+/// that writes a broken page keeps its broken page for the stub.
+fn mirror_page(world: &FakeWorld, text: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let Some(nodes) = v
+        .pointer("/data/search/nodes")
+        .or_else(|| v.pointer("/nodes"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for node in nodes {
+        let Some(n) = node.get("number").and_then(Value::as_u64) else {
+            continue;
+        };
+        if n == 0 {
+            continue;
+        }
+        let title = node.get("title").and_then(Value::as_str).unwrap_or("t");
+        let closed = node.get("state").and_then(Value::as_str) == Some("CLOSED");
+        let merged = node
+            .pointer("/closes/nodes/0/closer/merged")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut marks: Vec<Mark> = Vec::new();
+        if let Some(ls) = node.pointer("/labels/nodes").and_then(Value::as_array) {
+            for l in ls {
+                if let Some(name) = l.get("name").and_then(Value::as_str) {
+                    if let Some(m) = typed_mark(name) {
+                        marks.push(m);
+                    } else {
+                        marks.push(Mark::Project(tehas_ports::MarkName::new(name).unwrap()));
+                    }
+                }
+            }
+        }
+        world.clone().ticket(n, |t| {
+            let mut t = t.title(title);
+            for m in marks {
+                t = t.mark(m);
+            }
+            if closed && merged {
+                t.closed_by(
+                    tehas_ports::CloseReason::Done,
+                    tehas_ports::Closer::Change {
+                        no: tehas_ports::ChangeNo::new(n).unwrap(),
+                        merged: true,
+                    },
+                )
+            } else if closed {
+                t.closed(tehas_ports::CloseReason::Done)
+            } else {
+                t
+            }
+        });
+    }
 }
 
 impl Drop for World {

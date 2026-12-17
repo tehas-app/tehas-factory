@@ -1324,15 +1324,31 @@ impl World {
     /// a law seeds it here.
     pub fn ready_marked(&self, login: &str) {
         let ready = tehas_core::credit::GrantLabel::Ready.name();
-        let mark = tehas_ports::Mark::Project(
-            tehas_ports::MarkName::new(ready).expect("the ready label names a mark"),
+        // The table carries tehas:ready as the approve act, and the judged
+        // read asks for that mark. Its event names the login with the id
+        // state/accounts records for it: a listed login under another id is
+        // doubted, and a doubted account credits nobody.
+        let mark = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
+        let mut by = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            tehas_ports::Login::new(login),
+            tehas_ports::AccountKind::Person,
         );
-        self.site.world.clone().ticket(7, |t| t.marked(mark, login));
+        by.id = Some(tehas_ports::AccountId::new(uid(login).to_string()));
+        let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(mark.clone()));
+        e.by = Some(by);
+        e.at = Some(tehas_ports::At::new(1_760_000_000));
+        e.event_id = Some(tehas_ports::EventId::new(format!("LE_ready_{login}")));
+        e.mark_id = Some(tehas_ports::MarkId::new("LA_act:approve"));
+        self.site
+            .world
+            .clone()
+            .ticket(7, |t| t.mark(mark).seeded(e));
         // The pin on record holds the id the fake mints for that name:
         // the judged read refuses a label whose pin names another id.
         self.home_file(
             Home::new(&self.home).state(State::LabelPins),
-            format!("{ready}\tLA_{ready}\n"),
+            format!("{ready}\tLA_act:approve\n"),
         );
     }
 
@@ -2109,9 +2125,14 @@ impl World {
     }
 
     /// What the served fake holds written: every write its handles made,
-    /// oldest first, each with the account it came by.
+    /// oldest first, each with the account it came by. A law that armed the
+    /// site per run (issue_is, writes_to_site) and never stood one reads the
+    /// same record off the world those runs answered from.
     pub fn writes(&self) -> Vec<PortWrote> {
-        self.serving().world.wrote()
+        match self.serving.borrow().as_ref() {
+            Some(keep) => keep.world.wrote(),
+            None => self.site.world.wrote(),
+        }
     }
 
     /// The calls the served site was asked: one entry per handle call,
