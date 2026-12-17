@@ -4158,6 +4158,41 @@ mod tests {
         assert_eq!(plain.adapter.expect("the block").reach, None);
     }
 
+    /// An exact row's variable may carry an identity value type: the
+    /// shipped schema admits `bigid` and `login` beside the old words,
+    /// the reader reads such a row whole, and the pattern still refuses
+    /// what only looks like the two words.
+    #[test]
+    fn an_exact_line_admits_the_identity_value_types() {
+        let s = api("plugin-manifest.schema.json");
+        let with_ty = |ty: &str| {
+            let mut r: Value = serde_json::from_str(ADAPTER_REACH).unwrap();
+            r["exact"].as_array_mut().unwrap().push(json!({
+                "origin": "depot", "method": "GET", "path": "/v9/cards/{id}",
+                "vars": {"id": {"ty": ty, "source": "argument"}},
+                "keys": {}, "body": null, "credential": "person",
+                "methods": ["depot.read"]
+            }));
+            let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+            b.insert("reach".into(), r);
+            set(&adapter(), "adapter", Value::Object(b))
+        };
+        for word in ["bigid", "login"] {
+            let m = with_ty(word);
+            let v: Value = serde_json::from_str(&m).unwrap();
+            assert!(fits(&v, &s), "{word}: the shipped schema admits the kind");
+            let reach = reads(&m).adapter.expect("the block").reach.expect("the reach");
+            assert_eq!(
+                reach.exact[1].vars["id"].ty, word,
+                "{word}: the reader answers the kind"
+            );
+        }
+        for bad in ["nonsense", "Text", "bigidx", "logins"] {
+            let v: Value = serde_json::from_str(&with_ty(bad)).unwrap();
+            assert!(!fits(&v, &s), "{bad}: not a kind the pattern admits");
+        }
+    }
+
     /// The pages of the reach are held to the manifest's origins, as
     /// the git root is (H21): a page is the entry's, so a build cannot
     /// carry a person, with their consent, to another site.
