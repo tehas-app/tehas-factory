@@ -1544,6 +1544,101 @@ fn the_stored_entry_is_reported_even_when_the_run_goes_past_its_time() {
     );
 }
 
+/// A compile past the door's own bound is no reason to hold the
+/// plugin's place at the door: at the bound the place frees — a second
+/// ask of the same plugin is met with no `Full` — and the ask itself is
+/// answered as timed out on the compile. The compile runs out on its
+/// thread all the same: it still stores its entry, and its word, said
+/// before the timeout's answer, brings the record to the asker that is
+/// still reading. The next ask of these bytes, carrying that record,
+/// deserializes and compiles nothing new.
+#[test]
+fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred; the door waits three
+    // hundred. The asker's compile bound is generous, so the asker is
+    // still reading when the late word comes.
+    service.set_compile_delay(Duration::from_millis(900));
+    service.set_compile_wait(Duration::from_millis(300));
+    let release = Release::new();
+    let a = law_ask("slow-place", 95);
+    let a2 = a.clone();
+    let path2 = path.clone();
+    let release2 = release.clone();
+    // The first ask of the plugin, on a thread of the law's own: it
+    // waits the door's compile out and takes the door's word with it.
+    let first = thread::spawn(move || {
+        ask_the_door_report(
+            &path2,
+            &a2,
+            vec![Script::Say],
+            &release2,
+            Duration::from_secs(30),
+            Some(Duration::from_secs(30)),
+        )
+    });
+    // Past the door's bound and inside the stub's end: the plugin's
+    // place at the door stands free. Before the bound stood, this ask
+    // met `Full` — the slow compile held the place to its very end.
+    // The margins: three hundred ms of bound, three hundred of grace
+    // here, three hundred more before the stub's end.
+    thread::sleep(Duration::from_millis(600));
+    let (second, _seen) = ask_the_door(
+        &path,
+        &law_ask("slow-place", 96),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert!(
+        !matches!(second, Err(Stopped::Ended(Ended::Full))),
+        "the door held the plugin's place past its compile bound: {second:?}"
+    );
+    let Reported {
+        receipt, reported, ..
+    } = first.join().expect("the first ask ends");
+    let Err(Stopped::Ended(Ended::Failed(why))) = receipt else {
+        panic!("the compile that passed the door's bound read otherwise: {receipt:?}");
+    };
+    assert_eq!(
+        why, "the door's compile passed its time",
+        "the ask did not end timed out on the compile"
+    );
+    let entry = reported.expect("the late compile said its entry with the door's word");
+    // The next ask of these bytes carries the late compile's record:
+    // deserialized, no new compile. (The second ask above compiled
+    // these bytes for itself: two compiles stand, and this ask adds
+    // none.)
+    assert_eq!(
+        service.compiles(),
+        2,
+        "the compiles are not as the law stands"
+    );
+    let mut third = law_ask("slow-place", 97);
+    third.cache = Some(entry);
+    let (third, _seen) = ask_the_door_receipt(
+        &path,
+        &third,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        third.expect("the recorded ask answered").bytes,
+        ALLOW,
+        "the late compile's entry did not answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        2,
+        "the late compile's entry compiled afresh"
+    );
+}
+
 /// The door's record reports ride only an ask that showed the new
 /// shape: an ask written before the record's tail stood decodes as one
 /// that takes no reports, and its answer is the plain returned bytes

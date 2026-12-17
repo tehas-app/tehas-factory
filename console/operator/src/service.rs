@@ -37,8 +37,8 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -80,6 +80,12 @@ pub use tehas_core::plugin::door::{
 /// ask as soon as it has connected, so only a peer that stopped talking
 /// waits this long.
 const ASK_WAIT: Duration = Duration::from_secs(30);
+
+/// The door's words when a fresh compile ran past the door's own bound:
+/// the ask timed out on the compile, not on the run. The asker's reader
+/// has no ending softer than any failed run's, and the record follows
+/// the compile whenever it lands.
+const COMPILE_TIMEOUT: &str = "the door's compile passed its time";
 
 /// The environment variable naming the instance's login user, which the
 /// program that starts the door gives it. Without it the door cannot
@@ -504,6 +510,13 @@ pub struct Service {
     /// The operator's cache of compiled components, standing in its own
     /// directory: the second ask of one component deserializes.
     compiles: Cache,
+    /// The door's own bound on one fresh compile, nanoseconds: while a
+    /// compile stands within it the plugin's place at the door stands
+    /// held, as it always did; a compile that runs past it finishes on
+    /// its thread alone, and the plugin's place is freed at the bound.
+    /// The default is the asker's own compile bound: the door is no
+    /// less patient of its own than the asker is of the door.
+    compile_wait: AtomicU64,
 }
 
 impl Service {
@@ -543,6 +556,7 @@ impl Service {
             script: Arc::new(OnceLock::new()),
             component_max,
             compiles,
+            compile_wait: AtomicU64::new(door::COMPILE_MAX.as_nanos() as u64),
         }
     }
 
@@ -564,6 +578,18 @@ impl Service {
     /// The door of an instance never sets it.
     pub fn set_compile_delay(&self, at: Duration) {
         self.compiles.set_delay(at);
+    }
+
+    /// The door's own bound on one fresh compile: within it the
+    /// plugin's place at the door stands held and the answer follows
+    /// the compile; past it the place is freed, the ask answered as
+    /// timed out, and the compile finished on its thread alone — still
+    /// storing its entry, still saying the door's word if the asker
+    /// can hear it. The law that stands a slow compile sets it; the
+    /// door of an instance waits the asker's compile bound.
+    pub fn set_compile_wait(&self, at: Duration) {
+        self.compile_wait
+            .store(at.as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// Opens the JavaScript engine at `path` and compiles it. Asks of a
@@ -642,11 +668,13 @@ impl Service {
         ask: &Ask,
         channel: UnixStream,
         ready: impl FnOnce(Option<door::CacheEntry>),
+        word_stream: Option<UnixStream>,
         body: impl FnOnce(&mut Exports<'_, Host<Bundle>>) -> wasmtime::Result<R>,
     ) -> Result<(R, Option<door::CacheEntry>), Stopped> {
-        let _held = self
-            .take_plugin(&ask.plugin)
-            .ok_or(Stopped::Ended(door::Ended::Full))?;
+        let mut held = Some(
+            self.take_plugin(&ask.plugin)
+                .ok_or(Stopped::Ended(door::Ended::Full))?,
+        );
         let grants = Grants::new(
             ask.grants
                 .iter()
@@ -681,10 +709,61 @@ impl Service {
                 // deserialized only when its bytes match it, and an ask
                 // whose compile stores a new entry carries its record
                 // back to core in the answer.
-                let (entry_component, report) = self
-                    .compiles
-                    .component(self.engine(), bytes, ask.cache.as_ref())
-                    .map_err(|why| failed(wasmtime::Error::msg(why)))?;
+                //
+                // The compile goes on a thread of its own, waited on to
+                // the door's own bound. Within the bound all is as it
+                // was: the plugin's place at the door stands held and
+                // the answer follows the compile. Past it the compile
+                // keeps only its thread: the plugin's place is freed at
+                // the bound and the ask ends timed out on the compile,
+                // while the compile itself runs out on its thread
+                // (wasmtime cannot be interrupted), still storing its
+                // entry, and still saying the door's word — before the
+                // answer — if the asker can hear it. The connection
+                // thread waits the compile out all the same, but holds
+                // nothing of the door's while it does.
+                let bound = Duration::from_nanos(self.compile_wait.load(Ordering::Relaxed));
+                let (tx, rx) = mpsc::channel();
+                let overrun = Arc::new(AtomicBool::new(false));
+                let (entry_component, report) = thread::scope(|scope| {
+                    let said = overrun.clone();
+                    let compiles = &self.compiles;
+                    let engine = self.engine();
+                    let record = ask.cache.as_ref();
+                    scope.spawn(move || {
+                        let made = compiles.component(engine, bytes, record);
+                        if said.load(Ordering::SeqCst) {
+                            if let Ok((_, Some(entry))) = &made {
+                                if let Some(mut stream) = word_stream {
+                                    let _ = write_answer(
+                                        &mut stream,
+                                        ask.key,
+                                        ask.id,
+                                        &Answer::Started {
+                                            entry: Some(entry.clone()),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        let _ = tx.send(made);
+                    });
+                    match rx.recv_timeout(bound) {
+                        Ok(made) => made.map_err(|why| failed(wasmtime::Error::msg(why))),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // Past the door's patience: the plugin's
+                            // place goes, the compile keeps its thread.
+                            overrun.store(true, Ordering::SeqCst);
+                            held.take();
+                            Err(Stopped::Ended(door::Ended::Failed(
+                                COMPILE_TIMEOUT.to_string(),
+                            )))
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Err(failed(
+                            wasmtime::Error::msg("the door's compile ended without a component"),
+                        )),
+                    }
+                })?;
                 compiled = entry_component;
                 stored = report;
                 // The component is ready: the run's own time begins
@@ -785,8 +864,9 @@ impl Service {
         ask: &Ask,
         channel: UnixStream,
         ready: impl FnOnce(Option<door::CacheEntry>),
+        word_stream: Option<UnixStream>,
     ) -> Result<(Vec<u8>, Option<door::CacheEntry>), Stopped> {
-        let (answer, stored) = self.run_with(ask, channel, ready, |exports| {
+        let (answer, stored) = self.run_with(ask, channel, ready, word_stream, |exports| {
             let ctx = Ctx::read(&ask.ctx).expect("run_with read the same ctx first");
             exports.drive(&ctx)
         })?;
@@ -840,7 +920,15 @@ impl Service {
         // stored rides with the word — so a run that then fails, passes
         // its time or crashes has still brought core the record of its
         // compile, and the next ask of these bytes will not compile
-        // them again.
+        // them again. A compile that outlasts the door's own bound
+        // speaks from its own thread, on a handle of its own to this
+        // same connection: the word of a late entry still reaches an
+        // asker that is waiting, before the answer of the timeout.
+        let word_stream = if ask.takes_reports {
+            stream.try_clone().ok()
+        } else {
+            None
+        };
         let ready = |entry: Option<door::CacheEntry>| {
             if ask.takes_reports {
                 let _ = write_answer(stream, key, id, &Answer::Started { entry });
@@ -851,7 +939,7 @@ impl Service {
         // cannot decode, so the door answers it as it answered before
         // the reports existed — and keeps the entry all the same, for
         // an ask of the new shape to carry later.
-        let out = match self.run(&ask, channel, ready) {
+        let out = match self.run(&ask, channel, ready, word_stream) {
             Ok((bytes, Some(entry))) if ask.takes_reports => Answer::Stored {
                 returned: bytes,
                 entry,
