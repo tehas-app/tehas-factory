@@ -699,8 +699,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         }) {
             return say("a word row's word is A-Z, then A-Z, 0-9 and _");
         }
-        if r
-            .variables
+        if r.variables
             .iter()
             .any(|v| v.words.iter().any(|w| !row_kind(&w.kind)))
         {
@@ -1373,15 +1372,31 @@ mod tests {
         };
         let sample = api("adapter-routes.sample.json");
         let held = Some("issues.get: words rows stand on a variable the call fills");
-        assert_eq!(rows(&sample, "/routes/0/variables/0", "instance").as_deref(), held, "instance");
-        assert_eq!(rows(&sample, "/routes/0/variables/0", "adapter").as_deref(), held, "adapter");
-        assert_eq!(rows(&sample, "/routes/0/variables/0", "intent"), None, "intent");
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "instance").as_deref(),
+            held,
+            "instance"
+        );
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "adapter").as_deref(),
+            held,
+            "adapter"
+        );
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "intent"),
+            None,
+            "intent"
+        );
         let mut t = sample.clone();
         t["routes"][2]["variables"][0]["words"] = json!([
             {"kind": "targeted", "word": "MILESTONED_EVENT"},
             {"kind": "targeted", "word": "DEMILESTONED_EVENT"}
         ]);
-        assert_eq!(refused(t.to_string().as_bytes()), None, "one kind, two words");
+        assert_eq!(
+            refused(t.to_string().as_bytes()),
+            None,
+            "one kind, two words"
+        );
         let mut t = sample.clone();
         t["routes"][2]["variables"][0]["words"] = json!([
             {"kind": "closed", "word": "CLOSED_EVENT"},

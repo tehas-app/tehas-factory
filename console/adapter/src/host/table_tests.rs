@@ -944,9 +944,14 @@ fn the_words_rows_turn_the_call_s_words_into_the_site_s() {
         types_of(&turned, &[no, ("types", &["closed", "marked", "targeted"])]),
         Some(Var::Arguments(
             Type::Text(32),
-            ["MILESTONED_EVENT", "LABELED_EVENT", "DEMILESTONED_EVENT", "CLOSED_EVENT"]
-                .map(s)
-                .to_vec()
+            [
+                "MILESTONED_EVENT",
+                "LABELED_EVENT",
+                "DEMILESTONED_EVENT",
+                "CLOSED_EVENT"
+            ]
+            .map(s)
+            .to_vec()
         )),
         "each word turned by its row, the rows in the table's order"
     );

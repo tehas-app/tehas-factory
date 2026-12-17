@@ -375,6 +375,10 @@ mod laws {
             Some(vec!["unknown".to_string()]),
             "the unknown asks as it spells too"
         );
-        assert_eq!(history_types(None)[0].1.len(), 11, "every kind with item types");
+        assert_eq!(
+            history_types(None)[0].1.len(),
+            11,
+            "every kind with item types"
+        );
     }
 }
