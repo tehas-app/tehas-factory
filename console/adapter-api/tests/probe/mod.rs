@@ -30,7 +30,7 @@ use tehas_adapter_api::shim::BotId;
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
     AccountId, Actor, At, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
-    SameItem, SignInState, Site, Sum, Took, Unread, Whole,
+    SameItem, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -576,7 +576,6 @@ pub enum Lie {
     #[default]
     None,
     /// `sign-in-link` answers this text.
-    WebLink(String),
     /// `me` answers this outcome.
     Me(Outcome),
     /// Every call of a handle traps.
@@ -1071,17 +1070,15 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             Ok(got(answer, |b| b))
         },
     )?;
+    // The world still declares the link a person opens to sign in; the
+    // credential port answers it now, so this component says it is not
+    // the site's to give (tehas-app/tehas-factory#5179).
     i.func_wrap(
         "[method]identity.sign-in-link",
-        |mut s: Ctx<'_>, (h, state): (Resource<Held>, String)| {
-            let host = s.data_mut();
-            let lie = host.lie.clone();
-            let handle = host.handle::<Handles>(h.rep())?;
-            if let Lie::WebLink(text) = lie {
-                return Ok((Ok::<_, w::Outcome>(text),));
-            }
-            let answer = handle.sign_in_link(&SignInState::new(state));
-            Ok(got(answer, |l| l.as_str().to_string()))
+        |_: Ctx<'_>, _: (Resource<Held>, String)| {
+            Ok((Err::<String, w::Outcome>(cross::to::outcome(
+                &Outcome::Refused(Refusal::Unsupported),
+            )),))
         },
     )?;
     tickets::link(&mut i)?;

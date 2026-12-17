@@ -813,13 +813,11 @@ fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
             let (who,): (p::AccountId,) = arg(a)?;
             out(&h.assignable(&who))
         }
-        "sign-in-link" => {
-            let (state,): (p::SignInState,) = arg(a)?;
-            out(&h.sign_in_link(&state))
-        }
         "public" => out(&h.public()),
-        // `token`, `token_over` and `signed_in` carry a secret, which never
-        // crosses the socket (10.2): they are no method of the wire.
+        // `token`, `token_over`, `sign_in_link` and `signed_in` left the
+        // identity port with the credential port, which answers them
+        // from its own rows (tehas-app/tehas-factory#5179): they are no
+        // method of this wire.
         _ => reports(h, method),
     }
 }
@@ -863,7 +861,21 @@ struct Peer<'a> {
     /// The host's minter for the mint port: some where the host has an
     /// upstream to mint through, none on the direct path, where the port
     /// answers the refusal the wire gives with no upstream (#4421 G2a).
-    minter: Option<&'a dyn crate::mint::Minter>,
+    minter: Option<&'a dyn crate::credential::Minter>,
+    /// The host's answer to the credential port: some on the adapter
+    /// host, none where the socket's host answers none of the five
+    /// calls (tehas-app/tehas-factory#5179).
+    credential: Option<&'a dyn crate::credential::CredentialHost>,
+    /// Whether this connection has been answered on the credential port,
+    /// and whether it has been answered on any other: the first call
+    /// decides what the connection serves, and a connection that asks
+    /// the credential port serves nothing else.
+    asked_credential: bool,
+    served_other: bool,
+    /// Set when a credential call has been answered: the host closes
+    /// the connection as its end goes out, so the holder's trust never
+    /// reaches a second call.
+    close_after: bool,
     /// The stamp of the call in flight, kept beside the peer so the mint
     /// branch can name the request and the resolved addresses on the
     /// call's upstream request.
@@ -1041,6 +1053,21 @@ impl Peer<'_> {
         }
         let method = body.text("method").unwrap_or_default().to_string();
         let args = body.get("args").unwrap_or(Item::Null);
+        if port == Port::Credential {
+            // The first call decides: a connection that asks the
+            // credential port serves nothing else, and one that has
+            // served anything else never asks it (10.5, #5179).
+            if self.served_other {
+                return Err(p::Outcome::Forbidden);
+            }
+            self.asked_credential = true;
+            self.close_after = true;
+            return self.credential_call(&method, &args, body, at);
+        }
+        if self.asked_credential {
+            return Err(p::Outcome::Forbidden);
+        }
+        self.served_other = true;
         if port == Port::Site {
             return self.site_call(&method, &args);
         }
@@ -1097,6 +1124,38 @@ impl Peer<'_> {
         answer
     }
 
+    /// One credential call: the frame's method and typed arguments, and
+    /// the `for` entry, read together and handed to the host's answer.
+    /// A host that answers the port on this socket none at all is
+    /// Forbidden, as a port the socket does not serve is; a method of
+    /// no word, and arguments that do not read, are refused before
+    /// anything runs (tehas-app/tehas-factory#5179).
+    fn credential_call(
+        &mut self,
+        method: &str,
+        args: &Item,
+        body: &Body,
+        at: Option<p::At>,
+    ) -> Answer {
+        let refused = |r| Err(p::Outcome::Refused(r));
+        let Some(host) = self.credential else {
+            return Err(p::Outcome::Forbidden);
+        };
+        let Some(method) = crate::credential::Method::parse(method) else {
+            return refused(p::Refusal::Unsupported);
+        };
+        let Some(args) = crate::credential::Args::read(method, args) else {
+            return refused(p::Refusal::Invalid);
+        };
+        // A credential call names its stamp as every call does; the
+        // desk does not answer with it, so it is checked and kept.
+        self.stamp
+            .as_ref()
+            .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        host.credential(self.socket, method, &args, body.text("for"), at, self.desk)
+            .map(|item| (item, Vec::new()))
+    }
+
     /// The cycle mint (#4421 G2a): the host makes the one request of its
     /// upstream and hands the token back over the socket. On the direct
     /// path the host has no upstream and answers the port with the
@@ -1110,7 +1169,7 @@ impl Peer<'_> {
             // The direct path's named refusal: the same unsent end the
             // host's own minter gives with no upstream, made by the one
             // function that owns the mint's ends (#4421 G2a).
-            return Err(crate::mint::outcome(Fault::Unavailable(p::Sent::No)));
+            return Err(crate::credential::outcome(Fault::Unavailable(p::Sent::No)));
         };
         let (read_only,): (bool,) = arg(args)?;
         let stamp = self
@@ -1118,7 +1177,7 @@ impl Peer<'_> {
             .as_ref()
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
         match minter.cycle(read_only, stamp, at.map(|a| a.secs())) {
-            Ok(token) => Ok((crate::mint::item(&token), Vec::new())),
+            Ok(token) => Ok((crate::credential::item(&token), Vec::new())),
             Err(fault) => {
                 if let Fault::Upstream(_, cause) = &fault {
                     // The named cause rides the unavailable end, as it
@@ -1127,7 +1186,7 @@ impl Peer<'_> {
                     let mut keys = self.desk.clone();
                     keys.failed(*cause);
                 }
-                Err(crate::mint::outcome(fault))
+                Err(crate::credential::outcome(fault))
             }
         }
     }
@@ -1195,7 +1254,9 @@ impl Peer<'_> {
             Port::CodeHostWrites => Open::CodeHostWrites(site.code_host_writes(&by, caller)?),
             Port::Identity => Open::Identity(site.identity(&by, caller)?),
             Port::Board => Open::Board(site.board(&by, caller)?),
-            Port::Site | Port::Mint => return Err(p::Outcome::Refused(p::Refusal::Unsupported)),
+            Port::Site | Port::Mint | Port::Credential => {
+                return Err(p::Outcome::Refused(p::Refusal::Unsupported))
+            }
         };
         let handle = self.next;
         self.next += 1;
@@ -1220,7 +1281,23 @@ pub fn answer_with(
     socket: Socket,
     site: &dyn p::Site,
     desk: &Desk,
-    mint: Option<&dyn crate::mint::Minter>,
+    mint: Option<&dyn crate::credential::Minter>,
+) {
+    answer_credentials(stream, socket, site, desk, mint, None);
+}
+
+/// As [`answer_with`], with the host's answer to the credential port:
+/// `Some` on the adapter host, whose peer check admits the instance's
+/// own processes, none elsewhere. A connection that asks the credential
+/// port is closed when its call ends: the holder's questions are asked
+/// inside that call alone (tehas-app/tehas-factory#5179).
+pub fn answer_credentials(
+    stream: UnixStream,
+    socket: Socket,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::credential::Minter>,
+    credential: Option<&dyn crate::credential::CredentialHost>,
 ) {
     desk.attach(stream);
     let mut peer = Peer {
@@ -1228,6 +1305,10 @@ pub fn answer_with(
         socket,
         site,
         minter: mint,
+        credential,
+        asked_credential: false,
+        served_other: false,
+        close_after: false,
         stamp: None,
         open: HashMap::new(),
         in_call: None,
@@ -1286,6 +1367,12 @@ impl Peer<'_> {
                 return;
             }
             self.settle();
+            if self.close_after {
+                // The credential call's end went out: the host closes,
+                // so the holder's trust ends with the call it was
+                // asked in (#5179).
+                return;
+            }
         }
     }
 }
@@ -1564,6 +1651,10 @@ mod tests {
             next: 1,
             later: Default::default(),
             stream_broke: false,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
         };
         let by = p::Actor::Ours(p::Scope::Full);
         let handle = site
@@ -1654,6 +1745,10 @@ mod tests {
             next: 1,
             later: Default::default(),
             stream_broke: false,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
         };
         let by = p::Actor::Ours(p::Scope::Full);
         let handle = site
