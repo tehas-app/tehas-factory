@@ -1,19 +1,24 @@
-//! The issue relay of a cycle. A cycle's token reads issues and cannot write
-//! them (#1814), so a label or a `<!-- tehas: -->` marker the bot writes is
-//! the host's own. The three issue writes a cycle's agents make, `gh issue
-//! create`, `gh issue edit` and `gh issue comment`, go to the host instead:
-//! the container's gh (host/sandbox/gh-shim) leaves a request in the cycle's
-//! relay directory, and this makes it with the app's token when it is one of
-//! them and carries a title, a body and an issue number only.
+//! The blueprint relay of a cycle. A cycle's token reads blueprints and
+//! cannot write them (#1814), so a label or a `<!-- tehas: -->` marker the
+//! bot writes is the host's own. The three blueprint writes a cycle's
+//! agents make, open, edit and comment, go to the host instead: the
+//! container's client (host/sandbox/tehas-ask) leaves a request in the
+//! cycle's relay directory, and this makes it with the app's token when it
+//! is one of them and carries a title, a body and a number only.
 //!
 //! The directory is `<workspace>.state/relay` on the host and
 //! `/run/tehas/relay` in the container, which can write anything there, so
-//! every request is read as hostile:
-//!   req.<pid>/args   the arguments from the verb on, each ended by a NUL
-//!   req.<pid>/body   the file of --body-file/-F, copied by the shim
-//!   req.<pid>/ready  made last: the request is complete
+//! every request is read as hostile. A request holds one named file per
+//! field, in the blueprints port's words:
+//!   req.<pid>/op      `open`, `edit` or `comment`, no newline
+//!   req.<pid>/no      the blueprint's number, 1 to 20 ASCII digits; none for open
+//!   req.<pid>/title   UTF-8, at most 1 MiB
+//!   req.<pid>/body    UTF-8, at most 1 MiB
+//!   req.<pid>/project the project the asker means, when it names one
+//!   req.<pid>/ready   made last, empty: the request is complete
 //!   res.<pid>/out, err, rc, then done   the answer, written here
-//! `<pid>` is one to ten digits; any other name is left alone. Every file is
+//! A name off that closed list refuses the request and names it. `<pid>` is
+//! one to ten digits; any other name is left alone. Every file is
 //! opened relative to a directory opened without following a link, with
 //! O_NOFOLLOW, and read only when it is a regular file of at most 1 MiB, so a
 //! link to a file of the host is never read. The answer directory is made
@@ -24,13 +29,15 @@
 //! the request reaches the site as an argument. The request is removed before
 //! the write, so it is made once.
 //!
-//! Refused, with the reason in the answer and status 1: any verb but the
-//! three, any flag but --title/-t, --body/-b, --body-file/-F and --repo/-R,
-//! naming the flag (labels, assignees, milestones, projects, state, --add-*,
-//! --remove-*, --delete-last, --edit-last among them); a --repo that is not
-//! TEHAS_REPO, and every request when TEHAS_REPO is not `<owner>/<name>`;
-//! anything but one issue number in digits for edit and comment; and a title
-//! or body with a tehas marker in it. A marker is found after this
+//! Refused, with the reason in the answer and status 1, every message
+//! beginning `tehas: the relay`: an op but the three, a name off the closed
+//! list above, a number that is not one of 1 to 20 ASCII digits for edit
+//! and comment or any number for open, a project that is not the cycle's
+//! own, and every request when the cycle's project is not `<owner>/<name>`.
+//! On a read-only instance the write is not made: the ask is answered as
+//! the container's gh answers a refused write, with empty out, one line in
+//! err and status 0. A title or body with a tehas marker in it is refused.
+//! A marker is found after this
 //! normalisation: at every `<!--`, the characters that follow for which
 //! Unicode says white space are skipped, and the next six are compared with
 //! `tehas:` without regard to ASCII case. So `<!--  TEHAS:` is one, wherever
@@ -79,13 +86,13 @@ use tehas_ports::{
     NewBlueprint, Outcome, Sent, WebLink, Within,
 };
 
-/// The most a body file, or the arguments, may hold.
+/// The most one field of a request may hold.
 pub const MAX_BODY: u64 = 1 << 20;
 
 /// The most writes one cycle has run.
 const MAX_WRITES: usize = 50;
 
-pub const MARKER: &str = "gh-shim: the relay refuses text with a tehas marker (<!-- tehas:)";
+pub const MARKER: &str = "tehas: the relay refuses text with a tehas marker (<!-- tehas:)";
 
 /// How often the directory is read.
 const POLL: Duration = Duration::from_millis(500);
@@ -101,18 +108,7 @@ const TOKEN_WAIT: u64 = 60;
 const STALE: Duration = Duration::from_secs(300);
 
 fn no(why: &str) -> String {
-    format!("gh-shim: the relay {why}")
-}
-
-/// The flags the relay takes, by their long name.
-fn long(flag: &str) -> Option<&'static str> {
-    match flag {
-        "--title" | "-t" => Some("--title"),
-        "--body" | "-b" => Some("--body"),
-        "--body-file" | "-F" => Some("--body-file"),
-        "--repo" | "-R" => Some("--repo"),
-        _ => None,
-    }
+    format!("tehas: the relay {why}")
 }
 
 pub fn repo_shaped(repo: &str) -> bool {
@@ -128,15 +124,15 @@ pub fn repo_shaped(repo: &str) -> bool {
 /// and held to the relay's rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
-    /// `gh issue create`.
+    /// `open`: a new blueprint.
     Open { title: String, body: String },
-    /// `gh issue edit`: a title, a body, or both.
+    /// `edit`: a title, a body, or both.
     Edit {
         no: BlueprintNo,
         title: Option<String>,
         body: Option<String>,
     },
-    /// `gh issue comment`.
+    /// `comment`: one comment on a blueprint.
     Comment { no: BlueprintNo, body: String },
 }
 
@@ -159,81 +155,57 @@ impl Ask {
     }
 }
 
-/// The write a request asks, or why it is refused. `args` start at the verb;
-/// `body` is the request's body file.
-pub fn plan(args: &[String], body: Option<&str>, repo: &str) -> Result<Ask, String> {
-    if !repo_shaped(repo) {
+/// A request as read from its directory: its fields, nothing decided yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fields {
+    /// `open`, `edit` or `comment`.
+    pub op: String,
+    /// The blueprint's number, 1 to 20 ASCII digits; none for an open.
+    pub no: Option<String>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    /// The project the asker means, when it names one.
+    pub project: Option<String>,
+}
+
+/// The number every request that needs one takes, and none that does not.
+const ONE_NUMBER: &str = "takes one number in digits, and none for open";
+
+/// The write a request asks, or why it is refused. `project` is the cycle's
+/// own.
+pub fn plan(f: &Fields, project: &str) -> Result<Ask, String> {
+    if !repo_shaped(project) {
         return Err(no(&format!(
-            "has no TEHAS_REPO of the form <owner>/<name> ({repo:?}): it runs nothing"
+            "has no project of the form <owner>/<name> ({project:?}): it runs nothing"
         )));
     }
-    let verb = match args {
-        [issue, verb, ..] if issue == "issue" => verb.as_str(),
-        _ => "",
-    };
-    if !matches!(verb, "create" | "edit" | "comment") {
-        return Err(no("runs issue create, issue edit and issue comment only"));
+    if !matches!(f.op.as_str(), "open" | "edit" | "comment") {
+        return Err(no("asks an op of open, edit and comment only"));
     }
-    let (mut title, mut text, mut file, mut repo_given, mut number) =
-        (None, None, false, None, None);
-    let mut rest = args[2..].iter();
-    while let Some(a) = rest.next() {
-        if a.starts_with('-') && a.len() > 1 {
-            let (name, inline) = match a.split_once('=') {
-                Some((n, v)) if a.starts_with("--") => (n, Some(v.to_string())),
-                _ => (a.as_str(), None),
-            };
-            let Some(flag) = long(name) else {
-                let name = if name.starts_with("--") {
-                    name
-                } else {
-                    &name[..2.min(name.len())]
-                };
-                return Err(no(&format!(
-                    "refuses {name}: an issue write of a cycle takes a title, a body and an issue number only"
-                )));
-            };
-            let Some(value) = inline.or_else(|| rest.next().cloned()) else {
-                return Err(no(&format!("needs a value for {flag}")));
-            };
-            let twice = match flag {
-                "--title" => title.replace(value).is_some(),
-                "--body" => text.replace(value).is_some() || file,
-                "--body-file" => std::mem::replace(&mut file, true) || text.is_some(),
-                _ => repo_given.replace(value).is_some(),
-            };
-            if twice {
-                return Err(no("takes one title, one body and one --repo"));
-            }
-        } else if verb != "create"
-            && number.is_none()
-            && !a.is_empty()
-            && a.len() <= 20
-            && a.bytes().all(|b| b.is_ascii_digit())
+    let issue = match f.no.as_deref() {
+        None if f.op == "open" => None,
+        None => return Err(no(ONE_NUMBER)),
+        Some(n)
+            if f.op != "open"
+                && (1..=20).contains(&n.len())
+                && n.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            number = Some(a.clone());
-        } else {
-            return Err(no(
-                "takes one issue number in digits, and none for issue create",
-            ));
+            Some(
+                n.parse()
+                    .ok()
+                    .and_then(BlueprintNo::new)
+                    .ok_or_else(|| no(ONE_NUMBER))?,
+            )
+        }
+        Some(_) => return Err(no(ONE_NUMBER)),
+    };
+    if let Some(given) = &f.project {
+        if !given.eq_ignore_ascii_case(project) {
+            return Err(no(&format!("writes to {project} only, not {given}")));
         }
     }
-    if verb != "create" && number.is_none() {
-        return Err(no(
-            "takes one issue number in digits, and none for issue create",
-        ));
-    }
-    if let Some(r) = &repo_given {
-        if !r.eq_ignore_ascii_case(repo) {
-            return Err(no(&format!("writes to {repo} only, not {r}")));
-        }
-    }
-    if file && body.is_none() {
-        return Err(no("got no body file for --body-file"));
-    }
-    let input = if file { body.map(String::from) } else { text };
-    let title = title.as_deref().map(posted);
-    let body = input.as_deref().map(posted);
+    let title = f.title.as_deref().map(posted);
+    let body = f.body.as_deref().map(posted);
     // The checks read the text as it will be posted: the mask drops
     // characters, so the text as given is not what goes out.
     let texts = [title.as_deref(), body.as_deref()];
@@ -249,18 +221,13 @@ pub fn plan(args: &[String], body: Option<&str>, repo: &str) -> Result<Ask, Stri
     {
         return Err(no("refuses text that reads as a used approval mark"));
     }
-    let issue = number
-        .and_then(|n| n.parse().ok())
-        .and_then(BlueprintNo::new);
-    match (verb, issue, title, body) {
-        ("create", _, Some(title), Some(body)) => Ok(Ask::Open { title, body }),
-        ("create", ..) => Err(no("needs a title and a body for issue create")),
-        (_, None, ..) => Err(no(
-            "takes one issue number in digits, and none for issue create",
-        )),
+    match (f.op.as_str(), issue, title, body) {
+        ("open", None, Some(title), Some(body)) => Ok(Ask::Open { title, body }),
+        ("open", ..) => Err(no("needs a title and a body for open")),
+        (_, None, ..) => Err(no(ONE_NUMBER)),
         ("comment", Some(no), None, Some(body)) => Ok(Ask::Comment { no, body }),
-        ("comment", ..) => Err(no("takes a body and no title for issue comment")),
-        (_, Some(_), None, None) => Err(no("needs a title or a body for issue edit")),
+        ("comment", ..) => Err(no("takes a body and no title for comment")),
+        (_, Some(_), None, None) => Err(no("needs a title or a body for edit")),
         (_, Some(no), title, body) => Ok(Ask::Edit { no, title, body }),
     }
 }
@@ -485,14 +452,9 @@ pub fn answer_left(dir: &Path) {
     }
 }
 
-/// A request read and removed: its arguments and body, each or why not.
-/// None when it is not complete or could not be removed.
-struct Taken {
-    args: Result<Vec<String>, String>,
-    body: Result<Option<String>, String>,
-}
-
-fn take(dir: &Path, top: &OwnedFd, pid: &str) -> Option<Taken> {
+/// A request read and removed: its fields, or why it is refused. None when
+/// it is not complete or could not be removed.
+fn take(dir: &Path, top: &OwnedFd, pid: &str) -> Option<Result<Fields, String>> {
     let name = format!("req.{pid}");
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let Ok(req) = rustix::fs::openat(top, &name, flags, Mode::empty()) else {
@@ -504,44 +466,88 @@ fn take(dir: &Path, top: &OwnedFd, pid: &str) -> Option<Taken> {
         Ok(Some(_)) => {}
         _ => return None,
     }
-    let args = regular(&req, "args", MAX_BODY).and_then(|a| {
-        let a = a.unwrap_or_default();
-        let a = String::from_utf8(a).map_err(|_| no("takes arguments of UTF-8 text"))?;
-        let Some(a) = a.strip_suffix('\0').or(a.is_empty().then_some("")) else {
-            return Err(no("takes arguments each ended by a NUL"));
-        };
-        Ok(a.split('\0').map(String::from).collect::<Vec<_>>())
-    });
-    let body = regular(&req, "body", MAX_BODY).and_then(|b| {
-        b.map(|b| String::from_utf8(b).map_err(|_| no("takes a body of UTF-8 text")))
-            .transpose()
-    });
-    // A request that names a kind is no issue write, whatever else it holds.
-    let args = match regular(&req, "kind", 0) {
-        Ok(None) => args,
-        _ => Err(no("takes issue writes only")),
-    };
+    let fields = read_fields(&req);
     drop(req);
     if std::fs::remove_dir_all(dir.join(&name)).is_err() {
         // Not run: it could be taken again.
         answer(dir, top, pid, "", &no("could not take the request"), 1);
         return None;
     }
-    Some(Taken { args, body })
+    Some(fields)
 }
 
-/// An issue write: planned, held to the cycle's scope, run and answered.
+/// The named files of a request, read under the size caps. A name off the
+/// closed list is the refusal, and it names that name.
+fn read_fields(req: &OwnedFd) -> Result<Fields, String> {
+    if let Some(off) = stray_name(req)? {
+        return Err(no(&format!(
+            "takes the files op, no, title, body, project and ready only, not {off}"
+        )));
+    }
+    let field = |name: &str| -> Result<Option<String>, String> {
+        regular(req, name, MAX_BODY).and_then(|d| {
+            d.map(|d| {
+                String::from_utf8(d).map_err(|_| no(&format!("takes a {name} of UTF-8 text")))
+            })
+            .transpose()
+        })
+    };
+    Ok(Fields {
+        op: field("op")?.unwrap_or_default(),
+        no: field("no")?,
+        title: field("title")?,
+        body: field("body")?,
+        project: field("project")?,
+    })
+}
+
+/// A name in the request directory that is off the closed list, if it holds
+/// one. The listing reads the opened directory itself, never its name: a
+/// name of the container's could otherwise stand for a directory of the host.
+fn stray_name(req: &OwnedFd) -> Result<Option<String>, String> {
+    let known = |name: &str| matches!(name, "op" | "no" | "title" | "body" | "project" | "ready");
+    let mut buf = Vec::with_capacity(8192);
+    loop {
+        // RawDir does not grow its buffer: INVAL says the entry that did not
+        // fit, and the new listing goes on where this one ended.
+        let grow = {
+            let mut iter = rustix::fs::RawDir::new(req, buf.spare_capacity_mut());
+            let mut grow = false;
+            while let Some(entry) = iter.next() {
+                match entry {
+                    Ok(e) => {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if name != "." && name != ".." && !known(&name) {
+                            return Ok(Some(name));
+                        }
+                    }
+                    Err(rustix::io::Errno::INVAL) => {
+                        grow = true;
+                        break;
+                    }
+                    Err(_) => return Err(no("could not read the request")),
+                }
+            }
+            grow
+        };
+        if !grow {
+            return Ok(None);
+        }
+        buf = Vec::with_capacity(buf.capacity() * 2);
+    }
+}
+
+/// A blueprint write: planned, held to the cycle's scope, run and answered.
 fn write_request(
     dir: &Path,
     top: &OwnedFd,
     pid: &str,
-    taken: Taken,
+    taken: Result<Fields, String>,
     repo: &str,
     via: &Via,
     scope: &mut Scope,
 ) {
-    let Taken { args, body } = taken;
-    let ran = args.and_then(|a| answer_request(&a, body?.as_deref(), repo, via, scope));
+    let ran = taken.and_then(|f| answer_request(&f, repo, via, scope));
     match ran {
         Ok((out, err, rc)) => answer(dir, top, pid, &out, &err, rc),
         Err(why) => {
@@ -554,14 +560,18 @@ fn write_request(
 /// One request of a cycle, planned, held to its scope and made: the output,
 /// error stream and status gh's would have, or why it is refused.
 fn answer_request(
-    args: &[String],
-    body: Option<&str>,
-    repo: &str,
+    fields: &Fields,
+    project: &str,
     via: &Via,
     scope: &mut Scope,
 ) -> Result<(String, String, i32), String> {
-    let ask = plan(args, body, repo)?;
+    let ask = plan(fields, project)?;
     scope.permits(&ask)?;
+    // On a read-only instance nothing is written to the forge: the ask is
+    // answered as the container's gh answers a write it refused.
+    if tehas_core::read_only::refuse(&format!("{} a blueprint of {project}", ask.verb())) {
+        return Ok((String::new(), no("read-only: nothing was written"), 0));
+    }
     scope.run += 1;
     // On the adapter branch the operator's site answers the handle and
     // never asks for the runner: no host token is asked for it.
@@ -752,7 +762,7 @@ fn regular(dir: &OwnedFd, name: &str, max: u64) -> Result<Option<Vec<u8>>, Strin
         return Err(no("could not read the request"));
     }
     if data.len() as u64 > max {
-        return Err(no("takes a body and arguments of at most 1 MiB"));
+        return Err(no("takes fields of at most 1 MiB"));
     }
     Ok(Some(data))
 }
@@ -939,12 +949,18 @@ mod tests {
 
     const REPO: &str = "acme/widget";
 
-    fn args(line: &[&str]) -> Vec<String> {
-        line.iter().map(|s| s.to_string()).collect()
+    fn fields(op: &str, no: Option<&str>, title: Option<&str>, body: Option<&str>) -> Fields {
+        Fields {
+            op: op.to_string(),
+            no: no.map(String::from),
+            title: title.map(String::from),
+            body: body.map(String::from),
+            project: None,
+        }
     }
 
-    fn refused(line: &[&str], body: Option<&str>) -> String {
-        plan(&args(line), body, REPO).expect_err("refused")
+    fn refused(f: &Fields) -> String {
+        plan(f, REPO).expect_err("refused")
     }
 
     fn no(n: u64) -> BlueprintNo {
@@ -956,18 +972,10 @@ mod tests {
     }
 
     #[test]
-    fn create_with_title_and_body_is_an_open() {
+    fn open_with_title_and_body_is_an_open() {
         assert_eq!(
             plan(
-                &args(&[
-                    "issue",
-                    "create",
-                    "--title",
-                    "A bug",
-                    "--body",
-                    "It breaks."
-                ]),
-                None,
+                &fields("open", None, Some("A bug"), Some("It breaks.")),
                 REPO
             ),
             Ok(Ask::Open {
@@ -978,13 +986,9 @@ mod tests {
     }
 
     #[test]
-    fn the_three_verbs_and_their_flags_in_every_spelling_are_planned() {
+    fn the_three_ops_and_their_fields_are_planned() {
         assert_eq!(
-            plan(
-                &args(&["issue", "comment", "3", "-b", "hi", "-R", REPO]),
-                None,
-                REPO
-            ),
+            plan(&fields("comment", Some("3"), None, Some("hi")), REPO),
             Ok(Ask::Comment {
                 no: no(3),
                 body: "hi".to_string()
@@ -992,8 +996,7 @@ mod tests {
         );
         assert_eq!(
             plan(
-                &args(&["issue", "edit", "--body-file=/tmp/b.md", "12", "-t", "New"]),
-                Some("the text"),
+                &fields("edit", Some("12"), Some("New"), Some("the text")),
                 REPO
             ),
             Ok(Ask::Edit {
@@ -1003,62 +1006,66 @@ mod tests {
             })
         );
         assert_eq!(
-            plan(
-                &args(&[
-                    "issue",
-                    "create",
-                    "-t",
-                    "T",
-                    "-F",
-                    "-",
-                    "--repo=acme/widget"
-                ]),
-                Some(""),
-                REPO
-            ),
+            plan(&fields("open", None, Some("T"), Some("")), REPO),
             Ok(Ask::Open {
                 title: "T".to_string(),
                 body: String::new()
             })
         );
         assert_eq!(
-            plan(&args(&["issue", "edit", "3", "-t", "T"]), None, REPO),
+            plan(&fields("edit", Some("3"), Some("T"), None), REPO),
             Ok(Ask::Edit {
                 no: no(3),
                 title: text("T"),
                 body: None
             })
         );
+        // The asker's own project, given in the cycle's own shape, is no bar.
+        assert_eq!(
+            plan(
+                &Fields {
+                    project: Some("ACME/Widget".to_string()),
+                    ..fields("comment", Some("3"), None, Some("hi"))
+                },
+                REPO
+            ),
+            Ok(Ask::Comment {
+                no: no(3),
+                body: "hi".to_string()
+            })
+        );
     }
 
     #[test]
     fn a_write_missing_its_text_is_refused() {
-        for (line, why) in [
-            (&["issue", "create", "-t", "T"][..], "a title and a body"),
-            (&["issue", "create", "-b", "B"], "a title and a body"),
-            (&["issue", "comment", "3"], "a body and no title"),
+        for (f, why) in [
+            (fields("open", None, Some("T"), None), "a title and a body"),
+            (fields("open", None, None, Some("B")), "a title and a body"),
             (
-                &["issue", "comment", "3", "-t", "T", "-b", "B"],
+                fields("comment", Some("3"), None, None),
                 "a body and no title",
             ),
-            (&["issue", "edit", "3"], "a title or a body"),
-            (&["issue", "edit", "0", "-t", "T"], "one issue number"),
             (
-                &["issue", "edit", "99999999999999999999", "-t", "T"],
-                "one issue number",
+                fields("comment", Some("3"), Some("T"), Some("B")),
+                "a body and no title",
+            ),
+            (fields("edit", Some("3"), None, None), "a title or a body"),
+            (fields("edit", Some("0"), Some("T"), None), "one number"),
+            (
+                fields("edit", Some("99999999999999999999"), Some("T"), None),
+                "one number",
             ),
         ] {
-            let got = refused(line, None);
-            assert!(got.contains(why), "{line:?}: {got}");
+            let got = refused(&f);
+            assert!(got.contains(why), "{f:?}: {got}");
         }
     }
 
     #[test]
-    fn a_value_that_looks_like_a_flag_stays_a_value() {
+    fn a_field_value_that_looks_like_an_option_stays_a_value() {
         assert_eq!(
             plan(
-                &args(&["issue", "comment", "3", "--body", "--add-label=tehas:ready"]),
-                None,
+                &fields("comment", Some("3"), None, Some("--add-label=tehas:ready")),
                 REPO
             ),
             Ok(Ask::Comment {
@@ -1067,11 +1074,7 @@ mod tests {
             })
         );
         assert_eq!(
-            plan(
-                &args(&["issue", "create", "-t", "--label", "-b", "x"]),
-                None,
-                REPO
-            ),
+            plan(&fields("open", None, Some("--label"), Some("x")), REPO),
             Ok(Ask::Open {
                 title: "--label".to_string(),
                 body: "x".to_string()
@@ -1080,13 +1083,9 @@ mod tests {
     }
 
     #[test]
-    fn a_body_from_a_file_or_a_flag_is_kept_whole() {
+    fn a_title_and_a_body_are_kept_whole() {
         let big = "x".repeat(200 * 1024);
-        let ask = plan(
-            &args(&["issue", "comment", "3", "--body", &big]),
-            None,
-            REPO,
-        );
+        let ask = plan(&fields("comment", Some("3"), None, Some(&big)), REPO);
         assert_eq!(
             ask,
             Ok(Ask::Comment {
@@ -1094,13 +1093,8 @@ mod tests {
                 body: big
             })
         );
-        let ask = plan(
-            &args(&["issue", "edit", "3", "-F", "f"]),
-            Some("from file"),
-            REPO,
-        );
         assert_eq!(
-            ask,
+            plan(&fields("edit", Some("3"), None, Some("from file")), REPO),
             Ok(Ask::Edit {
                 no: no(3),
                 title: None,
@@ -1113,15 +1107,15 @@ mod tests {
     fn a_title_and_a_body_are_posted_masked_and_notify_nobody() {
         let token = format!("ghp_{}", "A".repeat(36));
         let ask = plan(
-            &args(&[
-                "issue",
-                "create",
-                "--title",
-                &format!("token {token} for @alice"),
-                "--body",
-                &format!("key AKIA{} and GH_TOKEN=abc ask @bob", "B".repeat(16)),
-            ]),
-            None,
+            &fields(
+                "open",
+                None,
+                Some(&format!("token {token} for @alice")),
+                Some(&format!(
+                    "key AKIA{} and GH_TOKEN=abc ask @bob",
+                    "B".repeat(16)
+                )),
+            ),
             REPO,
         );
         assert_eq!(
@@ -1131,13 +1125,16 @@ mod tests {
                 body: "key AKIA*** and GH_TOKEN=*** ask @\u{200b}bob".to_string()
             })
         );
-        let ask = plan(
-            &args(&["issue", "comment", "3", "-F", "f"]),
-            Some("mail a@b.example, @ alone, xoxb-1234567890ab"),
-            REPO,
-        );
         assert_eq!(
-            ask,
+            plan(
+                &fields(
+                    "comment",
+                    Some("3"),
+                    None,
+                    Some("mail a@b.example, @ alone, xoxb-1234567890ab"),
+                ),
+                REPO
+            ),
             Ok(Ask::Comment {
                 no: no(3),
                 body: "mail a@\u{200b}b.example, @ alone, xoxb-***".to_string()
@@ -1146,32 +1143,32 @@ mod tests {
     }
 
     #[test]
-    fn without_a_repository_every_request_is_refused() {
-        for repo in ["", "widget", "acme/", "/widget", "acme/widget/x", "a b/c"] {
-            let why = plan(&args(&["issue", "comment", "3", "--body", "x"]), None, repo)
-                .expect_err("refused");
-            assert!(why.contains("TEHAS_REPO"), "{repo:?}: {why}");
+    fn without_a_project_every_request_is_refused() {
+        for project in ["", "widget", "acme/", "/widget", "acme/widget/x", "a b/c"] {
+            let why =
+                plan(&fields("comment", Some("3"), None, Some("x")), project).expect_err("refused");
+            assert!(why.contains("project"), "{project:?}: {why}");
         }
     }
 
-    fn planned(line: &[&str]) -> Ask {
-        plan(&args(line), None, REPO).unwrap()
+    fn planned(f: &Fields) -> Ask {
+        plan(f, REPO).unwrap()
     }
 
     #[test]
     fn a_comment_goes_on_the_cycles_issue_or_one_it_created() {
         let mut scope = Scope::new(3);
         assert_eq!(
-            scope.permits(&planned(&["issue", "comment", "3", "-b", "x"])),
+            scope.permits(&planned(&fields("comment", Some("3"), None, Some("x")))),
             Ok(())
         );
         let why = scope
-            .permits(&planned(&["issue", "comment", "4", "-b", "x"]))
+            .permits(&planned(&fields("comment", Some("4"), None, Some("x"))))
             .unwrap_err();
         assert!(why.contains("#3") && why.contains("created"), "{why}");
         scope.created.insert(4);
         assert_eq!(
-            scope.permits(&planned(&["issue", "comment", "4", "-b", "x"])),
+            scope.permits(&planned(&fields("comment", Some("4"), None, Some("x")))),
             Ok(())
         );
     }
@@ -1181,7 +1178,7 @@ mod tests {
         let mut scope = Scope::new(3);
         for n in ["3", "4"] {
             let why = scope
-                .permits(&planned(&["issue", "edit", n, "-t", "x"]))
+                .permits(&planned(&fields("edit", Some(n), Some("x"), None)))
                 .unwrap_err();
             assert!(
                 why.contains("edits only issues this cycle created"),
@@ -1189,16 +1186,16 @@ mod tests {
             );
         }
         assert_eq!(
-            scope.permits(&planned(&["issue", "create", "-t", "x", "-b", "y"])),
+            scope.permits(&planned(&fields("open", None, Some("x"), Some("y")))),
             Ok(())
         );
         scope.created.insert(4);
         assert_eq!(
-            scope.permits(&planned(&["issue", "edit", "4", "-t", "x"])),
+            scope.permits(&planned(&fields("edit", Some("4"), Some("x"), None))),
             Ok(())
         );
         assert!(scope
-            .permits(&planned(&["issue", "edit", "3", "-t", "x"]))
+            .permits(&planned(&fields("edit", Some("3"), Some("x"), None)))
             .is_err());
     }
 
@@ -1207,157 +1204,79 @@ mod tests {
         let mut scope = Scope::new(3);
         scope.run = MAX_WRITES - 1;
         assert_eq!(
-            scope.permits(&planned(&["issue", "comment", "3", "-b", "x"])),
+            scope.permits(&planned(&fields("comment", Some("3"), None, Some("x")))),
             Ok(())
         );
         scope.run = MAX_WRITES;
         let why = scope
-            .permits(&planned(&["issue", "comment", "3", "-b", "x"]))
+            .permits(&planned(&fields("comment", Some("3"), None, Some("x"))))
             .unwrap_err();
         assert!(why.contains("50"), "{why}");
     }
 
     #[test]
-    fn labels_are_refused() {
-        assert!(refused(&["issue", "edit", "3", "--label", "x"], None).contains("--label"));
-        assert!(refused(&["issue", "edit", "3", "--add-label", "x"], None).contains("--add-label"));
-        assert!(refused(&["issue", "edit", "3", "--add-label=x"], None).contains("--add-label"));
-        assert!(
-            refused(&["issue", "create", "-t", "a", "-b", "b", "-l", "x"], None).contains("-l")
-        );
-        assert!(refused(&["issue", "create", "-t", "a", "-b", "b", "-lx"], None).contains("-l"));
-    }
-
-    #[test]
-    fn every_other_flag_is_refused_by_name() {
-        for flag in [
-            "--assignee",
-            "--add-assignee",
-            "--remove-assignee",
-            "--milestone",
-            "--remove-milestone",
-            "--project",
-            "--add-project",
-            "--remove-label",
-            "--state",
-            "--delete-last",
-            "--edit-last",
-            "--web",
-            "--editor",
-            "--template",
-            "--recover",
-            "-a",
-            "-m",
-            "-p",
-            "-w",
-            "-e",
-            "--",
+    fn only_three_ops_are_relayed() {
+        for op in [
+            "close",
+            "reopen",
+            "delete",
+            "transfer",
+            "lock",
+            "pin",
+            "develop",
+            "pr-comment",
+            "issue",
+            "vipune",
+            "",
         ] {
-            let why = refused(&["issue", "comment", "3", flag, "x"], None);
-            assert!(why.contains(flag), "{flag}: {why}");
+            let why = refused(&fields(op, Some("3"), None, Some("x")));
+            assert!(why.starts_with("tehas: the relay"), "{op:?}: {why}");
         }
     }
 
     #[test]
-    fn only_three_verbs_are_relayed() {
-        for line in [
-            &["issue", "close", "3"][..],
-            &["issue", "reopen", "3"],
-            &["issue", "delete", "3"],
-            &["issue", "transfer", "3", "x/y"],
-            &["issue", "lock", "3"],
-            &["issue", "pin", "3"],
-            &["issue", "develop", "3"],
-            &["pr", "comment", "3", "--body", "x"],
-            &["label", "create", "x"],
-            &["api", "repos/acme/widget/issues/3/labels"],
-            &["issue"],
-            &[],
+    fn another_project_is_refused() {
+        for other in ["other/widget", "acme/widget2", "github.com/acme/widget", ""] {
+            let why = refused(&Fields {
+                project: Some(other.to_string()),
+                ..fields("comment", Some("3"), None, Some("x"))
+            });
+            assert!(why.contains(REPO), "{other}: {why}");
+            assert!(why.contains(other), "{other}: {why}");
+        }
+    }
+
+    #[test]
+    fn the_number_is_one_number_in_digits() {
+        for f in [
+            fields("comment", None, None, Some("x")),
+            fields("comment", Some(""), None, Some("x")),
+            fields("comment", Some("#3"), None, Some("x")),
+            fields("comment", Some("3a"), None, Some("x")),
+            fields("comment", Some(" 3"), None, Some("x")),
+            fields("comment", Some("000000000000000000000"), None, Some("x")),
+            fields("edit", Some("#3"), Some("x"), None),
+            fields("open", Some("3"), Some("x"), Some("y")),
         ] {
-            let why = plan(&args(line), None, REPO).expect_err("refused");
-            assert!(why.starts_with("gh-shim: the relay"), "{line:?}: {why}");
+            let why = plan(&f, REPO).expect_err("refused");
+            assert!(why.starts_with("tehas: the relay"), "{f:?}: {why}");
+            assert!(why.contains("number"), "{f:?}: {why}");
         }
-    }
-
-    #[test]
-    fn another_repo_is_refused() {
-        for repo in ["other/widget", "acme/widget2", "github.com/acme/widget", ""] {
-            let why = refused(
-                &["issue", "comment", "3", "--body", "x", "--repo", repo],
-                None,
-            );
-            assert!(why.contains(REPO), "{repo}: {why}");
-        }
-        let why = refused(
-            &["issue", "comment", "3", "--body", "x", "-R", "other/widget"],
-            None,
-        );
-        assert!(why.contains("other/widget"), "{why}");
-    }
-
-    #[test]
-    fn the_issue_is_one_number_in_digits() {
-        for line in [
-            &["issue", "comment", "--body", "x"][..],
-            &["issue", "comment", "3", "4", "--body", "x"],
-            &[
-                "issue",
-                "comment",
-                "https://github.com/other/widget/issues/3",
-                "--body",
-                "x",
-            ],
-            &["issue", "edit", "#3", "--title", "x"],
-            &["issue", "create", "3", "--title", "x", "--body", "y"],
-        ] {
-            let why = plan(&args(line), None, REPO).expect_err("refused");
-            assert!(why.starts_with("gh-shim: the relay"), "{line:?}: {why}");
-        }
-    }
-
-    #[test]
-    fn a_flag_given_twice_or_without_a_value_is_refused() {
-        assert!(plan(
-            &args(&["issue", "comment", "3", "--body", "a", "--body", "b"]),
-            None,
-            REPO
-        )
-        .is_err());
-        assert!(plan(
-            &args(&["issue", "comment", "3", "--body", "a", "-F", "f"]),
-            Some("b"),
-            REPO
-        )
-        .is_err());
-        assert!(plan(&args(&["issue", "comment", "3", "--body"]), None, REPO).is_err());
-        // A body file the shim did not copy.
-        assert!(plan(&args(&["issue", "comment", "3", "-F", "f"]), None, REPO).is_err());
     }
 
     #[test]
     fn a_text_that_reads_as_a_used_approval_mark_is_refused() {
         let mark = tehas_core::approval::used_mark_text("2501240001");
         let refused = Err(super::no("refuses text that reads as a used approval mark"));
-        for (argv, file) in [
-            (vec!["issue", "comment", "3", "--body", mark.as_str()], None),
-            (
-                vec!["issue", "comment", "3", "--body-file", "b"],
-                Some(mark.as_str()),
-            ),
-            (
-                vec!["issue", "create", "--title", mark.as_str(), "--body", "b"],
-                None,
-            ),
+        for f in [
+            fields("comment", Some("3"), None, Some(&mark)),
+            fields("open", None, Some(&mark), Some("b")),
         ] {
-            assert_eq!(plan(&args(&argv), file, REPO), refused, "{argv:?}");
+            assert_eq!(plan(&f, REPO), refused, "{f:?}");
         }
         let led = format!("\n  {mark}");
         assert_eq!(
-            plan(
-                &args(&["issue", "comment", "3", "--body", &led]),
-                None,
-                REPO
-            ),
+            plan(&fields("comment", Some("3"), None, Some(&led)), REPO),
             refused
         );
         // A character the posted text drops gets no mark past the check.
@@ -1367,32 +1286,19 @@ mod tests {
             mark.replacen("approval", "appr\u{2060}oval", 1),
         ] {
             assert_eq!(
-                plan(
-                    &args(&["issue", "comment", "3", "--body", &hidden]),
-                    None,
-                    REPO
-                ),
+                plan(&fields("comment", Some("3"), None, Some(&hidden)), REPO),
                 refused,
                 "{hidden:?}"
             );
             assert_eq!(
-                plan(
-                    &args(&["issue", "create", "--title", &hidden, "--body", "b"]),
-                    None,
-                    REPO
-                ),
+                plan(&fields("open", None, Some(&hidden), Some("b")), REPO),
                 refused,
                 "{hidden:?}"
             );
         }
         // The words inside other text are no mark, and go through.
         let quoted = format!("Note: {mark}");
-        assert!(plan(
-            &args(&["issue", "comment", "3", "--body", &quoted]),
-            None,
-            REPO
-        )
-        .is_ok());
+        assert!(plan(&fields("comment", Some("3"), None, Some(&quoted)), REPO).is_ok());
     }
 
     /// A marker of another item, as a cycle could write one.
@@ -1408,20 +1314,12 @@ mod tests {
         ] {
             let body = body.as_str();
             assert_eq!(
-                plan(
-                    &args(&["issue", "comment", "3", "--body", body]),
-                    None,
-                    REPO
-                ),
+                plan(&fields("comment", Some("3"), None, Some(body)), REPO),
                 Err(marker.clone()),
                 "{body:?}"
             );
             assert_eq!(
-                plan(
-                    &args(&["issue", "create", "--title", body, "--body", "b"]),
-                    None,
-                    REPO
-                ),
+                plan(&fields("open", None, Some(body), Some("b")), REPO),
                 Err(marker.clone()),
                 "{body:?}"
             );
@@ -1433,32 +1331,12 @@ mod tests {
         let body = &format!("text\n```\n{MARKED}\n```");
         let marker = MARKER.to_string();
         assert_eq!(
-            plan(
-                &args(&["issue", "comment", "3", "--body-file", "b"]),
-                Some(body),
-                REPO
-            ),
+            plan(&fields("comment", Some("3"), None, Some(body)), REPO),
             Err(marker.clone())
         );
         assert_eq!(
             plan(
-                &args(&["issue", "comment", "3", "--body", body]),
-                None,
-                REPO
-            ),
-            Err(marker.clone())
-        );
-        assert_eq!(
-            plan(
-                &args(&[
-                    "issue",
-                    "create",
-                    "--title",
-                    "<!-- tehas:x -->",
-                    "--body",
-                    "b"
-                ]),
-                None,
+                &fields("open", None, Some("<!-- tehas:x -->"), Some("b")),
                 REPO
             ),
             Err(marker.clone())
@@ -1472,11 +1350,7 @@ mod tests {
             "<!--\u{a0}tehas:x -->",
         ] {
             assert_eq!(
-                plan(
-                    &args(&["issue", "comment", "3", "--body", text]),
-                    None,
-                    REPO
-                ),
+                plan(&fields("comment", Some("3"), None, Some(text)), REPO),
                 Err(marker.clone()),
                 "{text:?}"
             );
@@ -1484,12 +1358,7 @@ mod tests {
         // Text that only looks near a marker passes.
         for text in ["<!-- not tehas: -->", "tehas: <!-- x -->", "<!-- tehas -->"] {
             assert!(
-                plan(
-                    &args(&["issue", "comment", "3", "--body", text]),
-                    None,
-                    REPO
-                )
-                .is_ok(),
+                plan(&fields("comment", Some("3"), None, Some(text)), REPO).is_ok(),
                 "{text:?}"
             );
         }
@@ -1533,19 +1402,19 @@ mod tests {
         }
     }
 
-    fn request(relay: &Path, pid: &str, args: &[&str], body: Option<&str>) {
+    /// A request directory of the named files, with `ready` made last.
+    fn request(relay: &Path, pid: &str, files: &[(&str, &str)]) {
         let req = relay.join(format!("req.{pid}"));
         fs::create_dir(&req).unwrap();
-        let mut a = Vec::new();
-        for w in args {
-            a.extend_from_slice(w.as_bytes());
-            a.push(0);
-        }
-        fs::write(req.join("args"), a).unwrap();
-        if let Some(b) = body {
-            fs::write(req.join("body"), b).unwrap();
+        for (name, text) in files {
+            fs::write(req.join(name), text).unwrap();
         }
         fs::write(req.join("ready"), "").unwrap();
+    }
+
+    /// The files of a comment on `no` with `body`.
+    fn comment_files<'a>(no: &'a str, body: &'a str) -> [(&'static str, &'a str); 3] {
+        [("op", "comment"), ("no", no), ("body", body)]
     }
 
     fn wait_done(relay: &Path, pid: &str) -> bool {
@@ -1596,12 +1465,7 @@ mod tests {
         let d = TestDir::new("relay-serve");
         let w = world();
         let (relay, stop, t) = served(&d, &w);
-        request(
-            &relay,
-            "42",
-            &["issue", "comment", "3", "--body", "hi"],
-            None,
-        );
+        request(&relay, "42", &comment_files("3", "hi"));
         assert!(wait_done(&relay, "42"));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
@@ -1623,39 +1487,50 @@ mod tests {
     }
 
     #[test]
-    fn a_request_that_names_a_kind_is_refused_and_runs_nothing() {
-        let d = TestDir::new("relay-kind");
+    fn a_request_holding_a_name_off_the_closed_list_is_refused_and_names_it() {
+        let d = TestDir::new("relay-closed-list");
         let w = world();
         let (relay, stop, t) = served(&d, &w);
-        let args = ["issue", "comment", "3", "--body", "hi"];
-        for (pid, kind) in [("6", "vipune\n"), ("7", "")] {
+        for (pid, off) in [("6", "kind"), ("7", "vipune"), ("8", "labels")] {
             let req = relay.join(format!("req.{pid}"));
             fs::create_dir(&req).unwrap();
-            fs::write(req.join("args"), args.join("\0") + "\0").unwrap();
-            fs::write(req.join("kind"), kind).unwrap();
+            for (name, text) in comment_files("3", "hi") {
+                fs::write(req.join(name), text).unwrap();
+            }
+            fs::write(req.join(off), "anything").unwrap();
             fs::write(req.join("ready"), "").unwrap();
-            assert!(wait_done(&relay, pid));
+            assert!(wait_done(&relay, pid), "{pid}");
             assert_eq!(read(relay.join(format!("res.{pid}/rc"))), "1\n");
+            let err = read(relay.join(format!("res.{pid}/err")));
             assert!(
-                read(relay.join(format!("res.{pid}/err"))).contains("takes issue writes only"),
-                "{pid}"
+                err.contains(off) && err.contains("takes the files"),
+                "{pid}: {err}"
             );
+            assert!(!relay.join(format!("req.{pid}")).exists());
         }
+        // A request with no op names nothing to run, and runs nothing.
+        request(&relay, "9", &[("no", "3"), ("body", "hi")]);
+        assert!(wait_done(&relay, "9"));
+        assert_eq!(read(relay.join("res.9/rc")), "1\n");
+        assert!(read(relay.join("res.9/err")).contains("asks an op"));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
         assert_eq!(wrote(&w), vec![]);
     }
 
     #[test]
-    fn serve_takes_a_body_file() {
+    fn serve_takes_the_body_from_its_own_file() {
         let d = TestDir::new("relay-body");
         let w = world();
         let (relay, stop, t) = served(&d, &w);
         request(
             &relay,
             "7",
-            &["issue", "comment", "3", "--body-file", "/x/b.md"],
-            Some("line one\nline two\n"),
+            &[
+                ("op", "comment"),
+                ("no", "3"),
+                ("body", "line one\nline two\n"),
+            ],
         );
         assert!(wait_done(&relay, "7"));
         stop.store(true, Ordering::SeqCst);
@@ -1679,14 +1554,13 @@ mod tests {
         request(
             &relay,
             "8",
-            &["issue", "edit", "3", "--add-label", "tehas:ready"],
-            None,
+            &[("op", "close"), ("no", "3"), ("body", "tehas:ready")],
         );
         assert!(wait_done(&relay, "8"));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
         assert_eq!(read(relay.join("res.8/rc")), "1\n");
-        assert!(read(relay.join("res.8/err")).contains("--add-label"));
+        assert!(read(relay.join("res.8/err")).contains("asks an op"));
         assert_eq!(wrote(&w), vec![]);
     }
 
@@ -1700,40 +1574,39 @@ mod tests {
         // A body that names a file of the host.
         let req = relay.join("req.9");
         fs::create_dir(&req).unwrap();
-        fs::write(req.join("args"), "issue\0comment\x003\0-F\0b\0").unwrap();
+        fs::write(req.join("op"), "comment").unwrap();
+        fs::write(req.join("no"), "3").unwrap();
         std::os::unix::fs::symlink(&secret, req.join("body")).unwrap();
         fs::write(req.join("ready"), "").unwrap();
-        // A body over the bound.
+        // A body over the bound, and a title over it.
+        let big = "x".repeat(MAX_BODY as usize + 1);
         request(
             &relay,
             "10",
-            &["issue", "comment", "3", "-F", "b"],
-            Some(&"x".repeat(MAX_BODY as usize + 1)),
+            &[("op", "comment"), ("no", "3"), ("body", big.as_str())],
         );
         // A request directory that is a link to another directory.
         let elsewhere = d.join("elsewhere");
         fs::create_dir(&elsewhere).unwrap();
-        fs::write(elsewhere.join("args"), "issue\0comment\x003\0--body\0x\0").unwrap();
+        fs::write(elsewhere.join("op"), "comment").unwrap();
+        fs::write(elsewhere.join("no"), "3").unwrap();
+        fs::write(elsewhere.join("body"), "x").unwrap();
         fs::write(elsewhere.join("ready"), "").unwrap();
         std::os::unix::fs::symlink(&elsewhere, relay.join("req.11")).unwrap();
         // An answer directory the container made in advance, as a link.
         let trap = d.join("trap");
         fs::create_dir(&trap).unwrap();
         std::os::unix::fs::symlink(&trap, relay.join("res.12")).unwrap();
+        request(&relay, "12", &comment_files("3", "x"));
+        // A title over the bound.
         request(
             &relay,
-            "12",
-            &["issue", "comment", "3", "--body", "x"],
-            None,
+            "13",
+            &[("op", "edit"), ("no", "3"), ("title", big.as_str())],
         );
         // A name that is no process id.
-        request(
-            &relay,
-            "x1",
-            &["issue", "comment", "3", "--body", "x"],
-            None,
-        );
-        for pid in ["9", "10", "12"] {
+        request(&relay, "x1", &comment_files("3", "x"));
+        for pid in ["9", "10", "12", "13"] {
             assert!(wait_done(&relay, pid), "{pid}");
         }
         std::thread::sleep(Duration::from_millis(800));
@@ -1742,11 +1615,14 @@ mod tests {
         assert_eq!(read(relay.join("res.9/rc")), "1\n");
         assert_eq!(read(relay.join("res.10/rc")), "1\n");
         assert!(read(relay.join("res.10/err")).contains("1 MiB"));
+        assert_eq!(read(relay.join("res.13/rc")), "1\n");
+        assert!(read(relay.join("res.13/err")).contains("1 MiB"));
         assert_eq!(read(relay.join("res.12/rc")), "0\n");
         assert!(fs::symlink_metadata(relay.join("res.12")).unwrap().is_dir());
         assert_eq!(fs::read_dir(&trap).unwrap().count(), 0);
         assert!(!relay.join("res.11").exists());
-        assert!(elsewhere.join("args").exists());
+        assert_eq!(fs::read(elsewhere.join("op")).unwrap(), b"comment");
+        assert!(elsewhere.join("ready").exists());
         assert!(!relay.join("res.x1").exists());
         assert!(relay.join("req.x1").exists());
         // Request 12 alone was written, and nothing of the host's file.
@@ -1765,18 +1641,18 @@ mod tests {
         let d = TestDir::new("relay-scope");
         let w = world();
         let (relay, stop, t) = served(&d, &w);
-        let ask = |pid: &str, line: &[&str]| {
-            request(&relay, pid, line, None);
+        let ask = |pid: &str, files: &[(&str, &str)]| {
+            request(&relay, pid, files);
             assert!(wait_done(&relay, pid), "{pid}");
         };
-        ask("1", &["issue", "edit", "3", "--title", "x"]);
-        ask("2", &["issue", "edit", "99", "--title", "x"]);
-        ask("3", &["issue", "comment", "99", "--body", "x"]);
-        ask("4", &["issue", "create", "--title", "t", "--body", "b"]);
+        ask("1", &[("op", "edit"), ("no", "3"), ("title", "x")]);
+        ask("2", &[("op", "edit"), ("no", "99"), ("title", "x")]);
+        ask("3", &comment_files("99", "x"));
+        ask("4", &[("op", "open"), ("title", "t"), ("body", "b")]);
         let made = read(relay.join("res.4/out"));
         let n = made.trim().rsplit('/').next().unwrap().to_string();
-        ask("5", &["issue", "edit", &n, "--title", "x"]);
-        ask("6", &["issue", "comment", &n, "--body", "x"]);
+        ask("5", &[("op", "edit"), ("no", n.as_str()), ("title", "x")]);
+        ask("6", &comment_files(&n, "x"));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
         let rc = |p: &str| read(relay.join(format!("res.{p}/rc")));
@@ -1949,7 +1825,7 @@ mod tests {
             make(&mut raced, &edit, &mut scope),
             (
                 String::new(),
-                format!("gh-shim: the relay did not edit #{n}: another account changed its title or body after the relay read it. Read it again\n"),
+                format!("tehas: the relay did not edit #{n}: another account changed its title or body after the relay read it. Read it again\n"),
                 1
             )
         );
@@ -1986,7 +1862,7 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "gh-shim: the relay could not read #99 before the edit, and did not edit it: {}\n",
+                "tehas: the relay could not read #99 before the edit, and did not edit it: {}\n",
                 Fault::Unreachable.outcome().line()
             )
         );
@@ -2078,7 +1954,7 @@ mod tests {
         let (out, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!((out.as_str(), rc), ("", 1));
         assert!(
-            err.starts_with("gh-shim: the relay could not create the issue: "),
+            err.starts_with("tehas: the relay could not create the issue: "),
             "{err}"
         );
         assert!(scope.created.is_empty());
@@ -2185,7 +2061,7 @@ mod tests {
             make(&mut *writes, &edit, &mut scope),
             (
                 String::new(),
-                "gh-shim: the relay did not edit #99: its body holds a tehas marker, which a cycle may not rewrite\n".to_string(),
+                "tehas: the relay did not edit #99: its body holds a tehas marker, which a cycle may not rewrite\n".to_string(),
                 1
             )
         );
@@ -2204,7 +2080,7 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "gh-shim: the relay could not comment #404: {}\n",
+                "tehas: the relay could not comment #404: {}\n",
                 Outcome::NotFound.line()
             )
         );
@@ -2305,12 +2181,7 @@ mod tests {
         let (r, s) = (relay.clone(), stop.clone());
         let t = std::thread::spawn(move || serve_via(&r, REPO, 3, &s, &via));
         let started = Instant::now();
-        request(
-            &relay,
-            "9",
-            &["issue", "comment", "3", "--body", "hi"],
-            None,
-        );
+        request(&relay, "9", &comment_files("3", "hi"));
         assert!(wait_done(&relay, "9"));
         assert!(
             started.elapsed() < Duration::from_secs(9),
@@ -2329,12 +2200,7 @@ mod tests {
         let d = TestDir::new("relay-end");
         let relay = d.join("relay");
         fs::create_dir(&relay).unwrap();
-        request(
-            &relay,
-            "5",
-            &["issue", "comment", "3", "--body", "hi"],
-            None,
-        );
+        request(&relay, "5", &comment_files("3", "hi"));
         let w = world();
         serve_via(
             &relay,
@@ -2366,10 +2232,13 @@ mod tests {
             served: false,
         };
         let mut scope = Scope::new(3);
-        let args: Vec<String> = ["issue", "comment", "4", "--body", "x"]
-            .map(String::from)
-            .to_vec();
-        let why = answer_request(&args, None, REPO, &via, &mut scope).unwrap_err();
+        let why = answer_request(
+            &fields("comment", Some("4"), None, Some("x")),
+            REPO,
+            &via,
+            &mut scope,
+        )
+        .unwrap_err();
         assert!(
             why.contains("comments only on this cycle's issue #3"),
             "{why}"
@@ -2415,11 +2284,14 @@ mod tests {
             served: false,
         };
         let mut scope = Scope::new(3);
-        let args: Vec<String> = ["issue", "comment", "3", "--body", "x"]
-            .map(String::from)
-            .to_vec();
         assert_eq!(
-            answer_request(&args, None, REPO, &via, &mut scope).map(|r| r.2),
+            answer_request(
+                &fields("comment", Some("3"), None, Some("x")),
+                REPO,
+                &via,
+                &mut scope,
+            )
+            .map(|r| r.2),
             Ok(0)
         );
         assert_eq!(read(d.join("gh.log")), "probe|token=ghs_now,ghs_now\n");
@@ -2447,15 +2319,42 @@ mod tests {
             served: true,
         };
         let mut scope = Scope::new(3);
-        let args: Vec<String> = ["issue", "comment", "3", "--body", "x"]
-            .map(String::from)
-            .to_vec();
-        let (out, err, rc) = answer_request(&args, None, REPO, &via, &mut scope).unwrap();
+        let (out, err, rc) = answer_request(
+            &fields("comment", Some("3"), None, Some("x")),
+            REPO,
+            &via,
+            &mut scope,
+        )
+        .unwrap();
         assert_eq!(rc, 0, "{err}");
         assert!(!err.contains(NO_TOKEN), "{err}");
         assert!(out.ends_with('\n') && out.len() > 1, "{out:?}");
         assert_eq!(wrote(&w).len(), 1, "the note went through the port");
         assert!(!d.join("gh.log").exists(), "{}", read(d.join("gh.log")));
+    }
+
+    /// On a read-only instance the ask reaches no write: it is answered as
+    /// the container's gh answers a refused write, empty out, one line in
+    /// err, status 0, and the cycle's write count does not rise.
+    #[test]
+    fn a_read_only_instance_relays_nothing() {
+        let d = TestDir::new("relay-read-only");
+        let w = world();
+        let via = via(&d, writes_on(&w));
+        let mut scope = Scope::new(3);
+        std::env::set_var("TEHAS_READ_ONLY", "1");
+        let got = answer_request(
+            &fields("comment", Some("3"), None, Some("x")),
+            REPO,
+            &via,
+            &mut scope,
+        );
+        std::env::remove_var("TEHAS_READ_ONLY");
+        let (out, err, rc) = got.unwrap();
+        assert_eq!((out.as_str(), rc), ("", 0));
+        assert!(err.contains("read-only: nothing was written"), "{err}");
+        assert_eq!(scope.run, 0, "the write was not counted");
+        assert_eq!(wrote(&w), vec![], "nothing was written");
     }
 
     #[test]
