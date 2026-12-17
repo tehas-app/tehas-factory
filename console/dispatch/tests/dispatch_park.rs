@@ -75,7 +75,7 @@ fn record_park(w: &World) {
 fn host(world: &fake::World, name: &str) -> (World, common::Stand) {
     let w = World::new(name);
     common::bot_by_login(&w);
-    common::pins_saved(&w, &[("tehas:plan", common::PLAN_PIN)]);
+    common::pins_saved(&w, &[(common::PLAN_MARK, common::PLAN_PIN)]);
     let s = w.serve(world.clone());
     (w, s)
 }
