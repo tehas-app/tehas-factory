@@ -568,11 +568,11 @@ fn adapter_site(
 }
 
 /// The cycle supervisor's lender (10.4): on the upstream path the
-/// stamping lender, which stamps the Cycle socket's bound and the
+/// stamping lender, which stamps the Cycle socket's scope word and the
 /// addresses the factory resolved for the upstream's host, and lends no
 /// token; on the direct path it lends nothing: the supervisor cannot
 /// reach the app's mint, which is ops'. The law in the tests below
-/// reads the bound this one function gives, so a wrong socket at the
+/// reads the scope this one function gives, so a wrong socket at the
 /// connect site goes red.
 fn cycle_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -1126,25 +1126,19 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// G1: the connect site's lender gives the Cycle socket the writer's
-    /// bound on a real setting, and lends no token: a wrong socket at
-    /// the site reads a different bound here.
+    /// scope on a real setting, and lends no token: a wrong socket at
+    /// the site reads a different scope here.
     #[test]
-    fn the_connect_site_lender_stamps_the_cycle_bound() {
+    fn the_connect_site_lender_stamps_the_cycle_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = super::cycle_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the cycle stamps its bound");
-        assert!(
-            bound.iter().any(|(_, level)| level == "write"),
-            "the cycle writes: {bound:?}"
-        );
-        assert!(
-            bound
-                .iter()
-                .any(|(name, level)| name == "issues" && level == "write"),
-            "the writer's bound, not the reader's: {bound:?}"
+        assert_eq!(
+            keys.scope(),
+            Some(tehas_ports::Scope::Full),
+            "the writer's scope, not the reader's"
         );
     }
 
