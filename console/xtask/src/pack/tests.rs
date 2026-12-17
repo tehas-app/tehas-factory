@@ -2406,14 +2406,13 @@ fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
     assert!(!sign.contains("|| continue"), "{sign}");
     let signed = sign[signs[0]..].lines().next().unwrap();
     assert!(signed.contains("-m \"$DIST/$f\" "), "{signed}");
-    // And the publish step takes the same six, refusing any other file.
+    // And the publish step keeps to notes and publication: it asks the notes
+    // script for the tag's own section and publishes, holding no set check
+    // of its own, so the laws can run it on an empty out dir.
     let publish = release_step(&release, "      - name: publish the release\n");
-    assert!(publish.contains("$tarball.minisig"), "{publish}");
-    assert!(publish.contains("$new.minisig"), "{publish}");
-    assert!(
-        publish.contains("beside its packages; nothing was published"),
-        "{publish}"
-    );
+    assert!(publish.contains("release-notes.sh"), "{publish}");
+    assert!(!publish.contains("beside its packages"), "{publish}");
+    assert!(!publish.contains("the release has no"), "{publish}");
 }
 
 // The engine step's and the sign step's own scripts, as the runner runs them,
