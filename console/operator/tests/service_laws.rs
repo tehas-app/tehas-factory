@@ -20,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
 use tehas_core::plugin::door::{self, write_frame, Ended, Grant};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
@@ -2122,4 +2123,115 @@ fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes
         .expect("the recompile reported its entry");
     let _ = ask_again(74, vec![right]);
     assert_eq!(service.compiles(), 3, "the recorded ask compiled again");
+}
+
+/// The door does not know where a package was built, so an external
+/// module passes it as any other does (the decision of 2026-12-16): the
+/// law of the second ask, given a vetted entry whose module is external.
+/// Core reads the list through its own parse, holds the bytes it sends
+/// to the door to the entry's hash of them through the one lookup that
+/// covers the rebuilt and the external maps alike, and the door's audit,
+/// caps and cache answer them the way they answer a rebuilt component:
+/// the first ask compiles and answers, the second deserializes with no
+/// new compile, and the entry the door stores is keyed by the very sha
+/// the vetted entry names.
+#[test]
+fn an_external_component_deserializes_and_does_not_compile_again() {
+    let probe_sha = tehas_core::sum::sha256_hex(PROBE);
+    let list = tehas_core::plugin::vetted::parse(
+        json!({
+            "api": 1, "serial": 1, "expires": "2027-01-01T00:00:00Z",
+            "plugins": [{
+                "name": "whiteboard", "asks": [], "model": false,
+                "needs": {"tehas": "2.3"}, "state": "vetted",
+                "vetted": {
+                    "repo": "example/tehas-plugin-whiteboard",
+                    "commit": SHA, "version": "0.3.1",
+                    "dist_sha256": "f".repeat(64),
+                    "manifest_sha256": "c".repeat(64),
+                    "vendor": {}, "wasm": {},
+                    "external": {
+                        "wasm": {"probe.wasm": {"sha256": probe_sha}},
+                        "source": format!("example/tehas-plugin-whiteboard@{SHA}"),
+                    },
+                    // concat, as core's own policy worlds: the label
+                    // words keep their one owner in the counts.
+                    "grants": ["view"],
+                    "policy": concat!("tehas", ":plugin@2.0.0"),
+                    "tests": "passed", "blessed": false, "state": "vetted",
+                    "at": "2026-12-16T00:00:00Z", "by": "vet.yml",
+                },
+            }],
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("a vetted list carrying an external entry parses and validates");
+    let entry = list.plugins[0]
+        .vetted
+        .as_ref()
+        .expect("the vetted row carries its entry");
+    assert_eq!(
+        entry.provenance(),
+        tehas_core::plugin::vetted::Provenance::External
+    );
+    // The check core makes before it sends the bytes anywhere: the same
+    // lookup for either provenance, and these bytes answer to its hash.
+    assert_eq!(
+        entry.module_sha256("probe.wasm"),
+        Some(probe_sha.as_str()),
+        "the entry does not hash the bytes the ask sends"
+    );
+    let (service, path, keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &law_ask("external-whiteboard", 90),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let receipt = receipt.expect("the first ask of the external module answered");
+    let record = receipt
+        .entry
+        .expect("the storing ask reported its entry to carry");
+    assert_eq!(
+        receipt.bytes, ALLOW,
+        "the external run lost the driver's answer"
+    );
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    let mut second = law_ask("external-whiteboard", 91);
+    second.cache = vec![record];
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &second,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        answer.expect("the second ask answered"),
+        ALLOW,
+        "the cached external run lost the driver's answer"
+    );
+    assert_eq!(service.compiles(), 1, "the second ask compiled again");
+    let entries: Vec<String> = fs::read_dir(keep.path().join("var/op/cache"))
+        .expect("the cache's directory")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "the cache kept more than one entry: {entries:?}"
+    );
+    assert!(
+        entries[0].starts_with(&probe_sha) && entries[0].ends_with(".cwasm"),
+        "the stored entry is not keyed by the hash the vetted entry names: {}",
+        entries[0]
+    );
 }
