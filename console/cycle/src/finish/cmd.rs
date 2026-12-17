@@ -1,10 +1,12 @@
 //! The commands of one `finish` run, and the scratch it makes for itself.
 //!
-//! A run asks two programs and no other. A host's git and gh are found once,
-//! before anything is asked of them, and every call runs under a bound of its
-//! own: a fetch, a rebase, a push or a pull request is seconds, and one that has
-//! stopped is one that did not happen. A case hands the rules a host of its own,
-//! so the rules of `finish` are read without a network and without a token.
+//! A run asks git and no other program. A host's git is found once, before
+//! anything is asked of it, and every call runs under a bound of its own: a
+//! fetch, a rebase and a push are seconds, and one that has stopped is one
+//! that did not happen. What a run once asked of the command line client it
+//! asks of its ports; a host refuses a call that names the tool. A case
+//! hands the rules a host of its own, so the rules of `finish` are read
+//! without a network and without a token.
 //!
 //! Every call of git is asked of the run's own repository and never of the
 //! workspace a cycle's container wrote (see [`super::run`]). The pins of
@@ -93,57 +95,46 @@ fn missing(why: &str) -> Done {
     }
 }
 
-/// The programs a run asks, and the way its own scratch goes away. A host's asks
-/// git and gh of their own; a case's answers from a repository of its own and a
-/// stub of `gh`.
+/// The programs a run asks, and the way its own scratch goes away. A host's
+/// asks git of its own; a case's answers from a repository of its own.
 pub trait Host {
-    /// Ask `program` with `args`. The run gives only the names `git` and `gh`;
-    /// a call of git is given the pins of [`PINS`] as the first of its `args`,
-    /// because they decide what a run does and not only how it is asked. `dir`
-    /// is the directory to ask in: the run's repository, or the home for gh.
+    /// Ask `program` with `args`. The run gives only the name `git`; a call
+    /// of git is given the pins of [`PINS`] as the first of its `args`,
+    /// because they decide what a run does and not only how it is asked.
+    /// `dir` is the directory to ask in: the run's repository.
     fn run(&mut self, program: &str, args: &[String], dir: &Path) -> Done;
 
     /// Take the run's scratch away, the one thing every path does.
     fn clean(&mut self, dir: &Path);
 }
 
-/// The programs of a host: git and gh, found once, before anything is asked
-/// of them. A program that is not there is refused before the run begins,
-/// except gh where the operator's adapter serves the ports: there the finish
-/// asks its ports and runs no gh, so the tool's absence stops nothing, and
-/// a call that names it is the refusal instead.
+/// The program of a host: git, found once before anything is asked of it. A
+/// host that does not find it is refused before the run begins. The code host
+/// answers what a run once asked of the command line client through the
+/// ports, so the tool is nowhere on a run's path, and a call that names it is
+/// the refusal.
 #[derive(Debug)]
 pub struct Live {
     git: String,
-    gh: String,
 }
 
 impl Live {
-    /// The programs of the host as it is: `git` and `gh`, found on the
-    /// `PATH` value `path`, as the wiring reads it from the environment.
-    /// gh is still found while the push keeps the host's git credential.
-    /// `served` says whether the preflight kept the operator's site: there
-    /// gh's absence is no refusal, and an empty name stands for the tool
-    /// that is not there. A case asks it with a path of its own, where the
-    /// tool does not stand.
-    pub fn on_path(path: &str, served: bool) -> Result<Live, String> {
+    /// The program of the host as it is: `git`, found on the `PATH` value
+    /// `path`, as the wiring reads it from the environment. The tool of the
+    /// command line client is looked up nowhere: the ports serve what it
+    /// used to answer.
+    pub fn on_path(path: &str) -> Result<Live, String> {
         Ok(Live {
             git: found_in(path, "git")?,
-            gh: match found_in(path, "gh") {
-                Ok(gh) => gh,
-                Err(_) if served => String::new(),
-                Err(why) => return Err(why),
-            },
         })
     }
 
-    /// The same host aimed at two programs of the caller's own. A case needs it:
+    /// The same host aimed at a program of the caller's own. A case needs it:
     /// the rules of a run are decided from what a program printed, and only the
     /// host a run is really given takes that from the streams of a child.
-    pub fn aimed_at(git: &Path, gh: &Path) -> Live {
+    pub fn aimed_at(git: &Path) -> Live {
         Live {
             git: git.display().to_string(),
-            gh: gh.display().to_string(),
         }
     }
 }
@@ -158,15 +149,10 @@ impl Host for Live {
                 return missing("a call of git was asked without the pins")
             }
             "git" => self.git.as_str(),
-            // Served, the tool may be nowhere: a call that names it is the
-            // refusal, in the words a found-and-missing lookup has always
-            // said. The ports answer what the run really asks.
-            "gh" => {
-                if self.gh.is_empty() {
-                    return missing("gh is not on PATH");
-                }
-                self.gh.as_str()
-            }
+            // The tool is nowhere on a run's path: a call that names it is
+            // the refusal, in the words a found-and-missing lookup has
+            // always said. The ports answer what the run really asks.
+            "gh" => return missing("gh is not on PATH"),
             "" => return missing("no program was named"),
             other => other,
         };
