@@ -1,8 +1,10 @@
-//! Each poll records what it cost in the state store.
+//! Each poll records what it cost in the state store. The site answers
+//! from the ports' fake, served as the operator's site: a poll of this law
+//! runs no gh.
 
 mod common;
 
-use common::World;
+use common::{served_world, World};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
@@ -44,12 +46,14 @@ fn paused(w: &World) {
 
 #[test]
 fn a_poll_that_starts_no_cycle_says_0_starts_and_is_one_of_the_idle_polls() {
-    let w = World::new("cost");
+    let site = tehas_ports::fake::World::new();
+    let (w, served) = served_world(&site, "cost", 1);
     // No write log: the host has no GitHub App, so the idle polls have no
     // writes.
     let _ = fs::remove_file(log(&w));
     paused(&w);
     w.poll();
+    drop(served);
     assert_eq!(w.started(), "");
     assert_eq!(cost(&w)["last"]["starts"].as_u64(), Some(0));
     // No write figure with no write log: the figure is left out rather than
