@@ -654,6 +654,97 @@ fn a_remote_that_is_no_git_remote_is_malformed() {
     assert_eq!(h.remote(Access::Fetch).unwrap().url.as_str(), good);
 }
 
+/// The naming a law gives an adapter: the project the host's setting
+/// carries, as `configure_instance` is given it.
+fn words(owner: &str, name: &str) -> InstanceWords {
+    InstanceWords {
+        owner: owner.to_string(),
+        name: name.to_string(),
+    }
+}
+
+/// A code host read handle through the probe, on an adapter the host
+/// named `project` before the handle opened, as the adapter host does.
+fn named_reads(
+    w: &World,
+    by: &Actor,
+    lie: Lie,
+    project: &InstanceWords,
+) -> (Adapter, Box<dyn CodeHost + Send>) {
+    let adapter = probe::adapter(FakeSite::new(w), lie);
+    adapter.configure_instance(project);
+    let h = adapter.code_host(by, C).unwrap();
+    (adapter, h)
+}
+
+/// A code host write handle through the probe, on a named adapter. Its
+/// push remote rides the read handle the site opened beside it.
+fn named_writes(
+    w: &World,
+    by: &Actor,
+    lie: Lie,
+    project: &InstanceWords,
+) -> (Adapter, Box<dyn CodeHostWrites + Send>) {
+    let adapter = probe::adapter(FakeSite::new(w), lie);
+    adapter.configure_instance(project);
+    let h = adapter.code_host_writes(by, C).unwrap();
+    (adapter, h)
+}
+
+/// A remote is held to the instance's project, fetched or pushed, on the
+/// read handle and the write handle alike. The right path holds in any
+/// case, with one last `.git` or one last `/` let go of; another
+/// project's answers the refusal on the spot, with and without a last
+/// `.git`, and a third segment past the project name is no whole match.
+/// The host's own refusals stand as before.
+#[test]
+fn a_remote_is_held_to_the_instance_project() {
+    let w = World::split();
+    let project = words("tehas-app", "tehas-factory");
+    let held = [
+        "https://fake.test/tehas-app/tehas-factory.git",
+        "https://fake.test/tehas-app/tehas-factory",
+        "https://fake.test/Tehas-App/Tehas-Factory.git/",
+    ];
+    let refused = [
+        "https://fake.test/other/repo.git",
+        "https://fake.test/other/repo",
+        "git@fake.test:tehas-app/other.git",
+        "git@fake.test:tehas-app/tehas-factory/extra.git",
+        // The host rule stands: a host none names is refused whatever
+        // path it names.
+        "https://evil.example/tehas-app/tehas-factory.git",
+    ];
+    for text in held {
+        let (_a, mut h) = named_reads(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Fetch).map(|r| r.url.as_str().to_string()),
+            Ok(text.to_string()),
+            "{text} fetch"
+        );
+        let (_a, mut h) = named_writes(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Push).map(|r| r.url.as_str().to_string()),
+            Ok(text.to_string()),
+            "{text} push"
+        );
+    }
+    for text in refused {
+        let (_a, mut h) = named_reads(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Fetch).map(drop),
+            Err(Outcome::Refused(Refusal::Invalid)),
+            "{text} fetch"
+        );
+        let (_a, mut h) = named_writes(&w, &full(), Lie::Remote(text.to_string()), &project);
+        assert_eq!(
+            h.remote(Access::Push).map(drop),
+            Err(Outcome::Refused(Refusal::Invalid)),
+            "{text} push"
+        );
+    }
+}
+
 /// A proposal's files and an upload's file reach the fake only through the
 /// host's `blobs`: the probe's host reads them there in pieces, by the
 /// sums the call names, so what the fake commits and serves back is what
