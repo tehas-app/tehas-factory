@@ -41,7 +41,7 @@ const LAWS_REACH: &str = include_str!("fixtures/laws-reach.json");
 /// of them whole (the way the home-layout laws hold their own rule).
 fn foreign() -> Vec<String> {
     vec![
-        ["git", "hub"].concat(),
+        ["gi", "t", "hub"].concat(),
         ["graph", "ql"].concat(),
         ["Board", "One", "Pull"].concat(),
         ["Issue", "Events"].concat(),
