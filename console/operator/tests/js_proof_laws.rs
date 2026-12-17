@@ -150,7 +150,10 @@ fn the_componentize_js_probe_answers_through_the_door() {
     // and the record of the entry it kept. The second ask carries that
     // record and answers `Returned` from the deserialized entry.
     match &first {
-        Answer::Returned(value) | Answer::Stored { returned: value, .. } => {
+        Answer::Returned(value)
+        | Answer::Stored {
+            returned: value, ..
+        } => {
             let text = String::from_utf8_lossy(value);
             assert!(
                 serde_json::from_str::<serde_json::Value>(&text).is_ok(),
