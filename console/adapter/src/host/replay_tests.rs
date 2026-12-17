@@ -122,6 +122,7 @@ pub(super) fn replay_reach() -> tehas_ports::Reach {
     reach.chosen.push(tehas_ports::Chosen {
         method: "PATCH".to_string(),
         path: laws_doc("labels_write"),
+        carried: None,
     });
     reach
 }

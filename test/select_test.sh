@@ -136,7 +136,9 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
 # session laws run their own test binary again as a child that holds the site
 # and reads the environment, no sibling's program. The entry's package laws
 # run their own test binary again as a child that holds the staged package and
-# stubs the host's reads, no sibling's program.
+# stubs the host's reads, no sibling's program. The adapter's confine laws run
+# their own test binary again as a child that fences itself under a marker
+# word, no sibling's program.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -161,8 +163,11 @@ own_session=$T_ROOT/console/ops/src/github/tests/served_session_tests.rs
 t_contains "$(grep -A3 current_exe "$own_session")" 'github::tests::served_session_tests::the_child_gives_a_served_session'
 own_entry=$T_ROOT/console/ops/src/update/entry.rs
 t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
+own_confine=$T_ROOT/console/adapter/src/confine.rs
+t_contains "$(grep -A3 current_exe "$own_confine")" 'confine::tests::{name}'
+t_contains "$(grep 'const MARK' "$own_confine")" '"TEHAS_ADAPTER_CONFINE_LAW"'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_session" -e "$own_entry" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_session" -e "$own_entry" -e "$own_confine" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

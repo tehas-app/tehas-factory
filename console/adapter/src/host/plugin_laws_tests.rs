@@ -577,7 +577,7 @@ impl Laws {
             sock_dir: dir.0.clone(),
             component: PathBuf::from(&self.wasm),
             run: dir.0.clone(),
-            peer: Peer {
+            peer: Peer::Login {
                 login_uid: rustix::process::getuid().as_raw(),
                 login_name: "tehas-user".to_string(),
                 group: "tehas-plugin".to_string(),
