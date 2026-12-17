@@ -853,6 +853,77 @@ impl p::Site for AdapterSite {
         self.site_text("marker-text", encode(&(marker,)))
     }
 
+    /// The host's names are held to the text they were read from, as the
+    /// shim holds an adapter's: one name past the rule is no names, and
+    /// so is a call that answered nothing readable.
+    fn names_in(&self, text: &str) -> Vec<p::Named> {
+        let Ok(args) = encode(&(text,)) else {
+            return Vec::new();
+        };
+        match self
+            .view
+            .call(Port::Site, "names-in", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<Vec<p::Named>>(&item)
+                .map(|names| crate::cross::kept(names, text))
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn project_of(&self, remote: &p::GitRemote) -> Option<p::ProjectName> {
+        let Ok(args) = encode(&(remote,)) else {
+            return None;
+        };
+        match self
+            .view
+            .call(Port::Site, "project-of", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<Option<p::ProjectName>>(&item).ok().flatten(),
+            Err(_) => None,
+        }
+    }
+
+    fn page(&self, page: &p::SitePage) -> Option<p::WebLink> {
+        let Ok(args) = encode(&(page,)) else {
+            return None;
+        };
+        match self
+            .view
+            .call(Port::Site, "page", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<Option<p::WebLink>>(&item).ok().flatten(),
+            Err(_) => None,
+        }
+    }
+
+    /// A call that answered nothing is true: the safe side of the rule.
+    fn holds_marker(&self, text: &str) -> bool {
+        let Ok(args) = encode(&(text,)) else {
+            return true;
+        };
+        match self
+            .view
+            .call(Port::Site, "holds-marker", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<bool>(&item).unwrap_or(true),
+            Err(_) => true,
+        }
+    }
+
+    fn commit_email(&self, who: &p::Account) -> Option<String> {
+        let Ok(args) = encode(&(who,)) else {
+            return None;
+        };
+        match self
+            .view
+            .call(Port::Site, "commit-email", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<Option<String>>(&item).ok().flatten(),
+            Err(_) => None,
+        }
+    }
+
     fn until(&self, until: p::At) -> Arc<dyn p::Site> {
         // A view of a view keeps the earlier of the two deadlines.
         let until = match self.view.until {
