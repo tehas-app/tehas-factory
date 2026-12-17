@@ -32,13 +32,10 @@ use super::{label_of, project, unsent, unsupported};
 use crate::{markers, GitHub};
 use serde_json::Value;
 use tehas_ports::{
-    Applied, Blobs, ChangeNo, CodeHostWrites, CommentId, CommitId, Did, FileName, Got, Mark,
-    Marker, MarkerEdit, MergeHow, NewChange, NewRelease, Outcome, Posted, Proposal, ProposalPart,
-    Proposed, Refusal, ReleaseId, Sent, Status, StatusState, Sum, TagName, Unread, WebLink,
+    Applied, Blobs, ChangeNo, CodeHostWrites, CommentId, CommitId, Did, Got, Mark, Marker,
+    MarkerEdit, MergeHow, NewChange, Outcome, Posted, Proposal, ProposalPart, Proposed, Refusal,
+    Sent, TagName, Unread, WebLink,
 };
-
-/// The most characters of a status's description GitHub keeps.
-const STATUS_ABOUT_MAX: usize = 140;
 
 impl CodeHostWrites for GitHub {
     /// See [`open`]: a pull request opened from a branch of this
@@ -137,51 +134,6 @@ impl CodeHostWrites for GitHub {
     }
 
     fn tag(&mut self, _: &TagName, _: &CommitId) -> Did {
-        unsupported()
-    }
-
-    /// One status on commit `at` of this repository, sent once: GitHub
-    /// keeps the newest of a name, so the same status sent again is the
-    /// same answer, and a row left unknown is settled by sending it again.
-    /// Its about is cut to the characters GitHub keeps. A name that is
-    /// empty or more than one line, or an about that holds a marker as
-    /// `markers::foreign_text` finds one, is
-    /// `Refused(Invalid)` with nothing sent.
-    fn set_status(&mut self, at: &CommitId, status: &Status) -> Did {
-        let path = format!("{}/statuses/{}", project(&self.repo)?, at.as_str());
-        if status.name.trim().is_empty() || status.name.contains(['\n', '\r']) {
-            return Err(Outcome::Refused(Refusal::Invalid));
-        }
-        if markers::foreign_text(&status.about) {
-            return Err(Outcome::Refused(Refusal::Invalid));
-        }
-        let state = status_state(status.state);
-        let about: String = status.about.chars().take(STATUS_ABOUT_MAX).collect();
-        let mut body = serde_json::json!({
-            "state": state,
-            "context": status.name,
-            "description": about,
-        });
-        if let Some(link) = &status.link {
-            body["target_url"] = link.as_str().into();
-        }
-        self.confirm_here()?;
-        let args = ["api", "-X", "POST", &path, "--input", "-"];
-        let out = self
-            .call_input("the commit's status", &args, &body.to_string())
-            .map_err(|e| self.written(&e))?;
-        read_status(&out, &status.name, state)
-    }
-
-    fn new_release(&mut self, _: &NewRelease) -> Got<Posted<ReleaseId>> {
-        unsupported()
-    }
-
-    fn upload(&mut self, _: &ReleaseId, _: &FileName, _: &Sum, _: &dyn Blobs) -> Did {
-        unsupported()
-    }
-
-    fn publish_release(&mut self, _: &ReleaseId) -> Did {
         unsupported()
     }
 }
@@ -286,28 +238,4 @@ fn read_comment(out: &str, repo: Named, no: ChangeNo, pull: &WebLink) -> Got<Pos
     let link =
         WebLink::new(format!("{}#issuecomment-{id}", pull.as_str())).map_err(|_| malformed)?;
     Ok(Posted::new(CommentId::new(id.to_string()), link))
-}
-
-/// GitHub's word for a status's state.
-fn status_state(state: StatusState) -> &'static str {
-    match state {
-        StatusState::Pending => "pending",
-        StatusState::Passed => "success",
-        StatusState::Failed => "failure",
-        StatusState::Errored => "error",
-    }
-}
-
-/// The status in gh's answer, which must be the one sent: its name and its
-/// state. An answer that does not parse is `Unread(Malformed)`; one of
-/// another name or state is `Unread(Inconsistent)`.
-fn read_status(out: &str, name: &str, state: &str) -> Did {
-    let v: Value =
-        serde_json::from_str(out.trim()).map_err(|_| Outcome::Unread(Unread::Malformed))?;
-    let field = |k: &str| v.get(k).and_then(Value::as_str);
-    match (field("context"), field("state")) {
-        (Some(c), Some(s)) if c == name && s == state => Ok(()),
-        (Some(_), Some(_)) => Err(Outcome::Unread(Unread::Inconsistent)),
-        _ => Err(Outcome::Unread(Unread::Malformed)),
-    }
 }

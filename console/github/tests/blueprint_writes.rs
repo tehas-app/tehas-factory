@@ -872,14 +872,6 @@ fn a_runner_that_takes_no_input_sends_nothing_and_never_puts_the_text_in_an_argu
     );
 }
 
-#[test]
-fn the_unbuilt_writes_are_refused_before_any_request() {
-    let (mut gh, calls) = adapter(Vec::new());
-    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
-    assert_eq!(gh.close(no(7), true), unsupported);
-    assert!(calls.lock().unwrap().is_empty());
-}
-
 /// Issue 7 as a site keeps it: a read answers its title and body, a
 /// `PATCH` changes them.
 #[derive(Default)]

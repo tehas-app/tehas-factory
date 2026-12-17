@@ -8027,17 +8027,20 @@ fn a_write_row_of_the_ports_is_settled_by_the_read_its_kind_names() {
 #[test]
 fn a_write_row_no_read_can_tell_of_stays_open() {
     use tehas_ports::Write;
-    let reopen = Write::Reopen { ticket: ticket_7() };
+    let set_kind = Write::SetKind {
+        ticket: ticket_7(),
+        kind: None,
+    };
     let mut t = world();
     t.w.ports = Some(handles(&ports_world()));
-    left_open(&t, json!([open_write!(3, "issue-reopen", reopen)]));
+    left_open(&t, json!([open_write!(3, "ticket-kind", set_kind)]));
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
-        "WARN: the journal's action 3 (issue-reopen on #7, 10s old) could not be settled: no read could tell whether it landed; the next poll tries again",
+        "WARN: the journal's action 3 (ticket-kind on #7, 10s old) could not be settled: no read could tell whether it landed; the next poll tries again",
     ]);
     assert!(settled(&t).is_empty());
-    let key = looked_key(7, "", &json!(reopen), &Value::Null);
+    let key = looked_key(7, "", &json!(set_kind), &Value::Null);
     assert!(matches!(t.w.looked.get(&key), Some(Looked::Unread(_))));
 
     let mark = Write::Mark {

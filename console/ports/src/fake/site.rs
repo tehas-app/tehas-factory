@@ -932,17 +932,6 @@ impl Identity for Handle {
         })
     }
 
-    fn account(&mut self, who: &crate::AccountId) -> Got<Account> {
-        self.run(Pool::Calls, |s, ctx| {
-            let login = s
-                .login_of(who, ctx.realm)
-                .ok_or(Outcome::NotFound)?
-                .login
-                .clone();
-            Ok(s.account(&login, ctx.realm))
-        })
-    }
-
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         self.run(Pool::Calls, |s, ctx| {
             let found = s
@@ -952,16 +941,6 @@ impl Identity for Handle {
                 .map(|a| a.login.clone())
                 .ok_or(Outcome::NotFound)?;
             Ok(s.account(&found, ctx.realm))
-        })
-    }
-
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.run(Pool::Calls, |s, _| {
-            s.accounts
-                .iter()
-                .find(|a| a.login.eq_ignore_ascii_case(name.as_str()))
-                .map(|a| a.organisation)
-                .ok_or(Outcome::NotFound)
         })
     }
 

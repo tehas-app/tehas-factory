@@ -37,10 +37,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use tehas_ports::{
     Access, AccountId, At, Author, BlueprintNo, Bound, Branch, Change, ChangeDelta, ChangeDigest,
-    ChangeEvent, ChangeFilter, ChangeNo, ChangeReview, ChangeStates, ChangeToken, ChangedFile,
-    Checks, CodeHost, Comment, CommitId, Compared, Cursor, Did, Facts, FileName, Got, Login, Mark,
-    Outcome, Pool, ProjectId, ProjectName, Ref, Release, Remote, RepoPath, Rev, ReviewComment, Tag,
-    TagName, Took, Unread, Whole, Window,
+    ChangeEvent, ChangeFilter, ChangeNo, ChangeReview, ChangeStates, ChangedFile, Checks, CodeHost,
+    Comment, CommitId, Cursor, Did, Facts, FileName, Got, Login, Mark, Outcome, Pool, ProjectId,
+    ProjectName, Ref, Release, Remote, RepoPath, Rev, ReviewComment, Tag, TagName, Took, Unread,
+    Whole, Window,
 };
 
 impl CodeHost for GitHub {
@@ -56,10 +56,6 @@ impl CodeHost for GitHub {
     /// The branch's ref, one GraphQL question: see `activity.rs`.
     fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
         self.branch_at(name)
-    }
-
-    fn compare(&mut self, _: &CommitId, _: &CommitId) -> Got<Compared> {
-        unsupported()
     }
 
     fn file(&mut self, _: &RepoPath, _: &Rev, _: u64) -> Got<Vec<u8>> {
@@ -281,10 +277,6 @@ impl CodeHost for GitHub {
     /// (its update downloads release files), and gh has no way to write a
     /// commit's tarball but as text.
     fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {
-        unsupported()
-    }
-
-    fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
         unsupported()
     }
 

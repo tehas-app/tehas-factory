@@ -118,6 +118,12 @@ fn without_the_program_nothing_starts_78_and_nothing_is_asked_of_github() {
 #[test]
 fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
     let w = host("own-copy");
+    // The cycle asks the site what the number is before it runs anything:
+    // #7 stands open there, as the front's fixture answers it. The stub
+    // stands down for this run: the preflight keeps the operator's site
+    // only where no test stub holds the callers on the gh of their PATH.
+    w.site_issue("", "alice", tehas_ports::Relation::Outside);
+    w.env("TEHAS_TEST_GH_STUB", "");
     let copy = w.at().code_copies().join("cycle-7-1");
     fs::create_dir_all(copy.join("libexec")).unwrap();
     symlink(root().join("lib"), copy.join("lib")).unwrap();
@@ -149,6 +155,12 @@ fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
 fn without_the_test_seams_it_runs_the_scripts_beside_it_not_names_on_path() {
     let w = host("beside");
     w.set_env(&[]);
+    // The cycle asks the site what the number is before it runs anything:
+    // #7 stands open there, as the front's fixture answers it. The stub
+    // stands down for this run: the preflight keeps the operator's site
+    // only where no test stub holds the callers on the gh of their PATH.
+    w.site_issue("", "alice", tehas_ports::Relation::Outside);
+    w.env("TEHAS_TEST_GH_STUB", "");
     // The shell run this case ports carried no TEHAS_CONSOLE; the harness
     // passes it to every run and nothing on this path reads it. If the case
     // grows, the difference matters.

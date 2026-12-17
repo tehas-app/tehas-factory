@@ -20,8 +20,8 @@ use crate::{markers, table, GitHub};
 use serde_json::Value;
 use tehas_ports::{
     Applied, At, CloseReason, Closed, CommentId, Did, Got, Item, Kind, Lost, Mark, MarkSpec,
-    Marker, MarkerEdit, NewTicket, Outcome, Posted, Priority, Refusal, Revision, Sent, Step,
-    StepPart, TargetEdit, TargetId, TicketKey, TicketWrites, Unprepared, Unread, WebLink,
+    Marker, MarkerEdit, NewTicket, Outcome, Posted, Refusal, Revision, Sent, Step, StepPart,
+    TargetEdit, TargetId, TicketKey, TicketWrites, Unprepared, Unread, WebLink,
 };
 
 impl TicketWrites for GitHub {
@@ -272,15 +272,7 @@ impl TicketWrites for GitHub {
         }
     }
 
-    fn reopen(&mut self, _: &TicketKey) -> Did {
-        unsupported()
-    }
-
     fn set_kind(&mut self, _: &TicketKey, _: Option<&Kind>) -> Did {
-        unsupported()
-    }
-
-    fn set_priority(&mut self, _: &TicketKey, _: Priority) -> Did {
         unsupported()
     }
 
@@ -359,10 +351,6 @@ impl TicketWrites for GitHub {
         let path = format!("{issues}/issues/{up}/sub_issues");
         let input = serde_json::json!({ "sub_issue_id": id }).to_string();
         self.send("POST", &path, &input).map(|_| ())
-    }
-
-    fn remove_part(&mut self, _: &TicketKey, _: &TicketKey) -> Did {
-        unsupported()
     }
 
     fn new_target(&mut self, _: &str, _: Option<At>) -> Got<TargetId> {

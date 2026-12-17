@@ -9,13 +9,13 @@ use super::site::{
 };
 use super::state::{nz, split_key, ItemRec, Layout, State};
 use crate::{
-    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, ChangeToken,
-    CloseReason, Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed,
-    Filter, Got, Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
-    MarkerKey, MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step,
-    StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest,
-    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
-    WithCloser, Within, Write,
+    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, CloseReason,
+    Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got,
+    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey,
+    MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step, StepPart,
+    Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest, TicketEvent,
+    TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within,
+    Write,
 };
 
 fn at_ticket(s: &State, key: &TicketKey) -> Got<usize> {
@@ -272,10 +272,6 @@ fn seq_of(c: Option<&Cursor>) -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn token(s: &State) -> ChangeToken {
-    ChangeToken::new(format!("v{}", s.seq))
-}
-
 pub(crate) fn since(c: Option<&Cursor>) -> u64 {
     seq_of(c)
 }
@@ -346,14 +342,6 @@ impl Tickets for Handle {
         self.run(Pool::Calls, |s, _| {
             let mut all = listed(s, |i| takes(s, filter, i))?;
             newest_first(&mut all, |d| d);
-            Ok(first(all, n.get()))
-        })
-    }
-
-    fn recently_closed(&mut self, n: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        self.run(Pool::Calls, |s, _| {
-            let mut all = closed_tickets(s, &Filter::default(), |_| true)?;
-            newest_first(&mut all, |c| &c.digest);
             Ok(first(all, n.get()))
         })
     }
@@ -581,22 +569,6 @@ impl Tickets for Handle {
                 s.targets.iter().map(|t| target_counts(s, t)).collect(),
                 bound,
             )
-        })
-    }
-
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.run(Pool::Calls, |s, _| {
-            if !s.targets.iter().any(|t| t.id == *target) {
-                return Err(Outcome::NotFound);
-            }
-            whole(listed(s, |i| i.target.as_ref() == Some(target))?, bound)
-        })
-    }
-
-    fn changed(&mut self, since_token: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.run(Pool::Calls, |s, _| {
-            let now = token(s);
-            Ok((since_token != Some(&now), now))
         })
     }
 
@@ -989,27 +961,6 @@ impl TicketWrites for Handle {
         })
     }
 
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        self.write(Op::Tickets(TicketsOp::Reopen), |s, ctx| {
-            let at = at_ticket(s, key)?;
-            if !s.items[at].open {
-                let item = &mut s.items[at];
-                item.open = true;
-                item.reason = None;
-                item.closed = None;
-                item.closer = None;
-                event(s, at, ctx, Happened::Reopened);
-            }
-            ctx.wrote(
-                s,
-                Write::Reopen {
-                    ticket: key.clone(),
-                },
-            );
-            Ok(())
-        })
-    }
-
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
         self.write(Op::Tickets(TicketsOp::SetKind), |s, ctx| {
             if kind == Some(&Kind::Unknown) {
@@ -1025,24 +976,6 @@ impl TicketWrites for Handle {
                 Write::SetKind {
                     ticket: key.clone(),
                     kind: kind.cloned(),
-                },
-            );
-            Ok(())
-        })
-    }
-
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        self.write(Op::Tickets(TicketsOp::SetPriority), |s, ctx| {
-            let at = at_ticket(s, key)?;
-            if s.items[at].priority != p {
-                s.items[at].priority = p;
-                event(s, at, ctx, Happened::Priority(p));
-            }
-            ctx.wrote(
-                s,
-                Write::SetPriority {
-                    ticket: key.clone(),
-                    priority: p,
                 },
             );
             Ok(())
@@ -1148,24 +1081,6 @@ impl TicketWrites for Handle {
             ctx.wrote(
                 s,
                 Write::AddPart {
-                    parent: parent.clone(),
-                    child: child.clone(),
-                },
-            );
-            Ok(())
-        })
-    }
-
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        self.write(Op::Tickets(TicketsOp::RemovePart), |s, ctx| {
-            let at = at_ticket(s, parent)?;
-            if let Some(i) = s.items[at].parts.iter().position(|k| k == child) {
-                s.items[at].parts.remove(i);
-                s.touch(at, ctx.now);
-            }
-            ctx.wrote(
-                s,
-                Write::RemovePart {
                     parent: parent.clone(),
                     child: child.clone(),
                 },
