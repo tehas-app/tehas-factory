@@ -12,7 +12,7 @@ what the kernel already understands.
 | Crate | Version | License | Source | Checksum |
 | --- | --- | --- | --- | --- |
 | landlock | 0.4.8 | MIT OR Apache-2.0 | registry+https://github.com/rust-lang/crates.io-index | 03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087 |
-| seccompiler | 0.5.0 | Apache-2.0 OR BSD-3-Clause | registry+https://github.com/rust-lang/crates.io-index | a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2bfa50ffc884 |
+| seccompiler | 0.5.0 | Apache-2.0 OR BSD-3-Clause | registry+https://github.com/rust-lang/crates.io-index | a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884 |
 | enumflags2 | 0.7.12 | MIT OR Apache-2.0 | registry+https://github.com/rust-lang/crates.io-index | 1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef |
 | enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 | registry+https://github.com/rust-lang/crates.io-index | 67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827 |
 
