@@ -1072,7 +1072,8 @@ use Probe as P;
 /// requests [`MISSED`] names for it, with nothing sent: so a line not run
 /// never stands over a read the plugin serves and the host fills. Every
 /// other law and sample runs. The laws the host's own wiring keeps from a
-/// socket stay outside it (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`).
+/// socket stay outside it (`NO_TOKENS`, `NO_WIRING`, `NO_LEDGER`,
+/// `NO_SINKS`).
 #[rustfmt::skip]
 const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
@@ -2002,6 +2003,7 @@ fn keys() -> Vec<TicketKey> {
 const NO_TOKENS: &str = "(d) the token store, keyring and mint are the host's; the socket serves no TokenLog and the world mints nothing (10.5)";
 const NO_WIRING: &str = "(d) the law wires the site to a ledger and a sink; the adapter host keeps neither for a component";
 const NO_LEDGER: &str = "(d) the law's subject is the core's Ledger, which no adapter serves";
+const NO_SINKS: &str = "(d) the law's subject is the sink's limit and the caller's writer as the ports' fake keeps them; the law is run there, in the ports' own tests";
 
 // One test per law group.
 
@@ -2954,6 +2956,14 @@ fn health_laws() {
     ] {
         score.not_run(name, NO_WIRING);
     }
+    score.end();
+}
+
+#[test]
+fn sinks_laws() {
+    let Some(laws) = Laws::start() else { return };
+    let mut score = Score::new("sinks", &laws, None);
+    score.not_run("a_sink_asked_past_its_limit_gives_no_whole_file", NO_SINKS);
     score.end();
 }
 
