@@ -322,7 +322,7 @@ impl App {
         ];
         let answer = curl(&jwt, &flags, &url);
         if answer.is_none() {
-            eprintln!("tehas: GitHub did not give the app a token for installation {installation}");
+            eprintln!("{}", mint_refused(installation, narrowing));
         }
         answer
     }
@@ -483,6 +483,18 @@ fn not_found(repo: &str, slug: Option<&str>, why: &Outcome) -> String {
             why.line()
         )
     }
+}
+
+/// What is said when GitHub gives no token for `installation`. The token
+/// names the repository of the narrowing's setting, so a repository renamed
+/// on GitHub can be why: the poll that would name the new name never runs
+/// without a token, and the line names the setting and the rename itself.
+fn mint_refused(installation: &str, narrowing: &Narrowing) -> String {
+    let repo = narrowing.repo();
+    let setting = narrowing.setting();
+    format!(
+        "tehas: GitHub did not give the app a token for installation {installation} on {repo}; if {repo} was renamed on GitHub, set {setting} to its new name"
+    )
 }
 
 /// What is said when the app has no installation on `repo`.
@@ -727,6 +739,16 @@ impl Narrowing {
     /// The repository, `<owner>/<name>`: its installation is the one minted on.
     pub fn repo(&self) -> &str {
         &self.repo
+    }
+
+    /// The setting that names the repository: the release read's own, or
+    /// TEHAS_REPO for every other caller.
+    fn setting(&self) -> &'static str {
+        if self.caller == Caller::Release {
+            "TEHAS_RELEASE_REPO"
+        } else {
+            "TEHAS_REPO"
+        }
     }
 
     /// The JSON body of the mint: the repository's name alone in
@@ -3124,6 +3146,20 @@ mod tests {
             fs::read_to_string(d.join("installation")).unwrap(),
             "other 88\n"
         );
+    }
+
+    #[test]
+    fn a_refused_mint_names_the_setting_and_a_rename_as_a_cause() {
+        let said = mint_refused("174742089", &writer());
+        assert_eq!(
+            said,
+            "tehas: GitHub did not give the app a token for installation 174742089 on acme/widget; if acme/widget was renamed on GitHub, set TEHAS_REPO to its new name"
+        );
+        let cycle = Narrowing::of("acme/widget", Caller::Cycle, true).unwrap();
+        assert!(mint_refused("1", &cycle).contains("set TEHAS_REPO to its new name"));
+        let release = Narrowing::of("acme/releases", Caller::Release, false).unwrap();
+        assert!(mint_refused("1", &release)
+            .contains("if acme/releases was renamed on GitHub, set TEHAS_RELEASE_REPO"));
     }
 
     #[test]
