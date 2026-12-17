@@ -12,15 +12,15 @@
 //! The host stands in for the adapter: the five sockets bound in a
 //! directory of their own, each answered by `serve::answer_with` with a
 //! `Minter` of the law's. The frame the mint port saw is what the law
-//! reads: the choice of the cycle's two tables, the bound it carried,
-//! and the addresses resolved for it. A fake GitHub beside every law
+//! reads: the choice of the cycle's two tables, the scope word it
+//! carried, and the addresses resolved for it. A fake GitHub beside every law
 //! counts what the App path would have asked: with an upstream named it
 //! must be nothing.
 
 use super::super::{
     clear_law_resolver, env_lookup, give_gh_the_app, give_session_tokens, kept_direct, law_resolve,
     main, no_route, refused_line, release_token, session_token_env, set_law_resolver, time, token,
-    token_env, Caller, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    token_env, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
 use serde_json::Value;
@@ -133,7 +133,7 @@ fn clear_env() {
 #[derive(Clone)]
 struct Asked {
     read_only: bool,
-    bound: Option<Vec<(String, String)>>,
+    scope: Option<tehas_ports::Scope>,
     resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
@@ -163,7 +163,7 @@ impl Minter for Rig {
     fn cycle(&self, read_only: bool, stamp: &Stamp, _until: Option<i64>) -> Result<Token, Fault> {
         self.asked.lock().unwrap().push(Asked {
             read_only,
-            bound: stamp.bound.clone(),
+            scope: stamp.scope,
             resolved: stamp.resolved.clone(),
         });
         let reply = self
@@ -263,22 +263,6 @@ fn law<T>(routes: &[(&str, u16, &str)], run: impl FnOnce(&Fake) -> T) -> T {
 
 fn yes() -> Reply {
     Reply::Yes(PLANTED.to_string(), time::now() + 3600)
-}
-
-fn table(read_only: bool) -> Vec<(String, String)> {
-    Caller::Cycle
-        .permissions(read_only)
-        .iter()
-        .map(|(name, level)| (name.to_string(), level.to_string()))
-        .collect()
-}
-
-fn writer_table(read_only: bool) -> Vec<(String, String)> {
-    Caller::Writer
-        .permissions(read_only)
-        .iter()
-        .map(|(name, level)| (name.to_string(), level.to_string()))
-        .collect()
 }
 
 /// One `main` run in a child of this test binary, so its standard error
@@ -405,9 +389,9 @@ fn the_cycle_token_is_minted_through_the_port_and_the_app_is_asked_nothing() {
         assert_eq!(asked.len(), 1, "one mint frame");
         assert!(!asked[0].read_only);
         assert_eq!(
-            asked[0].bound.clone().unwrap(),
-            table(false),
-            "the frame carried the cycle's writable bound"
+            asked[0].scope,
+            Some(tehas_ports::Scope::Cycle),
+            "the frame carried the cycle's scope word"
         );
         assert_eq!(
             asked[0].resolved,
@@ -451,11 +435,12 @@ fn the_session_token_is_minted_through_the_port_too() {
     assert!(!kept_dir(&d, TokenDir::Cycle).join("token").exists());
 }
 
-/// (b) One permissions source: the bound the frame carries is the one
-/// `Narrowing::body` builds its mint body from, on the cycle's tables,
-/// and the `read_only` ask alone decides which table it is.
+/// (b) One permissions source: the scope word the frame carries names
+/// the one table `Narrowing::body` builds its mint body from, on the
+/// cycle's tables, and the `read_only` ask alone decides which table it
+/// is.
 #[test]
-fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
+fn the_frame_scope_names_the_body_table_and_the_read_only_ask_alone_decides_it() {
     for read_only in [false, true] {
         let d = law_dir(&format!("bound-{read_only}"));
         let (rig, sock) = rig_with(vec![yes()]);
@@ -468,7 +453,7 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
             let asked = rig.ask();
             assert_eq!(asked.len(), 1);
             assert_eq!(asked[0].read_only, read_only);
-            let body = Narrowing::of("acme/widget", Caller::Cycle, read_only)
+            let body = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, read_only)
                 .unwrap()
                 .body();
             let json: Value = serde_json::from_str(&body).unwrap();
@@ -478,11 +463,16 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
                 .collect();
-            let mut from_frame = asked[0].bound.clone().expect("a bound");
+            let scope = asked[0].scope.expect("a scope word");
+            let mut from_frame: Vec<(String, String)> =
+                tehas_adapter_api::stamp::permissions(scope, read_only)
+                    .iter()
+                    .map(|(name, level)| (name.to_string(), level.to_string()))
+                    .collect();
             from_body.sort();
             from_frame.sort();
             assert_eq!(from_frame, from_body, "read_only: {read_only}");
-            assert_eq!(asked[0].bound.clone().unwrap(), table(read_only));
+            assert_eq!(scope, tehas_ports::Scope::Cycle);
         });
         if read_only {
             assert!(kept_dir(&d, TokenDir::Cycle).join(READ_ONLY_MARK).exists());
@@ -539,7 +529,7 @@ fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
         let asked = rig.ask();
         assert_eq!(asked.len(), 1, "one mint frame");
         assert!(!asked[0].read_only);
-        assert_eq!(asked[0].bound.clone().unwrap(), table(false));
+        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Cycle));
         assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
@@ -614,12 +604,11 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
     });
 }
 
-/// The no flag ask never yields more than the cycle's table: the frame
-/// carries the cycle's own pairs, writable or read only as the instance
-/// is, and never the Writer's; and the library entry for the host's own
-/// token asks the very same one mint.
+/// The no flag ask never yields more than the cycle's scope: the frame
+/// carries the cycle's own word, and never the host's own; and the
+/// library entry for the host's own token asks the very same one mint.
 #[test]
-fn the_no_flag_ask_never_yields_more_than_the_cycle_table() {
+fn the_no_flag_ask_never_yields_more_than_the_cycle_scope() {
     for read_only in [false, true] {
         let d = law_dir(&format!("noflag-table-{read_only}"));
         let (rig, sock) = rig_with(vec![yes()]);
@@ -633,14 +622,14 @@ fn the_no_flag_ask_never_yields_more_than_the_cycle_table() {
             assert_eq!(asked.len(), 1, "{read_only}");
             assert_eq!(asked[0].read_only, read_only);
             assert_eq!(
-                asked[0].bound.clone().unwrap(),
-                table(read_only),
-                "the no flag ask carried another bound (read only: {read_only})"
+                asked[0].scope,
+                Some(tehas_ports::Scope::Cycle),
+                "the no flag ask carried another scope (read only: {read_only})"
             );
             assert_ne!(
-                asked[0].bound.clone().unwrap(),
-                writer_table(read_only),
-                "the no flag ask carried the Writer table"
+                asked[0].scope,
+                Some(tehas_ports::Scope::Full),
+                "the no flag ask carried the host's own scope"
             );
             assert_eq!(token_env(), Ok(PLANTED.to_string()), "token_env");
             assert_eq!(rig.ask().len(), 1, "token_env asked a second mint");
@@ -745,7 +734,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
 
 /// The library entries answer with the cycle's mint on the upstream
 /// path: `token_env` keeps it in the cycle's directory, with the App
-/// asked nothing and the frame carrying only the cycle's table.
+/// asked nothing and the frame carrying only the cycle's scope word.
 #[test]
 fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
     let d = law_dir("lib-token-env");
@@ -755,11 +744,11 @@ fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
         assert_eq!(token_env(), Ok(PLANTED.to_string()));
         let asked = rig.ask();
         assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].bound.clone().unwrap(), table(false));
+        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Cycle));
         assert_ne!(
-            asked[0].bound.clone().unwrap(),
-            writer_table(false),
-            "token_env minted on the Writer table"
+            asked[0].scope,
+            Some(tehas_ports::Scope::Full),
+            "token_env minted on the host's own scope"
         );
         assert_eq!(f.count(MINTED.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
@@ -954,9 +943,9 @@ fn give_session_tokens_with_an_upstream_named_gives_the_container_its_mint_alone
         assert_eq!(asked.len(), 1, "one mint frame");
         assert!(asked[0].read_only, "the ask was not read only");
         assert_eq!(
-            asked[0].bound.clone().unwrap(),
-            table(true),
-            "the frame did not carry the cycle's read-only bound"
+            asked[0].scope,
+            Some(tehas_ports::Scope::Cycle),
+            "the frame did not carry the cycle's scope word"
         );
         assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
         assert!(
@@ -1097,7 +1086,7 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
         );
         assert_eq!(
             bodies[1],
-            Narrowing::of("acme/widget", Caller::Cycle, false)
+            Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false)
                 .unwrap()
                 .body(),
             "the container's token was not minted on the cycle's body"
@@ -1523,7 +1512,7 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
         assert!(kept_dir(&d, TokenDir::Cycle).join(UPSTREAM_MARK).exists());
         let _env = Env::direct(&d);
         let app = app_of(&d);
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
         let kept = kept_dir(&d, TokenDir::Cycle);
         let got = token(&app, &kept, &kept, &narrowing).expect("the App mints its own");
         assert_ne!(got, PLANTED, "the upstream token was handed out");
@@ -1555,7 +1544,7 @@ fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
         fs::write(kept.join("token"), "ghs_upstream_cached").unwrap();
         fs::write(kept.join("token.expires"), (time::now() + 3600).to_string()).unwrap();
         fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
         let got = token(&app, &kept, &kept, &narrowing).expect("the App mints");
         assert_eq!(got, "ghs_new");
         assert!(
@@ -1584,7 +1573,7 @@ fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
             .recursive(true)
             .create(kept.join(UPSTREAM_MARK))
             .unwrap();
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
         assert_eq!(
             token(&app, &kept, &kept, &narrowing),
             None,
@@ -2014,7 +2003,7 @@ fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
         // The renewal cannot move its first new file into place: a
         // directory stands at the name it writes.
         fs::create_dir(kept.join("token.new")).unwrap();
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
         assert_eq!(
             token(&app, &kept, &kept, &narrowing),
             None,
@@ -2058,7 +2047,7 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
             .status()
             .unwrap();
         assert!(made.success(), "the pipe could not be made");
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
         let dir = kept.clone();
         let renewal = std::thread::spawn(move || token(&app, &dir, &dir, &narrowing));
         // The renewal reaches its first new file only past the point

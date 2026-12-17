@@ -860,7 +860,7 @@ fn check_app(
     let installation = app
         .installation(repo, scratch)
         .ok_or_else(|| Die(format!("the app cannot act on {repo}; {after}")))?;
-    let narrowing = github::Narrowing::of(repo, github::Caller::Writer, false)
+    let narrowing = github::Narrowing::of(repo, tehas_ports::Scope::Full, false)
         .ok_or_else(|| Die(format!("{repo} is not <owner>/<name>; {after}")))?;
     let mint = app
         .mint(&installation, &narrowing)

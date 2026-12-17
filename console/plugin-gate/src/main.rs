@@ -96,8 +96,8 @@ fn adapter_ports(
         tehas_core::accounts::bot(home).1,
         // The gate's lender, the one composition of ops (10.4): on the
         // upstream path the stamping lender, which stamps the gate's
-        // read bound and the upstream's addresses, lends no token and
-        // asks no mint; on the direct path the adapter's reads, minted
+        // read scope word and the upstream's addresses, lends no token
+        // and asks no mint; on the direct path the adapter's reads, minted
         // by ops with their own narrowing; none where the settings name
         // no app, so nothing needs one. Both halves read this `lookup`,
         // and the law in ops holds this one function.
@@ -215,25 +215,20 @@ mod tests {
     const NAMED: (&str, &str) = (tehas_core::features::TEST_VAR, "adapter");
 
     /// G1: the connect site's lender is the one composition of ops: on
-    /// the upstream path it stamps the gate's read bound and lends no
-    /// token, and a wrong socket at the site reads a different bound
+    /// the upstream path it stamps the gate's read scope and lends no
+    /// token, and a wrong socket at the site reads a different scope
     /// here.
     #[test]
-    fn the_connect_site_lender_stamps_the_gate_bound() {
+    fn the_connect_site_lender_stamps_the_gate_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = tehas_ops::github::lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the gate stamps its bound");
         assert_eq!(
-            bound,
-            vec![
-                ("contents".to_string(), "read".to_string()),
-                ("issues".to_string(), "read".to_string()),
-                ("pull_requests".to_string(), "read".to_string()),
-            ],
-            "the read bound, not the writer's"
+            keys.scope(),
+            Some(Scope::Read),
+            "the reader's scope, not the writer's"
         );
     }
 
