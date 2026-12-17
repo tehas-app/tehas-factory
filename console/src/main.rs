@@ -1322,7 +1322,6 @@ mod wiring {
             );
             assert!(refused.is_err(), "a stranger served the list");
         }
-
     }
 }
 
