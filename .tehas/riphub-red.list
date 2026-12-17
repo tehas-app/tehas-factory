@@ -48,3 +48,9 @@ console/cycle work_stop
 # F-M7b (tehas-app/tehas-factory#5218), the release feed onto the plugin's
 # answers, before beta.1. Cure owner: l5-fac-prog.
 console update_release
+# F-SCOPE (tehas-app/tehas-factory#5171) named the bound of a caller by one
+# scope word and let the caller table go. These two law targets still write a
+# stamp's bound as name and level pairs, in files the swap's list did not
+# name; they stand red until their stamps name the word (cure owner l1-cred).
+console/adapter-api http_laws
+console/adapter hostile_laws
