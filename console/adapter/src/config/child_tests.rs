@@ -69,13 +69,14 @@ fn args(dir: &Path, projects: Vec<RepoName>) -> ChildArgs {
 #[test]
 fn the_child_config_comes_of_the_arguments_alone() {
     let dir = private();
-    let cfg = child(&args(&dir, vec![repo("tehas-app/tehas")]), own()).expect("the child stands");
+    let cfg = child(&args(&dir, vec![repo("tehas-app/tehas-industry")]), own())
+        .expect("the child stands");
     assert_eq!(cfg.sock_dir, *dir);
     assert_eq!(cfg.run, *dir);
     assert!(matches!(cfg.peer, Peer::Own { uid } if uid == own()));
     assert!(cfg.group_text.is_empty(), "a child reads no group file");
     assert!(cfg.upstream.is_none(), "a child names no upstream");
-    assert_eq!(cfg.repo.as_deref(), Some("tehas-app/tehas"));
+    assert_eq!(cfg.repo.as_deref(), Some("tehas-app/tehas-industry"));
 }
 
 /// A child asked for more than one repository names none of them to its

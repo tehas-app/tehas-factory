@@ -115,12 +115,15 @@ fn the_child_reads_its_arguments() {
 #[test]
 fn the_folders_match_the_for_list_exactly() {
     let dir = temp();
-    let projects = vec![repo("tehas-app/tehas"), repo("tehas-app/tehas-factory")];
+    let projects = vec![
+        repo("tehas-app/tehas-industry"),
+        repo("tehas-app/tehas-factory"),
+    ];
     let bound = bind_folders(&dir, &projects, Socket::Mcp).expect("the child binds");
     assert_eq!(bound.len(), 2);
     assert_eq!(
         bound[0].folder,
-        dir.join("tehas-app").join("tehas"),
+        dir.join("tehas-app").join("tehas-industry"),
         "the folder is the repository's own"
     );
     let mut entries = walk(&dir);
@@ -129,13 +132,15 @@ fn the_folders_match_the_for_list_exactly() {
         entries,
         vec![
             dir.join("tehas-app"),
-            dir.join("tehas-app").join("tehas"),
-            dir.join("tehas-app").join("tehas").join("mcp.sock"),
             dir.join("tehas-app").join("tehas-factory"),
             dir.join("tehas-app").join("tehas-factory").join("mcp.sock"),
+            dir.join("tehas-app").join("tehas-industry"),
+            dir.join("tehas-app")
+                .join("tehas-industry")
+                .join("mcp.sock"),
         ]
     );
-    let mode = fs::metadata(dir.join("tehas-app/tehas/mcp.sock"))
+    let mode = fs::metadata(dir.join("tehas-app/tehas-industry/mcp.sock"))
         .expect("the socket")
         .mode()
         & 0o777;

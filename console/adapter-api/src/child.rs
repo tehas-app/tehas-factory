@@ -313,9 +313,9 @@ mod tests {
     /// and no two of them one folder.
     #[test]
     fn one_folder_for_each_for() {
-        let a = socket_folder(&RepoName::new("tehas-app/tehas").expect("a name"));
+        let a = socket_folder(&RepoName::new("tehas-app/tehas-industry").expect("a name"));
         let b = socket_folder(&RepoName::new("tehas-app/tehas-factory").expect("a name"));
-        assert_eq!(a, Path::new("tehas-app").join("tehas"));
+        assert_eq!(a, Path::new("tehas-app").join("tehas-industry"));
         assert_eq!(b, Path::new("tehas-app").join("tehas-factory"));
         assert_ne!(a, b);
         // No repository names its way out of the child's directory:

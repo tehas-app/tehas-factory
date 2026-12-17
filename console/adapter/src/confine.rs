@@ -5,7 +5,7 @@
 //!
 //! The layers, in order: `no_new_privs`, so nothing this process runs
 //! gains a privilege; then the Landlock rule set, which allows reading
-//! the program's own `libexec/adapter/` (the component, the route table
+//! the folder the component lives in (the component, the route table
 //! and the documents beside them) and writing the child's own socket
 //! directory, and nothing else may open; then a small seccomp filter
 //! that refuses a new Unix socket (`socket` and `socketpair` of
