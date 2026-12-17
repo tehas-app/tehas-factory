@@ -4181,7 +4181,11 @@ mod tests {
             let m = with_ty(word);
             let v: Value = serde_json::from_str(&m).unwrap();
             assert!(fits(&v, &s), "{word}: the shipped schema admits the kind");
-            let reach = reads(&m).adapter.expect("the block").reach.expect("the reach");
+            let reach = reads(&m)
+                .adapter
+                .expect("the block")
+                .reach
+                .expect("the reach");
             assert_eq!(
                 reach.exact[1].vars["id"].ty, word,
                 "{word}: the reader answers the kind"
