@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::MultiGzDecoder;
 use http_body_util::{BodyExt, Full};
@@ -54,6 +54,13 @@ const CALL_MAX: usize = 128;
 
 /// The longest permission name of a bound.
 const PERMISSION_MAX: usize = 40;
+
+/// How long a streamed file may hold its peace before the read is cut:
+/// a file that sends no byte for this long is a dead connection, not a
+/// slow one, and a sink's body of many megabytes can idle far past the
+/// bound of an answer read whole (tehas-app/tehas-factory#5174). The
+/// call's own deadline still bounds the whole of it.
+const SINK_QUIET: Duration = Duration::from_secs(30);
 
 /// The adapter header names the wire never sends: the request's framing,
 /// its upgrade, the upstream's own words, a credential and what names a
@@ -109,13 +116,40 @@ struct Answered {
     peer: IpAddr,
 }
 
+/// The caller's writer a sink's 200 body streams into, with the port's
+/// own bound on the bytes. What is written stays written: a read cut
+/// short by the bound, by a silence or by a fault of the writer leaves
+/// its bytes behind, and the answer the gate is given says so.
+pub(crate) struct Sink<'a> {
+    pub(crate) into: &'a mut dyn std::io::Write,
+    pub(crate) limit: u64,
+    /// The bytes passed on so far.
+    pub(crate) written: u64,
+}
+
+impl Sink<'_> {
+    /// Takes `data` if the bound allows it: false where the body has
+    /// passed its bound, and a refusal of the writer both come back as
+    /// a fault of the stream.
+    fn give(&mut self, data: &[u8]) -> Result<(), Fault> {
+        if self.written.saturating_add(data.len() as u64) > self.limit {
+            return Err(Fault::TooLarge);
+        }
+        self.into
+            .write_all(data)
+            .map_err(|_| Fault::Unavailable(Sent::Maybe))?;
+        self.written += data.len() as u64;
+        Ok(())
+    }
+}
+
 impl Wire for Upstream {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         let inner = &*self.0;
         if !inner.in_dates() {
             return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
         }
-        let request = head(inner, out, (inner.clock)())?;
+        let request = head(inner, out, (inner.clock)(), false)?;
         let addresses = resolved_addresses(inner, out.resolved)?;
         answered(
             &Dial::from(inner),
@@ -124,6 +158,73 @@ impl Wire for Upstream {
             out.answer,
             addresses,
         )
+    }
+
+    /// A sink's request: as `send`, save that the body of a 200 answer
+    /// goes into the caller's writer as its frames come, each frame
+    /// given no more time to arrive than [`SINK_QUIET`], and the whole
+    /// of it held to the port's `limit` rather than to the answer cap
+    /// the gate names. A head that is not a 200 is read whole, as any
+    /// other answer, and comes back whole for the gate to fold or
+    /// follow. A gzipped 200 is the one answer that cannot stream:
+    /// gzip must be taken apart whole before its first byte is of any
+    /// use, so it is read whole, inflated, and written under the same
+    /// bound.
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        let inner = &*self.0;
+        if !inner.in_dates() {
+            return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
+        }
+        let request = head(inner, out, (inner.clock)(), true)?;
+        let addresses = resolved_addresses(inner, out.resolved)?;
+        let mut sink = Sink {
+            into,
+            limit,
+            written: 0,
+        };
+        let answered = answered_to(
+            &Dial::from(inner),
+            request,
+            out.deadline,
+            out.answer,
+            addresses,
+            Some(&mut sink),
+        )?;
+        let mut headers = answered.headers;
+        let body = if answered.status == 200 {
+            if answered.gzip {
+                // The whole file is inflated before a byte of it can be
+                // used; the bound cuts the bytes written, and the bytes
+                // written stay written.
+                let mut inflated = Vec::new();
+                MultiGzDecoder::new(answered.body.as_slice())
+                    .take(limit.saturating_add(1))
+                    .read_to_end(&mut inflated)
+                    .map_err(|_| unreadable(&headers))?;
+                let over = inflated.len() as u64 > limit;
+                sink.give(&inflated)?;
+                if over {
+                    return Err(Fault::TooLarge);
+                }
+                // The framing named the bytes that came, not the ones
+                // the gate is given.
+                headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
+            }
+            Vec::new()
+        } else {
+            answered.body
+        };
+        Ok(Incoming {
+            status: answered.status,
+            headers,
+            body,
+            peer: Some(answered.peer),
+        })
     }
 
     fn upstream(&self) -> bool {
@@ -143,26 +244,7 @@ pub(crate) fn answered(
     cap: u32,
     addresses: Vec<IpAddr>,
 ) -> Result<Incoming, Fault> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
-    let wrote = Arc::new(AtomicBool::new(false));
-    let until = tokio::time::Instant::from_std(deadline);
-    // The timer is the runtime's: it is made inside it.
-    let got = rt.block_on(async {
-        tokio::time::timeout_at(
-            until,
-            exchange(dial, &addresses, request, cap, wrote.clone()),
-        )
-        .await
-    });
-    drop(rt);
-    let answered = match got {
-        Ok(answered) => answered?,
-        Err(_) => return Err(Fault::Timeout(sent(&wrote))),
-    };
+    let answered = answered_to(dial, request, deadline, cap, addresses, None)?;
     let cap = cap as usize;
     let mut headers = answered.headers;
     // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
@@ -189,6 +271,41 @@ pub(crate) fn answered(
         body,
         peer: Some(answered.peer),
     })
+}
+
+/// `answered` with the 200 body's destination open: where a `sink` is
+/// given, the frames of a 200 answer that is not gzipped go into it as
+/// they come, each frame waited for at most [`SINK_QUIET`], and the body
+/// that reaches the caller is the one that came, held to the sink's own
+/// bound. Where none is given, the read is the whole-answer one.
+fn answered_to(
+    dial: &Dial,
+    request: Request<Full<Bytes>>,
+    deadline: Instant,
+    cap: u32,
+    addresses: Vec<IpAddr>,
+    sink: Option<&mut Sink<'_>>,
+) -> Result<Answered, Fault> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
+    let wrote = Arc::new(AtomicBool::new(false));
+    let until = tokio::time::Instant::from_std(deadline);
+    // The timer is the runtime's: it is made inside it.
+    let got = rt.block_on(async {
+        tokio::time::timeout_at(
+            until,
+            exchange(dial, &addresses, request, cap, wrote.clone(), sink),
+        )
+        .await
+    });
+    drop(rt);
+    match got {
+        Ok(answered) => answered,
+        Err(_) => Err(Fault::Timeout(sent(&wrote))),
+    }
 }
 
 /// Whether the request's first byte reached the connection.
@@ -278,6 +395,7 @@ async fn exchange(
     request: Request<Full<Bytes>>,
     cap: u32,
     wrote: Arc<AtomicBool>,
+    mut sink: Option<&mut Sink<'_>>,
 ) -> Result<Answered, Fault> {
     let (tcp, peer) = dial_at(dial.port, addresses).await?;
     let tls = TlsConnector::from(dial.tls.clone())
@@ -355,18 +473,37 @@ async fn exchange(
         _ => return Err(unreadable(&headers)),
     };
     let cap = cap as usize;
+    // The frames of a 200 that came plain go to the caller as they
+    // come; every other answer is read whole, as ever.
+    let streaming = matches!(&sink, Some(_)) && parts.status.as_u16() == 200 && !gzip;
     let mut got: Vec<u8> = Vec::new();
-    while let Some(frame) = body.frame().await {
+    loop {
         // An answer whose body breaks after its head is an answer the
         // host cannot read, not a connection lost: its error header
         // names the cause, and an answer that named none is the host's
-        // own catch-all.
+        // own catch-all. A streamed body that sends no frame for
+        // `SINK_QUIET` is a dead connection: the read ends then, with
+        // what was written left written.
+        let next = if streaming {
+            match tokio::time::timeout(SINK_QUIET, body.frame()).await {
+                Ok(next) => next,
+                Err(_) => return Err(Fault::Timeout(sent(&wrote))),
+            }
+        } else {
+            body.frame().await
+        };
+        let Some(frame) = next else { break };
         let frame = frame.map_err(|_| unreadable(&headers))?;
         if let Ok(data) = frame.into_data() {
-            if got.len().saturating_add(data.len()) > cap {
+            if streaming {
+                sink.as_mut()
+                    .expect("a streaming read has its sink")
+                    .give(&data)?;
+            } else if got.len().saturating_add(data.len()) > cap {
                 return Err(Fault::TooLarge);
+            } else {
+                got.extend_from_slice(&data);
             }
-            got.extend_from_slice(&data);
         }
     }
     Ok(Answered {
@@ -465,8 +602,15 @@ fn broke(wrote: &AtomicBool, e: &hyper::Error) -> Fault {
 
 /// The request as the upstream takes it, every part checked before a
 /// socket opens: a refusal is the request unformed, and a deadline
-/// already gone is a timeout, both `Sent::No`.
-fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Full<Bytes>>, Fault> {
+/// already gone is a timeout, both `Sent::No`. A `sink` asks for the
+/// bytes it is given: its `accept-encoding` is identity, so the stream
+/// that reaches the caller is the file's own bytes.
+fn head(
+    inner: &Inner,
+    out: &Outgoing<'_>,
+    now: SystemTime,
+    sink: bool,
+) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
     let method = match out.method {
         "GET" => Method::GET,
@@ -559,7 +703,7 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
         None if matches!(method, Method::POST | Method::PUT | Method::PATCH) => Some(0),
         None => None,
     };
-    client_tail(headers, !agent, length);
+    client_tail(headers, !agent, length, sink);
     Ok(request)
 }
 
@@ -604,13 +748,15 @@ fn stamped_headers(
 /// caller's own headers: the client's own agent when `carry_agent`
 /// asks for it, the encodings it takes, the close word, and the length
 /// it sends.
-fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>) {
+fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>, sink: bool) {
     if carry_agent {
         headers.append(hyper::header::USER_AGENT, HeaderValue::from_static(AGENT));
     }
+    // A sink takes the file's own bytes: identity, so the stream can
+    // pass them on as they come. Every other read takes gzip.
     headers.append(
         hyper::header::ACCEPT_ENCODING,
-        HeaderValue::from_static("gzip"),
+        HeaderValue::from_static(if sink { "identity" } else { "gzip" }),
     );
     headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
     if let Some(n) = length {
@@ -666,7 +812,7 @@ fn mint_head(
     for (name, v) in own {
         headers.append(HeaderName::from_static(name), v);
     }
-    client_tail(headers, true, Some(0));
+    client_tail(headers, true, Some(0), false);
     Ok(request)
 }
 

@@ -1377,6 +1377,10 @@ impl wh::Host for ShimData {
     }
 }
 
+/// A sink asked of this data reads its answer whole, as the host's fake
+/// answers do: these laws send no request.
+impl tehas_adapter_api::shim::Sinks for ShimData {}
+
 impl wb::Host for ShimData {
     fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
         wb::Host::read(&mut self.files, file, at, len)

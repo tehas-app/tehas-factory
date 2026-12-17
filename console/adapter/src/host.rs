@@ -129,6 +129,14 @@ impl Wire for Egress {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.0.send(out)
     }
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        self.0.send_into(out, limit, into)
+    }
     fn upstream(&self) -> bool {
         self.0.upstream()
     }
@@ -601,6 +609,36 @@ impl wh::Host for Data {
                     }
                 }
             }
+        }
+        out
+    }
+}
+
+impl shim::Sinks for Data {
+    /// A sink's request answers from the gate's streaming path: the 200
+    /// body goes into the caller's writer as it comes, held back and
+    /// checked for a secret byte by byte, and the record counts what was
+    /// passed on. No persisted answer is looked for: a sink is asked for
+    /// a file of the supplier's, which no shipped answer holds.
+    fn request_sink(
+        &mut self,
+        req: wh::Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<wh::Answer, wh::Error> {
+        if self.late {
+            return Err(wh::Error::Timeout(w::Sent::No));
+        }
+        let before = self.gate.records().len();
+        let out = self.gate.request_sink(req, limit, into);
+        if self.gate.records()[before..]
+            .iter()
+            .any(|r| left_host(&r.decision))
+        {
+            self.asked = true;
+        }
+        for line in self.told(before) {
+            eprintln!("adapter[{}]: {line}", self.instance);
         }
         out
     }

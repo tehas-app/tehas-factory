@@ -387,6 +387,31 @@ impl wh::Host for Pass {
     }
 }
 
+/// A sink's request rides the data's streaming path, and its record is
+/// logged as `request` logs its whole answer.
+impl tehas_adapter_api::shim::Sinks for Pass {
+    fn request_sink(
+        &mut self,
+        req: wh::Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<wh::Answer, wh::Error> {
+        let named = format!("{} {} {}", req.method, req.origin, req.path);
+        let before = self.data.gate.records().len();
+        let out = tehas_adapter_api::shim::Sinks::request_sink(&mut self.data, req, limit, into);
+        for r in &self.data.gate.records()[before..] {
+            let line = match r.decision {
+                Decision::Refused(rule) => format!("refused {rule:?} {named}"),
+                Decision::RefusedAfterSend(rule) => format!("refused after send {rule:?} {named}"),
+                Decision::Held => format!("held {named}"),
+                Decision::Answered | Decision::Failed(_) => continue,
+            };
+            self.log.push(line);
+        }
+        out
+    }
+}
+
 impl wb::Host for Pass {
     fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
         wb::Host::read(&mut self.data, file, at, len)

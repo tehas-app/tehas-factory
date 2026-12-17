@@ -240,6 +240,46 @@ fn cap(until: Option<At>) -> At {
     until.map_or(host, |a| a.min(host))
 }
 
+/// The cap of one sink call, in seconds: the served call's bound in the
+/// sink's place, so a release file can stream while the port's own
+/// `limit` bounds its bytes (tehas-app/tehas-factory#5174). The handle's
+/// deadline still holds: the call runs to the earlier of the two.
+const SINK_CALL_CAP: i64 = 600;
+
+/// The latest time the sink call now entering may run to: the earlier of
+/// the deadline it carries and the sink's own bound.
+fn sink_cap(until: Option<At>) -> At {
+    let host = At::new(secs().saturating_add(SINK_CALL_CAP));
+    until.map_or(host, |a| a.min(host))
+}
+
+/// The store's data that answers a sink's request: the world's host, and
+/// the streaming variant a sink call is answered with. Data without a
+/// gate of its own (a fake's, a test store's) takes the default: the
+/// answer is read whole, held to `limit` there, and written into `into`
+/// at once. The host's own data overrides it and streams its gate's 200
+/// answer through the secret check as the bytes come off the wire.
+pub trait Sinks: Http {
+    fn request_sink(
+        &mut self,
+        req: wh::Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<wh::Answer, wh::Error> {
+        let mut answer = Http::request(self, req)?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
+            return Err(wh::Error::TooLarge);
+        }
+        let body = std::mem::take(&mut answer.body);
+        into.write_all(&body)
+            .map_err(|_| wh::Error::Unavailable(w::Sent::Maybe))?;
+        Ok(answer)
+    }
+}
+
 /// The engine strides left till `end`: wasm is cut at the first stride
 /// past it, and two are given over the count so a deadline that falls
 /// inside one is not read as passed before it is.
@@ -324,8 +364,9 @@ fn refused_status(status: u16) -> Outcome {
 
 /// What a sink's request that came back with no answer is: the gate's
 /// error, in the ports' words. A refused request broke a rule of the
-/// host, as an input that does not keep its rule does; a host's limit on
-/// requests is the read cut short.
+/// host, as an input that does not keep its rule does. A body past the
+/// `limit` is a file cut short, not a read that got nothing: the bytes
+/// already passed on stay written and the answer says so.
 fn sink_error(e: wh::Error) -> Outcome {
     match e {
         wh::Error::Refused(_) | wh::Error::RefusedAfterSend(_) => {
@@ -339,7 +380,10 @@ fn sink_error(e: wh::Error) -> Outcome {
             why: Passing::Unreachable,
             sent: sent_of(sent),
         },
-        wh::Error::TooLarge => Outcome::Unread(Unread::TooLarge),
+        wh::Error::TooLarge => Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::Maybe,
+        },
         wh::Error::Cut | wh::Error::Spent => CUT,
     }
 }
@@ -390,6 +434,12 @@ fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&En
 /// None where the entry is no port method's call.
 fn bound_data<T: Given>(data: &mut T, until: Option<At>, entry: Option<&Entry>) -> At {
     let end = cap(until);
+    bound_end(data, end, entry)
+}
+
+/// `bound_data` with the end already chosen: a sink call arms the gate
+/// to `sink_cap` instead of the served call's bound.
+fn bound_end<T: Given>(data: &mut T, end: At, entry: Option<&Entry>) -> At {
     match entry {
         Some(e) if !e.held => {
             data.owner(e.bot);
@@ -782,7 +832,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
 /// call in flight, and the shim sends a sink's request through it too; it
 /// holds the files a write call is given, which the adapter's `blobs`
 /// import reads.
-impl<T: AsMut<dyn ResourceLimiter> + Http + Given + Send + 'static> Site for Adapter<T> {
+impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site for Adapter<T> {
     /// The naming of the instance, spoken once by the host before the
     /// instance's first call. It goes raw, not through the bindings:
     /// the host's own view of the world is written without the export
@@ -1217,17 +1267,21 @@ impl<T: Given + Send + 'static> Handle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> Handle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
     /// A sink's request, sent through the store's `http`, the gate of the
-    /// call in flight, on its routes, caps and deadline, and its answer
-    /// written into `into` (10.2: the component never holds the bytes).
-    /// Only a 200 answer is the whole file; any other status is read by
-    /// `refused_status` and writes nothing. A body past `limit` is
-    /// `Unread(TooLarge)` and writes nothing, as is one the gate cut at its
-    /// cap; a writer that will not take the bytes is `Unread(Malformed)`,
-    /// as the ports' fake answers. At or past the handle's deadline it is
-    /// not sent. The store's data is told the handle's bound first, as at
-    /// every entry, so the request is held to it and counted on its own.
+    /// call in flight, on its routes, caps and deadline, and its 200
+    /// answer streamed into `into` as it comes (10.2: the component never
+    /// holds the bytes, and now neither does the host). Only a 200 answer
+    /// carries the file; any other status is read by `refused_status` and
+    /// writes nothing. A stream the `limit` or a fault cuts short answers
+    /// `Unavailable { Broken, Maybe }` and leaves what was written
+    /// written: the caller sees a file cut short, not a whole one and not
+    /// a lie of one. A writer that will not take the bytes is
+    /// `Unread(Malformed)`, as the ports' fake answers. At or past the
+    /// handle's deadline it is not sent. The store's data is told the
+    /// sink's bound first, as at every entry: the earlier of the
+    /// handle's deadline and the sink's own cap, so the stream is held to
+    /// it and counted on its own.
     fn sink(
         &self,
         entry: &Entry,
@@ -1236,21 +1290,46 @@ impl<T: Http + Given + Send + 'static> Handle<T> {
         into: &mut dyn std::io::Write,
     ) -> Did {
         past(self.until)?;
+        let mut rec = Recorder { into, broke: false };
         let answer = {
             let mut pass = lock(&self.pass);
             let data = pass.store.data_mut();
-            bound_data(data, self.until, Some(entry));
-            data.request(req)
+            let end = sink_cap(self.until);
+            bound_end(data, end, Some(entry));
+            data.request_sink(req, limit, &mut rec)
         };
         let answer = answer.map_err(sink_error)?;
         if answer.status != 200 {
             return Err(refused_status(answer.status));
         }
-        if u64::try_from(answer.body.len()).map_or(true, |n| n > limit) {
-            return Err(Outcome::Unread(Unread::TooLarge));
+        if rec.broke {
+            return Err(Outcome::Unread(Unread::Malformed));
         }
-        into.write_all(&answer.body)
-            .map_err(|_| Outcome::Unread(Unread::Malformed))
+        Ok(())
+    }
+}
+
+/// The caller's writer a sink's bytes are written through, remembering
+/// that it refused: a writer that will not take the bytes is the ports'
+/// `Unread(Malformed)`, read after the call from this recorder alone.
+struct Recorder<'a> {
+    into: &'a mut dyn std::io::Write,
+    broke: bool,
+}
+
+impl std::io::Write for Recorder<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        match self.into.write(data) {
+            Ok(n) => Ok(n),
+            Err(e) => {
+                self.broke = true;
+                Err(e)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.into.flush()
     }
 }
 
@@ -2299,7 +2378,7 @@ impl<T: Given + Send + 'static> Cites for BlueprintsHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintsHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         let entry = Entry::of("blueprints.blueprint", vec![("no", as_number(no.get()))]);
         let asked = depth.notes();
@@ -2600,7 +2679,7 @@ impl<T: Given + Send + 'static> Cites for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         self.reads.blueprint(no, depth)
     }
@@ -2664,7 +2743,7 @@ impl<T: Http + Given + Send + 'static> Blueprints for BlueprintWritesHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> BlueprintWrites for BlueprintWritesHandle<T> {
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
         let entry = Entry::of("blueprint-writes.open", vec![]);
         let new = to::new_blueprint(new);
@@ -2928,7 +3007,7 @@ fn project_holds(project: Option<&InstanceWords>, text: &str) -> bool {
     path.strip_suffix(".git").unwrap_or(&path) == want
 }
 
-impl<T: Http + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         let entry = Entry::of("code-host.facts", vec![]);
         self.0.ask(
@@ -3408,7 +3487,7 @@ impl<T: Given + Send + 'static> Cites for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
     fn facts(&mut self) -> Got<Facts> {
         self.reads.facts()
     }
@@ -3520,7 +3599,7 @@ impl<T: Http + Given + Send + 'static> CodeHost for CodeHostWritesHandle<T> {
     }
 }
 
-impl<T: Http + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
+impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
     fn open_change(&mut self, new: &NewChange) -> Got<Posted<ChangeNo>> {
         let entry = Entry::of("code-host-writes.open_change", vec![]);
         let new = to::new_change(new);
