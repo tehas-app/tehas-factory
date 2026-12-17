@@ -24,8 +24,11 @@ use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
-use tehas_ports::fake::{FakeSite, World as FakeWorld};
-use tehas_ports::Relation;
+use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
+use tehas_ports::{
+    AccountKind, Actor, At, BlueprintNo, Body, Caller, ChangeNo, Depth, Mark, Relation, Scope,
+    Standing, TicketKey, Write,
+};
 
 /// The answers of the stub gh. One answer per search: the count is the only
 /// call that asks for a total and no nodes, so that shape tells the two apart.
@@ -250,8 +253,8 @@ struct Site {
     /// law and the next run.
     world: FakeWorld,
     /// The served hosts alive for this test: each holds its socket directory
-    /// open until the test ends.
-    served: RefCell<Vec<Served>>,
+    /// open until the test ends. A served stand shares its copy.
+    served: RefCell<Vec<Arc<Served>>>,
     /// Whether a law recorded an issue: the switch of the served branch.
     on: Cell<bool>,
 }
@@ -279,6 +282,10 @@ pub struct World {
     env: RefCell<Vec<(String, String)>>,
     always: RefCell<Vec<(String, String)>>,
     site: Site,
+    /// The sockets of the served site, once `serve` has given one: the
+    /// variable `Served::env` names and the directory it points at. Every
+    /// later run of this host is answered by the served fake.
+    serving: RefCell<Option<(String, PathBuf)>>,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -328,6 +335,7 @@ impl World {
             env: RefCell::new(vec![]),
             always: RefCell::new(vec![]),
             site: Site::new(),
+            serving: RefCell::new(None),
         };
         for name in tehas_core::testing::DENIED {
             let text = format!(
@@ -538,27 +546,37 @@ impl World {
             let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
             let (name, dir) = served.env();
             let dir = dir.to_path_buf();
-            self.site.served.borrow_mut().push(served);
+            self.site.served.borrow_mut().push(Arc::new(served));
             c.env(name, dir);
-            // The adapter joins the features a case named rather than
-            // taking their place: a law that names `lean` keeps it.
-            let have = self
-                .env
-                .borrow()
-                .iter()
-                .chain(self.always.borrow().iter())
-                .rev()
-                .find(|(k, _)| k == tehas_core::features::TEST_VAR)
-                .map(|(_, v)| v.clone());
-            let names = match have {
-                Some(have) if have.split_whitespace().any(|n| n == "adapter") => have,
-                Some(have) => format!("{have} adapter"),
-                None => "adapter".to_string(),
-            };
-            c.env(tehas_core::features::TEST_VAR, names);
+            c.env(tehas_core::features::TEST_VAR, self.joined_features());
+        }
+        if let Some((name, dir)) = self.serving.borrow().as_ref() {
+            // The served host: every run is answered by the fake behind
+            // these sockets, and no run may reach for the gh of the PATH.
+            c.env(name, dir.as_path());
+            c.env(tehas_core::features::GH_STUB_VAR, "");
+            c.env(tehas_core::features::TEST_VAR, self.joined_features());
         }
         c.stdin(Stdio::null());
         c
+    }
+
+    /// The adapter joined to the features a case named, rather than taking
+    /// their place: a law that names `lean` keeps it.
+    fn joined_features(&self) -> String {
+        let have = self
+            .env
+            .borrow()
+            .iter()
+            .chain(self.always.borrow().iter())
+            .rev()
+            .find(|(k, _)| k == tehas_core::features::TEST_VAR)
+            .map(|(_, v)| v.clone());
+        match have {
+            Some(have) if have.split_whitespace().any(|n| n == "adapter") => have,
+            Some(have) => format!("{have} adapter"),
+            None => "adapter".to_string(),
+        }
     }
 
     /// The `$T` of a stub: assigned after the shebang rather than read at
@@ -733,6 +751,58 @@ impl World {
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);
+    }
+
+    /// Serve the fake `site` to every program this host runs from here on:
+    /// the same seam the dispatch harness builds by hand
+    /// (console/dispatch/tests/common/mod.rs), built beside the stub so a
+    /// standing case keeps running on the stub and a served case beside it.
+    /// A second call takes the place of the first; every served host stays
+    /// alive, and the host's Drop checks the record of denied runs, so a
+    /// served case cannot forget `denied_nothing`.
+    pub fn serve(&self, site: FakeWorld) -> Stand {
+        self.serve_with(site, |f| f)
+    }
+
+    /// `serve`, with the site wrapped by `faults` first: the faults of
+    /// `Faulty` armed on the way to the sockets. Nothing here builds or
+    /// names a real child program: the adapter of the home stays the empty
+    /// file the landed dispatch pattern leaves it.
+    pub fn serve_with(
+        &self,
+        site: FakeWorld,
+        faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+    ) -> Stand {
+        let faulty = Arc::new(faults(Faulty::new(FakeSite::new(&site))));
+        let served = Arc::new(
+            Served::temp(faulty.clone() as Arc<dyn tehas_ports::Site>).expect("the sockets bind"),
+        );
+        let (name, dir) = served.env();
+        let dir = dir.to_path_buf();
+        // No stub gh on this host: the gh first on the PATH is the denied
+        // one, which records each run and fails.
+        let _ = fs::remove_file(self.t.join("bin/gh"));
+        // The evidence of the installed adapter host: an empty file, no
+        // program (the later units that build one are not here).
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        // The App's token program, as the dispatch pattern writes one.
+        let token = self.home.join("bin/tehasbot");
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        write_exe(
+            &token,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+        )
+        .unwrap();
+        self.site.served.borrow_mut().push(Arc::clone(&served));
+        *self.serving.borrow_mut() = Some((name.to_string(), dir));
+
+        Stand {
+            world: site,
+            site: faulty,
+            _served: served,
+            from: (0, 0),
+        }
     }
 
     /// A variable of every later run, reset() or not (T_ENV_ALWAYS+=).
@@ -1231,6 +1301,178 @@ impl World {
         let end: Vec<&str> = end.iter().map(String::as_str).collect();
         self.store_must(&end, Some(e), None);
     }
+}
+
+/// Where the two logs of a stand stand: the writes the world took and the
+/// calls the site was asked. `Stand::mark_time` reads it; `Stand::since`
+/// makes the same stand read from there.
+#[allow(dead_code)] // each test file uses a part of this module
+pub struct Since {
+    wrote: usize,
+    asked: usize,
+}
+
+/// A world served to this host's programs, and what it was asked. The
+/// harness keeps the sockets alive beside the stand, so the case may drop
+/// the stand and go on running; `since` makes a view of the same stand
+/// that reads the two logs from a point.
+#[allow(dead_code)] // each test file uses a part of this module
+pub struct Stand {
+    /// The fake world served.
+    pub world: FakeWorld,
+    /// The wrapped site, for the calls it was asked.
+    pub site: Arc<Faulty<FakeSite>>,
+    /// The served sockets, shared with the harness's kept copy.
+    _served: Arc<Served>,
+    /// Where the two logs stood when this view was made.
+    from: (usize, usize),
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+impl Stand {
+    /// Every write the world took, oldest first.
+    pub fn writes(&self) -> Vec<Write> {
+        self.world
+            .wrote()
+            .into_iter()
+            .skip(self.from.0)
+            .map(|w| w.what)
+            .collect()
+    }
+
+    /// Those writes that name ticket, blueprint or change `n`.
+    pub fn writes_on(&self, n: u64) -> Vec<Write> {
+        let key = self.world.key(n);
+        let change = ChangeNo::new(n);
+        let blue = BlueprintNo::new(n);
+        self.writes()
+            .into_iter()
+            .filter(|w| names_item(w, &key, &change, &blue))
+            .collect()
+    }
+
+    /// The marks ticket `n` carries now, read off the world.
+    pub fn marks_of(&self, n: u64) -> Vec<Mark> {
+        let key = self.world.key(n);
+        let read = tehas_ports::Site::tickets(
+            self.site.inner(),
+            &Actor::Ours(Scope::Full),
+            Caller::new("harness"),
+        )
+        .and_then(|mut t| t.ticket(&key, Depth::Cut { notes: 0 }, None));
+        match read {
+            Ok(t) => t.digest.marks,
+            Err(_) => vec![],
+        }
+    }
+
+    /// The texts posted on `n`, oldest first.
+    pub fn notes_on(&self, n: u64) -> Vec<String> {
+        self.writes_on(n)
+            .into_iter()
+            .filter_map(|w| match w {
+                Write::TicketNote { body, .. }
+                | Write::Comment { body, .. }
+                | Write::CommentChange { body, .. } => Some(match body {
+                    Body::Text(t) => t,
+                    Body::Summed(s) => format!("{s:?}"),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How many calls of `op` the site was handed.
+    pub fn calls(&self, op: tehas_ports::fake::Op) -> u32 {
+        self.site.calls(op)
+    }
+
+    /// The calls the fake keeps, in the order they came.
+    pub fn asked(&self) -> Vec<tehas_ports::fake::Call> {
+        self.site.asked().into_iter().skip(self.from.1).collect()
+    }
+
+    /// Where the two logs stand now.
+    pub fn mark_time(&self) -> Since {
+        Since {
+            wrote: self.world.wrote().len(),
+            asked: self.site.asked().len(),
+        }
+    }
+
+    /// The same stand read from `t`: writes and calls older than there are
+    /// gone from its answers.
+    pub fn since(&self, t: &Since) -> Stand {
+        Stand {
+            world: self.world.clone(),
+            site: Arc::clone(&self.site),
+            _served: Arc::clone(&self._served),
+            from: (t.wrote, t.asked),
+        }
+    }
+}
+
+/// Whether a write names ticket `key`, blueprint or change `no`.
+#[allow(dead_code)] // each test file uses a part of this module
+fn names_item(
+    w: &Write,
+    key: &TicketKey,
+    change: &Option<ChangeNo>,
+    blue: &Option<BlueprintNo>,
+) -> bool {
+    let same = |k: &TicketKey| k == key;
+    let is_change = |c: &ChangeNo| Some(*c) == *change;
+    let is_blue = |b: &BlueprintNo| Some(*b) == *blue;
+    let on_item = |i: &tehas_ports::Item| match i {
+        tehas_ports::Item::Ticket(k) => same(k),
+        tehas_ports::Item::Change(c) => is_change(c),
+    };
+    match w {
+        Write::Mark { ticket, .. }
+        | Write::Unmark { ticket, .. }
+        | Write::Close { ticket, .. }
+        | Write::TicketNote { ticket, .. }
+        | Write::EditTicket { ticket, .. }
+        | Write::SetKind { ticket, .. }
+        | Write::Assign { ticket, .. }
+        | Write::SetTarget { ticket, .. } => same(ticket),
+        Write::WaitOn { ticket, on } | Write::StopWaiting { ticket, on } => {
+            same(ticket) || on_item(on)
+        }
+        Write::AddPart { parent, child } => same(parent) || same(child),
+        Write::Comment { on, .. } | Write::EditBlueprint { no: on, .. } => is_blue(on),
+        Write::EditChange { no, .. }
+        | Write::MarkChange { no, .. }
+        | Write::UnmarkChange { no, .. }
+        | Write::CommentChange { no, .. }
+        | Write::CloseChange { no, .. }
+        | Write::Merge { no, .. } => is_change(no),
+        _ => false,
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The served world of a case that names none: `acme/widget` on the clock
+/// of now, with the accounts of `LOGINS` and the factory's own account as
+/// the bot.
+pub fn served_world() -> FakeWorld {
+    let w = FakeWorld::new()
+        .named("acme/widget")
+        .on_clock(tehas_ports::fake::Clock::new(At::new(
+            tehas_core::time::now(),
+        )));
+    for login in LOGINS {
+        let login = login.trim_end_matches("[bot]");
+        let kind = if login == "tehas-bot" {
+            AccountKind::Ours
+        } else if login.ends_with("bot") {
+            AccountKind::Bot
+        } else {
+            AccountKind::Person
+        };
+        let _ = w.clone().with_account(login, kind, Standing::Write);
+    }
+    w
 }
 
 /// The sha256 of the body "Words.", which an approval records (T_WSUM).
