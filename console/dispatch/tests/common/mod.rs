@@ -2982,8 +2982,7 @@ impl Drop for World {
         if std::thread::panicking() {
             return;
         }
-        let denied = fs::read_to_string(self.t.join("denied")).unwrap_or_default();
-        assert!(denied.is_empty(), "no stub stands in for:\n{denied}");
+        self.denied_nothing();
         let mut left = vec![];
         let home = Home::new(&self.home);
         for (under, start, end) in OLD_STATE {
@@ -4308,4 +4307,405 @@ impl tehas_ports::BlueprintWrites for CleanBlueprintWrites {
         };
         self.inner.edit_comment(&asked, body, markers, &since)
     }
+}
+
+// --- The served seam: the ports' fake as the operator's site ---------------
+
+/// The harness's default fake world: the fixture project, the clock of this
+/// host, the accounts of the ids file, the factory's account as the bot.
+/// A case seeds on top of it and hands it to `World::serve`.
+pub fn default_world() -> tehas_ports::fake::World {
+    let world = tehas_ports::fake::World::new()
+        .named("acme/widget")
+        .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
+            tehas_core::time::now(),
+        )));
+    for login in LOGINS {
+        world.account(login, tehas_ports::Realm::CodeHost);
+    }
+    world
+}
+
+impl World {
+    /// Serve `site` to every program this host runs from here on, with no
+    /// faults. A second call takes the place of the first: the same fake
+    /// world may be given again with other faults.
+    pub fn serve(&self, site: tehas_ports::fake::World) -> Stand {
+        self.serve_with(site, |f| f)
+    }
+
+    /// `serve`, the site wrapped in `Faulty` as `faults` arms it. What the
+    /// case that serves by hand does: the sockets of `Served::temp` onto
+    /// the child's command through the variable `Served::env` names, the
+    /// adapter feature turned on and the stub's setting emptied, an empty
+    /// adapter sentinel in the home's libexec, the feature check alone
+    /// (not a program),
+    /// and the stub gh taken from the bin so the denied recorder is the
+    /// first gh on the PATH. The checkout is made a clone of the setting,
+    /// whatever the site names, and the poll runs on one slot.
+    pub fn serve_with(
+        &self,
+        site: tehas_ports::fake::World,
+        faults: impl FnOnce(
+            tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
+        ) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
+    ) -> Stand {
+        let faulty = std::sync::Arc::new(faults(tehas_ports::fake::Faulty::new(
+            tehas_ports::fake::FakeSite::new(&site),
+        )));
+        // The marks read's ids are made clean, as every served path does:
+        // the store keeps a label id as a node id, which knows no `:`.
+        let clean = std::sync::Arc::new(CleanIds::new(
+            std::sync::Arc::clone(&faulty) as std::sync::Arc<dyn tehas_ports::Site>
+        ));
+        let served = tehas_adapter_api::serve::Served::temp(clean).expect("the sockets bind");
+        // No stub gh: the denied recorder is the first gh on the PATH.
+        let _ = fs::remove_file(self.t.join("bin/gh"));
+        assert!(!self.t.join("bin/gh").exists(), "no stub gh stands");
+        self.home_file("libexec/tehas-adapter", "");
+        let token = self.home.join("bin/tehasbot");
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        write_exe(
+            &token,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+        )
+        .unwrap();
+        let (sock, dir) = served.env();
+        self.env(sock, &dir.to_string_lossy());
+        self.env(tehas_core::features::TEST_VAR, "adapter");
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        // The checkout is a clone of the setting, whatever the site names.
+        let repo = site.project().as_str().to_string();
+        let origin = format!("https://example.test/{repo}.git");
+        let config = self.checkout().join(".git/config");
+        let text = fs::read_to_string(&config).unwrap();
+        let upstream = self.upstream().display().to_string();
+        assert!(text.contains(&upstream), "{text}");
+        fs::write(&config, text.replace(&upstream, &origin)).unwrap();
+        self.slots(
+            1,
+            &[
+                &format!("TEHAS_REPO={repo}"),
+                &format!("TEHAS_WORK_REPO={}", self.checkout().display()),
+            ],
+        );
+        Stand {
+            world: site,
+            site: faulty,
+            _served: served,
+        }
+    }
+
+    /// No program asked for a denied tool: the denied recorder holds no
+    /// line. The `Drop` of the world says it for every case that ends, so
+    /// no test can forget to.
+    pub fn denied_nothing(&self) {
+        let denied = fs::read_to_string(self.t.join("denied")).unwrap_or_default();
+        assert!(denied.is_empty(), "no stub stands in for:\n{denied}");
+    }
+}
+
+/// A world served to this host's programs, and what it was asked. Keep it
+/// alive while the case polls; it holds the served sockets.
+pub struct Stand {
+    /// The fake world the served site answers from.
+    pub world: tehas_ports::fake::World,
+    /// The served site and its armed faults.
+    pub site: std::sync::Arc<tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>>,
+    /// The served sockets keeper.
+    _served: tehas_adapter_api::serve::Served,
+}
+
+impl Stand {
+    /// What the world was written: the writes alone, oldest first.
+    pub fn writes(&self) -> Vec<tehas_ports::Write> {
+        self.world.wrote().into_iter().map(|w| w.what).collect()
+    }
+
+    /// The writes that name ticket, blueprint or change `n`.
+    pub fn writes_on(&self, n: u64) -> Vec<tehas_ports::Write> {
+        self.writes().into_iter().filter(|w| names(w, n)).collect()
+    }
+
+    /// The marks issue `n` carries now, read off the world.
+    pub fn marks_of(&self, n: u64) -> Vec<tehas_ports::Mark> {
+        let site = tehas_ports::fake::FakeSite::new(&self.world);
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let mut t = tehas_ports::Site::tickets(&site, &by, tehas_ports::Caller::new("harness"))
+            .expect("the fake answers its own reads");
+        t.ticket(&self.world.key(n), tehas_ports::Depth::All, None)
+            .map(|tk| tk.digest.marks)
+            .unwrap_or_default()
+    }
+
+    /// The texts of the notes the world took on issue `n`, oldest first.
+    pub fn notes_on(&self, n: u64) -> Vec<String> {
+        let key = self.world.key(n);
+        self.world
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                tehas_ports::Write::TicketNote { ticket, body, .. } if ticket == key => {
+                    Some(match body {
+                        tehas_ports::Body::Text(t) => t,
+                        tehas_ports::Body::Summed(_) => String::new(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How many calls of one port method the site took.
+    pub fn calls(&self, op: tehas_ports::fake::Op) -> u32 {
+        self.site.calls(op)
+    }
+
+    /// Every call the site took, in the order they came in.
+    pub fn asked(&self) -> Vec<tehas_ports::fake::Call> {
+        self.site.asked()
+    }
+}
+
+/// Whether the write names ticket, blueprint or change `n`.
+fn names(w: &tehas_ports::Write, n: u64) -> bool {
+    use tehas_ports::Write as W;
+    let key = std::num::NonZeroU64::new(n).map(tehas_ports::TicketKey::Number);
+    let key = key.as_ref();
+    match w {
+        W::Mark { ticket, .. }
+        | W::Unmark { ticket, .. }
+        | W::Close { ticket, .. }
+        | W::TicketNote { ticket, .. }
+        | W::EditTicket { ticket, .. }
+        | W::SetKind { ticket, .. }
+        | W::WaitOn { ticket, .. }
+        | W::StopWaiting { ticket, .. }
+        | W::Assign { ticket, .. }
+        | W::SetTarget { ticket, .. } => Some(ticket) == key,
+        W::AddPart { parent, child } => Some(parent) == key || Some(child) == key,
+        W::EditBlueprint { no, .. } | W::Comment { on: no, .. } => no.get() == n,
+        W::EditChange { no, .. }
+        | W::MarkChange { no, .. }
+        | W::UnmarkChange { no, .. }
+        | W::CommentChange { no, .. }
+        | W::CloseChange { no }
+        | W::Merge { no, .. } => no.get() == n,
+        _ => false,
+    }
+}
+
+// The laws of the seam itself: what a served stand answers, records and
+// reads back. They ride every target, as the shared harness does.
+
+/// The served path answers: a poll reads its ready issue from the seeded
+/// world and the clear of the mark comes back as the world's own write.
+#[test]
+fn a_poll_of_the_served_world_marks_the_ticket() {
+    let w = World::new("stand-serve");
+    let world = default_world().with_account(
+        "alice",
+        tehas_ports::AccountKind::Person,
+        tehas_ports::Standing::Write,
+    );
+    let ready = ready_mark(&world);
+    let asked = credited_mark(
+        &world,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    let world = world.ticket(7, |t| {
+        t.title("Go")
+            .text("Body.")
+            .mark(ready.clone())
+            .seeded(asked.clone())
+    });
+    let s = w.serve(world);
+    pin_ready(&w);
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+    assert!(
+        s.writes_on(7).contains(&tehas_ports::Write::Unmark {
+            ticket: key,
+            mark: ready,
+        }),
+        "the clear of the mark is not on the world: {:?}",
+        s.writes()
+    );
+    w.denied_nothing();
+}
+
+/// The denied recorder stays silent on a served call: the poll reached the
+/// site, and no program asked for a denied tool.
+#[test]
+fn a_served_poll_leaves_the_denied_recorder_empty() {
+    let w = World::new("stand-silent");
+    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text("Words.")));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(
+        s.asked().iter().any(|c| c.sent),
+        "the poll never called the site: {:?}",
+        s.asked()
+    );
+    assert_eq!(denied(&w), "");
+    w.denied_nothing();
+}
+
+/// What the law above holds against: a program that runs the denied one
+/// leaves its line, and then `denied_nothing` fails the test.
+#[test]
+fn denied_nothing_fails_when_a_program_runs_the_denied_one() {
+    let w = World::new("stand-denied");
+    // The stand takes the stub gh away, so the denied recorder answers for it.
+    let _s = w.serve(default_world());
+    let r = w.sh("gh --version");
+    assert_eq!(r.rc, 97, "{}", r.out);
+    assert!(
+        denied(&w).starts_with("gh "),
+        "the recorder held nothing: {:?}",
+        denied(&w)
+    );
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.denied_nothing()));
+    assert!(
+        failed.is_err(),
+        "denied_nothing passed with a line in the record"
+    );
+    // The record belongs to this law, not to the world that ends it.
+    fs::write(w.t().join("denied"), "").unwrap();
+}
+
+/// The asked log holds one call in order, across the handles of two
+/// connections of one served site.
+#[test]
+fn the_asked_log_holds_one_call_in_order() {
+    let w = World::new("stand-asked");
+    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text("Words.")));
+    let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+    let mut one =
+        tehas_ports::Site::ticket_writes(&s.site, &by, tehas_ports::Caller::new("case-one"))
+            .expect("the fake answers");
+    let mut two =
+        tehas_ports::Site::ticket_writes(&s.site, &by, tehas_ports::Caller::new("case-two"))
+            .expect("the fake answers");
+    let key = s.world.key(7);
+    one.what_is(std::num::NonZeroU64::new(7).unwrap()).unwrap();
+    two.close(&key, &tehas_ports::CloseReason::NotPlanned)
+        .unwrap();
+    two.note(&key, "A word.", &[]).unwrap();
+    let ops: Vec<tehas_ports::fake::Op> = s.asked().iter().map(|c| c.op).collect();
+    assert_eq!(
+        ops,
+        [
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::WhatIs),
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::Close),
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::Note),
+        ],
+        "{:?}",
+        s.asked()
+    );
+    assert_eq!(
+        s.asked().iter().filter(|c| c.write.is_some()).count(),
+        2,
+        "{:?}",
+        s.asked()
+    );
+}
+
+/// A held call arrives at its gate and the test opens it: the call waits
+/// until let go, then answers.
+#[test]
+fn a_held_call_arrives_and_the_gate_opens_it() {
+    let w = World::new("stand-held");
+    let gate = tehas_ports::fake::Gate::new();
+    let op = tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::WhatIs);
+    let s = w.serve_with(
+        default_world().ticket(7, |t| t.title("Seven").text("Words.")),
+        |f| f.on(op, tehas_ports::fake::Fault::Held(gate)),
+    );
+    let site = std::sync::Arc::clone(&s.site);
+    let held = std::thread::spawn(move || {
+        let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+        let mut t = tehas_ports::Site::tickets(&site, &by, tehas_ports::Caller::new("held"))
+            .expect("the fake answers");
+        t.what_is(std::num::NonZeroU64::new(7).unwrap())
+            .expect("the held call answers when let go");
+    });
+    gate.arrived();
+    assert!(
+        !held.is_finished(),
+        "the held call answered before its gate"
+    );
+    gate.open();
+    held.join().expect("the held call ended");
+    assert_eq!(s.calls(op), 1);
+    assert_eq!(s.asked().len(), 1);
+}
+
+/// The writes read back holds the writes: what the site took is what the
+/// stand shows, whole, and what it names is what it names.
+#[test]
+fn the_writes_read_back_hold_the_writes() {
+    let w = World::new("stand-writes");
+    let s = w.serve(default_world().ticket(7, |t| t.title("Seven").text("Words.")));
+    let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+    let mut t = tehas_ports::Site::ticket_writes(&s.site, &by, tehas_ports::Caller::new("reads"))
+        .expect("the fake answers");
+    let key = s.world.key(7);
+    t.close(&key, &tehas_ports::CloseReason::NotPlanned)
+        .unwrap();
+    t.note(&key, "The note the law reads.", &[]).unwrap();
+    let writes = s.writes();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(s.writes_on(7), writes, "{writes:?}");
+    assert!(s.writes_on(8).is_empty(), "{writes:?}");
+    assert_eq!(
+        s.notes_on(7),
+        ["The note the law reads.".to_string()],
+        "{writes:?}"
+    );
+}
+
+/// The reads read back holds the marks, the notes and the counts: the
+/// state read off the world, and one count per port method.
+#[test]
+fn the_reads_read_back_hold_the_marks_notes_and_calls() {
+    let w = World::new("stand-reads");
+    let world = default_world().ticket(7, |t| {
+        t.title("Seven")
+            .text("Words.")
+            .mark(tehas_ports::Mark::State(tehas_ports::State::NeedsPerson))
+    });
+    let s = w.serve(world);
+    assert_eq!(
+        s.marks_of(7),
+        [tehas_ports::Mark::State(tehas_ports::State::NeedsPerson)],
+        "{:?}",
+        s.writes()
+    );
+    let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+    let mut t = tehas_ports::Site::ticket_writes(&s.site, &by, tehas_ports::Caller::new("marks"))
+        .expect("the fake answers");
+    let key = s.world.key(7);
+    t.unmark(
+        &key,
+        &tehas_ports::Mark::State(tehas_ports::State::NeedsPerson),
+    )
+    .unwrap();
+    assert!(s.marks_of(7).is_empty(), "{:?}", s.writes());
+    let op = tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::Unmark);
+    assert_eq!(s.calls(op), 1);
+    let asked = s.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].write,
+        Some(tehas_ports::Write::Unmark {
+            ticket: key,
+            mark: tehas_ports::Mark::State(tehas_ports::State::NeedsPerson),
+        })
+    );
 }

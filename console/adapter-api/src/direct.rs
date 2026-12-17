@@ -44,8 +44,8 @@ impl Lender for Direct {
         self.inner.as_ref().and_then(|inner| inner.lend())
     }
 
-    fn bound(&self) -> Option<Vec<(String, String)>> {
-        self.inner.as_ref().and_then(|inner| inner.bound())
+    fn scope(&self) -> Option<p::Scope> {
+        self.inner.as_ref().and_then(|inner| inner.scope())
     }
 
     fn resolved(&self, within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
@@ -104,7 +104,7 @@ mod tests {
 
     use super::*;
 
-    /// A lender that lends a token and a bound, to be wrapped.
+    /// A lender that lends a token and a scope, to be wrapped.
     struct Lending;
 
     impl Lender for Lending {
@@ -115,8 +115,8 @@ mod tests {
                 .unwrap_or(60);
             Some(Token::new(Secret::new("a-token"), At::new(until)))
         }
-        fn bound(&self) -> Option<Vec<(String, String)>> {
-            Some(vec![("tickets".to_string(), "read".to_string())])
+        fn scope(&self) -> Option<p::Scope> {
+            Some(p::Scope::Read)
         }
         fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
             vec![(
@@ -127,19 +127,19 @@ mod tests {
     }
 
     /// The direct lender lends what it is given and says nothing of its
-    /// own: with no lender under it, it lends nothing and binds nothing.
+    /// own: with no lender under it, it lends nothing and names no scope.
     #[test]
     fn the_direct_lender_lends_what_it_is_given() {
         let with = direct(Vec::new(), Some(Arc::new(Lending)));
         assert!(with.lend().is_some(), "the token comes through");
         assert_eq!(
-            with.bound(),
-            Some(vec![("tickets".to_string(), "read".to_string())]),
-            "the bound comes through"
+            with.scope(),
+            Some(p::Scope::Read),
+            "the scope comes through"
         );
         let bare = direct(Vec::new(), None);
         assert!(bare.lend().is_none(), "nothing lends of its own");
-        assert_eq!(bare.bound(), None);
+        assert_eq!(bare.scope(), None);
     }
 
     /// Every host of the entry is named with every call, each with the

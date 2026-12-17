@@ -63,9 +63,6 @@ const MAX_HANDLES: usize = 32;
 /// The method word of a `call` that lets a handle go (#4447).
 const DROP: &str = "drop";
 
-/// The most permissions a call's bound names.
-const BOUND_ENTRIES: usize = 16;
-
 /// The most names a call's addresses are given for, and the most
 /// addresses of one name. The stamp's own resolver step caps its answer
 /// to the same number, so an answer is capped and never refused as
@@ -87,12 +84,13 @@ fn bot_of(body: &Body) -> Result<Option<std::num::NonZeroU64>, p::Outcome> {
 }
 
 /// What core sent with a call beside its token, read from its frame: the
-/// call's request id, 16 bytes; the calling socket's permission bound, a
-/// map of at most 16 permissions, each `[a-z_]{1,40}`, to `read` or
-/// `write`; and the addresses core resolved, a map of at most 8 lower
-/// case names to at most 16 addresses each. An entry that does not read
-/// is `Refused(Invalid)`. The socket decides, never the frame text: a
-/// write level on a socket that serves no writes is `Forbidden`.
+/// call's request id, 16 bytes; the calling socket's scope, one word of
+/// the credential port's scope set; and the addresses core resolved, a
+/// map of at most 8 lower case names to at most 16 addresses each. An
+/// entry that does not read is `Refused(Invalid)`. The socket decides,
+/// never the frame text: on a socket that serves no writes only the two
+/// reading words stand, `read` and `files`, and they answer with read
+/// levels alone; any other scope on such a socket is `Forbidden`.
 fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
     let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
     let request = match body.get("request") {
@@ -103,44 +101,27 @@ fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
                 .ok_or_else(invalid)?,
         ),
     };
-    let bound = match body.get("permissions") {
+    let scope = match body.get("scope") {
         None => None,
-        Some(item) => Some(bound_of(&item).ok_or_else(invalid)?),
+        Some(item) => Some(
+            item.text()
+                .and_then(crate::words::scope_of)
+                .ok_or_else(invalid)?,
+        ),
     };
     let resolved = match body.get("resolved") {
         None => Vec::new(),
         Some(item) => resolved_of(&item).ok_or_else(invalid)?,
     };
     let writes = sockets::serves(socket, Port::TicketWrites);
-    if !writes && bound.iter().flatten().any(|(_, level)| level != "read") {
+    if !writes && scope.is_some_and(|scope| !matches!(scope, p::Scope::Read | p::Scope::Files)) {
         return Err(p::Outcome::Forbidden);
     }
     Ok(Stamp {
         request,
-        bound,
+        scope,
         resolved,
     })
-}
-
-/// The pairs of a bound's map, or None where it does not read.
-fn bound_of(item: &Item) -> Option<Vec<(String, String)>> {
-    let Item::Map(entries) = item else {
-        return None;
-    };
-    if entries.is_empty() || entries.len() > BOUND_ENTRIES {
-        return None;
-    }
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for (name, level) in entries {
-        let named = (1..=40).contains(&name.len())
-            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        let level = level.text().filter(|l| matches!(*l, "read" | "write"))?;
-        if !named || pairs.iter().any(|(n, _)| n == name) {
-            return None;
-        }
-        pairs.push((name.clone(), level.to_string()));
-    }
-    Some(pairs)
 }
 
 /// The addresses of a call's map, by name, or None where it does not

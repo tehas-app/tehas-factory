@@ -6,7 +6,7 @@
 //! Prints a token with at least 10 minutes left, making one when the kept one
 //! has less. --check says when the token runs out and whether it reaches its
 //! repository, and never prints the token. Every token is narrowed (#3338): it
-//! names one repository and the permissions of the one who asks (`Caller`),
+//! names one repository and the permissions of the scope it asks under,
 //! and no mint asks for all the installation has. With no flag it is the
 //! host's own token, the gh shim's: TEHAS_REPO with the permissions of the
 //! app's manifest, and with an upstream named the cycle's token
@@ -28,7 +28,7 @@
 //! The plugin gate is the one program whose lender comes here (spec
 //! 10.4, [`lender`]): on the upstream path the stamping lender, which
 //! lends no token and asks no mint whatever the settings hold, and on
-//! the direct path the adapter's reads (`Caller::AdapterRead`) minted
+//! the direct path the adapter's reads (the `read` scope) minted
 //! on TEHAS_REPO with that narrowing, held in memory while they have
 //! at least 10 minutes left and never kept in a file. The other
 //! callers take the stamping lender, or none, from the adapter api
@@ -687,41 +687,51 @@ fn wait_for(mut lock: File, wait: Duration) -> Option<Held> {
     }
 }
 
-/// Who asks for a token, and so the permissions it is minted with
-/// (#3338), and the permission bound its socket stamps on every port
-/// call (10.4). The table stands beside the stamp, in the adapter API:
-/// the MCP server and the plugin gate may take that crate and may not
-/// take this one, and a bound and a mint must not read two tables.
-pub use tehas_adapter_api::stamp::Caller;
+/// What the App is asked to mint with. The scope words of the credential
+/// port name the asks the stamped path takes too; the access ask is the
+/// plugin gate's own question, which no scope word names and which GitHub
+/// answers under Metadata read alone. The tables of the scopes stand
+/// beside the stamp, in the adapter API: the MCP server and the plugin
+/// gate may take that crate and may not take this one, and a bound and a
+/// mint must not read two tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Narrow {
+    /// The App mint of a scope of the credential port.
+    Scope(tehas_ports::Scope),
+    /// The plugin gate's access questions, identity and access only
+    /// (spec 10.5): whether the repository is public and a collaborator's
+    /// permission, which GitHub answers under Metadata read.
+    Access,
+}
+
+/// Metadata read alone: what the App mints the access ask with.
+const ACCESS: &[(&str, &str)] = &[("metadata", "read")];
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
-/// and the permissions of one caller. Made only by `Narrowing::of`, and
-/// `App::mint` takes nothing else: no caller but the host's own can ask
-/// for more than one repository or a permission of another caller. The
-/// host's own ask is empty and GitHub then gives what the installation
-/// holds, which the app's manifest and its acceptance bound (#5118).
+/// and the permissions of one ask. Made only by `Narrowing::of` and
+/// `Narrowing::access`, and `App::mint` takes nothing else: no ask but
+/// the host's own can ask for more than one repository or a permission of
+/// another ask. The host's own ask is empty and GitHub then gives what
+/// the installation holds, which the app's manifest and its acceptance
+/// bound (#5118).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Narrowing {
     repo: String,
-    caller: Caller,
+    ask: Narrow,
     read_only: bool,
 }
 
 impl Narrowing {
-    /// The narrowing of `caller`'s token on `repo`; None when `repo` is not
-    /// `<owner>/<name>` of letters, digits, `-`, `_` and `.`.
-    pub fn of(repo: &str, caller: Caller, read_only: bool) -> Option<Narrowing> {
-        let (owner, name) = repo.split_once('/')?;
-        let word = |w: &str| {
-            !w.is_empty()
-                && w.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        };
-        (word(owner) && word(name)).then(|| Narrowing {
-            repo: repo.to_string(),
-            caller,
-            read_only,
-        })
+    /// The narrowing of `scope`'s token on `repo`; None when `repo` is
+    /// not `<owner>/<name>` of letters, digits, `-`, `_` and `.`.
+    pub fn of(repo: &str, scope: tehas_ports::Scope, read_only: bool) -> Option<Narrowing> {
+        narrowing(repo, Narrow::Scope(scope), read_only)
+    }
+
+    /// The access ask's narrowing on `repo`, with the same rule for the
+    /// name as [`Narrowing::of`].
+    fn access(repo: &str) -> Option<Narrowing> {
+        narrowing(repo, Narrow::Access, false)
     }
 
     /// The repository, `<owner>/<name>`: its installation is the one minted on.
@@ -730,7 +740,7 @@ impl Narrowing {
     }
 
     /// The JSON body of the mint: the repository's name alone in
-    /// `repositories`, the caller's permissions in their order. Each string
+    /// `repositories`, the ask's permissions in their order. Each string
     /// is written by serde_json, so no name can end its own.
     ///
     /// The host's own token asks nothing: the empty object, so GitHub
@@ -742,14 +752,16 @@ impl Narrowing {
     /// token. The ask still travels as the `--data` argument of the mint,
     /// never on the standard input the curl config is read from.
     pub fn body(&self) -> String {
-        if self.caller == Caller::Writer {
+        if self.ask == Narrow::Scope(tehas_ports::Scope::Full) {
             return "{}".to_string();
         }
+        let pairs: &[(&str, &str)] = match self.ask {
+            Narrow::Scope(scope) => tehas_adapter_api::stamp::permissions(scope, self.read_only),
+            Narrow::Access => ACCESS,
+        };
         let quote = |w: &str| Value::String(w.to_string()).to_string();
         let name = self.repo.split_once('/').map_or("", |(_, name)| name);
-        let permissions: Vec<String> = self
-            .caller
-            .permissions(self.read_only)
+        let permissions: Vec<String> = pairs
             .iter()
             .map(|(what, level)| format!("{}:{}", quote(what), quote(level)))
             .collect();
@@ -763,8 +775,24 @@ impl Narrowing {
     /// The instance's read-only setting for a token that follows it (the
     /// cycle's), kept as a mark beside it; None for one that does not.
     fn mark(&self) -> Option<bool> {
-        (self.caller == Caller::Cycle).then_some(self.read_only)
+        matches!(self.ask, Narrow::Scope(tehas_ports::Scope::Cycle)).then_some(self.read_only)
     }
+}
+
+/// The narrowing of `ask`'s token on `repo`; None when `repo` is not
+/// `<owner>/<name>` of letters, digits, `-`, `_` and `.`.
+fn narrowing(repo: &str, ask: Narrow, read_only: bool) -> Option<Narrowing> {
+    let (owner, name) = repo.split_once('/')?;
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    };
+    (word(owner) && word(name)).then(|| Narrowing {
+        repo: repo.to_string(),
+        ask,
+        read_only,
+    })
 }
 
 /// A token with at least 10 minutes left, or None with one line on standard
@@ -1045,10 +1073,10 @@ fn env_lookup(name: &str) -> Option<String> {
 /// cycle's table. This path reads no App key, signs no JWT and
 /// asks no App endpoint; a refusal is one line naming the path and the
 /// cause the host gave in its own fixed words, never the token. The
-/// frame's bound is the cycle's own pairs from `Caller::permissions`, the
-/// one table the mint's body is built from: no bound is ever taken from a
-/// frame or a file, and the choice between the cycle's two tables is the
-/// `read_only` ask alone.
+/// frame names the cycle's scope word, and the host mints from the
+/// cycle's own table, the one the mint's body is built from: no bound is
+/// ever taken from a frame or a file, and the choice between the cycle's
+/// two tables is the `read_only` ask alone.
 struct UpstreamMint {
     /// The stamping lender of the cycle's socket: its existence is the
     /// path choice (none where the settings name no upstream), and it
@@ -1278,8 +1306,8 @@ impl UpstreamMint {
     }
 
     /// The one mint frame: the cycle's choice of its two tables, the
-    /// cycle's bound from the caller table, a fresh request id, and the
-    /// addresses resolved for the upstream on this ask. The token the
+    /// cycle's scope word, a fresh request id, and the addresses resolved
+    /// for the upstream on this ask. The token the
     /// answer carries must be non-empty with its expiry ahead; an
     /// answer that gives neither gives nothing. `Err` says whether the
     /// socket took the connection at all: one that did not is no host
@@ -1295,7 +1323,7 @@ impl UpstreamMint {
                 "request".to_string(),
                 Item::Bytes(request_id().map_err(|e| (true, e))?),
             ),
-            ("permissions".to_string(), bound_item(read_only)),
+            ("scope".to_string(), scope_item()),
         ];
         let resolved: Vec<(String, Item)> = self
             .keys
@@ -1402,16 +1430,15 @@ fn is_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-/// The frame's bound: the pairs `Caller::permissions` gives the cycle,
-/// the one function both `Narrowing::body` and the mint port read, so
-/// the read-only and the writable ask ask the same on both paths.
-fn bound_item(read_only: bool) -> Item {
-    Item::Map(
-        Caller::Cycle
-            .permissions(read_only)
-            .iter()
-            .map(|(name, level)| (name.to_string(), Item::Text(level.to_string())))
-            .collect(),
+/// The frame's scope: the cycle's own word, the one the stamp gives the
+/// cycle's socket too. The host reads it nowhere in the mint: its answer
+/// comes from the cycle's table either way, and the word keeps the frame
+/// saying what it asks.
+fn scope_item() -> Item {
+    Item::Text(
+        tehas_adapter_api::words::scope_word(tehas_ports::Scope::Cycle)
+            .expect("the cycle names its word")
+            .to_string(),
     )
 }
 
@@ -1708,23 +1735,43 @@ fn chosen(
     release: &str,
     read_only: bool,
 ) -> Result<(Narrowing, TokenDir, TokenDir), String> {
-    let (on, caller, dir, lookup) = if ask.release {
+    let (on, dir, lookup, narrowing) = if ask.release {
         (
             release,
-            Caller::Release,
             TokenDir::Release,
             TokenDir::Release,
+            Narrowing::of(release, tehas_ports::Scope::Files, false),
         )
     } else if ask.access {
-        (repo, Caller::Access, TokenDir::Access, TokenDir::App)
+        (
+            repo,
+            TokenDir::Access,
+            TokenDir::App,
+            Narrowing::access(repo),
+        )
     } else if ask.session {
-        (repo, Caller::Cycle, TokenDir::Session, TokenDir::App)
+        (
+            repo,
+            TokenDir::Session,
+            TokenDir::App,
+            Narrowing::of(repo, tehas_ports::Scope::Cycle, read_only),
+        )
     } else if ask.cycle {
-        (repo, Caller::Cycle, TokenDir::Cycle, TokenDir::App)
+        (
+            repo,
+            TokenDir::Cycle,
+            TokenDir::App,
+            Narrowing::of(repo, tehas_ports::Scope::Cycle, read_only),
+        )
     } else {
-        (repo, Caller::Writer, TokenDir::App, TokenDir::App)
+        (
+            repo,
+            TokenDir::App,
+            TokenDir::App,
+            Narrowing::of(repo, tehas_ports::Scope::Full, read_only),
+        )
     };
-    let narrowing = Narrowing::of(on, caller, read_only).ok_or_else(|| {
+    let narrowing = narrowing.ok_or_else(|| {
         let name = if ask.release {
             "TEHAS_RELEASE_REPO"
         } else {
@@ -1750,7 +1797,7 @@ fn home_dir(dir: &str) -> PathBuf {
 /// the exit status, the reason already said on standard error. With an
 /// upstream named the ask is answered with the cycle's mint through the
 /// port: the writable cycle table, or the read only table
-/// when the instance is read only, from the one `Caller::permissions`
+/// when the instance is read only, from the one `permissions` table
 /// source, kept in the cycle's own directory so the shim's ask and
 /// `--cycle` share one token. It never yields more than the cycle's
 /// table, and the App is never entered.
@@ -1787,7 +1834,7 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
         }
         let repo = lookup("TEHAS_REPO").unwrap_or_default();
         let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
-        if Narrowing::of(&repo, Caller::Cycle, on).is_none() {
+        if Narrowing::of(&repo, tehas_ports::Scope::Cycle, on).is_none() {
             eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
             return Err(78);
         }
@@ -1803,7 +1850,7 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
     }
     settings::require(&NEEDS)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let Some(narrowing) = Narrowing::of(&repo, Caller::Writer, read_only::on()) else {
+    let Some(narrowing) = Narrowing::of(&repo, tehas_ports::Scope::Full, read_only::on()) else {
         eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
         return Err(78);
     };
@@ -1914,21 +1961,21 @@ pub fn lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
     tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
-        .or_else(|| lender_with(lookup, Caller::AdapterRead))
+        .or_else(|| lender_with(lookup, tehas_ports::Scope::Read))
 }
 
-/// The minted half of [`lender`]: the adapter's reads with `caller`'s
+/// The minted half of [`lender`]: the adapter's reads with `scope`'s
 /// narrowing, minted from the app the settings `lookup` gives. The
 /// direct path's composition, where no upstream is named.
 fn lender_with(
     lookup: &dyn Fn(&str) -> Option<String>,
-    caller: Caller,
+    scope: tehas_ports::Scope,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
     let set = |name: &str| lookup(name).filter(|v| !v.is_empty());
     if NEEDS.iter().any(|name| set(name).is_none()) {
         return None;
     }
-    let narrowing = Narrowing::of(&set("TEHAS_REPO")?, caller, read_only::on())?;
+    let narrowing = Narrowing::of(&set("TEHAS_REPO")?, scope, read_only::on())?;
     let app = App::loaded_with(lookup);
     let dir = Home::new(PathBuf::from(set("TEHAS_HOME")?)).token_dir(TokenDir::App);
     let mint: Mint = Box::new(move |n: &Narrowing| {
@@ -1975,7 +2022,7 @@ fn release_narrowing(setting: &str) -> Option<Narrowing> {
     if setting.is_empty() || setting.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
         return None;
     }
-    Narrowing::of(setting, Caller::Release, false)
+    Narrowing::of(setting, tehas_ports::Scope::Files, false)
 }
 
 /// Give the gh children of this process the app's credential when the
@@ -2104,7 +2151,7 @@ fn session_token_env() -> Result<String, u8> {
     };
     settings::require(needs)?;
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let Some(narrowing) = Narrowing::of(&repo, Caller::Cycle, read_only::on()) else {
+    let Some(narrowing) = Narrowing::of(&repo, tehas_ports::Scope::Cycle, read_only::on()) else {
         eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
         return Err(78);
     };
@@ -2359,12 +2406,12 @@ mod tests {
     /// The cycle's body on `repo`, as it was made before the callers had a
     /// table.
     fn cycle(repo: &str, read_only: bool) -> Option<String> {
-        Narrowing::of(repo, Caller::Cycle, read_only).map(|n| n.body())
+        Narrowing::of(repo, tehas_ports::Scope::Cycle, read_only).map(|n| n.body())
     }
 
     /// The host's own token on acme/widget.
     fn writer() -> Narrowing {
-        Narrowing::of("acme/widget", Caller::Writer, false).unwrap()
+        Narrowing::of("acme/widget", tehas_ports::Scope::Full, false).unwrap()
     }
 
     fn dir(name: &str) -> TestDir {
@@ -3277,12 +3324,12 @@ mod tests {
         };
         // The app's lender would be made: the upstream path must not
         // reach it.
-        assert!(super::lender_with(&lookup, Caller::AdapterRead).is_some());
+        assert!(super::lender_with(&lookup, tehas_ports::Scope::Read).is_some());
         let keys = super::lender(&lookup).expect("the gate's lender is made");
-        let bound = keys.bound().expect("the gate stamps its read bound");
-        assert!(
-            bound.iter().all(|(_, level)| level == "read"),
-            "the gate is a reader: {bound:?}"
+        assert_eq!(
+            keys.scope(),
+            Some(tehas_ports::Scope::Read),
+            "the gate stamps its read scope"
         );
         let f = fake(&[SLUG, MINTED]);
         let got = against(&f, || keys.lend());
@@ -3328,7 +3375,7 @@ mod tests {
         };
         let f = fake(&[SLUG, INSTALLED, MINTED]);
         let keys = super::lender(&direct).expect("the settings make the mint's lender");
-        assert_eq!(keys.bound(), None, "the direct path stamps nothing");
+        assert_eq!(keys.scope(), None, "the direct path stamps nothing");
         let got = against(&f, || keys.lend());
         assert!(got.is_some(), "the direct path keeps the mint's lender");
         assert_eq!(
@@ -3340,9 +3387,9 @@ mod tests {
 
     /// The gate's real direct composition lends exactly
     /// what main's lender lent it: the App's mint and nothing else. No
-    /// bound, and no resolved entry, so a direct frame carries neither
-    /// (the bytes themselves are held at the site, in caller_laws). A
-    /// wrapper over the mint that stamped or resolved anything of its
+    /// scope word, and no resolved entry, so a direct frame carries
+    /// neither (the bytes themselves are held at the site, in caller_laws).
+    /// A wrapper over the mint that stamped or resolved anything of its
     /// own is red here.
     #[test]
     fn the_direct_gate_composition_lends_only_the_mint() {
@@ -3369,7 +3416,7 @@ mod tests {
             _ => None,
         };
         let keys = super::lender(&lookup).expect("the settings make the mint's lender");
-        assert_eq!(keys.bound(), None, "the direct composition stamps no bound");
+        assert_eq!(keys.scope(), None, "the direct composition stamps no scope");
         assert!(
             keys.resolved(None).is_empty(),
             "the direct composition resolves nothing"
@@ -3592,11 +3639,11 @@ mod tests {
         // names none, so it can ask no more than the manifest gives.
         let manifest: Value =
             serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
-        let table: serde_json::Map<String, Value> = Caller::Writer
-            .permissions(false)
-            .iter()
-            .map(|(what, level)| (what.to_string(), Value::from(*level)))
-            .collect();
+        let table: serde_json::Map<String, Value> =
+            tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Full, false)
+                .iter()
+                .map(|(what, level)| (what.to_string(), Value::from(*level)))
+                .collect();
         assert_eq!(manifest["default_permissions"], Value::Object(table));
         let (body, _, _) = chosen_of(&[], false);
         assert_eq!(body, "{}");
@@ -3686,38 +3733,38 @@ mod tests {
             "write" => 2,
             _ => 99,
         };
-        for caller in [
-            Caller::Writer,
-            Caller::Cycle,
-            Caller::Access,
-            Caller::Release,
-            Caller::AdapterRead,
+        for ask in [
+            Narrow::Scope(tehas_ports::Scope::Full),
+            Narrow::Scope(tehas_ports::Scope::Cycle),
+            Narrow::Access,
+            Narrow::Scope(tehas_ports::Scope::Files),
+            Narrow::Scope(tehas_ports::Scope::Read),
         ] {
             for read_only in [false, true] {
-                let n = Narrowing::of("acme/widget", caller, read_only).unwrap();
+                let n = narrowing("acme/widget", ask, read_only).unwrap();
                 let body: Value = serde_json::from_str(&n.body()).unwrap();
-                if caller == Caller::Writer {
+                if ask == Narrow::Scope(tehas_ports::Scope::Full) {
                     // The host's own token asks nothing: the manifest and
                     // the installation's acceptance of it are its bound,
                     // and a list pinned at the mint would refuse the token
                     // on an App the wizard made with fewer permissions.
-                    assert_eq!(body, serde_json::json!({}), "{caller:?}");
+                    assert_eq!(body, serde_json::json!({}), "{ask:?}");
                     continue;
                 }
                 let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
-                assert_eq!(keys, ["permissions", "repositories"], "{caller:?}");
+                assert_eq!(keys, ["permissions", "repositories"], "{ask:?}");
                 assert_eq!(
                     body["repositories"],
                     serde_json::json!(["widget"]),
-                    "{caller:?}"
+                    "{ask:?}"
                 );
                 let permissions = body["permissions"].as_object().unwrap();
-                assert!(!permissions.is_empty(), "{caller:?}");
+                assert!(!permissions.is_empty(), "{ask:?}");
                 for (what, level) in permissions {
                     let most = manifest["default_permissions"][what].as_str().unwrap_or("");
                     assert!(
                         rank(level.as_str().unwrap()) <= rank(most) && !most.is_empty(),
-                        "{caller:?} asks {what} {level}, the manifest gives {most}"
+                        "{ask:?} asks {what} {level}, the manifest gives {most}"
                     );
                 }
             }
@@ -3734,9 +3781,13 @@ mod tests {
             "a\"/w",
             "acme/w/x",
         ] {
-            assert_eq!(Narrowing::of(bad, Caller::Writer, false), None, "{bad}");
+            assert_eq!(
+                Narrowing::of(bad, tehas_ports::Scope::Full, false),
+                None,
+                "{bad}"
+            );
         }
-        let n = Narrowing::of("a-b_c.d/e-f_g.h", Caller::Release, false).unwrap();
+        let n = Narrowing::of("a-b_c.d/e-f_g.h", tehas_ports::Scope::Files, false).unwrap();
         let body: Value = serde_json::from_str(&n.body()).unwrap();
         assert_eq!(body["repositories"], serde_json::json!(["e-f_g.h"]));
     }
@@ -3774,22 +3825,22 @@ mod tests {
         }
     }
 
-    /// The adapter's reads, for the plugin gate's lender alone (10.4); the
-    /// MCP server and the other callers lend none. Contents, issues and
-    /// pull requests read, nothing written, whatever the instance's
+    /// The read scope reads contents, issues and pull requests alone, for
+    /// the plugin gate's lender (10.4); the MCP server and the other
+    /// callers lend none. Nothing is written, whatever the instance's
     /// read-only setting.
     #[test]
-    fn the_adapter_read_caller_reads_contents_issues_and_pull_requests_alone() {
+    fn the_read_scope_reads_contents_issues_and_pull_requests_alone() {
         for read_only in [false, true] {
             assert_eq!(
-                Caller::AdapterRead.permissions(read_only),
+                tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Read, read_only),
                 [
                     ("contents", "read"),
                     ("issues", "read"),
                     ("pull_requests", "read")
                 ]
             );
-            let n = Narrowing::of("acme/widget", Caller::AdapterRead, read_only).unwrap();
+            let n = Narrowing::of("acme/widget", tehas_ports::Scope::Read, read_only).unwrap();
             assert_eq!(
                 n.body(),
                 r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#
@@ -3806,39 +3857,38 @@ mod tests {
         fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
         const ROUTE: &str = "POST /app/installations/77/access_tokens";
         let f = fake(&[SLUG, MINTED]);
-        let callers = [
-            (Caller::Writer, false),
-            (Caller::Cycle, false),
-            (Caller::Cycle, true),
-            (Caller::Access, false),
+        let asks = [
+            (Narrow::Scope(tehas_ports::Scope::Full), false),
+            (Narrow::Scope(tehas_ports::Scope::Cycle), false),
+            (Narrow::Scope(tehas_ports::Scope::Cycle), true),
+            (Narrow::Access, false),
         ];
         let made: Vec<_> = against(&f, || {
-            callers
-                .iter()
+            asks.iter()
                 .enumerate()
-                .map(|(i, (caller, read_only))| {
-                    let n = Narrowing::of("acme/widget", *caller, *read_only).unwrap();
+                .map(|(i, (ask, read_only))| {
+                    let n = narrowing("acme/widget", *ask, *read_only).unwrap();
                     let got = token(&app, &d.join(format!("t{i}")), d.path(), &n);
                     (n, got)
                 })
                 .collect()
         });
         let sent = f.sent(ROUTE);
-        assert_eq!(sent.len(), callers.len(), "{sent:?}");
+        assert_eq!(sent.len(), asks.len(), "{sent:?}");
         for ((n, got), body) in made.iter().zip(&sent) {
             assert_eq!(got.as_deref(), Some("ghs_new"));
             assert_eq!(body, &n.body());
             let body: Value = serde_json::from_str(body).unwrap();
-            if n.caller == Caller::Writer {
+            if n.ask == Narrow::Scope(tehas_ports::Scope::Full) {
                 // The host's own mint asks nothing: the empty object, so
                 // an installation made with fewer permissions is not
                 // refused for a permission it was never given (#5118).
-                assert_eq!(body, serde_json::json!({}), "{:?}", n.caller);
+                assert_eq!(body, serde_json::json!({}), "{:?}", n.ask);
                 continue;
             }
             assert_eq!(body["repositories"], serde_json::json!(["widget"]));
         }
-        assert_eq!(f.count(ROUTE), callers.len());
+        assert_eq!(f.count(ROUTE), asks.len());
     }
 
     /// A lender made of full settings mints the adapter's reads on
@@ -3862,7 +3912,7 @@ mod tests {
         };
         let f = fake(&[MINTED]);
         let lent = against(&f, || {
-            lender_with(&settings, Caller::AdapterRead)
+            lender_with(&settings, tehas_ports::Scope::Read)
                 .expect("a lender")
                 .lend()
         });
@@ -3895,7 +3945,7 @@ mod tests {
                 r#"{"token":"ghs_rel","expires_at":"2099-01-01T00:00:00Z"}"#,
             ),
         ]);
-        let n = Narrowing::of("tehas-co/releases", Caller::Release, false).unwrap();
+        let n = Narrowing::of("tehas-co/releases", tehas_ports::Scope::Files, false).unwrap();
         let got = against(&f, || token(&app, &release, &release, &n));
         assert_eq!(got.as_deref(), Some("ghs_rel"));
         assert_eq!(

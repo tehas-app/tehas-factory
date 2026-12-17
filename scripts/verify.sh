@@ -730,8 +730,8 @@ fi
 if [ "${#left[@]}" -gt 0 ]; then
   # The documentation tests run after the Rust tests, in the same job: left
   # out with them, they did not run either.
-  if [ "$nextest" = 1 ] && printf '%s\n' "${left[@]}" | grep -qxF -- "$cargo_step" &&
-    ! printf '%s\n' "${left[@]}" | grep -qxF "the documentation tests"; then
+  if [ "$nextest" = 1 ] && grep -qxF -- "$cargo_step" <(printf '%s\n' "${left[@]}") &&
+    ! grep -qxF "the documentation tests" <(printf '%s\n' "${left[@]}"); then
     left+=("the documentation tests")
   fi
   # Nothing is left out but after a failure. Without one, a step was ended
