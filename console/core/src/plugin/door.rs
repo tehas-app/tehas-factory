@@ -117,6 +117,16 @@ pub const ANSWER_MAX_BYTES: usize = 64 << 10;
 /// The longest reason an answer may carry for the asker's log.
 const REASON_MAX: usize = 1 << 10;
 
+/// The door's bound on one cold compile, apart from any run's time:
+/// the asker waits this long for the door's [`Answer::Started`] that
+/// says the component is ready, and the run's own limit starts from
+/// that word (spec part 1, the start-up caches). A ~43 MB
+/// componentize-js component compiles in about six minutes on a quiet
+/// host; fifteen is room with an end, so a component that never comes
+/// is held as the Late no answer, and never recompiled ask after ask
+/// with the record lost each time.
+pub const COMPILE_MAX: Duration = Duration::from_secs(15 * 60);
+
 /// The name of the door's socket in its directory, the one name the asker
 /// and the operator's socket unit read.
 pub const DOOR_SOCKET: &str = "op.sock";
@@ -729,6 +739,18 @@ pub enum Answer {
         returned: Vec<u8>,
         entry: CacheEntry,
     },
+    /// The door's word that the ask's component is ready and the run
+    /// has started: the asker's own bound on the run begins with this
+    /// frame, so the door's cold compile — bounded by [`COMPILE_MAX`],
+    /// and the door's, not the run's — stands outside the run's time.
+    /// The entry the door stored for the component, if it stored one,
+    /// rides with the word: the asker then holds the record even when
+    /// the run itself afterwards fails, passes its time or crashes,
+    /// for what the record vouches for is the compile. Sent only to an
+    /// ask that took reports, and read by no other decoder.
+    Started {
+        entry: Option<CacheEntry>,
+    },
     /// The peer is not the instance's. The reason is one of `REFUSALS`.
     Peer(&'static str),
     /// The door never took the ask. The reason is one of `DOOR_REFUSALS`.
@@ -772,6 +794,17 @@ impl Answer {
                 bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
                 bounded(&mut body, &entry.sha256, SHA256_HEX)?;
             }
+            Answer::Started { entry } => {
+                body.push(7);
+                match entry {
+                    None => body.push(0),
+                    Some(entry) => {
+                        body.push(1);
+                        bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+                        bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+                    }
+                }
+            }
             Answer::Peer(why) => {
                 body.push(1);
                 body.push(index(&REFUSALS, why)?);
@@ -813,6 +846,21 @@ impl Answer {
                     returned,
                     entry: CacheEntry { name, sha256 },
                 }
+            }
+            7 => {
+                let entry = match r.u8()? {
+                    0 => None,
+                    1 => {
+                        let name = r.text(ENTRY_NAME_MAX)?;
+                        let sha256 = r.text(SHA256_HEX)?;
+                        if !entry_shape(&name) || !sha_shape(&sha256) {
+                            return Err(DOOR_REFUSALS[0]);
+                        }
+                        Some(CacheEntry { name, sha256 })
+                    }
+                    _ => return Err(DOOR_REFUSALS[0]),
+                };
+                Answer::Started { entry }
             }
             1 => Answer::Peer(r.at(&REFUSALS)?),
             2 => Answer::Refused(r.at(&DOOR_REFUSALS)?),
@@ -1187,6 +1235,12 @@ fn mapped(answer: Answer) -> Result<Receipt, Stopped> {
         Answer::Full => Err(Stopped::Ended(Ended::Full)),
         Answer::Trapped(cause) => Err(Stopped::Ended(Ended::Trapped(cause))),
         Answer::Failed(reason) => Err(Stopped::Ended(Ended::Failed(reason))),
+        // The word that the component is ready is not an answer: the
+        // asker that reads it absorbs it and keeps asking (above). A
+        // reader that cannot absorb it has no ending but silence.
+        Answer::Started { .. } => Err(Stopped::Ended(Ended::Failed(
+            "the door's word came where no answer stands".to_string(),
+        ))),
     }
 }
 
@@ -1238,35 +1292,87 @@ pub fn ask_receipt_at(
     limit: Duration,
     component_max: usize,
 ) -> Result<Receipt, Stopped> {
-    let deadline = Instant::now() + limit;
-    stream
-        .set_read_timeout(Some(limit))
-        .map_err(|_| Stopped::Crashed)?;
+    ask_report_at(stream, a, channel, limit, component_max, None).0
+}
+
+/// [`ask_receipt_at`] with the compile given its own bound: a
+/// component ask of an asker that takes reports is answered with the
+/// door's [`Answer::Started`] once the component is ready — a cold
+/// compile and all — and the run's `limit` starts from that word, not
+/// from the ask. The wait for the word is bounded by `compile_bound`:
+/// none, and the ask keeps the single bound it always had and lets no
+/// word reset it. The answer comes back as it would from
+/// [`ask_receipt_at`], and beside it the entry the door reported when
+/// it stored one — seen even when the run itself then failed, passed
+/// its time or crashed, so the asker can still record what the door
+/// kept: the record is the compile's, not the run's.
+pub fn ask_report_at(
+    stream: &mut UnixStream,
+    a: &Ask,
+    channel: &UnixStream,
+    limit: Duration,
+    component_max: usize,
+    compile_bound: Option<Duration>,
+) -> (Result<Receipt, Stopped>, Option<CacheEntry>) {
+    // The compile phase stands for a component ask of an asker that
+    // takes reports alone: the door sends the word to no other, and a
+    // script ask has no compile to wait on.
+    let two_phase =
+        compile_bound.is_some() && a.takes_reports && matches!(a.code, Code::Component(_));
+    let mut deadline = Instant::now() + compile_bound.unwrap_or(limit);
     // The ask and its channel go out whole, and within the ask's own
     // bound: a door that accepts and never reads its backlog holds the
     // write, and that is the door's silence, not the asker's endless wait.
     // A write or a send that fails or stalls ends the ask at once, with
     // the ending a failed read of the same stream answers: nothing went
     // out, so nothing waits.
-    stream
-        .set_write_timeout(Some(limit))
-        .map_err(|_| Stopped::Crashed)?;
-    write_ask_at(stream, a, component_max).map_err(|_| Stopped::Crashed)?;
-    send_channel(stream, channel).map_err(|_| Stopped::Crashed)?;
+    if stream.set_write_timeout(Some(limit)).is_err()
+        || write_ask_at(stream, a, component_max).is_err()
+        || send_channel(stream, channel).is_err()
+    {
+        return (Err(Stopped::Crashed), None);
+    }
+    let mut stored: Option<CacheEntry> = None;
+    let mut started = false;
     loop {
         // The bound is the ask's whole life, not each read's: what is
         // left of it bounds the next read, and when nothing is left the
         // answer that never came is `Late`, however lively the frames
-        // that passed were.
+        // that passed were. The two-phase ask has two such lives: the
+        // compile's, and the run's, which begins at the door's word.
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Stopped::Late);
+            return (Err(Stopped::Late), stored);
         }
-        stream
-            .set_read_timeout(Some(left))
-            .map_err(|_| Stopped::Crashed)?;
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return (Err(Stopped::Crashed), stored);
+        }
         match read_answer(stream) {
-            Ok((key, id, answer)) if key == a.key && id == a.id => return mapped(answer),
+            // The door's word that the component is ready: its entry,
+            // if it named one, is the asker's to keep, and the run's
+            // time starts here — once. A second word changes nothing.
+            Ok((key, id, Answer::Started { entry })) if key == a.key && id == a.id => {
+                if entry.is_some() && stored.is_none() {
+                    stored = entry;
+                }
+                if two_phase && !started {
+                    started = true;
+                    deadline = Instant::now() + limit;
+                }
+                continue;
+            }
+            Ok((key, id, answer)) if key == a.key && id == a.id => {
+                let seen = stored.clone();
+                return (
+                    mapped(answer).map(|mut r| {
+                        if r.entry.is_none() {
+                            r.entry = seen.clone();
+                        }
+                        r
+                    }),
+                    seen,
+                );
+            }
             // The door's own refusal of a peer or an ask it never read:
             // the door cannot know this ask's key when it answers, so it
             // answers at key 0 and id 0. Only the two answers it can
@@ -1276,13 +1382,13 @@ pub fn ask_receipt_at(
             // other. A refusal read early can only harden the ending,
             // never soften it, so it is taken.
             Ok((0, 0, answer)) if matches!(answer, Answer::Peer(_) | Answer::Refused(_)) => {
-                return mapped(answer)
+                return (mapped(answer), stored)
             }
             // A reply of another ask, whole or left from before a
             // restart: dropped, and the read goes on (the rule of
             // #4219).
             Ok(_) => continue,
-            Err(stopped) => return Err(stopped),
+            Err(stopped) => return (Err(stopped), stored),
         }
     }
 }
@@ -1290,7 +1396,8 @@ pub fn ask_receipt_at(
 #[cfg(test)]
 mod tests {
     use super::{
-        ask, ask_receipt_at, component_max_of, connect, door_sock_path, entry_shape, gate_of,
+        ask, ask_receipt_at, ask_report_at, component_max_of, connect, door_sock_path, entry_shape,
+        gate_of,
         read_answer, read_head, sha_shape, write_ask, Answer, Ask, Bad, CacheEntry, Cause, Code,
         Ended, ModuleBytes, Stopped, BODY_MAX, COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS,
         DOOR_SOCKET, HEAD_LEN, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS,
@@ -1880,6 +1987,50 @@ mod tests {
         .expect("the ask got its answer");
         assert_eq!(receipt.bytes, b"allow", "the run's bytes came back");
         assert_eq!(receipt.entry, Some(entry), "the report was lost");
+    }
+
+    /// A cold compile longer than the run's time is not too long for a
+    /// two-phase ask: the door writes its word that the component is
+    /// ready, and the run's limit starts from that word, not from the
+    /// ask. A door that compiles past the run's limit and then answers
+    /// is answered, its reported entry kept — not left `Late` while the
+    /// compile was still its own bound's business.
+    #[test]
+    fn the_run_time_starts_at_the_doors_word_that_the_component_is_ready() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let entry = CacheEntry {
+            name: entry_name(),
+            sha256: "d".repeat(64),
+        };
+        let slow = thread::spawn(move || {
+            // Past the run's limit, as a cold compile may well be: the
+            // word, and the answer the run then gives.
+            thread::sleep(Duration::from_millis(400));
+            let word = Answer::Started {
+                entry: Some(entry),
+            }
+            .encode(42, 1)
+            .expect("the word frames");
+            door_end.write_all(&word).expect("the word goes out");
+            let frame = Answer::Returned(b"allow".to_vec())
+                .encode(42, 1)
+                .expect("an answer frames");
+            door_end.write_all(&frame).expect("the answer goes out");
+        });
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_millis(300),
+            COMPONENT_MAX,
+            Some(Duration::from_secs(30)),
+        );
+        slow.join().expect("the slow door ends");
+        let receipt = receipt.expect("the compile's own bound, not the run's, held the ask");
+        assert_eq!(receipt.bytes, b"allow", "the slow compile lost the answer");
+        assert_eq!(stored.as_ref().map(|e| &e.sha256), Some(&"d".repeat(64)), "the word's entry was lost");
     }
 
     /// The two shapes the record vouches for, tested at their owner: an

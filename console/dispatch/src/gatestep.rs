@@ -1010,17 +1010,31 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     if let Some(key) = &code_key_of {
         a.cache = cache::look(home, &pin.name, key);
     }
-    // The ask's own time, and never more than the time the poll has left.
+    // The ask's own time, and never more than the time the poll has
+    // left. The door's cold compile stands outside it: the asker waits
+    // the compile's bound (never past what the poll has left) for the
+    // door's word that the component is ready, and the run's limit
+    // starts from that word — a component slower than any run's timeout
+    // is answered, not lost to a compile it can never record.
     let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS)).min(left);
-    let receipt = door::ask_receipt_at(&mut stream, &a, &gifted, limit, component_max);
+    let (receipt, reported) =
+        door::ask_report_at(&mut stream, &a, &gifted, limit, component_max, Some(door::COMPILE_MAX.min(left)));
     drop(gifted);
     let gated = door::gate_of(receipt.as_ref().map(|r| r.bytes.as_slice()));
-    // An entry the door newly stored is recorded here, where the
-    // operator's user cannot write, for the next ask to carry. A note
-    // that cannot land is a missed record, never a failed ask.
-    if let (Some(key), Ok(r)) = (&code_key_of, &receipt) {
-        if let Some(entry) = &r.entry {
-            let _ = cache::note(home, &pin.name, key, entry);
+    // An entry the door stored is recorded here, where the operator's
+    // user cannot write, for the next ask to carry: seen from the
+    // answer or from the door's word that the component was ready, so
+    // the record stands even when the run itself then failed, passed
+    // its time or crashed — it vouches for the compile, not the run. A
+    // note that cannot land is a missed record, never a failed ask.
+    if let Some(key) = &code_key_of {
+        let entry = receipt
+            .as_ref()
+            .ok()
+            .and_then(|r| r.entry.clone())
+            .or(reported);
+        if let Some(entry) = entry {
+            let _ = cache::note(home, &pin.name, key, &entry);
         }
     }
     // The ask is over: the channel ends with it, however quiet the door

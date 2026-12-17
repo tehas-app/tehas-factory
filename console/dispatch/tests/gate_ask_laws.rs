@@ -119,6 +119,10 @@ enum Script {
     Bytes(&'static [u8]),
     /// Answers this frame.
     Frame(Answer),
+    /// Sends the door's word that the component is ready, its entry
+    /// named, then answers this frame: the two-phase answer of a door
+    /// that stored the compile and whose run then ended another way.
+    Reported(CacheEntry, Answer),
     /// Takes the ask and answers nothing.
     Silent,
     /// Stops before it answers.
@@ -153,10 +157,16 @@ fn a_door(name: &str, script: Script) -> Door {
             _keep: keep,
         };
     }
-    let answer = match &script {
-        Script::Bytes(b) => Some(Answer::Returned(b.to_vec())),
-        Script::Frame(a) => Some(a.clone()),
-        _ => None,
+    let (word, answer) = match &script {
+        Script::Bytes(b) => (None, Some(Answer::Returned(b.to_vec()))),
+        Script::Frame(a) => (None, Some(a.clone())),
+        Script::Reported(entry, a) => (
+            Some(Answer::Started {
+                entry: Some(entry.clone()),
+            }),
+            Some(a.clone()),
+        ),
+        _ => (None, None),
     };
     let silent = matches!(script, Script::Silent);
     let listener = UnixListener::bind(dir.join(DOOR_SOCKET)).expect("the door stands");
@@ -188,6 +198,10 @@ fn a_door(name: &str, script: Script) -> Door {
                 // The door keeps the ask: no answer comes.
                 thread::sleep(Duration::from_secs(5));
                 continue;
+            }
+            if let Some(word) = &word {
+                let bytes = word.encode(key, id).expect("the word encodes");
+                let _ = write_frame(&mut stream, &bytes);
             }
             if let Some(answer) = &answer {
                 let bytes = answer.encode(key, id).expect("the answer encodes");
@@ -3456,6 +3470,54 @@ fn an_answer_that_stored_an_entry_is_recorded_and_the_next_ask_carries_it() {
         asks[1].cache,
         Some(entry.clone()),
         "the next ask carried no record"
+    );
+}
+
+/// The record vouches for the compile, not the run: a door that sends
+/// its word with the stored entry and then answers with a failed run
+/// is still held as a run that gave no answer — and its entry still
+/// reaches core's record, because the door kept the compile the word
+/// named. The next tick's ask of these bytes carries it and never
+/// waits on that compile again.
+#[test]
+fn the_entry_reported_before_a_failed_run_is_recorded_all_the_same() {
+    let home = TestDir::new("gate-failed-record");
+    served(home.path(), PLUGIN);
+    let entry = CacheEntry {
+        name: format!(
+            "{}-fedcba9876543210.cwasm",
+            tehas_core::sum::sha256_hex(COMPONENT)
+        ),
+        sha256: "cd".repeat(32),
+    };
+    let door = a_door(
+        "gate-failed-record",
+        Script::Reported(
+            entry.clone(),
+            Answer::Failed("the run failed".to_string()),
+        ),
+    );
+    let mut x = a_fake(&manifest_of(true));
+    let step = the_gate_in(home.path(), vec![start(40)], &door, true, &mut x);
+    assert!(
+        step.proceed.is_empty() && step.held.len() == 1,
+        "a failed run is held as no answer: {step:?}"
+    );
+    let record = home.path().join("plugins").join(PLUGIN).join("cache.json");
+    let text = fs::read_to_string(&record).expect("the entry reached core despite the failed run");
+    assert!(
+        text.contains(&entry.name) && text.contains(&entry.sha256),
+        "the record does not name the entry the door kept: {text}"
+    );
+    // The next tick carries it: the failed run cost the record nothing.
+    let step = the_gate_in(home.path(), vec![start(41)], &door, true, &mut x);
+    assert!(step.proceed.is_empty(), "the failed run still holds");
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 2, "the door saw two asks");
+    assert_eq!(
+        asks[1].cache,
+        Some(entry.clone()),
+        "the ask after the failed run carried no record"
     );
 }
 

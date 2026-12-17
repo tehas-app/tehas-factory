@@ -72,6 +72,11 @@ pub(crate) struct Cache {
     bound: u64,
     compiled: AtomicUsize,
     made: AtomicU64,
+    /// The laws' stand-in for a slow machine: whole nanoseconds this
+    /// cache waits before each fresh compile. No door of an instance
+    /// sets it; a law of the cold compile sets it and watches the
+    /// ask's patience around it.
+    delay: AtomicU64,
 }
 
 impl Cache {
@@ -97,7 +102,14 @@ impl Cache {
             bound,
             compiled: AtomicUsize::new(0),
             made: AtomicU64::new(0),
+            delay: AtomicU64::new(0),
         }
+    }
+
+    /// The law's slow-compile stand-in: every fresh compile of this
+    /// cache waits `at` first. The door of an instance never sets it.
+    pub(crate) fn set_delay(&self, at: Duration) {
+        self.delay.store(at.as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// How many components this cache has compiled, not deserialized.
@@ -138,6 +150,13 @@ impl Cache {
             // standing under it that core does not vouch for is a plant
             // or an orphan, and is never deserialized.
             self.drop(&name);
+        }
+        // The law's stand-in for a slow machine, before the compile
+        // proper: a door of an instance carries no delay, and sleeps
+        // nothing.
+        let wait = self.delay.load(Ordering::Relaxed);
+        if wait > 0 {
+            std::thread::sleep(Duration::from_nanos(wait));
         }
         let component = Component::new(engine, bytes)
             .map_err(|e| format!("the plugin's gate component does not compile: {e}"))?;

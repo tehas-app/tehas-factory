@@ -238,6 +238,31 @@ fn ask_the_door_receipt(
     (answer, seen)
 }
 
+/// One full ask read the way the gate's asker reads it: the receipt
+/// and, beside it, the entry the door reported when it stored one —
+/// seen even when the run itself failed, passed its time or crashed.
+/// `compile_bound` is the door's compile given its own bound: with it,
+/// the run's `limit` starts at the door's word that the component is
+/// ready, not at the ask.
+#[allow(clippy::type_complexity)]
+fn ask_the_door_report(
+    path: &Path,
+    a: &Ask,
+    scripts: Vec<Script>,
+    release: &Release,
+    limit: Duration,
+    compile_bound: Option<Duration>,
+) -> (Result<door::Receipt, Stopped>, Option<door::CacheEntry>, Seen) {
+    let mut stream = UnixStream::connect(path).expect("the door's socket");
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    drop(core_side(scripts, release.clone(), theirs, seen.clone()));
+    let answer =
+        door::ask_report_at(&mut stream, a, &ours, limit, door::COMPONENT_MAX, compile_bound);
+    drop(ours);
+    (answer.0, answer.1, seen)
+}
+
 /// Wait until `test` holds, or fail: a law never spins forever.
 fn wait_until(label: &str, test: impl Fn() -> bool) {
     let start = Instant::now();
@@ -1373,6 +1398,128 @@ fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
             && entries[0].ends_with(".cwasm"),
         "the entry is not keyed by the sha256 of the audited bytes: {}",
         entries[0]
+    );
+}
+
+/// The compile is the door's own bound, not the run's: an ask whose
+/// cold compile outlasts the run's timeout is answered, its entry
+/// reported, and the next ask of the same bytes deserializes — the
+/// compile counter stands at one across both asks. Without the door's
+/// word that the component is ready the asker goes Late at the run's
+/// limit, records nothing, and every later ask drops the entry and
+/// compiles again, forever.
+#[test]
+fn a_cold_compile_longer_than_the_run_is_answered_and_the_next_ask_deserializes() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    service.set_compile_delay(Duration::from_millis(900));
+    let release = Release::new();
+    let mut a = law_ask("slow", 81);
+    a.timeout_ms = 300;
+    let (receipt, reported, _seen) = ask_the_door_report(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_millis(600),
+        Some(Duration::from_secs(30)),
+    );
+    let receipt = receipt.expect("the run's timeout did not cut off the door's compile");
+    assert_eq!(receipt.bytes, ALLOW, "the slow ask lost the driver's answer");
+    let record = receipt
+        .entry
+        .clone()
+        .or(reported)
+        .expect("the storing ask reported its entry");
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    // The second ask carries what the first reported: deserialized,
+    // and no second compile.
+    a.cache = Some(record);
+    let (second, _seen) = ask_the_door_receipt(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        second.expect("the second ask answered").bytes,
+        ALLOW,
+        "the cached run lost the driver's answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the second ask compiled the entry again"
+    );
+}
+
+/// The stored entry is reported when the component is ready, before
+/// the run goes on: a run that goes past its time — or fails, or
+/// crashes — has still brought the record of its compile to the asker
+/// with the door's word. The asker keeps the entry beside the failed
+/// ending, and the next ask of these bytes deserializes instead of
+/// compiling again.
+#[test]
+fn the_stored_entry_is_reported_even_when_the_run_goes_past_its_time() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    service.set_compile_delay(Duration::from_millis(100));
+    let release = Release::new();
+    let mut a = law_ask("timed-out", 85);
+    // The core side takes the driver's head call and holds it: the run
+    // goes past the time the asker gave the run after its word, and no
+    // answer of the run ever comes.
+    let (receipt, reported, _seen) = ask_the_door_report(
+        &path,
+        &a,
+        vec![Script::Hold],
+        &release,
+        Duration::from_millis(300),
+        Some(Duration::from_secs(30)),
+    );
+    let Err(stopped @ Stopped::Late) = receipt else {
+        release.go();
+        panic!("a held run read otherwise: {receipt:?}");
+    };
+    let entry = reported.expect("the entry rode the door's word, not the run's answer");
+    assert_eq!(service.compiles(), 1, "the ask did not compile and store");
+    release.go();
+    wait_until("the held run ended", || service.running() == 0);
+    // The next ask of these bytes carries the entry the held run
+    // reported: deserialized, and no second compile. The held run's
+    // plugin slot stands until the door's connection thread is done
+    // with it, so the law waits it out before the second ask.
+    a.cache = Some(entry);
+    let second = loop {
+        let (second, _seen) = ask_the_door_receipt(
+            &path,
+            &a,
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        if matches!(second, Err(Stopped::Ended(Ended::Full))) {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        break second;
+    };
+    assert_eq!(
+        second.expect("the second ask answered").bytes,
+        ALLOW,
+        "the entry the held run reported did not answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the entry of the held run compiled again: {stopped:?}"
     );
 }
 

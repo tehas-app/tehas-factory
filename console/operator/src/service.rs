@@ -558,6 +558,14 @@ impl Service {
         self.compiles.compiled()
     }
 
+    /// The law's slow-compile stand-in: every fresh compile of this
+    /// door's cache waits `at` first, so a law can stand a compile
+    /// longer than a run's time and read what the ask does around it.
+    /// The door of an instance never sets it.
+    pub fn set_compile_delay(&self, at: Duration) {
+        self.compiles.set_delay(at);
+    }
+
     /// Opens the JavaScript engine at `path` and compiles it. Asks of a
     /// component are answered meanwhile, so a caller does this beside the
     /// door's loop. The answer says why there is no engine.
@@ -633,6 +641,7 @@ impl Service {
         &self,
         ask: &Ask,
         channel: UnixStream,
+        ready: impl FnOnce(Option<door::CacheEntry>),
         body: impl FnOnce(&mut Exports<'_, Host<Bundle>>) -> wasmtime::Result<R>,
     ) -> Result<(R, Option<door::CacheEntry>), Stopped> {
         let _held = self
@@ -678,6 +687,11 @@ impl Service {
                     .map_err(|why| failed(wasmtime::Error::msg(why)))?;
                 compiled = entry_component;
                 stored = report;
+                // The component is ready: the run's own time begins
+                // here, and the door says so with the entry it stored,
+                // if it stored one. The asker holds the record from
+                // this word on, whatever the run then does.
+                ready(stored.clone());
                 (&compiled, None)
             }
             Code::Script { entry, files } => {
@@ -770,8 +784,9 @@ impl Service {
         &self,
         ask: &Ask,
         channel: UnixStream,
+        ready: impl FnOnce(Option<door::CacheEntry>),
     ) -> Result<(Vec<u8>, Option<door::CacheEntry>), Stopped> {
-        let (answer, stored) = self.run_with(ask, channel, |exports| {
+        let (answer, stored) = self.run_with(ask, channel, ready, |exports| {
             let ctx = Ctx::read(&ask.ctx).expect("run_with read the same ctx first");
             exports.drive(&ctx)
         })?;
@@ -819,12 +834,24 @@ impl Service {
                 return;
             }
         };
+        // The door's word that the component is ready rides the ask's
+        // own connection when the asker reads reports: the run's time
+        // starts there, not at the ask, and the entry the compile
+        // stored rides with the word — so a run that then fails, passes
+        // its time or crashes has still brought core the record of its
+        // compile, and the next ask of these bytes will not compile
+        // them again.
+        let ready = |entry: Option<door::CacheEntry>| {
+            if ask.takes_reports {
+                let _ = write_answer(stream, key, id, &Answer::Started { entry });
+            }
+        };
         // A record report rides only an ask that showed the new shape:
         // an asker from before the tail would refuse the answer it
         // cannot decode, so the door answers it as it answered before
         // the reports existed — and keeps the entry all the same, for
         // an ask of the new shape to carry later.
-        let out = match self.run(&ask, channel) {
+        let out = match self.run(&ask, channel, ready) {
             Ok((bytes, Some(entry))) if ask.takes_reports => Answer::Stored {
                 returned: bytes,
                 entry,
