@@ -5935,3 +5935,252 @@ fn faulty_a_held_call_answers_after_the_test_lets_go() {
     assert_eq!(notes.items.len(), 1, "the note is on the ticket");
     assert!(faulty.asked()[0].sent, "after the open it went out");
 }
+
+/// A site that answers nothing but the handles it cannot make: the trait's
+/// own defaults, which are what a caller may safely read from a site that
+/// cannot tell.
+struct NoSite {
+    realms: Vec<Realm>,
+}
+
+impl NoSite {
+    fn new() -> Self {
+        NoSite {
+            realms: vec![Realm::Tickets],
+        }
+    }
+}
+
+impl Site for NoSite {
+    fn realms(&self) -> &[Realm] {
+        &self.realms
+    }
+    fn mark_name(&self, _: &Mark) -> String {
+        String::new()
+    }
+    fn tickets(&self, _: &Actor, _: Caller) -> Got<Box<dyn Tickets + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn ticket_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn blueprints(&self, _: &Actor, _: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn blueprint_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn code_host(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn code_host_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn identity(&self, _: &Actor, _: Caller) -> Got<Box<dyn Identity + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn board(&self, _: &Actor, _: Caller) -> Got<Box<dyn Board + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        vec![]
+    }
+    fn until(&self, _: At) -> Arc<dyn Site> {
+        Arc::new(NoSite::new())
+    }
+}
+
+#[test]
+fn named_the_fake_names_its_links_cites_remotes_pages_and_emails() {
+    for w in both() {
+        let w = w.ticket(7, |t| t.title("seven"));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h
+            .several(&[w.key(7)])
+            .into_iter()
+            .next()
+            .unwrap()
+            .1
+            .unwrap();
+        ok(laws::named::an_items_own_link_names_it(
+            &site,
+            &d.link,
+            &w.project(),
+            &Item::Ticket(w.key(7)),
+        ));
+        let said = match &w.key(7) {
+            TicketKey::Number(n) => n.to_string(),
+            TicketKey::Key(k) => k.as_str().to_string(),
+        };
+        ok(laws::named::a_cite_names_its_item(
+            &site,
+            &format!("ticket {said}"),
+            &w.project(),
+            true,
+            &Item::Ticket(w.key(7)),
+        ));
+        ok(laws::named::a_cite_names_its_item(
+            &site,
+            "change 9 of acme/b",
+            &ProjectName::new("acme/b"),
+            false,
+            &Item::Change(cn(9)),
+        ));
+        ok(laws::named::nothing_in_code_is_named(
+            &site,
+            &format!("ticket {said}"),
+        ));
+        ok(laws::named::nothing_in_code_is_named(
+            &site,
+            "change 9 of acme/b",
+        ));
+        let mut ch = site.code_host(&full(), C).unwrap();
+        ok(laws::named::the_remote_of_a_project_names_it(
+            &site,
+            ch.as_mut(),
+            &w.project(),
+        ));
+        let other = GitRemote::new("https://other.test/a/b.git").unwrap();
+        assert_eq!(site.project_of(&other), None);
+        ok(laws::named::a_page_is_on_the_sites_host(&site));
+        let filter = Filter {
+            open: Some(true),
+            carrying: vec![Mark::Act(Act::Approve)],
+            ..Default::default()
+        };
+        let page = site
+            .page(&SitePage::Tickets(filter))
+            .expect("the fake has a page of its tickets");
+        assert!(page.as_str().contains("carrying="), "{page:?}");
+        let mut account = w.account("alice", Realm::Tickets);
+        assert!(account.id.is_some());
+        assert_eq!(
+            site.commit_email(&account).as_deref(),
+            Some("alice@fake.test")
+        );
+        account.id = None;
+        assert_eq!(site.commit_email(&account), None);
+    }
+}
+
+/// Every marker the table can write, one of each kind.
+fn every_writable_marker(key: &TicketKey) -> Vec<Marker> {
+    vec![
+        Marker::Question {
+            kind: QuestionKind::Plan,
+            blueprint: bp(1),
+            turn: n32(1),
+        },
+        Marker::Blocked {
+            by: vec![Ref::Here(key.clone())],
+        },
+        Marker::HoldCleared,
+        Marker::Park(ParkMarker::new(bp(1), sha('a'))),
+        Marker::Finish(FinishMarker::new(bp(1), FinishResult::Opened)),
+        Marker::LastAttempt(LastAttemptMarker::new(sha('b'))),
+        Marker::Millwright(MillwrightMarker::new(bp(1), MillwrightAction::Retry)),
+        Marker::TicketOf(Ref::Here(key.clone())),
+        Marker::Link {
+            blueprint: bp(1),
+            remove: false,
+        },
+        Marker::Declined {
+            question: CommentId::new("9"),
+        },
+        Marker::Project {
+            name: MarkName::new("own").unwrap(),
+            key: None,
+            fields: vec![],
+        },
+    ]
+}
+
+#[test]
+fn markers_a_written_marker_is_held_on_the_fake() {
+    let w = World::new().ticket(2, |t| t.title("a"));
+    let site = FakeSite::new(&w);
+    let markers = every_writable_marker(&w.key(2));
+    ok(laws::markers::a_written_marker_is_held(&site, &markers));
+    for m in &markers {
+        assert!(site.holds_marker(&site.marker_text(m)), "{m:?}");
+    }
+    assert!(!site.holds_marker("plain prose about ticket 7"));
+}
+
+#[test]
+fn named_a_site_that_cannot_tell_answers_the_safe_side() {
+    let s = NoSite::new();
+    assert!(s
+        .names_in("read ticket 7 and https://fake.test/a/b/t/7 here")
+        .is_empty());
+    assert_eq!(
+        s.project_of(&GitRemote::new("https://x.test/a/b.git").unwrap()),
+        None
+    );
+    assert_eq!(s.page(&SitePage::Project), None);
+    assert_eq!(s.page(&SitePage::Tickets(Filter::default())), None);
+    assert_eq!(s.page(&SitePage::Unknown), None);
+    assert!(s.holds_marker("any text at all"));
+    let who = Account::new(Realm::Tickets, Login::new("alice"), AccountKind::Person);
+    assert_eq!(s.commit_email(&who), None);
+    let link = WebLink::new("https://fake.test/a/b/t/7").unwrap();
+    assert_eq!(tehas_ports::named(&s, &link), None);
+}
+
+#[test]
+fn marks_a_mark_keeps_its_time_over_a_rename() {
+    for w in both() {
+        let bug = Mark::Project(MarkName::new("bug").unwrap());
+        let w = w.ticket(1, |t| t.title("a").mark(bug.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.ticket_writes(&full(), C).unwrap();
+        let ready = Mark::Act(Act::Approve);
+        ok(laws::marks::a_mark_keeps_its_time_over_a_rename(
+            h.as_mut(),
+            &bug,
+            &ready,
+            b(100),
+            &mut || w.rename_mark(&bug, &ready),
+        ));
+    }
+}
+
+#[test]
+fn tickets_a_part_has_its_own_title_and_the_delta_holds_its_parts() {
+    for w in both() {
+        let k2 = w.key(2);
+        let w = w
+            .ticket(2, |t| t.title("a part"))
+            .ticket(1, |t| t.title("the whole").part(k2.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::a_part_has_its_own_title(
+            h.as_mut(),
+            &w.key(1),
+            &k2,
+        ));
+        ok(laws::delta::a_changed_ticket_has_its_parts(
+            h.as_mut(),
+            &w.key(1),
+        ));
+        let parts = h.parts(&w.key(1)).unwrap().into_items();
+        assert_eq!(parts[0].title.as_deref(), Some("a part"));
+        assert_eq!(parts[0].link, Some(w_link(&w, 2)));
+        // A part the state does not hold names none of itself.
+        let t = h.ticket(&w.key(1), Depth::All, None).unwrap();
+        assert_eq!(t.parts[0].title.as_deref(), Some("a part"));
+    }
+}
+
+fn w_link(w: &World, n: u64) -> WebLink {
+    WebLink::new(format!(
+        "https://fake.test/{}/t/{}",
+        w.project().as_str(),
+        match w.key(n) {
+            TicketKey::Number(k) => k.to_string(),
+            TicketKey::Key(k) => k.as_str().to_string(),
+        }
+    ))
+    .unwrap()
+}
