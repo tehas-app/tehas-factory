@@ -724,17 +724,24 @@ impl Service {
                 // word — the record the abandoned compile could not
                 // deliver itself. The asker binds it to this ask's
                 // bytes as it binds every report (G2), and the next
-                // ask of them carries it.
-                if let Some(mut words) = word_stream.as_ref().and_then(|s| s.try_clone().ok()) {
-                    if let Some(late) = self.compiles.take_late(bytes) {
+                // ask of them carries it. The entry goes with the word
+                // into the cache call below (J2): this ask carries no
+                // record of it — core has not heard of it yet — and an
+                // entry this operator itself stored and has only just
+                // reported is neither deleted nor compiled again.
+                let late = word_stream
+                    .as_ref()
+                    .and_then(|s| s.try_clone().ok())
+                    .and_then(|mut words| {
+                        let late = self.compiles.take_late(bytes)?;
                         let _ = write_answer(
                             &mut words,
                             ask.key,
                             ask.id,
-                            &Answer::Started { entry: Some(late) },
+                            &Answer::Started { entry: Some(late.clone()) },
                         );
-                    }
-                }
+                        Some(late)
+                    });
                 // The compile cache of the operator's own directory
                 // answers the second ask of these bytes, and only with
                 // the record core carries (H5): the file there is
@@ -777,8 +784,9 @@ impl Service {
                     let compiles = &self.compiles;
                     let engine = self.engine();
                     let records = ask.cache.as_slice();
+                    let late_entry = late.as_ref();
                     scope.spawn(move || {
-                        let made = compiles.component(engine, bytes, records);
+                        let made = compiles.component(engine, bytes, records, late_entry);
                         if said.load(Ordering::SeqCst) {
                             if let Ok((_, Some(entry))) = &made {
                                 // Stored past its ask's answer: keep

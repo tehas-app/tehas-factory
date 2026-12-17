@@ -1901,8 +1901,14 @@ fn a_third_slow_component_while_two_compile_is_answered_busy() {
 /// yet reported, and the next ask of those bytes is met with the
 /// door's word naming it before anything else — the asker takes the
 /// record of the compile, and core binds it to that ask's bytes as it
-/// binds every report (G2). Before the list stood, the record was
-/// heard by no asker at all and every poll compiled the bytes again.
+/// binds every report (G2). That ask deletes nothing and compiles
+/// nothing (J2): it is answered busy, as one whose place is taken is
+/// — the gate holds, fails closed, and asks again next poll — and the
+/// entry it was told of stands for the ask that comes with the record.
+/// Before the list stood, the record was heard by no asker at all and
+/// every poll compiled the bytes again; before the busy answer stood,
+/// the very ask that carried the word deleted the entry and started a
+/// second over-bound compile of the same bytes.
 #[test]
 fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
     let (service, path, _keep) = open_door(
@@ -1942,8 +1948,10 @@ fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
     assert_eq!(service.compiles(), 1, "the abandoned compile did not land");
     // The next ask of these bytes, carrying no record: the door says
     // the late entry with its word before anything else, and the
-    // asker keeps the record of the compile with it — the ask's own
-    // ending is as the overrun's was, and the record rides anyway.
+    // asker keeps the record of the compile with it. The ask itself
+    // deletes nothing and compiles nothing (J2): it ends busy, as one
+    // whose place is taken does, and the entry it was told of stands
+    // for the ask that comes with the record.
     let second = ask_the_door_report(
         &path,
         &law_ask("late-list", 122),
@@ -1952,6 +1960,12 @@ fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
         Duration::from_secs(30),
         Some(Duration::from_secs(30)),
     );
+    assert!(
+        matches!(second.receipt, Err(Stopped::Ended(Ended::Full))),
+        "the ask of the late entry it reported was not met busy: {:?}",
+        second.receipt
+    );
+    assert_eq!(service.compiling(), 0, "the busy ask of the late entry took a place");
     let entry = second
         .reported
         .expect("the late entry reached the next ask of its bytes");
@@ -1961,10 +1975,10 @@ fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
         "the word named another component's entry: {}",
         entry.name
     );
-    // The record answers the next ask: deserialized, and the compile
-    // count stands at two — the abandoned one and the second ask's
-    // own, which the list carried home.
-    wait_until("the second compile ended", || service.compiling() == 0);
+    // The record answers the ask after: deserialized, and the compile
+    // count stands at one — the abandoned compile's own. The ask that
+    // carried the word compiled nothing, and the entry it was told of
+    // was not deleted to make room for a second compile.
     let mut third = law_ask("late-list", 123);
     third.cache = vec![entry];
     let (third, _seen) = ask_the_door_receipt(
@@ -1981,8 +1995,8 @@ fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
     );
     assert_eq!(
         service.compiles(),
-        2,
-        "the carried record compiled afresh: {} compiles",
+        1,
+        "the late entry was dropped and compiled afresh: {} compiles",
         service.compiles()
     );
 }

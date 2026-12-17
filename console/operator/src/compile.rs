@@ -27,7 +27,12 @@
 //! name of this engine among those carried, or an entry standing with
 //! no record at all, is deleted and the ask is answered the way
 //! it was before the cache: compiled afresh from the audited bytes,
-//! which the operator only reads, and rewritten.
+//! which the operator only reads, and rewritten. One name of no record
+//! is kept (J2): the entry of a compile that outlived its ask, still
+//! on this module's own list of entries stored and not yet reported.
+//! The ask that takes its word deletes nothing and compiles nothing;
+//! it is answered busy, and the entry stands for the ask that comes
+//! with the record.
 //!
 //! Entries are written atomically, a temp file renamed into place, and
 //! the cache as a whole is held to [`CACHE_MAX`] bytes: the oldest
@@ -237,17 +242,25 @@ impl Cache {
     /// the record holds for these bytes. Only the record whose name is
     /// this engine's own — the compatibility tag is part of the name —
     /// can vouch here, and none matching, or bytes that do not match it,
-    /// and the entry is deleted and the bytes compiled afresh. When this
-    /// call stores a new entry it answers with its record, so the ask
-    /// can carry it to core: the second half of the pair. A compile
-    /// answers [`Compile::Busy`] when these bytes are already compiling
-    /// or the whole set of compiles is full (H2): the ask is answered
-    /// as one whose place is taken, and the poll asks again next time.
+    /// and the entry is deleted and the bytes compiled afresh. `late` is
+    /// the entry of an abandoned compile of these very bytes that this
+    /// operator stored and has not yet reported (its take from the late
+    /// list, given to the asker as the door's word): when no carried
+    /// record vouches and the late entry names this engine's own file,
+    /// the entry is neither deleted nor compiled again — the ask is
+    /// answered [`Compile::Busy`] and the entry stands for the ask that
+    /// comes with the record (J2). When this call stores a new entry it
+    /// answers with its record, so the ask can carry it to core: the
+    /// second half of the pair. A compile answers [`Compile::Busy`]
+    /// when these bytes are already compiling or the whole set of
+    /// compiles is full (H2): the ask is answered as one whose place is
+    /// taken, and the poll asks again next time.
     pub(crate) fn component(
         &self,
         engine: &Engine,
         bytes: &[u8],
         records: &[door::CacheEntry],
+        late: Option<&door::CacheEntry>,
     ) -> Result<(Component, Option<door::CacheEntry>), Compile> {
         let name = self.name(bytes);
         // Every carried name is judged, and only this engine's own tag
@@ -262,6 +275,22 @@ impl Cache {
             if let Some(component) = self.read(engine, &name, &record.sha256) {
                 return Ok((component, None));
             }
+        } else if late.is_some_and(|l| {
+            l.name == name && door::entry_shape(&l.name) && door::sha_shape(&l.sha256)
+        }) {
+            // The entry of a compile that outlived its ask, stored here
+            // and not yet reported: core has not heard of it yet, so
+            // this ask carries no record of it, and the road below
+            // would delete it and start a second over-bound compile of
+            // bytes whose compile its asker is already being told
+            // about. It goes neither way (J2): the word naming it has
+            // just gone to this asker, core keeps the record from that
+            // word, and this ask is answered busy the way a taken place
+            // is — the gate holds, fails closed, asks again next poll,
+            // and the ask after carries the record and deserializes.
+            // No place is taken, nothing is deleted, and the entry
+            // stands for that ask.
+            return Err(Compile::Busy);
         } else {
             // An entry with no record is no entry of this cache, whatever
             // its name says: it goes, and the bytes are compiled afresh
@@ -682,13 +711,13 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         assert_eq!(cache.compiled(), 1, "the first ask did not compile");
         let report = report.expect("the storing ask reported its entry");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report))
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
                 .expect("the second ask"),
         );
         assert_eq!(cache.compiled(), 1, "the second ask compiled again");
@@ -713,7 +742,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         let path = keep.path().join("cache").join(cache.name(&bytes));
@@ -721,7 +750,7 @@ mod tests {
         // matches the record, so it is dropped before deserialization.
         fs::write(&path, b"not a cwasm at all").expect("the rubbish goes in");
         let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&report))
+            .component(engine, &bytes, std::slice::from_ref(&report), None)
             .expect("a corrupt entry still answers its ask");
         assert_eq!(cache.compiled(), 2, "the corrupt entry did not fall back");
         let report = fresh.expect("the rewrite was reported afresh");
@@ -729,7 +758,7 @@ mod tests {
         let whole = fs::read(&path).expect("the rewrite happened");
         fs::write(&path, &whole[..whole.len() / 2]).expect("the cut goes in");
         let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&report))
+            .component(engine, &bytes, std::slice::from_ref(&report), None)
             .expect("a cut entry still answers its ask");
         assert_eq!(cache.compiled(), 3, "the cut entry did not fall back");
         let report = fresh.expect("the second rewrite was reported too");
@@ -737,7 +766,7 @@ mod tests {
         // deserialization, and no new compile stands behind it.
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report))
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask after"),
         );
         assert_eq!(
@@ -760,7 +789,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         let path = keep.path().join("cache").join(cache.name(&bytes));
@@ -774,7 +803,7 @@ mod tests {
             .set_len(CACHE_MAX + 1)
             .expect("the claim goes in");
         let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&report))
+            .component(engine, &bytes, std::slice::from_ref(&report), None)
             .expect("the wide claim still answers its ask");
         assert_eq!(cache.compiled(), 2, "the wide claim was not refused");
         assert!(
@@ -796,7 +825,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, first) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         assert!(first.is_some(), "the first ask reported no entry");
         assert_eq!(cache.compiled(), 1);
@@ -804,7 +833,7 @@ mod tests {
         // makes it: the entry stands, and the ask carries no record.
         let cache = Cache::new(engine, keep.path());
         let (_, report2) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the ask is answered anyway");
         assert_eq!(
             cache.compiled(),
@@ -812,6 +841,65 @@ mod tests {
             "an entry with no record was deserialized, not compiled"
         );
         assert!(report2.is_some(), "the compile did not re-report its entry");
+    }
+
+    /// The entry of a compile that outlived its ask is not deleted and
+    /// not compiled again by the ask that reports it (J2): the entry
+    /// stands in the cache and on the list of entries stored and not
+    /// yet reported, and the ask that takes the word carries no record
+    /// of it — core has not heard of it yet. It deletes nothing and
+    /// compiles nothing: it is answered busy as a taken place is, the
+    /// entry stands under its name, and the ask that comes with the
+    /// record deserializes without a compile. Before, that very ask
+    /// deleted the entry and started a second over-bound compile of
+    /// the same bytes.
+    #[test]
+    fn the_late_entry_is_answered_busy_and_neither_dropped_nor_compiled_again() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = component("(component)");
+        let (_, report) = cache
+            .component(engine, &bytes, &[], None)
+            .expect("the first ask compiles and stores");
+        let report = report.expect("the storing ask reported its entry");
+        // The entry lands on the list the way an overrun compile puts
+        // it there, and the ask that is told of it carries no record.
+        cache.note_late(&bytes, &report);
+        let late = cache.take_late(&bytes).expect("the word stands");
+        assert_eq!(late, report, "the list carried another entry");
+        let made = cache.component(engine, &bytes, &[], Some(&late));
+        assert!(
+            matches!(made, Err(Compile::Busy)),
+            "the ask of its own unreported entry did not answer busy: {made:?}"
+        );
+        assert_eq!(
+            cache.compiled(),
+            1,
+            "the ask that reported the late entry compiled again"
+        );
+        assert_eq!(
+            cache.compiling(),
+            0,
+            "the busy answer of the late entry took a compile place"
+        );
+        assert!(
+            keep.path().join("cache").join(&report.name).is_file(),
+            "the ask deleted the entry it was there to report"
+        );
+        // The ask after, carrying the record core kept from the word,
+        // deserializes: still one compile in all.
+        drop(
+            cache
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .expect("the recorded ask"),
+        );
+        assert_eq!(
+            cache.compiled(),
+            1,
+            "the carried record compiled afresh beside the late entry"
+        );
     }
 
     /// A record whose sha256 does not match the entry's bytes drops the
@@ -825,7 +913,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         // The record of another bytes: right name, another sha256 — what
@@ -838,7 +926,7 @@ mod tests {
         let path = keep.path().join("cache").join(&report.name);
         assert!(path.is_file(), "the entry stood before the ask");
         let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&lie))
+            .component(engine, &bytes, std::slice::from_ref(&lie), None)
             .expect("the ask is answered by a compile");
         assert_eq!(
             cache.compiled(),
@@ -850,7 +938,7 @@ mod tests {
         let right = fresh.expect("the report");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&right))
+                .component(engine, &bytes, std::slice::from_ref(&right), None)
                 .expect("the ask after"),
         );
         assert_eq!(cache.compiled(), 2, "the rewrite did not answer by itself");
@@ -868,7 +956,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         let file = fs::read(keep.path().join("cache").join(&report.name)).expect("the entry");
@@ -876,7 +964,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report))
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask with its record"),
         );
         assert_eq!(
@@ -902,7 +990,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         // The record of a build this engine is not: the key whole, the
@@ -915,7 +1003,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         drop(
             cache
-                .component(engine, &bytes, &[stale.clone(), report.clone()])
+                .component(engine, &bytes, &[stale.clone(), report.clone()], None)
                 .expect("the set asked"),
         );
         assert_eq!(
@@ -925,7 +1013,7 @@ mod tests {
         );
         drop(
             cache
-                .component(engine, &bytes, &[report.clone(), stale.clone()])
+                .component(engine, &bytes, &[report.clone(), stale.clone()], None)
                 .expect("the set asked, other order"),
         );
         assert_eq!(
@@ -937,7 +1025,7 @@ mod tests {
         // among them, and the bytes compile.
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&stale))
+                .component(engine, &bytes, std::slice::from_ref(&stale), None)
                 .expect("the stale set asked"),
         );
         assert_eq!(cache.compiled(), 1, "another engine's record deserialized");
@@ -953,8 +1041,8 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let one = component("(component)");
         let two = component("(component (type (instance)))");
-        let (_, r1) = cache.component(engine, &one, &[]).expect("the first");
-        let (_, r2) = cache.component(engine, &two, &[]).expect("the second");
+        let (_, r1) = cache.component(engine, &one, &[], None).expect("the first");
+        let (_, r2) = cache.component(engine, &two, &[], None).expect("the second");
         assert_eq!(cache.compiled(), 2, "the two bytes did not each compile");
         assert_eq!(
             entry_names(keep.path()).len(),
@@ -963,12 +1051,12 @@ mod tests {
         );
         drop(
             cache
-                .component(engine, &one, r1.as_slice())
+                .component(engine, &one, r1.as_slice(), None)
                 .expect("one again"),
         );
         drop(
             cache
-                .component(engine, &two, r2.as_slice())
+                .component(engine, &two, r2.as_slice(), None)
                 .expect("two again"),
         );
         assert_eq!(cache.compiled(), 2, "an old bytes ask compiled again");
@@ -987,7 +1075,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         // The true entry moves outside the cache, and its name becomes
@@ -999,7 +1087,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &path).expect("the link stands in its place");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report))
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask with the link is answered"),
         );
         assert_eq!(
@@ -1036,7 +1124,7 @@ mod tests {
             .expect("the planted name");
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the ask is answered");
         assert_eq!(cache.compiled(), 1);
         assert!(report.is_none(), "a store through the planted name claimed");
@@ -1060,14 +1148,14 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[])
+            .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         let dir = keep.path().join("cache");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("opened to the group");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report))
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask with the opened directory is answered"),
         );
         assert_eq!(
@@ -1091,7 +1179,7 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &dir).expect("the link stands in its place");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report))
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask behind the swapped directory is answered"),
         );
         assert_eq!(
