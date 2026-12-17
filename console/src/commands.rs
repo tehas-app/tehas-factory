@@ -25,14 +25,12 @@
 //!   console tehas epics [--json]
 //!   console tehas dev <arguments>
 //!   console tehas dev-login "Name <email>" [-- <pi arguments>]
-//!   console tehas github writes
 //!   console tehas plugin [--json]
 //!   console tehas remote offers|take|download|token|check-in|result|stopped ...
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
 //!   console tehasbot github-token [--cycle | --session | --access | --release] [--check]
-//!   console tehasbot github-writes
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
 //! rest run under `console run` (src/run.rs), which first asks [`check`] with the
@@ -234,7 +232,6 @@ pub fn tehas(given: &[String]) -> u8 {
         "dev" => dev::start(rest),
         "dev-login" => dev::login(rest),
         "mcp" => mcp::main(rest),
-        "github" => github_verb(rest),
         "wake" => wake::main(rest),
         "epics" => epics::command(rest),
         _ => {
@@ -246,28 +243,15 @@ pub fn tehas(given: &[String]) -> u8 {
 
 const GITHUB: &str = include_str!("usage/github.txt");
 
-/// `tehas github writes`. `tehas github check` runs under the settings as
-/// `tehasbot github-token --check` (src/front.rs), so it is not met here.
-fn github_verb(given: &[String]) -> u8 {
-    match given {
-        [verb] if verb == "writes" => crate::wiring::github_writes(&[]),
-        _ => {
-            eprint!("{GITHUB}");
-            64
-        }
-    }
-}
-
 pub fn tehasbot(given: &[String]) -> u8 {
     match given.first().map(String::as_str) {
         Some("health") => health::loaded(),
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
         Some("github-token") => github::main(&given[1..]),
-        Some("github-writes") => crate::wiring::github_writes(&given[1..]),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session | --access | --release] [--check] | github-writes"
+                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session | --access | --release] [--check]"
             );
             64
         }
