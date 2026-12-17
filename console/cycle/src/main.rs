@@ -993,10 +993,22 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             finish::say(n, &format!("{}{}", finish::SAID, done.said));
         }
         finish::say(n, &done.why);
-        std::process::exit(1);
+        std::process::exit(exit_of(&done));
     }
     tehas_core::outln!("{}", done.url);
     std::process::exit(0);
+}
+
+/// The exit of a finish that refused: the configuration error when the
+/// code host refused its remote, and the plain 1 for every other why, as
+/// it has been. The refusal is decided where the remote is answered,
+/// never here; this only reads the word that carries it.
+fn exit_of(done: &finish::Finished) -> i32 {
+    if done.why == finish::run::REFUSED_REMOTE {
+        78
+    } else {
+        1
+    }
 }
 
 /// The renewer of a cycle's GitHub token: it runs to the end of the cycle and
@@ -1606,6 +1618,23 @@ mod tests {
         assert!(!d.ok(), "{d:?}");
         assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The verb's exit of a refused remote is the configuration error;
+    /// every other why ends on the plain 1 it has always had.
+    #[test]
+    fn a_refused_remote_exits_the_configuration_error() {
+        let refused = super::finish::Finished {
+            url: String::new(),
+            why: super::finish::run::REFUSED_REMOTE.to_string(),
+            said: String::new(),
+        };
+        assert_eq!(super::exit_of(&refused), 78);
+        let other = super::finish::Finished {
+            why: "the remote could not be named".to_string(),
+            ..refused
+        };
+        assert_eq!(super::exit_of(&other), 1);
     }
 
     #[test]
