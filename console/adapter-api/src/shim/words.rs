@@ -42,6 +42,17 @@ const HISTORY_KINDS: [HappenedKind; 11] = [
     HappenedKind::BlockerRemoved,
 ];
 
+/// The words the caller's rule spells: every kind a history's item types
+/// give, in the order the caller's rule lists them. The host's fill
+/// turns a call's words through a table's words rows for these kinds
+/// alone: the priority and the unknown spell no row word, and a kind of
+/// a newer ports answers only the catch-all's word below, so a row that
+/// happens to carry such a word answers no call. The fill refuses the
+/// kind, fail closed, as a word no row names already is.
+pub fn spelled_kind_words() -> [&'static str; HISTORY_KINDS.len()] {
+    HISTORY_KINDS.map(|k| kind_word(&k))
+}
+
 /// The kind word of the caller's rule: the word of `happened-kind` in
 /// `api/adapter/adapter.wit`. A kind of a newer ports spells no word
 /// here: it names no row of any table, so its call leaves the route out.

@@ -1013,6 +1013,73 @@ fn the_words_rows_turn_the_call_s_words_into_the_site_s() {
     );
 }
 
+/// A happened kind the caller's words law does not spell is refused at
+/// the fill, fail closed: the loader admits an unknown and a priority
+/// row, but a row that happens to carry the word such a kind answers
+/// turns no call, so a newer kind of the ports cannot be turned by a
+/// table word that was no kind's own. A spelled kind of the same table
+/// turns as before.
+#[test]
+fn the_fill_refuses_a_happened_kind_the_words_law_does_not_spell() {
+    let s = |v: &str| v.to_string();
+    let history_table = |rows: &str| {
+        let route = persisted(
+            "IssueEvents",
+            &[
+                ("owner", "text(255)", "instance"),
+                ("name", "text(255)", "instance"),
+                ("number", "number", "argument"),
+                ("cursor", "text(255)?", "argument"),
+                ("types", "list(text(32))", "argument"),
+            ],
+        )
+        .replace(
+            r#"{"name": "types", "ty": "list(text(32))", "source": "argument"}"#,
+            &format!(
+                r#"{{"name": "types", "ty": "list(text(32))", "source": "argument", "words": {rows}}}"#,
+            ),
+        );
+        let table = table_file(&[route], &[("tickets.history", &["IssueEvents"])]);
+        let ops = operations_file(&[Op::of("IssueEvents")]);
+        load(&table, Some(&ops), &corpus_reach(), Some(REPO)).expect("the table loads")
+    };
+    let t = history_table(
+        r#"[{"kind": "closed", "word": "CLOSED_EVENT"},
+            {"kind": "unknown", "word": "GHOST_EVENT"},
+            {"kind": "priority", "word": "PRIORITY_EVENT"}]"#,
+    );
+    let types_of = |t: &Table, types: &[&str]| {
+        t.call(
+            "tickets.history",
+            &given(&[("number", &["7"]), ("types", types)]),
+        )
+        .expect("the method is routed")
+        .routes
+        .first()
+        .and_then(|r| {
+            r.vars
+                .iter()
+                .find(|(n, _)| n == "types")
+                .map(|(_, v)| v.clone())
+        })
+    };
+    assert_eq!(
+        types_of(&t, &["unknown"]),
+        None,
+        "a row of the catch-all's word turns no call: the route is left out, fail closed"
+    );
+    assert_eq!(
+        types_of(&t, &["closed", "priority"]),
+        None,
+        "a row of the priority's word turns no call either"
+    );
+    assert_eq!(
+        types_of(&t, &["closed"]),
+        Some(Var::Arguments(Type::Text(32), vec![s("CLOSED_EVENT")])),
+        "a spelled kind of a row still turns as before"
+    );
+}
+
 /// A repository's locator from the port call is the gate's refusal, so a
 /// table that sources one so is refused when it is loaded.
 #[test]
