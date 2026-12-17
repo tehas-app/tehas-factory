@@ -22,8 +22,6 @@ files = ["console/**/*.rs", "bin/*", "lib/*.sh", "libexec/*", "install.sh", "boo
 allowed = [
   # only Bounded and GhRunner, the runner the adapter takes from core until T4.11, and the reading of its reason; a GitHub call here must not hide behind this
   "console/core/src/forge.rs",
-  # the GitHub adapter (T4.2), the one place GitHub's routes, gh and its statuses are written
-  "console/github/**",
   # only `tehas top --json` and the updatedAt key of tehas's own running.json; a GitHub call here must not hide behind this
   "console/tests/top_frame.rs",
   # only `tehas top --json`, tehas's own flag; a GitHub call here must not hide behind this
@@ -57,8 +55,6 @@ files = ["console/**/*.rs", "bin/*", "lib/*.sh", "libexec/*", "install.sh", "boo
 allowed = [
   # only Bounded and GhRunner, the runner the adapter takes from core until T4.11, and the reading of its reason; a GitHub call here must not hide behind this
   "console/core/src/forge.rs",
-  # the GitHub adapter (T4.2), the one place GitHub's routes, gh and its statuses are written
-  "console/github/**",
   # only DENIED and UNREACHED, the list of tools every test stubs to fail; nothing runs them. A gh call here must not hide behind this
   "console/core/src/testing.rs",
   # only the words of a 1.x journal row in the poll's adapter read laws: '{"gh":["issue","edit",...]}', the shape the settle reads to know what the old write intended. Nothing runs gh there; the shape is what the laws test.
@@ -73,10 +69,6 @@ what = "the state labels and markers (tehas:...) are written only in the one mod
 pattern = 'tehas:[a-z]|\bneeds-human-attention\b|"epic"'
 files = ["console/**/*.rs", "bin/*", "lib/*.sh", "libexec/*", "install.sh", "bootstrap.sh", "host/env.sh", "host/sandbox/build.sh", "host/sandbox/gh-shim", "scripts/**/*.sh", "host/systemd/*", "host/fun/**/*.js"]
 allowed = [
-  # the GitHub adapter's table of labels, checked against host/labels.tsv (T4.2)
-  "console/github/src/table.rs",
-  # the GitHub adapter's own tests, on its recordings (T4.2)
-  "console/github/tests/**",
   # only the park marker given to the store lint as a line its patterns must not take; a label written here must not hide behind this
   "console/tests/store_paths.rs",
 ]
@@ -169,8 +161,6 @@ files = ["console/**/*.rs"]
 allowed = [
   # only Bounded and GhRunner, the runner the adapter takes from core until T4.11, and the reading of its reason; a GitHub call here must not hide behind this
   "console/core/src/forge.rs",
-  # the GitHub adapter (T4.2), the one place GitHub's routes, gh and its statuses are written
-  "console/github/**",
   # only the 404 of tehas's own docs server for /host; a GitHub status read here must not hide behind this
   "console/tests/host_bridge.rs",
   # only the answers of the factory's own viiwork mesh in `judge` and its tests: the mesh feed's own contract, asked by no GitHub token; a GitHub status read here must not hide behind this
@@ -191,8 +181,6 @@ files = ["console/**/*.rs"]
 allowed = [
   # only Bounded and GhRunner, the runner the adapter takes from core until T4.11, and the reading of its reason; a GitHub call here must not hide behind this
   "console/core/src/forge.rs",
-  # the GitHub adapter (T4.2), the one place GitHub's routes, gh and its statuses are written
-  "console/github/**",
   # only the 404 of tehas's own docs server for /host; a GitHub status read here must not hide behind this
   "console/tests/host_bridge.rs",
   # only the answers of the factory's own viiwork mesh in `judge` and its tests: the mesh feed's own contract, asked by no GitHub token; a GitHub status read here must not hide behind this
@@ -214,8 +202,6 @@ what = "no shell test stubs gh where the point is not the bash; no Rust test out
 pattern = 't_stub gh\b|"gh"|\bgh (api|pr|issue|repo|release|run|label|search)\b'
 files = ["test/**/*.sh", "console/**/tests/**", "console/**/tests.rs", "console/**/*_tests.rs"]
 allowed = [
-  # the GitHub adapter's own tests, on its recordings (T4.2)
-  "console/github/**",
   # the adapter host's own tests, on the same recordings, moved with them from the GitHub adapter's
   "console/adapter/tests/fixtures/recorded/**",
   # only the actions rows of a store made by tehas v0.30 to v0.32, '{"gh":[...]}', which schema_tests.rs gives to the migrate to prove the refusal of a store that old; the old shape is what it tests, and nothing runs gh
@@ -275,8 +261,6 @@ files = ["console/**/*.rs"]
 allowed = [
   # the field, its fake and its laws
   "console/ports/**",
-  # the adapter fills it from the read it makes for the marks
-  "console/github/**",
   # only shows a digest's names in a display sample of the plugin's laws (#3326); a decision read must not hide behind this
   "console/adapter/src/host/plugin_laws_tests.rs",
 ]
@@ -306,7 +290,7 @@ id = "adapter-link-rule"
 rule = "R1"
 what = "the GitHub adapter takes the link rule from console/attach, its one written place, and from no other crate"
 pattern = '^\s*attach\s*='
-files = ["console/github/Cargo.toml", "console/attach/Cargo.toml"]
+files = ["console/attach/Cargo.toml"]
 comment = "#"
 max = 0
 why = "The built-in code host crate left the workspace with tehas-app/tehas-factory#5178, so the file this row was written for, console/github/Cargo.toml, is gone; the count would run empty, so the row names a tracked file too: console/attach/Cargo.toml, whose attach line of its own would break the second half of the what (the adapter takes the rule and no other crate, and attach never names itself). The row stays whole at zero on purpose: a check that is in the base must stay here, and with max at zero any counted line or file returning under this scope exceeds at once, so the knowledge cannot come back quietly. Its history stands in the base record: the one match was the adapter's attach line, its only way to the rule written once, and the way to zero ran through moving the readers behind the ports. Should a crate at the first path return, it must earn its own raised max with its why, in the open, not reopen this row."
@@ -318,7 +302,6 @@ what = "only a program's wiring (its main.rs) names the GitHub adapter, tehas-gi
 pattern = '\btehas_github\b'
 files = ["console/**/*.rs"]
 allowed = [
-  "console/github/**",
   "console/src/main.rs",
   "console/*/src/main.rs",
 ]
