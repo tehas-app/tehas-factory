@@ -378,8 +378,9 @@ jobs:
           # The factory never builds the component: it ships the one the
           # plugin released, pinned in api/adapter/component.pin. The fetch
           # is written once as the checkout's own command, cargo xtask
-          # adapter-fetch: it reads that pin, asks the plugin's releases for
-          # that tag's package with gh, checks the asset's hash before it
+          # adapter-fetch: it reads that pin, takes that tag's package from
+          # the plugin's releases by its release download URL with no
+          # credential of any kind, checks the asset's hash before it
           # unpacks, and lands the component with the route table, the
           # operations and the kit when it carries one under
           # libexec/adapter, where the next step takes the three. The

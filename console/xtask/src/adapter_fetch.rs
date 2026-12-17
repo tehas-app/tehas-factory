@@ -9,10 +9,12 @@
 //! Usage:
 //!   xtask adapter-fetch [--root <dir>]
 //!
-//! The package comes from the pin's tag of the plugin's releases with
-//! `gh release download`, the same source the release workflow's step
-//! read. The asset's hash is checked before it is unpacked, and the
-//! component's own hash after the unpack, both against the pin. The
+//! The package comes from the pin's tag of the plugin's releases as a
+//! plain transfer of the public asset by its release download URL, the
+//! same address the release workflow's inline step read. The transfer
+//! carries no credential of any kind, so it works where the environment
+//! holds none. The asset's hash is checked before it is unpacked, and
+//! the component's own hash after the unpack, both against the pin. The
 //! folder under the root is replaced whole, so a stale file never
 //! survives a fetch.
 //!
@@ -95,8 +97,12 @@ fn fetch(root: &Path, pin: &AdapterPin, asset: &str, work: &Path) -> Result<Stri
     download(&pin.tag, asset, work)?;
     // The asset's hash decides before anything of it is unpacked.
     let tgz = work.join(asset);
-    let bytes = fs::read(&tgz)
-        .map_err(|e| (1, format!("gh left no {asset} in {}: {e}", work.display())))?;
+    let bytes = fs::read(&tgz).map_err(|e| {
+        (
+            1,
+            format!("the transfer left no {asset} in {}: {e}", work.display()),
+        )
+    })?;
     if !holds(&bytes, &pin.asset) {
         return Err((
             1,
@@ -179,28 +185,32 @@ fn parse_pin(text: &str) -> Result<AdapterPin, String> {
     AdapterPin::parse(text)
 }
 
-/// The release's download of the one asset: `gh release download` of the
-/// pin's tag of the plugin's project. The asset is public, so the read
-/// carries no secret of its own.
+/// The release's download of the one asset: a plain transfer of the
+/// public asset by its release download URL, the address the workflow's
+/// inline step read before this command held the fetch. The three places
+/// of that address are the plugin's repository, the pin's tag and the
+/// asset name, all three derived as before. `-f` fails the call on an
+/// error answer and the retries ride the transfer; the transfer names no
+/// credential of any kind, so it works where the environment holds none.
 fn download(tag: &str, asset: &str, dir: &Path) -> Result<(), (u8, String)> {
-    let status = std::process::Command::new("gh")
-        .arg("release")
-        .arg("download")
-        .arg(tag)
-        .arg("--repo")
-        .arg(PLUGIN_REPO)
-        .arg("--pattern")
-        .arg(asset)
-        .arg("--clobber")
-        .arg("--dir")
-        .arg(dir)
+    let url = format!("https://github.com/{PLUGIN_REPO}/releases/download/{tag}/{asset}");
+    let status = std::process::Command::new("curl")
+        .arg("-fsSL")
+        .arg("--retry")
+        .arg("5")
+        .arg("--retry-all-errors")
+        .arg("--retry-delay")
+        .arg("5")
+        .arg("-o")
+        .arg(dir.join(asset))
+        .arg(&url)
         .stdout(Stdio::null())
         .status()
-        .map_err(|e| (1, format!("cannot run gh: {e}")))?;
+        .map_err(|e| (1, format!("cannot run curl: {e}")))?;
     if !status.success() {
         return Err((
             1,
-            format!("gh brought no {asset} from the release {tag} of {PLUGIN_REPO}"),
+            format!("the transfer brought no {asset} from the release {tag} of {PLUGIN_REPO}"),
         ));
     }
     Ok(())
