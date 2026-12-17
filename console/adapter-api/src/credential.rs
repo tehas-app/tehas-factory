@@ -756,7 +756,10 @@ mod tests {
             code: None,
             back: None,
         };
-        assert_eq!(Args::read(Method::Mint, &a.item()).unwrap().scope, Some(Scope::Files));
+        assert_eq!(
+            Args::read(Method::Mint, &a.item()).unwrap().scope,
+            Some(Scope::Files)
+        );
         let a = Args {
             scope: None,
             name: Some("tehas-bot".to_string()),
@@ -764,7 +767,10 @@ mod tests {
             back: None,
         };
         assert_eq!(
-            Args::read(Method::IsGroup, &a.item()).unwrap().name.as_deref(),
+            Args::read(Method::IsGroup, &a.item())
+                .unwrap()
+                .name
+                .as_deref(),
             Some("tehas-bot")
         );
         let a = Args {
@@ -783,7 +789,12 @@ mod tests {
             back: None,
         };
         assert_eq!(
-            Args::read(Method::AppMade, &a.item()).unwrap().code.as_ref().unwrap().expose(),
+            Args::read(Method::AppMade, &a.item())
+                .unwrap()
+                .code
+                .as_ref()
+                .unwrap()
+                .expose(),
             "c0de"
         );
     }
@@ -794,7 +805,10 @@ mod tests {
         assert!(Args::read(Method::Mint, &Item::Map(vec![])).is_none());
         assert!(Args::read(Method::SignedIn, &Item::Map(vec![])).is_none());
         assert!(Args::read(Method::AppMade, &Item::Map(vec![])).is_none());
-        assert!(Args::read(Method::App, &Item::Map(vec![])).is_some(), "app asks nothing");
+        assert!(
+            Args::read(Method::App, &Item::Map(vec![])).is_some(),
+            "app asks nothing"
+        );
     }
 
     #[test]
@@ -810,7 +824,10 @@ mod tests {
         let back = of_app(&end_app(&facts)).unwrap();
         assert_eq!(back.account.login.as_str(), "tehas-bot");
         assert_eq!(back.account.kind, AccountKind::Bot);
-        assert_eq!(back.grants, vec![("issues".to_string(), "write".to_string())]);
+        assert_eq!(
+            back.grants,
+            vec![("issues".to_string(), "write".to_string())]
+        );
         assert_eq!(back.on.len(), 1);
         assert!(back.here);
 
@@ -832,8 +849,11 @@ mod tests {
         assert_eq!(back.account.login.as_str(), "carol");
         assert_eq!(back.token.secret.expose(), "s3cret");
 
-        let mut made =
-            AppMade::new("tehas".to_string(), Login::new("tehas-bot"), Secret::new("k3y"));
+        let mut made = AppMade::new(
+            "tehas".to_string(),
+            Login::new("tehas-bot"),
+            Secret::new("k3y"),
+        );
         made.client = Some(Client::new("cid".to_string(), Secret::new("csec")));
         let back = of_app_made(&end_app_made(&made)).unwrap();
         assert_eq!(back.app, "tehas");
