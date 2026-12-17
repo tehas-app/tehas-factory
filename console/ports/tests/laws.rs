@@ -3162,11 +3162,6 @@ fn the_weak_fixtures_of_the_marker_laws_are_refused() {
     assert!(e.what.contains("no marker that reads"), "{}", e.what);
 }
 
-/// the bug the given-token law must catch.
-struct AnyScope {
-    inner: Box<dyn Identity + Send>,
-}
-
 #[test]
 fn scopes_an_agent_makes_no_file_write_and_no_push() {
     for w in both() {

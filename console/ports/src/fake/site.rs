@@ -14,11 +14,11 @@ use super::MemoryTokens;
 use crate::{
     Account, AccountKind, Actor, At, Blocker, Blueprint, BlueprintNo, BlueprintWrites, Blueprints,
     Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, Cite, Cites, CodeHost, CodeHostWrites,
-    Comment, CommentId, Covers, Depth, Filter, Got, Identity, Join, Login, MarkHeld, Marker,
-    MarkerEdit, MeterRow, OpenWork, Outcome, Pool, PortName, ProjectId, ProjectName, Realm, Ref,
-    Refusal, Report, Reports, Revision, Scope, Secret, SignInCode, SignInState, Site, SiteId,
-    Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, Token, TokenStore, Took,
-    Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
+    Comment, CommentId, Depth, Filter, Got, Identity, Join, Login, MarkHeld, Marker, MarkerEdit,
+    MeterRow, OpenWork, Outcome, Pool, PortName, ProjectId, ProjectName, Realm, Ref, Refusal,
+    Report, Reports, Revision, Scope, Site, Standing, TargetId, TicketDigest, TicketKey,
+    TicketWrites, Tickets, TokenStore, Took, Unread, WebLink, Whole, Window, WorkItem, Write,
+    ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -137,8 +137,6 @@ impl FakeSite {
             me,
             meter: Arc::clone(&self.meter),
             reports: Vec::new(),
-            tokens: Arc::clone(&self.tokens),
-            keyless: self.keyless,
             scope,
             told_signed_out: false,
             deadline: self.deadline,
@@ -488,8 +486,6 @@ pub(crate) struct Handle {
     pub me: Option<String>,
     meter: Arc<Mutex<Vec<MeterRow>>>,
     reports: Vec<Report>,
-    tokens: Arc<dyn TokenStore>,
-    keyless: bool,
     /// The scope it acts with: its own for `Ours`, its token's for `Given`.
     pub scope: Option<Scope>,
     told_signed_out: bool,
@@ -767,7 +763,6 @@ impl Handle {
     pub fn project(&self) -> ProjectName {
         self.world.project()
     }
-
 }
 
 /// Whether `spelling` names the account, folded as the fake's site folds
@@ -782,15 +777,6 @@ fn same_login(a: &AccountRec, spelling: &str) -> bool {
         _ => lower,
     };
     a.login.eq_ignore_ascii_case(&name)
-}
-
-/// Whether a token of scope `own` may answer for `asked`: a full token for
-/// any known scope, any other only for itself.
-fn covers(own: Scope, asked: Scope) -> bool {
-    match own {
-        Scope::Full => asked != Scope::Unknown,
-        own => own == asked,
-    }
 }
 
 impl Reports for Handle {
@@ -921,7 +907,6 @@ impl Identity for Handle {
                 .ok_or(Outcome::NotFound)
         })
     }
-
 }
 
 /// A link on the fake's site.

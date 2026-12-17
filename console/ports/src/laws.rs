@@ -3508,7 +3508,7 @@ pub mod pin {
 /// Laws of identity and its tokens.
 pub mod identity {
     use super::{got, hold, Law};
-    use crate::{AccountId, Identity, Login, Outcome, Standing};
+    use crate::{AccountId, Identity, Login, Standing};
 
     /// Every spelling the site has for one account, an app's among them,
     /// names the same account: one login and one id. The fixture's
@@ -3574,7 +3574,6 @@ pub mod identity {
             format!("the standings sort as {sorted:?}, the ranks as {ranks:?}")
         })
     }
-
 }
 
 /// Laws of health: `health::next` takes every attempt the adapter made to
@@ -3583,8 +3582,8 @@ pub mod identity {
 pub mod health {
     use super::{broken, hold, Law, Told};
     use crate::{
-        Actor, At, Caller, CodeHost, Depth, Health, HealthState, Holder, HostId, Identity, Ledger,
-        Outcome, Passing, Pool, ProjectName, Scope, Sent, Site, TicketKey, Tickets, Whose, ALL_MAX,
+        Actor, At, Caller, CodeHost, Depth, Health, HealthState, Holder, HostId, Ledger, Outcome,
+        Passing, Pool, Sent, Site, TicketKey, Tickets, Whose, ALL_MAX,
     };
 
     /// What the handle's site was wired with: the ledger, the sink and the
