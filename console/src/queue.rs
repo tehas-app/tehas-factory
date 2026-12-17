@@ -835,27 +835,27 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
     kept
 }
 
-/// The retried handle of the snapshot's reads as one function a law can
-/// drive: `lookup`, `home`, `pin`, repository and the direct build's
-/// `program` come from the caller; one call is bounded by `READ_WAIT`.
-/// The operator's site answers these reads where one stands, asked as the
-/// factory by `status`; a site that serves no tickets port is refused,
-/// and the direct build never stands behind a refusal. Where none stands,
-/// the wiring's retried build answers, on the one budget, and the answer
-/// says whether that build was asked.
+/// The read handle of the snapshot's reads as one function a law can
+/// drive: `lookup`, `home` and `pin` come from the caller. The operator's
+/// site answers these reads where one stands, asked as the factory by
+/// `status`; a site that serves no tickets port is refused, and where none
+/// stands the port's own refusal answers: the retried direct build left
+/// with the built-in code host crate, so the second answer, whether a
+/// direct build was asked, is always no.
 fn status_reads(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
-    repo: &str,
-    program: &str,
+    _repo: &str,
+    _program: &str,
 ) -> (Result<Box<dyn Tickets>, String>, bool) {
-    let asked = std::cell::Cell::new(false);
-    let answer = tehas_ops::operator::operator_tickets(lookup, home, "status", pin, || {
-        asked.set(true);
-        crate::wiring::tickets_retried(repo, program, READ_WAIT)
-    });
-    (answer, asked.into_inner())
+    // The retried build of the direct path left with the built-in code host
+    // crate: the operator's site answers these reads alone, its own handles
+    // carry no runner of this process, so none is ever asked.
+    (
+        crate::wiring::tickets_read(lookup, home, pin, "status"),
+        false,
+    )
 }
 
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
@@ -865,14 +865,13 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     platform::write(home, live);
     rukas::write(home, live);
 
-    // The writes of the run stay on one plain handle: a write is never tried
+    // The writes of the run stay on one handle: a write is never tried
     // twice. The reads of the snapshot, the one read of the closed issues
-    // included, go on a handle whose runner asks a failed call once more on
-    // a bad minute, from the one budget, as the poll's reads are. Where the
-    // instance has an operator's site standing, the served site answers
-    // these reads; the retried build is made only where none stands. A second
-    // read of the shipped issues, made only when that one did not serve
-    // them, takes the plain handle, as their only read did before.
+    // included, go on the operator's site where one stands; the retried
+    // direct builds left with the built-in code host crate, so where none
+    // stands these handles are refused and the pass says so. A second read
+    // of the shipped issues, made only when that one did not serve them,
+    // takes the write handle, as their only read did before.
     let mut handle =
         match crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT, "status") {
             Ok(handle) => handle,
@@ -1096,44 +1095,6 @@ mod tests {
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{Actor, At, Caller, ChangeState, CloseReason, Scope, Site, Write};
 
-    /// The snapshot's reads reach the host's gh with the question the
-    /// port gave, and the run keeps the name-based environment a call of gh is
-    /// owed: the stub is named gh, so TEHAS_GH_RETRY=0 goes with it. The
-    /// name is what `tehas_core::forge::is_gh` decides the retry by, so the
-    /// word of `tehas_github::host_gh` and that check are coupled by it.
-    #[test]
-    fn a_read_runs_the_host_s_gh_with_the_words_it_gave() {
-        let d = tehas_core::testdir::TestDir::new("queue-read-gh");
-        let gh = d.join(crate::wiring::host_gh());
-        tehas_core::testing::write_exe(
-            &gh,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" \"${{TEHAS_GH_RETRY-unset}}\" >'{}'\necho answered\n",
-                d.join("args").display()
-            ),
-        )
-        .unwrap();
-        let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
-        let _ = reads.count(&Filter::default());
-        // The words the adapter gives for the same read, kept by a runner.
-        struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
-        impl tehas_core::forge::GhRunner for Kept {
-            fn run(&mut self, args: &[&str]) -> Result<String, String> {
-                self.0.lock().unwrap().push(args.join("\n"));
-                Err(String::new())
-            }
-        }
-        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut over =
-            crate::wiring::tickets_over("o/r", Box::new(Kept(kept.clone())), "status").unwrap();
-        let _ = over.count(&Filter::default());
-        let kept = kept.lock().unwrap();
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        let args = std::fs::read_to_string(d.join("args")).unwrap();
-        assert_eq!(args, format!("{}\n0\n", kept[0]));
-        assert!(args.lines().any(|l| l == "q=repo:o/r is:issue"), "{args}");
-    }
-
     /// A lookup over fixed pairs, as the host's units leave them.
     fn fixed<'a>(pairs: &[(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         let owned = pairs.to_vec();
@@ -1178,16 +1139,6 @@ mod tests {
         );
         assert!(!asked, "a served read asks no direct build");
         drop(served);
-    }
-
-    /// No site stands: the wiring's retried build answers, asked as today.
-    #[test]
-    fn no_standing_site_still_asks_the_direct_build() {
-        let home = temp("no-site");
-        let (answer, asked) =
-            status_reads(&fixed(&[]), Some(home.path()), Ok(None), "o/r", "unasked");
-        answer.expect("with no site standing the direct build answers");
-        assert!(asked, "with no site standing the direct build is asked");
     }
 
     #[test]

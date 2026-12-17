@@ -1,28 +1,36 @@
-//! `tehas labels` end to end against a stub gh: which labels it makes, where,
-//! that it needs the repository and nothing else, and the pins of the
-//! granting labels in state/labels. And `console label allowed`: who applied
-//! a label, asked of GitHub. Ported from test/labels_test.sh (T15).
+//! `tehas labels` end to end: the table's labels go to the operator's site
+//! as the tickets port's one prepare, gh keeps only the reads the ports do
+//! not answer (the node ids of the pins and the creation times), and it needs
+//! the repository and nothing else. And `console label allowed`: who applied
+//! a label, the marks and the events asked of the served fake. Ported from
+//! test/labels_test.sh (T15).
 
 mod common;
 
 use common::*;
-use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use tehas_core::home::State;
-use tehas_core::testing::install_gh_shim;
+use tehas_core::testing::{install_gh_shim, write_exe};
+use tehas_ports::fake::{Fault, Op, TicketsOp};
 
 /// gh for `tehas labels`, on top of the shared stub's answers. With GH_MADE
-/// set, a label exists only once a label create made it there; FAIL_ON fails
-/// any call that holds it; GH_CREATED answers the question of when the labels
-/// were made. The node-id read and the missing reads are the shared stub's:
-/// this only refuses what GH_MADE has not made.
+/// set, a label is read only when GH_MADE names it or the second half of the
+/// reads is under way: the command reads each granting label's id before the
+/// site makes the marks and again after, so the first seven node-id reads
+/// answer only what was there already and the seven after them answer the
+/// labels the run made. GH_CREATED answers the question of when the labels
+/// were made. The node-id read and the missing reads are the shared stub's.
 fn labels_gh() -> String {
     let none = root().join("test/fixtures/labels-none.json");
     format!(
-        r#"case "$*" in *"${{FAIL_ON:-no label fails}}"*) exit 1 ;;
-  "label create "*) [ -z "${{GH_MADE:-}}" ] || touch "$GH_MADE/$3" ;;
-  "api repos/"*/labels/*) n=${{2##*/}}; [ -z "${{GH_MADE:-}}" ] || [ -e "$GH_MADE/$n" ] || exit 1 ;;
+        r#"case "$*" in
+  "api repos/"*/labels/*) n=${{2##*/}}
+    [ -z "${{GH_MADE:-}}" ] || {{
+      c=$(cat "$T/label-reads" 2>/dev/null || echo 0)
+      printf '%s' "$((c+1))" >"$T/label-reads"
+      {{ [ -e "$GH_MADE/$n" ] || [ "$c" -ge 7 ]; }} || exit 1
+    }} ;;
   *"nodes {{ name color description }}"*) cat '{}' ;;
   "api "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
 esac"#,
@@ -30,27 +38,32 @@ esac"#,
     )
 }
 
-/// The rows of the label table.
-fn table() -> Vec<(String, String)> {
-    fs::read_to_string(root().join("host/labels.tsv"))
-        .unwrap()
-        .lines()
-        .map(|l| {
-            let mut f = l.split('\t');
-            let name = f.next().unwrap_or_default().to_string();
-            (name, l.to_string())
-        })
-        .collect()
-}
-
 /// A host with only the repository set (and the App's id), gh answering as
-/// `labels_gh`. It records no account ids: the allowed cases name their list
-/// in `allowed`, and the pinning cases read ids from GitHub.
-fn host(name: &str) -> World {
+/// `labels_gh`, and no site standing yet. It records no account ids: the
+/// allowed cases name their list in `allowed`, and the pinning cases read
+/// ids from GitHub.
+fn labels_base(name: &str) -> World {
     let w = World::new(&format!("labels-{name}"));
     install_gh_shim(&w.home).unwrap();
     w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     w.gh_stub(&labels_gh());
+    w
+}
+
+/// `labels_base`, with the operator's site standing: the served fake
+/// answers the prepare of the marks, and the stub gh stays for the reads
+/// the ports do not answer. The world back is the one it answers from.
+fn host(name: &str) -> (World, tehas_ports::fake::World) {
+    let w = labels_base(name);
+    let world = served_world();
+    w.serve_keeping_gh(world.clone());
+    (w, world)
+}
+
+/// `labels_base`, with the site's prepare answered by `fault` instead.
+fn host_faulted(name: &str, fault: Fault) -> World {
+    let w = labels_base(name);
+    w.site_faults(move |f| f.on(Op::Tickets(TicketsOp::Prepare), fault));
     w
 }
 
@@ -64,10 +77,6 @@ fn pins(w: &World) -> PathBuf {
 
 fn pins_text(w: &World) -> String {
     fs::read_to_string(pins(w)).unwrap_or_default()
-}
-
-fn calls_of(w: &World, what: &str) -> usize {
-    w.gh().lines().filter(|l| l.contains(what)).count()
 }
 
 /// The seven granting labels: the id suffix gh answers for each, and the
@@ -84,34 +93,22 @@ const GRANTING: &[(&str, &str)] = &[
 
 #[test]
 fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
-    let w = host("all");
-    let rows = table();
+    let (w, world) = host("all");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(calls_of(&w, "label create"), rows.len());
-    assert_eq!(
-        w.gh()
-            .lines()
-            .filter(|l| {
-                l.split_once("--repo=acme/widget ")
-                    .is_some_and(|(_, rest)| rest.contains("--force"))
-            })
-            .count(),
-        rows.len()
-    );
+    // The table's labels are the site's prepare: one write of it, asked of
+    // the operator's site, and no label write runs on the command line any
+    // more. Which
+    // labels the table holds is what the adapter's read of it says.
+    let prepares = world
+        .wrote()
+        .iter()
+        .filter(|x| matches!(x.what, tehas_ports::Write::Prepare))
+        .count();
+    assert_eq!(prepares, 1);
     has(&r.out, "made the tehas labels");
     let gh = w.gh();
-    for (name, _) in &rows {
-        has(&gh, &format!("label create {name} --repo=acme/widget"));
-    }
-    // The question label and the planning labels among them.
-    for name in [
-        label_of("State::Question"),
-        label_of("Act::Plan"),
-        label_of("State::Planning"),
-    ] {
-        has(&gh, &format!("label create {name} "));
-    }
+    lacks(&gh, "label create");
     // Each granting label is pinned to its id once the labels are made.
     let pinned = pins_text(&w);
     for (suffix, word) in GRANTING {
@@ -130,7 +127,7 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
 
 #[test]
 fn once_the_pins_exist_a_label_there_with_no_pin_is_named_and_not_pinned() {
-    let w = host("unpinned");
+    let (w, _) = host("unpinned");
     let ready = label_of("Act::Approve");
     let plan = label_of("Act::Plan");
     fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
@@ -151,7 +148,7 @@ fn once_the_pins_exist_a_label_there_with_no_pin_is_named_and_not_pinned() {
 
 #[test]
 fn once_the_pins_exist_a_label_this_run_made_is_pinned() {
-    let w = host("made");
+    let (w, _) = host("made");
     let made = w.t().join("gh-made");
     fs::create_dir_all(&made).unwrap();
     w.env("GH_MADE", &made.to_string_lossy());
@@ -192,7 +189,7 @@ fn blocked_unpinned(w: &World, blocked_made: &str) {
 
 #[test]
 fn a_label_there_with_no_pin_is_pinned_when_github_says_it_was_made_with_a_pinned_one() {
-    let w = host("created-with");
+    let (w, _) = host("created-with");
     blocked_unpinned(&w, "2026-10-19T18:16:09Z");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -210,7 +207,7 @@ fn a_label_there_with_no_pin_is_pinned_when_github_says_it_was_made_with_a_pinne
 
 #[test]
 fn one_made_long_after_the_pinned_ones_is_still_refused() {
-    let w = host("created-after");
+    let (w, _) = host("created-after");
     blocked_unpinned(&w, "2026-11-19T09:00:00Z");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 1, "{}", r.out);
@@ -226,21 +223,22 @@ fn one_made_long_after_the_pinned_ones_is_still_refused() {
 
 #[test]
 fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
-    let w = host("fails");
-    let lean = label_of("Choice::Lean");
-    w.env("FAIL_ON", &lean);
+    // The drained make is the site's one prepare: which single label the
+    // site could not make is its own answer, named by the site's words in
+    // the line the command passes on (src/labels.rs' tests hold the
+    // naming). What the command owes is the rest: a refusal stops none of
+    // them, the pins are still written and the command still fails.
+    let w = host_faulted("fails", Fault::Server { applied: true });
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        &format!("tehas labels: could not make the label {lean}: "),
-    );
-    assert_eq!(calls_of(&w, "label create"), table().len());
+    has(&r.out, "tehas labels: could not make the labels: ");
+    assert_eq!(pins_text(&w).lines().count(), 7);
+    has(&w.gh(), "api repos/acme/widget/labels/");
 }
 
 #[test]
 fn without_the_repository_nothing_is_called() {
-    let w = host("no-repo");
+    let (w, _) = host("no-repo");
     w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -250,7 +248,7 @@ fn without_the_repository_nothing_is_called() {
 
 #[test]
 fn an_argument_is_a_usage_error_before_the_settings_are_read() {
-    let w = host("usage");
+    let (w, _) = host("usage");
     w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
     let r = labels(&w, &["--force"]);
     assert_eq!(r.rc, 64, "{}", r.out);
@@ -259,46 +257,23 @@ fn an_argument_is_a_usage_error_before_the_settings_are_read() {
     assert_eq!(w.gh(), "");
 }
 
-#[test]
-fn a_labels_description_reaches_gh_as_one_argument_as_the_table_has_it() {
-    let w = host("description");
-    labels(&w, &[]);
-    let ready = label_of("Act::Approve");
-    let row = table()
-        .into_iter()
-        .find(|(name, _)| *name == ready)
-        .unwrap()
-        .1;
-    let cols: Vec<&str> = row.split('\t').collect();
-    has(
-        &w.gh(),
-        &format!(
-            "label create {} --repo=acme/widget --color={} --description={} --force",
-            cols[0], cols[1], cols[2]
-        ),
-    );
-}
+// Retired with the built-in code host crate: `a_labels_description_reaches_
+// gh_as_one_argument_as_the_table_has_it`. It pinned the argv of the label
+// create call the crate built. The marks are the port's one prepare now and
+// the making is the operator's adapter's, out of what this suite can see.
 
 // --- console label allowed ----------------------------------------------------
 
-/// The id of the ready label the pins name and the timeline carries.
-const READY_ID: &str = "LA_ready";
+/// The id the site's fake gives the ready mark, which is what its events
+/// carry and what the pins therefore pin.
+const READY_ID: &str = "LA_act:approve";
 
-/// The two calls of the judged read, in order: the repository's labels, so
-/// the pins' word is checked against the site, then the issue's timeline of
-/// label events.
-fn labels_call() -> String {
-    GH_API_GRAPHQL.to_string()
-        + " -F owner=acme -F name=widget -f query=query LabelsWithIds($owner: String!, $name: String!, $cursor: String) { repository(owner: $owner, name: $name) { labels(first: 100, after: $cursor, orderBy: {field: NAME, direction: ASC}) { pageInfo { hasNextPage endCursor } nodes { id name } } } }"
-}
-
-fn timeline_call() -> String {
-    GH_API_GRAPHQL.to_string()
-        + " -F owner=acme -F name=widget -F number=7 -f types[]=LABELED_EVENT -f types[]=UNLABELED_EVENT -f types[]=RENAMED_TITLE_EVENT -f query=query IssueEvents($owner: String!, $name: String!, $number: Int!, $cursor: String, $types: [IssueTimelineItemsItemType!]!) { repository(owner: $owner, name: $name) { databaseId issue(number: $number) { number milestone { number title } events: timelineItems(itemTypes: $types, first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on LabeledEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } id label { id name } } ... on UnlabeledEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } id label { id name } } ... on AssignedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } assignee { __typename ...on User { login databaseId } ...on Bot { login databaseId } } } ... on UnassignedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } assignee { __typename ...on User { login databaseId } ...on Bot { login databaseId } } } ... on MilestonedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } milestoneTitle } ... on DemilestonedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } milestoneTitle } ... on RenamedTitleEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } previousTitle currentTitle } ... on ClosedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } stateReason closer { __typename ...on PullRequest { number merged url repository { databaseId nameWithOwner } } ...on Commit { oid } } } ... on ReopenedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } }  } ... on IssueTypeAddedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeChangedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } issueType { name } } ... on IssueTypeRemovedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } }  } ... on BlockedByAddedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } blockingIssue { number repository { databaseId nameWithOwner } } } ... on BlockedByRemovedEvent { createdAt actor { __typename login ...on User { databaseId } ...on Bot { databaseId } } blockingIssue { number repository { databaseId nameWithOwner } } } } } } } }"
+fn ready() -> tehas_ports::Mark {
+    tehas_ports::Mark::Act(tehas_ports::Act::Approve)
 }
 
 /// The user id the site gives a login of these tests. The case of a login
-/// is no difference to GitHub.
+/// is no difference to the account behind it.
 fn uid(login: &str) -> u64 {
     match login.to_lowercase().as_str() {
         "alice" => 510,
@@ -307,40 +282,24 @@ fn uid(login: &str) -> u64 {
     }
 }
 
-/// The timeline of issue 7, of these label events, as GitHub answers.
-fn timeline(nodes: Vec<String>) -> String {
-    timeline_answer(&nodes)
-}
-
-/// One application of the ready label, as the site names it: the event
-/// carries its own id, the label pin, and the actor's user id.
-fn event(login: &str, id: Value, at: &str) -> String {
-    labelled_event(login, id, READY_ID, &label_of("Act::Approve"), at)
-}
-
-/// The repository's labels, as GitHub answers: the ready label, pinned.
-fn marks() -> String {
-    marks_answer(READY_ID, &label_of("Act::Approve"))
-}
-
-/// A host whose gh answers the two reads of the judged read: the timeline
-/// from timeline.json, or fails while events-fail is there, and the
-/// repository's labels from marks.json. The pins name the ready label.
+/// A host with the ready label pinned to the mark id the site gives it and
+/// the ids of alice and bob on record. The judged read is the ports': the
+/// repository's marks and the issue's events answer from the served fake,
+/// and GitHub is asked neither.
 fn events_host(name: &str) -> World {
     let w = World::new(&format!("labels-allowed-{name}"));
     install_gh_shim(&w.home).unwrap();
-    w.gh_stub(
-        r#"case "$*" in
-  *"number=7"*) [ ! -e "$T/events-fail" ] || exit 1; cat "$T/timeline.json" ;;
-  *"labels(first: 100"*) cat "$T/marks.json" ;;
-esac"#,
-    );
+    w.home_file(tehas_core::accounts::FILE, "alice 510\nbob 307\n");
+    fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
     fs::write(
         pins(&w),
         format!("{}\t{READY_ID}\n", label_of("Act::Approve")),
     )
     .unwrap();
-    fs::write(w.t().join("marks.json"), marks()).unwrap();
+    // The App's token program: the judged read stands as the factory.
+    let token = w.home.join("bin/tehasbot");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    write_exe(&token, "#!/bin/sh\necho ghs_app\n").unwrap();
     w
 }
 
@@ -352,61 +311,72 @@ fn allowed(w: &World) -> Run {
     ))
 }
 
-/// Each of `logins` applies the ready label in turn, oldest first, each
-/// actor carrying the site's user id of its login.
-fn labelled(logins: &[&str]) -> String {
-    timeline(
-        logins
-            .iter()
-            .enumerate()
-            .map(|(i, login)| {
-                event(
-                    login,
-                    json!(uid(login)),
-                    &format!("2026-10-1{}T00:00:00Z", i + 1),
-                )
-            })
-            .collect(),
-    )
+/// One application of the ready mark by `login`, as the drained read gives
+/// it: the event carries its own id, the mark's id, and the actor's user
+/// id (None for an account the site cannot name).
+fn event(login: &str, id: Option<u64>, at: i64, n: usize) -> tehas_ports::TicketEvent {
+    let mut a = tehas_ports::Account::new(
+        tehas_ports::Realm::CodeHost,
+        tehas_ports::Login::new(login),
+        tehas_ports::AccountKind::Person,
+    );
+    a.id = id.map(|i| tehas_ports::AccountId::new(i.to_string()));
+    let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(ready()));
+    e.by = Some(a);
+    e.at = Some(tehas_ports::At::new(at));
+    e.mark_id = Some(tehas_ports::MarkId::new(READY_ID));
+    e.event_id = Some(tehas_ports::EventId::new(format!("LE_{login}_{n}")));
+    e
+}
+
+/// A world whose issue 7 carries the ready mark and these applications.
+fn events_world(evs: Vec<tehas_ports::TicketEvent>) -> tehas_ports::fake::World {
+    served_world().ticket(7, move |t| {
+        let mut t = t.mark(ready());
+        for e in evs {
+            t = t.seeded(e);
+        }
+        t
+    })
+}
+
+/// Issue 7 as the site holds it, and a fresh served fake answering from
+/// that world: each of `logins` applied the ready mark in turn, oldest
+/// first, each actor carrying the site's user id of its login.
+fn labelled(w: &World, logins: &[&str]) {
+    let evs: Vec<_> = logins
+        .iter()
+        .enumerate()
+        .map(|(i, login)| event(login, Some(uid(login)), 1_760_000_000 + i as i64, i))
+        .collect();
+    w.serve_keeping_gh(events_world(evs));
 }
 
 /// `labelled` of one login, the actor carrying this user id: None is the
-/// id GitHub gives for an account it cannot name.
-fn labelled_id(login: &str, id: Option<u64>) -> String {
-    timeline(vec![event(
-        login,
-        id.map(|i| json!(i)).unwrap_or(Value::Null),
-        "2026-10-11T00:00:00Z",
-    )])
-}
-
-/// The timeline gh answers from.
-fn timeline_of(w: &World, text: &str) {
-    fs::write(w.t().join("timeline.json"), text).unwrap();
+/// id the site has for an account it cannot name.
+fn labelled_id(w: &World, login: &str, id: Option<u64>) {
+    w.serve_keeping_gh(events_world(vec![event(login, id, 1_760_000_000, 0)]));
 }
 
 #[test]
 fn the_label_counts_when_an_allowed_account_applied_it_most_recently() {
     let w = events_host("counts");
-    timeline_of(&w, &labelled(&["mallory", "bob"]));
+    labelled(&w, &["mallory", "bob"]);
     let r = allowed(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
-    // The judged read asks the timeline, not the REST events: the two
-    // GH_API_GRAPHQL calls, the labels first, then the timeline.
-    assert_eq!(
-        w.gh().trim_end(),
-        format!("{}\n{}", labels_call(), timeline_call())
-    );
+    // The judged read is the ports': the repository's marks and the
+    // issue's events come from the site, and GitHub is asked nothing.
+    assert_eq!(w.gh(), "");
 }
 
 #[test]
 fn it_does_not_when_the_last_account_is_not_allowed_or_no_event_applies_it() {
     let w = events_host("not");
-    timeline_of(&w, &labelled(&["alice", "mallory"]));
+    labelled(&w, &["alice", "mallory"]);
     let r = allowed(&w);
     assert_eq!(r.rc, 1);
     assert_eq!(r.out, "");
-    timeline_of(&w, &timeline(vec![]));
+    labelled(&w, &[]);
     let r = allowed(&w);
     assert_eq!(r.rc, 1);
     assert_eq!(r.out, "");
@@ -421,7 +391,7 @@ fn it_does_not_when_the_allowed_login_in_any_case_comes_with_another_user_id_or_
         ("Bob", Some(99)),
         ("BOB", None),
     ] {
-        timeline_of(&w, &labelled_id(login, id));
+        labelled_id(&w, login, id);
         let r = allowed(&w);
         assert_eq!(r.rc, 1, "{login} {id:?}: {}", r.out);
         has(&r.out, "does not count");
@@ -431,10 +401,17 @@ fn it_does_not_when_the_allowed_login_in_any_case_comes_with_another_user_id_or_
 #[test]
 fn events_that_cannot_be_read_are_2_not_a_refusal() {
     let w = events_host("unread");
-    fs::write(w.t().join("events-fail"), "").unwrap();
+    // Issue 7 as the site holds it, with bob's application standing: the
+    // fault is then what cannot be read.
+    w.site_world().ticket(7, |t| {
+        t.mark(ready())
+            .seeded(event("bob", Some(307), 1_760_000_000, 0))
+    });
+    // The site's answer of the events that does not arrive, and one that
+    // does not parse: both read as unread, which is 2, not a refusal.
+    w.site_faults(|f| f.on(Op::Tickets(TicketsOp::History), Fault::Timeout));
     assert_eq!(allowed(&w).rc, 2);
-    fs::remove_file(w.t().join("events-fail")).unwrap();
-    fs::write(w.t().join("timeline.json"), r#"{"message":"Not Found"}"#).unwrap();
+    w.site_faults(|f| f.on(Op::Tickets(TicketsOp::History), Fault::Malformed));
     assert_eq!(allowed(&w).rc, 2);
 }
 
@@ -445,6 +422,7 @@ fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
     // and never asks the PATH's program past the bot's token and the write
     // log (#3694, hard rule 2).
     let w = events_host("no-shim");
+    labelled(&w, &["bob"]);
     fs::remove_file(w.home.join("shim/gh")).unwrap();
     let r = allowed(&w);
     assert_eq!(r.rc, 78, "{}", r.out);
