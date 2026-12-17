@@ -107,7 +107,7 @@ pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         sock_dir: sock_dir.to_path_buf(),
         component,
         run: sock_dir.to_path_buf(),
-        peer: Peer {
+        peer: Peer::Login {
             login_uid: own_uid(),
             login_name: "tehas-user".to_string(),
             group: format!("tehas-{id}"),

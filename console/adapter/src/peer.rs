@@ -16,6 +16,11 @@
 //! rule: the host's own setup commands reach the sockets as root, and
 //! root can already become the caller's user, so nothing new is
 //! reachable. The admissible uids are those two and no others.
+//!
+//! A child host, `tehas-adapter --child`, serves its own account alone:
+//! [`Peer::Own`] wants an equal uid and reads no group file. Root is
+//! admitted beside it, as here: a caller that runs as root starts the
+//! child as another account and stays a peer of it.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -32,17 +37,30 @@ pub struct Cred {
     pub gid: u32,
 }
 
-/// The credentials a served connection must show.
+/// The credentials a served connection must show. The service's peer is
+/// the instance's login user holding the instance's group; a child's peer
+/// is the account that started it, and no other (design DS4 3.2).
 #[derive(Clone, Debug)]
-pub struct Peer {
-    /// The instance's login user, by uid.
-    pub login_uid: u32,
-    /// That user's name, as `/etc/passwd` gives it.
-    pub login_name: String,
-    /// The instance's group, by the name the bootstrap gives it.
-    pub group: String,
-    /// That group's id, as the socket directory's group.
-    pub group_gid: u32,
+pub enum Peer {
+    /// The service's: the login user, holding the instance's group.
+    Login {
+        /// The instance's login user, by uid.
+        login_uid: u32,
+        /// That user's name, as `/etc/passwd` gives it.
+        login_name: String,
+        /// The instance's group, by the name the bootstrap gives it.
+        group: String,
+        /// That group's id, as the socket directory's group.
+        group_gid: u32,
+    },
+    /// A child's: the account that started it, and no other. Root is
+    /// admitted beside it, as on the service: a caller that runs as root
+    /// starts the child as another account by uid and gid, and stays a
+    /// peer of the child it holds (DS2's F-WIRE).
+    Own {
+        /// The uid of the account that started the child.
+        uid: u32,
+    },
 }
 
 /// The peer credentials of `stream`, from the kernel.
@@ -73,31 +91,49 @@ pub fn holds(group_text: &str, group: &str, gid: u32, user: &str) -> bool {
     want == gid && cells.len() >= 4 && cells[3..].join(":").split(',').any(|member| member == user)
 }
 
-/// Whether `cred` is the peer `want` names: root, or the login user with
-/// the instance's group as its gid or as one the login user holds in
-/// `group_text`. No other uid is a peer at all. The words are for the
-/// host's log, never an answer.
+/// Whether `cred` is the peer `want` names. The service's peer is root,
+/// or the login user with the instance's group as its gid or as one the
+/// login user holds in `group_text`. A child's peer is the account that
+/// started it, or root beside it, and no group file is read for it. No
+/// other uid is a peer at all. The words are for the host's log, never
+/// an answer.
 pub fn accepts(cred: &Cred, want: &Peer, group_text: &str) -> Result<(), String> {
-    // Root needs no group: it can already become the login user, so
-    // admitting it reaches nothing the check could not reach before.
-    if cred.uid == ROOT {
-        return Ok(());
+    match want {
+        Peer::Login {
+            login_uid,
+            login_name,
+            group,
+            group_gid,
+        } => {
+            // Root needs no group: it can already become the login user,
+            // so admitting it reaches nothing the check could not reach
+            // before.
+            if cred.uid == ROOT {
+                return Ok(());
+            }
+            if cred.uid != *login_uid {
+                return Err(format!(
+                    "the peer is uid {}, not the instance's login user {}",
+                    cred.uid, login_uid
+                ));
+            }
+            if cred.gid == *group_gid || holds(group_text, group, *group_gid, login_name) {
+                return Ok(());
+            }
+            Err(format!(
+                "the peer holds neither the instance's group {} nor its id {}",
+                group, group_gid
+            ))
+        }
+        // The child's own account, and root beside it: the caller that
+        // started it as another account is still its peer. No group file
+        // is read: a child knows no instance group.
+        Peer::Own { uid } if cred.uid == *uid || cred.uid == ROOT => Ok(()),
+        Peer::Own { uid } => Err(format!(
+            "the peer is uid {}, not the account that started the child ({uid}) nor root",
+            cred.uid
+        )),
     }
-    if cred.uid != want.login_uid {
-        return Err(format!(
-            "the peer is uid {}, not the instance's login user {}",
-            cred.uid, want.login_uid
-        ));
-    }
-    if cred.gid == want.group_gid
-        || holds(group_text, &want.group, want.group_gid, &want.login_name)
-    {
-        return Ok(());
-    }
-    Err(format!(
-        "the peer holds neither the instance's group {} nor its id {}",
-        want.group, want.group_gid
-    ))
 }
 
 /// The check of one accepted connection, before any frame of its is read.
@@ -114,7 +150,7 @@ mod tests {
     use super::*;
 
     fn peer() -> Peer {
-        Peer {
+        Peer::Login {
             login_uid: 2002,
             login_name: "tehas-i".to_string(),
             group: "tehas-ad-i".to_string(),
@@ -196,5 +232,85 @@ mod tests {
             .is_err(),
             "the login user without the group is refused, as before"
         );
+    }
+
+    /// The service's rule stands unchanged beside the child's: root, the
+    /// login user with the group by gid or by the group file, and no
+    /// other uid; the same holds the law above reads.
+    #[test]
+    fn the_services_peer_rule_is_unchanged() {
+        let want = peer();
+        assert_eq!(accepts(&Cred { uid: 0, gid: 0 }, &want, GROUPS), Ok(()));
+        assert_eq!(
+            accepts(
+                &Cred {
+                    uid: 2002,
+                    gid: 2102
+                },
+                &want,
+                ""
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            accepts(
+                &Cred {
+                    uid: 2002,
+                    gid: 2002
+                },
+                &want,
+                GROUPS
+            ),
+            Ok(())
+        );
+        assert!(accepts(
+            &Cred {
+                uid: 2003,
+                gid: 2102
+            },
+            &want,
+            GROUPS
+        )
+        .is_err());
+    }
+
+    /// A child serves its own account alone: an equal uid is the peer,
+    /// root is admitted beside it as DS2's F-WIRE has it, and no other
+    /// uid is a peer whatever its group. The group text of the service
+    /// is read for no child: an own peer answers with none at hand.
+    #[test]
+    fn a_child_serves_its_own_account_alone() {
+        let own = Peer::Own { uid: 4001 };
+        assert_eq!(
+            accepts(
+                &Cred {
+                    uid: 4001,
+                    gid: 4001
+                },
+                &own,
+                ""
+            ),
+            Ok(())
+        );
+        assert_eq!(accepts(&Cred { uid: 4001, gid: 0 }, &own, ""), Ok(()));
+        assert_eq!(
+            accepts(&Cred { uid: 0, gid: 0 }, &own, ""),
+            Ok(()),
+            "the root caller that started the child stays its peer"
+        );
+        for other in [1u32, 999, 2002, 4000, 4002, 65534] {
+            assert!(
+                accepts(
+                    &Cred {
+                        uid: other,
+                        gid: 4001
+                    },
+                    &own,
+                    GROUPS
+                )
+                .is_err(),
+                "uid {other} is no child's peer, its group notwithstanding"
+            );
+        }
     }
 }

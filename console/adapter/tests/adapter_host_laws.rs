@@ -100,7 +100,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         sock_dir: sock_dir.to_path_buf(),
         component,
         run: sock_dir.to_path_buf(),
-        peer: Peer {
+        peer: Peer::Login {
             login_uid: own_uid(),
             login_name: "tehas-user".to_string(),
             group: format!("tehas-{id}"),
@@ -140,7 +140,7 @@ fn a_group_row_holds_only_its_named_members() {
 }
 
 fn want() -> Peer {
-    Peer {
+    Peer::Login {
         login_uid: 1000,
         login_name: "tehas-user".to_string(),
         group: "tehas-0a1b2c3d".to_string(),
@@ -178,15 +178,18 @@ fn another_user_or_a_peer_outside_the_group_is_refused() {
     assert!(peer::accepts(&outsider, &want(), "").is_err());
     // Nothing about a peer the kernel will not name is ever read as allow.
     let cred = UnixStream::pair().expect("a pair");
-    let wrong_login = Peer {
-        login_uid: own_uid() + 1,
-        ..want_for_self()
+    let wrong_login = {
+        let mut w = want_for_self();
+        if let Peer::Login { login_uid, .. } = &mut w {
+            *login_uid = own_uid() + 1;
+        }
+        w
     };
     assert!(peer::check(&cred.0, &wrong_login, "").is_err());
 }
 
 fn want_for_self() -> Peer {
-    Peer {
+    Peer::Login {
         login_uid: own_uid(),
         login_name: config::user_of(&passwd(), own_uid()).expect("the test user is an account"),
         group: format!("tehas-{}", own_uid()),
@@ -262,11 +265,20 @@ fn the_load_takes_the_layout_the_bootstrap_makes() {
     assert_eq!(cfg.sock_dir, run.join("0a1b2c3d").join("sock"));
     assert_eq!(cfg.run, run.join("0a1b2c3d"));
     assert_eq!(cfg.component, run.join("adapter.wasm"));
-    assert_eq!(cfg.peer.login_uid, own_uid());
-    assert_eq!(cfg.peer.login_name, "tehas-user");
-    assert_eq!(cfg.peer.group, "tehas-0a1b2c3d");
+    let Peer::Login {
+        login_uid,
+        login_name,
+        group,
+        group_gid,
+    } = &cfg.peer
+    else {
+        panic!("the service's peer names the login user");
+    };
+    assert_eq!(*login_uid, own_uid());
+    assert_eq!(login_name, "tehas-user");
+    assert_eq!(group, "tehas-0a1b2c3d");
     assert_eq!(
-        cfg.peer.group_gid,
+        *group_gid,
         fs::metadata(cfg.sock_dir)
             .expect("the socket directory")
             .gid()
@@ -814,8 +826,16 @@ fn the_host_never_asks_the_instance_directory() {
     let passwd = system("tehas-ad-0a1b2c3d");
     let cfg = config::load(&lookup, own_uid(), &passwd, "")
         .expect("the host loads with the instance hidden");
-    assert_eq!(cfg.peer.login_uid, own_uid());
-    assert_eq!(cfg.peer.login_name, "tehas-ad-0a1b2c3d");
+    let Peer::Login {
+        login_uid,
+        login_name,
+        ..
+    } = &cfg.peer
+    else {
+        panic!("the service's peer names the login user");
+    };
+    assert_eq!(*login_uid, own_uid());
+    assert_eq!(login_name, "tehas-ad-0a1b2c3d");
 }
 
 #[test]
@@ -863,7 +883,9 @@ fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
 fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
     let sock = temp();
     let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
-    cfg.peer.login_uid = own_uid() + 1;
+    if let Peer::Login { login_uid, .. } = &mut cfg.peer {
+        *login_uid = own_uid() + 1;
+    }
     let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
     let stream = UnixStream::connect(sock.join(tehas_adapter_api::sockets::NAMES[0]))
         .expect("the connect goes through the file's group");
