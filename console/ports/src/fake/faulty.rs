@@ -22,7 +22,7 @@ use crate::{
     MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
     NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectName,
     Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, SiteId,
+    Rev, ReviewComment, Revision, Scope, Secret, Sent, Site, SiteId,
     Standing, Step, StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
     TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
     WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem, Write,
@@ -1948,22 +1948,6 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.call(Op::Identity(IdentityOp::Assignable), Err, |h| {
             h.assignable(who)
-        })
-    }
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        self.call(Op::Identity(IdentityOp::Token), Err, |h| h.token(scope))
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        self.call(Op::Identity(IdentityOp::TokenOver), Err, |h| {
-            h.token_over(scope, projects)
-        })
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(crate::Account, Secret)> {
-        self.call(Op::Identity(IdentityOp::SignedIn), Err, |h| {
-            h.signed_in(code)
         })
     }
     fn public(&mut self) -> Got<bool> {

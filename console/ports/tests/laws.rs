@@ -2579,18 +2579,8 @@ fn identity_standings_are_ranked() {
 }
 
 #[test]
-fn a_sign_in_link_may_be_refused_and_a_marker_names_its_text() {
-    let w = World::new();
-    let site = FakeSite::new(&w);
-    let h = site.identity(&full(), C).unwrap();
-    assert!(h.sign_in_link(&SignInState::new("s1")).is_ok());
-    let off = World::new().without_sign_in();
-    let site_off = FakeSite::new(&off);
-    let h = site_off.identity(&full(), C).unwrap();
-    assert_eq!(
-        h.sign_in_link(&SignInState::new("s1")),
-        Err(Outcome::Refused(Refusal::Unsupported))
-    );
+fn a_marker_names_its_text() {
+    let site = FakeSite::new(&World::new());
     let cleared = Marker::HoldCleared;
     let text = site.marker_text(&cleared);
     assert_eq!(text, fake::marker_text(&cleared));
@@ -3172,191 +3162,9 @@ fn the_weak_fixtures_of_the_marker_laws_are_refused() {
     assert!(e.what.contains("no marker that reads"), "{}", e.what);
 }
 
-#[test]
-fn identity_a_token_covers_its_set_alone() {
-    let w = World::new().grant(&["fake/project", "fake/other"]);
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = site.identity(&full(), C).unwrap();
-    let set = [
-        ProjectName::new("fake/project"),
-        ProjectName::new("fake/other"),
-    ];
-    ok(laws::identity::a_token_covers_its_set_alone(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Agent,
-        &set,
-        &ProjectName::new("fake/elsewhere"),
-    ));
-    assert!(matches!(
-        tokens.asked().as_slice(),
-        [Asked::Keep(Covers::Projects { .. }, Scope::Agent)]
-    ));
-}
-
-#[test]
-fn identity_a_given_token_is_never_minted() {
-    let w = World::new();
-    let now = w.now();
-    let given = Token::new(Secret::new("handed-in"), At::new(now.secs() + 1200));
-    let w = w.given("fresh", Scope::Cycle, given.clone()).given(
-        "old",
-        Scope::Cycle,
-        Token::new(Secret::new("stale"), At::new(now.secs() - 1)),
-    );
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = site
-        .identity(&Actor::Given(PersonKey::new("fresh")), C)
-        .unwrap();
-    ok(laws::identity::a_given_token_is_never_minted(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Cycle,
-        &given,
-        || site.identity(&Actor::Given(PersonKey::new("old")), C),
-        || {
-            w.signed_out_keys()
-                .iter()
-                .filter(|k| **k == PersonKey::new("old"))
-                .count()
-        },
-        || calls(&site),
-    ));
-    assert_eq!(w.signed_out_keys(), vec![PersonKey::new("old")]);
-}
-
-/// An identity handle that answers its given token for any scope asked,
 /// the bug the given-token law must catch.
 struct AnyScope {
     inner: Box<dyn Identity + Send>,
-}
-
-impl Reports for AnyScope {
-    fn take_reports(&mut self) -> Vec<Report> {
-        self.inner.take_reports()
-    }
-}
-
-impl Identity for AnyScope {
-    fn me(&mut self) -> Got<Account> {
-        self.inner.me()
-    }
-    fn standing(&mut self, who: &AccountId) -> Got<Standing> {
-        self.inner.standing(who)
-    }
-    fn account_by_login(&mut self, login: &Login) -> Got<Account> {
-        self.inner.account_by_login(login)
-    }
-    fn assignable(&mut self, who: &AccountId) -> Got<bool> {
-        self.inner.assignable(who)
-    }
-    fn token(&mut self, _scope: Scope) -> Got<Token> {
-        self.inner.token(Scope::Cycle)
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        self.inner.token_over(scope, projects)
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
-        self.inner.signed_in(code)
-    }
-}
-
-#[test]
-fn the_given_token_law_breaks_where_a_wider_scope_is_answered() {
-    let w = World::new();
-    let now = w.now();
-    let given = Token::new(Secret::new("handed-in"), At::new(now.secs() + 1200));
-    let w = w.given("fresh", Scope::Cycle, given.clone()).given(
-        "old",
-        Scope::Cycle,
-        Token::new(Secret::new("stale"), At::new(now.secs() - 1)),
-    );
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = AnyScope {
-        inner: site
-            .identity(&Actor::Given(PersonKey::new("fresh")), C)
-            .unwrap(),
-    };
-    let broke = laws::identity::a_given_token_is_never_minted(
-        &mut h,
-        tokens.as_ref(),
-        Scope::Cycle,
-        &given,
-        || site.identity(&Actor::Given(PersonKey::new("old")), C),
-        || {
-            w.signed_out_keys()
-                .iter()
-                .filter(|k| **k == PersonKey::new("old"))
-                .count()
-        },
-        || calls(&site),
-    );
-    assert!(broke.is_err(), "the law passed a token answered for Full");
-}
-
-#[test]
-fn the_given_token_law_breaks_where_a_sign_out_is_told_every_time() {
-    let w = World::new();
-    let now = w.now();
-    let given = Token::new(Secret::new("handed-in"), At::new(now.secs() + 1200));
-    let w = w.given("fresh", Scope::Cycle, given.clone()).given(
-        "old",
-        Scope::Cycle,
-        Token::new(Secret::new("stale"), At::new(now.secs() - 1)),
-    );
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = site
-        .identity(&Actor::Given(PersonKey::new("fresh")), C)
-        .unwrap();
-    // A site that tells the keyring each time the expired token is asked.
-    let tells_every_time = || {
-        let made = site.identity(&Actor::Given(PersonKey::new("old")), C);
-        if made.is_err() {
-            Keyring::signed_out(&w, &PersonKey::new("old"));
-        }
-        made
-    };
-    let broke = laws::identity::a_given_token_is_never_minted(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Cycle,
-        &given,
-        tells_every_time,
-        || {
-            w.signed_out_keys()
-                .iter()
-                .filter(|k| **k == PersonKey::new("old"))
-                .count()
-        },
-        || calls(&site),
-    );
-    assert!(broke.is_err(), "the law passed a keyring told every time");
-}
-
-#[test]
-fn identity_a_keyless_site_never_mints() {
-    let w = World::new();
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone()).keyless();
-    let mut h = site.identity(&full(), C).unwrap();
-    ok(laws::identity::a_keyless_site_never_mints(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Cycle,
-        || calls(&site),
-    ));
-    // A token kept elsewhere is answered from the store.
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    let kept = Token::new(Secret::new("kept"), At::new(w.now().secs() + 3600));
-    tokens.seed(covers, Scope::Cycle, kept);
-    assert_eq!(h.token(Scope::Cycle).unwrap().secret.expose(), "kept");
 }
 
 #[test]
@@ -3801,28 +3609,6 @@ fn a_site_seen_until_a_time_answers_a_timeout_from_then() {
 }
 
 #[test]
-fn a_view_past_its_deadline_mints_and_answers_no_token() {
-    let w = World::new().given("p", Scope::Full, good_token(&World::new(), "given"));
-    let site = FakeSite::new(&w);
-    let view = site.until(w.now());
-    let timeout = Outcome::Unavailable {
-        why: Passing::Timeout,
-        sent: Sent::No,
-    };
-    let mut ours = view.identity(&full(), C).unwrap();
-    assert_eq!(ours.token(Scope::Full).err(), Some(timeout.clone()));
-    assert_eq!(
-        ours.token_over(Scope::Full, &[w.project()]).err(),
-        Some(timeout.clone())
-    );
-    let given = Actor::Given(PersonKey::new("p"));
-    let mut theirs = view.identity(&given, C).unwrap();
-    assert_eq!(theirs.token(Scope::Full).err(), Some(timeout));
-    assert_eq!(w.sent(), 0, "a view past its deadline mints nothing");
-    assert_eq!(calls(&site), 0);
-}
-
-#[test]
 fn a_view_of_a_view_keeps_the_earlier_deadline() {
     let w = World::new().ticket(1, |t| t.title("a"));
     let early = At::new(w.now().secs() + 10);
@@ -3850,217 +3636,6 @@ fn a_view_of_a_view_keeps_the_earlier_deadline() {
 /// Every call the site's meter counted: its requests.
 fn calls(site: &FakeSite) -> u32 {
     site.meter().iter().map(|r| r.calls).sum()
-}
-
-/// A token good for an hour, as the store keeps it.
-fn good_token(w: &World, secret: &str) -> Token {
-    Token::new(Secret::new(secret), At::new(w.now().secs() + 3600))
-}
-
-/// A `Faulty` `FakeSite` whose tokens are `tokens`, watched by `wired`.
-fn token_site(wired: &Wired, tokens: &Arc<MemoryTokens>) -> Faulty<FakeSite> {
-    Faulty::new(FakeSite::new(&wired.world).with_tokens(tokens.clone())).watch(wired.watch(None))
-}
-
-#[test]
-fn the_world_logs_each_request_and_no_local_answer() {
-    let wired = Wired::new(World::new());
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let faulty = token_site(&wired, &tokens);
-    let mut h = faulty.identity(&full(), C).unwrap();
-    h.token(Scope::Cycle).unwrap();
-    assert_eq!((wired.world.sent(), faulty.requests()), (1, 1), "a mint");
-    h.token(Scope::Cycle).unwrap();
-    assert_eq!((wired.world.sent(), faulty.requests()), (1, 1), "kept");
-    assert!(matches!(
-        h.token_over(Scope::Cycle, &[]),
-        Err(Outcome::Forbidden)
-    ));
-    assert_eq!((wired.world.sent(), faulty.requests()), (1, 1), "refused");
-    h.me().unwrap();
-    assert_eq!((wired.world.sent(), faulty.requests()), (2, 2), "a call");
-    assert_eq!(wired.world.sent_by(&full()), 2);
-    assert_eq!(wired.world.sent_by(&Actor::Anonymous), 0);
-}
-
-#[test]
-fn health_a_kept_token_raises_no_recovered() {
-    let wired = Wired::new(World::new());
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    tokens.seed(covers, Scope::Cycle, good_token(&wired.world, "kept"));
-    let faulty = token_site(&wired, &tokens);
-    let mut h = faulty.identity(&full(), C).unwrap();
-    ok(laws::health::a_kept_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Cycle,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "a kept token sends nothing");
-}
-
-#[test]
-fn health_an_expired_token_raises_no_recovered() {
-    // A kept token past its time, on a site that cannot mint.
-    let wired = Wired::new(World::new());
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    let old = Token::new(Secret::new("old"), At::new(wired.world.now().secs() - 1));
-    tokens.seed(covers, Scope::Cycle, old);
-    let site = FakeSite::new(&wired.world)
-        .with_tokens(tokens.clone())
-        .keyless();
-    let faulty = Faulty::new(site).watch(wired.watch(None));
-    let mut h = faulty.identity(&full(), C).unwrap();
-    ok(laws::health::an_expired_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Cycle,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "an expired kept token sends nothing");
-    // A given token that ran out after its handle was made.
-    let w = World::new();
-    let soon = good_token(&w, "handed-in");
-    let w = w.given("soon", Scope::Cycle, soon);
-    let wired = Wired::new(w);
-    let faulty = Faulty::new(FakeSite::new(&wired.world)).watch(wired.watch(None));
-    let mut h = faulty
-        .identity(&Actor::Given(PersonKey::new("soon")), C)
-        .unwrap();
-    wired.world.advance(3601);
-    ok(laws::health::an_expired_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Cycle,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "an expired given token sends nothing");
-}
-
-#[test]
-fn health_an_out_of_set_token_raises_no_recovered() {
-    let wired = Wired::new(World::new().grant(&["fake/project", "fake/other"]));
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let faulty = token_site(&wired, &tokens);
-    let mut h = faulty.identity(&full(), C).unwrap();
-    let wider = [
-        ProjectName::new("fake/project"),
-        ProjectName::new("fake/elsewhere"),
-    ];
-    ok(laws::health::an_out_of_set_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Agent,
-        &wider,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "a refused set sends nothing");
-}
-
-/// A wiring that gives every token answer to `health::next`, those made
-/// with no request among them: what the token health laws catch.
-struct SeesAll<'a> {
-    inner: Box<dyn Identity + Send>,
-    wired: &'a Wired,
-}
-
-impl SeesAll<'_> {
-    fn seen<T>(&mut self, answer: Got<T>) -> Got<T> {
-        let seen = answer.as_ref().map(|_| ()).map_err(Clone::clone);
-        let w = self.wired;
-        let was = w.ledger.health(&w.host, &Whose::Host).unwrap();
-        let now = w.world.now();
-        let (new, notice) = next(&w.host, &Whose::Host, Realm::CodeHost, now, &was, &seen);
-        if w.ledger.swap_health(&w.host, &Whose::Host, &was, &new) == Ok(true) {
-            notice.into_iter().for_each(|n| w.sink.notice(n));
-        }
-        answer
-    }
-}
-
-impl Reports for SeesAll<'_> {
-    fn take_reports(&mut self) -> Vec<Report> {
-        self.inner.take_reports()
-    }
-}
-
-impl Identity for SeesAll<'_> {
-    fn me(&mut self) -> Got<Account> {
-        self.inner.me()
-    }
-    fn standing(&mut self, who: &AccountId) -> Got<Standing> {
-        self.inner.standing(who)
-    }
-    fn account_by_login(&mut self, login: &Login) -> Got<Account> {
-        self.inner.account_by_login(login)
-    }
-    fn assignable(&mut self, who: &AccountId) -> Got<bool> {
-        self.inner.assignable(who)
-    }
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        let answer = self.inner.token(scope);
-        self.seen(answer)
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        let answer = self.inner.token_over(scope, projects);
-        self.seen(answer)
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
-        self.inner.signed_in(code)
-    }
-}
-
-#[test]
-fn the_token_health_laws_break_where_local_answers_are_seen() {
-    let w = World::new().grant(&["fake/project", "fake/other"]);
-    let soon = good_token(&w, "handed-in");
-    let w = w.given("soon", Scope::Cycle, soon);
-    let wired = Wired::new(w);
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    tokens.seed(covers, Scope::Cycle, good_token(&wired.world, "kept"));
-    let site = FakeSite::new(&wired.world).with_tokens(tokens.clone());
-    let sees = |actor: &Actor| SeesAll {
-        inner: site.identity(actor, C).unwrap(),
-        wired: &wired,
-    };
-    let now = wired.world.now();
-    let e = laws::health::a_kept_token_raises_no_recovered(
-        &mut sees(&full()),
-        wired.wiring(&|| calls(&site)),
-        Scope::Cycle,
-        now,
-    )
-    .unwrap_err();
-    assert_eq!(e.law, "health::a_kept_token_raises_no_recovered");
-    let wider = [
-        ProjectName::new("fake/project"),
-        ProjectName::new("fake/elsewhere"),
-    ];
-    let e = laws::health::an_out_of_set_token_raises_no_recovered(
-        &mut sees(&full()),
-        wired.wiring(&|| calls(&site)),
-        Scope::Agent,
-        &wider,
-        now,
-    )
-    .unwrap_err();
-    assert_eq!(e.law, "health::an_out_of_set_token_raises_no_recovered");
-    let mut given = sees(&Actor::Given(PersonKey::new("soon")));
-    wired.world.advance(3601);
-    let e = laws::health::an_expired_token_raises_no_recovered(
-        &mut given,
-        wired.wiring(&|| calls(&site)),
-        Scope::Cycle,
-        wired.world.now(),
-    )
-    .unwrap_err();
-    assert_eq!(e.law, "health::an_expired_token_raises_no_recovered");
 }
 
 #[test]
@@ -4579,26 +4154,15 @@ fn the_fake_refuses_as_a_site_would() {
     let mut anon = site.identity(&Actor::Anonymous, C).unwrap();
     let ghost_login = Login::new("ghost");
     assert!(anon.account_by_login(&ghost_login).is_ok());
-    assert!(anon.signed_in(&SignInCode::new("code-2")).is_ok());
     let forbidden = Err(Outcome::Forbidden);
     assert_eq!(anon.me().map(|_| ()), forbidden, "anonymous has no self");
     assert_eq!(anon.standing(&ghost).map(|_| ()), forbidden);
-    assert_eq!(anon.token(Scope::Read).map(|_| ()), forbidden);
-    let own = [ProjectName::new("fake/project")];
-    assert_eq!(anon.token_over(Scope::Read, &own).map(|_| ()), forbidden);
     let mut id = site.ticket_writes(&Actor::Anonymous, C).map(|_| ());
     assert_eq!(id, Err(Outcome::Forbidden));
     id = site
         .tickets(&Actor::Person(PersonKey::new("nobody")), C)
         .map(|_| ());
     assert_eq!(id, Err(Outcome::SignedOut));
-    let mut ident = site.identity(&full(), C).unwrap();
-    assert!(ident.signed_in(&SignInCode::new("code-1")).is_ok());
-    assert_eq!(
-        ident.signed_in(&SignInCode::new("code-1")).map(|_| ()),
-        Err(Outcome::Refused(Refusal::Invalid)),
-        "a used code"
-    );
     let split = World::split();
     let tickets_only = FakeSite::realm(&split, Realm::Tickets);
     assert_eq!(
@@ -4783,9 +4347,6 @@ fn cells() -> Vec<(Op, Fault, Call)> {
                 .changes(&ChangeFilter::default(), b(5))
                 .map(drop)
         }),
-        (Op::Identity(IdentityOp::Token), Fault::Timeout, |s, _| {
-            s.identity(&full(), C)?.token(Scope::Cycle).map(drop)
-        }),
         (Op::Board(BoardOp::OpenWork), Fault::Timeout, |s, _| {
             s.board(&full(), C)?.open_work(&board_ask(), b(5)).map(drop)
         }),
@@ -4904,15 +4465,6 @@ fn cells() -> Vec<(Op, Fault, Call)> {
             },
         ),
         (
-            Op::Identity(IdentityOp::SignedIn),
-            Fault::Refused(Refusal::Invalid),
-            |s, _| {
-                s.identity(&full(), C)?
-                    .signed_in(&SignInCode::new("used"))
-                    .map(drop)
-            },
-        ),
-        (
             Op::Board(BoardOp::OpenChanges),
             Fault::Refused(Refusal::Unsupported),
             |s, _| {
@@ -4952,9 +4504,6 @@ fn cells() -> Vec<(Op, Fault, Call)> {
         }),
         (Op::CodeHost(Ch::Remote), Fault::Forbidden, |s, _| {
             s.code_host(&full(), C)?.remote(Access::Push).map(drop)
-        }),
-        (Op::Identity(IdentityOp::Token), Fault::Forbidden, |s, _| {
-            s.identity(&full(), C)?.token(Scope::Cycle).map(drop)
         }),
         (Op::Board(BoardOp::OpenWork), Fault::Forbidden, |s, _| {
             s.board(&full(), C)?.open_work(&board_ask(), b(5)).map(drop)
@@ -5932,6 +5481,11 @@ fn a_person_below_write_comments_files_and_edits_their_own() {
         "no merge below Write"
     );
     assert_eq!(c.remote(Access::Push).map(drop), Err(Outcome::Forbidden));
+}
+
+/// A token good for an hour, as the store keeps it.
+fn good_token(w: &World, secret: &str) -> Token {
+    Token::new(Secret::new(secret), At::new(w.now().secs() + 3600))
 }
 
 #[test]

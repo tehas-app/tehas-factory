@@ -3507,10 +3507,8 @@ pub mod pin {
 
 /// Laws of identity and its tokens.
 pub mod identity {
-    use super::{got, hold, Law, TokenLog};
-    use crate::{
-        AccountId, Covers, Got, Identity, Login, Outcome, ProjectName, Scope, Standing, Token,
-    };
+    use super::{got, hold, Law};
+    use crate::{AccountId, Identity, Login, Outcome, Standing};
 
     /// Every spelling the site has for one account, an app's among them,
     /// names the same account: one login and one id. The fixture's
@@ -3577,145 +3575,6 @@ pub mod identity {
         })
     }
 
-    fn kept_since(tokens: &dyn TokenLog, from: usize) -> Vec<(Covers, Scope)> {
-        tokens.kept().into_iter().skip(from).collect()
-    }
-
-    /// One token over a set of projects covers that set alone: asked with a
-    /// project the grant does not cover, it is `Forbidden` and nothing is
-    /// kept; asked with the set, it is kept under that set and no other.
-    /// `set` is the fixture's grant's, the handle's project among them.
-    pub fn a_token_covers_its_set_alone(
-        h: &mut dyn Identity,
-        tokens: &dyn TokenLog,
-        scope: Scope,
-        set: &[ProjectName],
-        outside: &ProjectName,
-    ) -> Law {
-        const LAW: &str = "identity::a_token_covers_its_set_alone";
-        let from = tokens.kept().len();
-        let mut wider = set.to_vec();
-        wider.push(outside.clone());
-        let refused = h.token_over(scope, &wider).map(|_| ());
-        hold(refused == Err(Outcome::Forbidden), LAW, || {
-            format!("a set with a project outside the grant answered {refused:?}")
-        })?;
-        hold(kept_since(tokens, from).is_empty(), LAW, || {
-            "a refused set was kept".into()
-        })?;
-        got(LAW, "a token over the set", h.token_over(scope, set))?;
-        let mut sorted = set.to_vec();
-        sorted.sort();
-        sorted.dedup();
-        let kept = kept_since(tokens, from);
-        hold(!kept.is_empty(), LAW, || {
-            "a token over the set was not kept".into()
-        })?;
-        for asked in kept {
-            let ok = matches!(
-                &asked,
-                (Covers::Projects { projects, .. }, s)
-                    if projects.as_slice() == sorted.as_slice() && *s == scope
-            );
-            hold(ok, LAW, || format!("kept as {asked:?}"))?;
-        }
-        Ok(())
-    }
-
-    /// A given token is answered as it was handed in, never minted, renewed
-    /// or kept. Past its time, its handle is `SignedOut`, made or asked,
-    /// and `Keyring::signed_out` is called once for its key. `h` acts as
-    /// `Given` with `given`; `expired` is the making of a handle whose
-    /// given token is past its time; `signed_out` counts the keyring's
-    /// `signed_out` calls for that handle's key; `requests` counts the
-    /// requests the site was sent, so a mint shows.
-    pub fn a_given_token_is_never_minted(
-        h: &mut dyn Identity,
-        tokens: &dyn TokenLog,
-        scope: Scope,
-        given: &Token,
-        mut expired: impl FnMut() -> Got<Box<dyn Identity + Send>>,
-        signed_out: impl Fn() -> usize,
-        requests: impl Fn() -> u32,
-    ) -> Law {
-        const LAW: &str = "identity::a_given_token_is_never_minted";
-        let from = tokens.kept().len();
-        let sent = requests();
-        let t = got(LAW, "the token", h.token(scope))?;
-        let now = requests();
-        hold(now == sent, LAW, || {
-            format!("a given token sent {} requests", now - sent)
-        })?;
-        hold(
-            t.secret.expose() == given.secret.expose() && t.until == given.until,
-            LAW,
-            || "the token is not the one handed in".into(),
-        )?;
-        hold(kept_since(tokens, from).is_empty(), LAW, || {
-            "a given token was kept".into()
-        })?;
-        // A given token answers for its own scope alone: a wider one is
-        // refused, as `token_over` refuses, with no request.
-        if scope != Scope::Full {
-            let sent = requests();
-            let wide = h.token(Scope::Full).map(|_| ());
-            hold(wide == Err(Outcome::Forbidden), LAW, || {
-                format!("a given token of {scope:?} answered {wide:?} for Full")
-            })?;
-            let now = requests();
-            hold(now == sent, LAW, || {
-                format!("a refused wider scope sent {} requests", now - sent)
-            })?;
-        }
-        // Asked twice, by two handles, each asked twice: the keyring is told
-        // once, however often the token is asked for.
-        for _ in 0..2 {
-            let late = match expired() {
-                Err(o) => Err(o),
-                Ok(mut h) => {
-                    let first = h.token(scope).map(|_| ());
-                    let again = h.token(scope).map(|_| ());
-                    hold(again == first, LAW, || {
-                        format!("a given token past its time answered {first:?}, then {again:?}")
-                    })?;
-                    first
-                }
-            };
-            hold(late == Err(Outcome::SignedOut), LAW, || {
-                format!("a given token past its time answered {late:?}")
-            })?;
-        }
-        let n = signed_out();
-        hold(n == 1, LAW, || {
-            format!("the keyring was told of the sign-out {n} times, not once")
-        })
-    }
-
-    /// A site built without the factory's key answers its tokens from the
-    /// store alone: none kept is `SignedOut`, and nothing is minted or
-    /// kept. The store holds no token of `scope` for the handle's project;
-    /// `requests` counts the requests the site was sent.
-    pub fn a_keyless_site_never_mints(
-        h: &mut dyn Identity,
-        tokens: &dyn TokenLog,
-        scope: Scope,
-        requests: impl Fn() -> u32,
-    ) -> Law {
-        const LAW: &str = "identity::a_keyless_site_never_mints";
-        let from = tokens.kept().len();
-        let sent = requests();
-        let t = h.token(scope).map(|_| ());
-        hold(t == Err(Outcome::SignedOut), LAW, || {
-            format!("with none kept it answered {t:?}")
-        })?;
-        let now = requests();
-        hold(now == sent, LAW, || {
-            format!("a keyless site sent {} requests", now - sent)
-        })?;
-        hold(kept_since(tokens, from).is_empty(), LAW, || {
-            "a keyless site kept a token".into()
-        })
-    }
 }
 
 /// Laws of health: `health::next` takes every attempt the adapter made to
@@ -3850,65 +3709,6 @@ pub mod health {
         hold(host_now.as_ref() == Ok(failing), law, || {
             format!("the host is {host_now:?} after {what}")
         })
-    }
-
-    /// During an outage, a token answered from the store makes no request,
-    /// and raises no `Recovered`: the host stays failing. The store the
-    /// handle's site reads holds a good token of `scope` for its project.
-    pub fn a_kept_token_raises_no_recovered(
-        h: &mut dyn Identity,
-        wired: Wiring<'_>,
-        scope: Scope,
-        now: At,
-    ) -> Law {
-        const LAW: &str = "health::a_kept_token_raises_no_recovered";
-        let failing = outage(wired, LAW, now)?;
-        let told = (wired.sink.told().len(), (wired.requests)());
-        let answer = h.token(scope).map(|_| ());
-        hold(answer.is_ok(), LAW, || {
-            format!("a kept token answered {answer:?}")
-        })?;
-        still_failing(wired, LAW, told, &failing, "a kept token")
-    }
-
-    /// During an outage, an expired token, kept or given, answers
-    /// `SignedOut` with no request, and raises no `Recovered`: the host
-    /// stays failing. The handle's token of `scope` is past its time, and
-    /// no other is kept or can be minted.
-    pub fn an_expired_token_raises_no_recovered(
-        h: &mut dyn Identity,
-        wired: Wiring<'_>,
-        scope: Scope,
-        now: At,
-    ) -> Law {
-        const LAW: &str = "health::an_expired_token_raises_no_recovered";
-        let failing = outage(wired, LAW, now)?;
-        let told = (wired.sink.told().len(), (wired.requests)());
-        let answer = h.token(scope).map(|_| ());
-        hold(answer == Err(Outcome::SignedOut), LAW, || {
-            format!("an expired token answered {answer:?}")
-        })?;
-        still_failing(wired, LAW, told, &failing, "an expired token")
-    }
-
-    /// During an outage, a token over a set with a project outside the
-    /// grant answers `Forbidden` with no request, and raises no
-    /// `Recovered`: the host stays failing. `wider` holds such a project.
-    pub fn an_out_of_set_token_raises_no_recovered(
-        h: &mut dyn Identity,
-        wired: Wiring<'_>,
-        scope: Scope,
-        wider: &[ProjectName],
-        now: At,
-    ) -> Law {
-        const LAW: &str = "health::an_out_of_set_token_raises_no_recovered";
-        let failing = outage(wired, LAW, now)?;
-        let told = (wired.sink.told().len(), (wired.requests)());
-        let answer = h.token_over(scope, wider).map(|_| ());
-        hold(answer == Err(Outcome::Forbidden), LAW, || {
-            format!("a set outside the grant answered {answer:?}")
-        })?;
-        still_failing(wired, LAW, told, &failing, "an out-of-set token")
     }
 
     /// A call past its deadline answers `Unavailable { why: Timeout, sent:
