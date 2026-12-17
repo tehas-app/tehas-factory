@@ -21,8 +21,8 @@ const OUTCOMES: &str = "{\"api\":1,\"outcomes\":1,\"file\":\"outcomes.jsonl\",\"
 const ANALYTICS: &str = r#"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/sessions.jsonl" >"$3/sessions.jsonl"; }
     [ "$1" != outcomes ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/outcomes.jsonl" >"$3/outcomes.jsonl"; }"#;
 
-/// A host as the harness made it, the queue empty and the releases answer
-/// empty as the quiet gh had them, the stub program and no store.
+/// A host as the harness made it, the queue empty as the quiet gh had it,
+/// the stub program and no store.
 fn world(name: &str) -> World {
     let w = World::new(&format!("analytics-{name}"));
     let libexec = w.home.join("libexec");
@@ -31,9 +31,6 @@ fn world(name: &str) -> World {
     // The built-in cats the page reset() planted, the four issues; the quiet
     // gh answered the queue empty, so the override keeps the old bytes.
     w.fx("issues-page.json", &search_page(&[]));
-    // The quiet gh echoed "[]" for the releases; the built-in cats the file
-    // only when present, so it goes in with those bytes.
-    w.fx("rel.json", "[]\n");
     w.stub_analytics(ANALYTICS);
     w.fx("sessions.jsonl", SESSIONS);
     w.fx("outcomes.jsonl", OUTCOMES);

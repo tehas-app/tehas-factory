@@ -64,12 +64,6 @@ case "$*" in
   "api -X POST repos/acme/widget/issues/"*"/labels "*) [ -z "${GH_MARK_FAILS:-}" ] || exit 1 ;;
   "auth status") exit "${GH_AUTH:-0}" ;;
   "api graphql"*) gh_graphql "$*" ;;
-  # The published releases of the platform, read through the code host port;
-  # nothing until rel.json is there. GH_AUTH says the gh has no credential:
-  # the read then exits 4 as gh does, and the reader falls to curl.
-  "api repos/"*"/releases"*)
-    [ "${GH_AUTH:-0}" = 0 ] || { echo "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token." >&2; exit 4; }
-    [ ! -e "$T/rel.json" ] || cat "$T/rel.json" ;;
 esac"####;
 
 /// The calls of the tickets port, in the words the forge puts in them
@@ -152,7 +146,6 @@ const RESET: &[&str] = &[
     "epics-down",
     "issues-down",
     "tickets-page.json",
-    "rel.json",
     "home/tehas/live",
     "home/tehas/state",
     "home/tehas/current",
@@ -347,24 +340,16 @@ impl World {
         for (name, body) in STUBS {
             w.stub(name, body);
         }
-        // A release host reads the releases with curl when gh is not signed
-        // in. The code host adapter runs curl with an environment of its own
-        // and reads its HTTP answer, so this stub names $T itself and
-        // answers as GitHub's API does: the list from curl-rel.json when a
-        // test places it (the anonymous reader's per_page call), 404 when it
-        // does not, and CURL_RC alone when a test wants curl itself to
-        // fail (22 is no answer at all). Each call is kept in $T/calls/curl.
+        // The adapter's curl, so nothing asks the network in a test: each
+        // call is kept in $T/calls/curl, CURL_RC alone answers as curl
+        // itself failing when a test wants that, and any URL a surviving
+        // read asks is answered 404.
         w.stub(
             "curl",
             &format!(
                 "#!{bash}\nT='{t}'\nprintf '%s\\n' \"$*\" >>\"$T/calls/curl\"\n\
                  if [ -n \"${{CURL_RC:-}}\" ]; then exit \"$CURL_RC\"; fi\n\
-                 if [ -e \"$T/curl-rel.json\" ]; then\n\
-                 \x20 printf 'HTTP/2 200 \\r\\ncontent-type: application/json\\r\\n\\r\\n'\n\
-                 \x20 cat \"$T/curl-rel.json\"\n\
-                 else\n\
-                 \x20 printf 'HTTP/2 404 \\r\\n\\r\\n{{\"message\":\"Not Found\"}}'\n\
-                 fi\n\
+                 printf 'HTTP/2 404 \\r\\n\\r\\n{{\"message\":\"Not Found\"}}'\n\
                  exit 0\n",
                 bash = w.bash,
                 t = w.t.display(),
