@@ -1310,11 +1310,19 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // row is recorded by its template, and the row is rendered
             // from the call's values alone (#5179).
             let row: Option<tehas_ports::Exact> = f.credential.as_ref().and_then(|_| {
+                // The first hop carries the path as the component spoke
+                // it, the template: `Url` encodes a brace, so the row is
+                // named from the request, never from the built URL.
+                let named = if hops == 0 {
+                    req.path.as_str()
+                } else {
+                    path.as_str()
+                };
                 self.grant
                     .reach()?
                     .exact
                     .iter()
-                    .find(|r| r.origin == origin_id && r.method == method && r.path == path)
+                    .find(|r| r.origin == origin_id && r.method == method && r.path == named)
                     .cloned()
             });
             let path = row.as_ref().map_or_else(|| path.clone(), |r| r.record());
