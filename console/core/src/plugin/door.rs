@@ -114,6 +114,15 @@ pub const PATH_MAX: usize = 1024;
 /// under 1 KiB (`tehas_core::plugin::gate`); past this the run failed.
 pub const ANSWER_MAX_BYTES: usize = 64 << 10;
 
+/// The largest body an answer of the door can make: the widest answer
+/// there is, a stored one — its tag, the returned bytes at their cap,
+/// and an entry's name and sha beside them. The reader of answers
+/// holds a head to this before it allocates a byte of body: what a
+/// head claims is no room to reserve, and no answer is wider than
+/// this even when it lies.
+pub const ANSWER_BODY_MAX: usize =
+    1 + 4 + ANSWER_MAX_BYTES + 2 + ENTRY_NAME_MAX + 2 + SHA256_HEX;
+
 /// The longest reason an answer may carry for the asker's log.
 const REASON_MAX: usize = 1 << 10;
 
@@ -943,7 +952,10 @@ pub fn read_exact(stream: &mut UnixStream, buf: &mut [u8]) -> Result<(), Bad> {
 /// one came. An answer always carries its key and id: there is no answer
 /// without them, so nothing here reads as `None`.
 pub fn read_answer_at(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Bad> {
-    let (kind, key, id, len) = read_head(stream)?;
+    // The bound is the answer's own, not the ask's: a head claiming a
+    // body wider than any answer can be is refused here, before a byte
+    // is read and before a byte is allocated for the claim.
+    let (kind, key, id, len) = read_head_at(stream, ANSWER_BODY_MAX)?;
     if kind != KIND_ANSWER {
         return Err(Bad::Shape);
     }
@@ -1397,10 +1409,10 @@ pub fn ask_report_at(
 mod tests {
     use super::{
         ask, ask_receipt_at, ask_report_at, component_max_of, connect, door_sock_path, entry_shape,
-        gate_of,
-        read_answer, read_head, sha_shape, write_ask, Answer, Ask, Bad, CacheEntry, Cause, Code,
-        Ended, ModuleBytes, Stopped, BODY_MAX, COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS,
-        DOOR_SOCKET, HEAD_LEN, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS,
+        gate_of, read_answer, read_answer_at, read_head, sha_shape, write_ask, Answer, Ask, Bad,
+        CacheEntry, Cause, Code, Ended, ModuleBytes, Stopped, ANSWER_BODY_MAX, BODY_MAX,
+        COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, HEAD_LEN, KIND_ANSWER,
+        KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS, VERSION,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -1987,6 +1999,30 @@ mod tests {
         .expect("the ask got its answer");
         assert_eq!(receipt.bytes, b"allow", "the run's bytes came back");
         assert_eq!(receipt.entry, Some(entry), "the report was lost");
+    }
+
+    /// The answer's reader bounds the claim of the head, not the other
+    /// way round: a head of an answer claiming a body wider than the
+    /// widest answer there is is refused as `Shape` at the head, before
+    /// a byte of body is read for it. Before the bound stood, the claim
+    /// was taken as room to lay out, and the read of an unanswered
+    /// claim ended as `Closed` only after the bytes were reserved.
+    #[test]
+    fn an_answer_head_past_the_answer_cap_is_refused_as_shape() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let mut head = [0u8; HEAD_LEN];
+        head[0] = VERSION;
+        head[1] = KIND_ANSWER;
+        head[2..10].copy_from_slice(&42u64.to_le_bytes());
+        head[10..14].copy_from_slice(&1u32.to_le_bytes());
+        let claim = (ANSWER_BODY_MAX + 1) as u32;
+        head[14..18].copy_from_slice(&claim.to_le_bytes());
+        door_end.write_all(&head).expect("the head goes");
+        drop(door_end);
+        assert!(
+            matches!(read_answer_at(&mut asker), Err(Bad::Shape)),
+            "the over-long claim was not refused as shape"
+        );
     }
 
     /// A cold compile longer than the run's time is not too long for a

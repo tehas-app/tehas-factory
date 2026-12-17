@@ -1270,6 +1270,40 @@ mod tests {
         );
     }
 
+    /// The answer's reader holds its own bound, not the ask's: a head
+    /// of an answer claiming sixty-four mebibytes behind it is refused
+    /// as shape at the head — no answer is that wide, whatever the
+    /// head claims — and the claim is never an allocation either: the
+    /// reader reserves for answers, not for claims.
+    #[test]
+    fn a_head_claiming_past_the_answer_cap_is_refused_before_it_allocates() {
+        let (ours, mut theirs) = UnixStream::pair().expect("the answer's connection");
+        let mut ours = ours;
+        ours.set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a bounded reader");
+        // The door's wire head: version 2, the answer kind, key 7, id
+        // 3, and a claim past any answer there is.
+        let mut head = [0u8; 18];
+        head[0] = 2;
+        head[1] = tehas_core::plugin::door::KIND_ANSWER;
+        head[2..10].copy_from_slice(&7u64.to_le_bytes());
+        head[10..14].copy_from_slice(&3u32.to_le_bytes());
+        let claim = 64u32 << 20;
+        head[14..18].copy_from_slice(&claim.to_le_bytes());
+        theirs.write_all(&head).expect("the head goes");
+        drop(theirs);
+        let largest = counted::measured(|| {
+            assert!(
+                matches!(read_answer_at(&mut ours), Err(Bad::Shape)),
+                "the over-long claim was not refused as shape"
+            );
+        });
+        assert!(
+            largest < 1 << 20,
+            "the reader laid out the claim: {largest} bytes in one allocation"
+        );
+    }
+
     /// A door of one's own, with its operator's directory standing under
     /// a kept temporary place at 0700 as the instance's bootstrap makes
     /// it, and its peer this process itself.
