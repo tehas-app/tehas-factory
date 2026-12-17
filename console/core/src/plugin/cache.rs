@@ -27,6 +27,20 @@
 //! an honest recompile reproduces the recorded sha256; a report of
 //! another one is the shape of tampering, and it loses nothing core
 //! holds.
+//!
+//! The record is kept to its bounds by refusal, and kept live by
+//! [pruning][align] on facts only core knows, so it cannot fill up for
+//! good as a plugin ages. The file is stamped with the operator's build
+//! as core reads it from the installed program, and [align] before an
+//! ask drops every record when that stamp differs: entries another
+//! build wrote are no entries of this one. When the sha256 core took
+//! of the component bytes it read at the pin stands under no record of
+//! the file, the release those records answer for is gone, and align
+//! drops the records of every other sha. No reported word prunes
+//! anything: the two facts are core's own reads, the program's bytes
+//! and the pin's bytes, and a hostile operator names neither.
+//! Write-once holds within one stamp and pin, and a fresh key is
+//! trust-on-first-use the way a first record always is.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,11 +64,20 @@ pub const RECORD_MAX: usize = 64 << 10;
 /// and a full record costs the refused bytes a compile, never an ask.
 pub const ENTRIES_MAX: usize = 32;
 
-/// The file as it is written: one record per entry name, the name its
-/// own key. The name is the sha256 of the component bytes and the
-/// engine's compatibility tag, so a rebuilt engine's entry stands
-/// beside the old one's, and no report of another name can move it.
-pub fn format(entries: &BTreeMap<String, CacheEntry>) -> String {
+/// The shape of the stamp: the sha256 of the operator program's bytes,
+/// or empty for a build core could not read (the door is down whenever
+/// the program is not there, and an empty stamp answers to no
+/// readable one).
+fn stamp_shape(text: &str) -> bool {
+    text.is_empty() || door::sha_shape(text)
+}
+
+/// The file as it is written: the stamp of the operator's build as
+/// core read it, and one record per entry name, the name its own key.
+/// The name is the sha256 of the component bytes and the engine's
+/// compatibility tag, so a rebuilt engine's entry stands beside the
+/// old one's, and no report of another name can move it.
+pub fn format(operator: &str, entries: &BTreeMap<String, CacheEntry>) -> String {
     let body = entries
         .iter()
         .map(|(name, e)| {
@@ -64,19 +87,26 @@ pub fn format(entries: &BTreeMap<String, CacheEntry>) -> String {
             )
         })
         .collect::<serde_json::Map<String, Value>>();
-    let file = serde_json::json!({ "api": 1, "entries": body });
+    let file = serde_json::json!({ "api": 1, "operator": operator, "entries": body });
     serde_json::to_string(&file).unwrap_or_default()
 }
 
-/// The file's text, read back: every key the shape of an entry name,
-/// every entry an entry name and a sha256 of the shape the door
-/// allows, and the name the key itself — the record says nothing of a
-/// name that the file does not keep whole. A file of another shape, or
-/// a single line of it, reads as no record at all: the ask carries
-/// nothing, the operator recompiles, and nothing is lost.
-pub fn parse(text: &str) -> Option<BTreeMap<String, CacheEntry>> {
+/// The file's text, read back: the stamp it carries, every key the
+/// shape of an entry name, every entry an entry name and a sha256 of
+/// the shape the door allows, and the name the key itself — the record
+/// says nothing of a name that the file does not keep whole. A file of
+/// another shape, or a single line of it, reads as no record at all:
+/// the ask carries nothing, the operator recompiles, and nothing is
+/// lost. A file with no stamp, or a stamp of another shape, is that
+/// kind of file: a record predating the stamp, or of a hand that read
+/// the build wrong, keeps no standing.
+pub fn parse(text: &str) -> Option<(String, BTreeMap<String, CacheEntry>)> {
     let v: Value = serde_json::from_str(text).ok()?;
     if v.get("api")? != 1 {
+        return None;
+    }
+    let operator = v.get("operator")?.as_str()?;
+    if !stamp_shape(operator) {
         return None;
     }
     let entries = v.get("entries")?.as_object()?;
@@ -101,7 +131,7 @@ pub fn parse(text: &str) -> Option<BTreeMap<String, CacheEntry>> {
             },
         );
     }
-    Some(out)
+    Some((operator.to_string(), out))
 }
 
 /// A plugin's name as a directory of the home: short, and nothing of a
@@ -160,6 +190,7 @@ pub fn records(home: &Path, plugin: &str, code_sha256: &str) -> Vec<CacheEntry> 
     let child = format!("{code_sha256}-");
     parse(&text)
         .unwrap_or_default()
+        .1
         .into_values()
         .filter(|e| e.name.starts_with(&child))
         .take(door::ENTRY_NAMES_MAX)
@@ -198,22 +229,104 @@ pub fn decide(held: Option<&CacheEntry>, entry: &CacheEntry) -> Note {
     }
 }
 
+/// The operator program's name, in the home's `libexec`: the one file
+/// the instance's operator unit ExecStarts as the door
+/// (`host/plugins/tehas-op.service`).
+pub const OPERATOR_PROGRAM: &str = "tehas-operator";
+
+/// The operator's build as core sees it: the sha256 of the bytes of
+/// [`OPERATOR_PROGRAM`] in the home's `libexec`, streamed through
+/// [`crate::sum::sha256_hex_read`]. Core reads the installed program
+/// itself, and never the door's own word for a version: the operator
+/// answers asks, and any version it said of itself it could lie
+/// about. It cannot lie about these bytes — its unit runs its user
+/// with `ProtectSystem=strict` and the program's directory bound
+/// read-only, so no code the operator runs can replace the file the
+/// stamp is taken of, and only the account that installed it writes
+/// there. None when the file is not there or does not read: the door
+/// is down whenever the program is not, and a build core cannot read
+/// stamps nothing.
+pub fn operator_stamp(home: &Path) -> Option<String> {
+    let mut file = fs::File::open(home.join("libexec").join(OPERATOR_PROGRAM)).ok()?;
+    crate::sum::sha256_hex_read(&mut file)
+}
+
+/// Bring the record file to what core knows of its own, before the ask
+/// of these bytes goes out. Two facts prune it, and core holds both
+/// itself: the [`operator_stamp`] of the installed program, and the
+/// sha256 core took of the component bytes it read at the pin — never
+/// a sha or a version an operator's report carried, which prune
+/// nothing.
+///
+/// The stamp decides first: a file stamped by another build is no
+/// record of this one, and every record goes with it — entries another
+/// build's engine wrote answer to that build's words, and the file
+/// would fill up for good otherwise. Then the pin: when these bytes'
+/// sha256 stands under no record of the file, the plugin's component
+/// has moved past everything the file keeps, and the records of every
+/// other sha go with the release they answer for. A fresh key lands on
+/// first use the way a first record always does, and write-once holds
+/// within one stamp and one pin: this call drops whole keys by core's
+/// own facts and never moves a standing name's sha256, which no report
+/// can do either.
+pub fn align(home: &Path, plugin: &str, code_sha256: &str, operator: &str) {
+    if !plugin_shape(plugin) || !door::sha_shape(code_sha256) || !stamp_shape(operator) {
+        return;
+    }
+    let path = record_path(home, plugin);
+    let Some(text) = read_text(&path) else {
+        return;
+    };
+    let (stamp, entries) = match parse(&text) {
+        Some(got) => got,
+        None => {
+            // A file no reader wrote answers no ask already; it goes
+            // before the ask is sent, so the next note starts clean.
+            let _ = fs::remove_file(&path);
+            return;
+        }
+    };
+    // An empty stamp is a build core could not read, not a build
+    // known to differ: it drops nothing on the stamp rule. The pin
+    // rule below still holds — it is core's own read either way.
+    if !operator.is_empty() && stamp != operator {
+        let _ = fs::remove_file(&path);
+        return;
+    }
+    let child = format!("{code_sha256}-");
+    if entries.keys().any(|k| k.starts_with(&child)) {
+        return;
+    }
+    let _ = fs::remove_file(&path);
+}
+
 /// Note the entry the operator reported for one plugin's component
 /// bytes, so the next ask of them carries its record: read the file,
-/// set this entry unless a record of this name already stands with
-/// another sha256 (then the note is refused, kept as it is, and said
-/// on the log — H5's write-once), let a name that does not stand yet
-/// land only while the file holds fewer than [`ENTRIES_MAX`] entries
-/// and this key fewer than [`door::ENTRY_NAMES_MAX`] names (past
-/// either the fresh name is refused and said on the log: the bounds
-/// hold by refusal, and no report evicts a name that stands), and
-/// rename the new file into place. The record is a cache of a cache: a
-/// write that cannot happen is a missed record, never a failed ask, so
-/// this answers whether the file stands with the report it was given,
-/// and the caller needs no answer of it.
-pub fn note(home: &Path, plugin: &str, code_sha256: &str, entry: &CacheEntry) -> bool {
+/// stamp it with `operator` (the [`operator_stamp`] core read of the
+/// installed program — a file standing under another stamp is no
+/// record of this build and starts empty, the same dropping [align]
+/// does), set this entry unless a record of this name already stands
+/// with another sha256 within this stamp (then the note is refused,
+/// kept as it is, and said on the log — H5's write-once), let a name
+/// that does not stand yet land only while the file holds fewer than
+/// [`ENTRIES_MAX`] entries and this key fewer than
+/// [`door::ENTRY_NAMES_MAX`] names (past either the fresh name is
+/// refused and said on the log: the bounds hold by refusal, and no
+/// report evicts a name that stands), and rename the new file into
+/// place. The record is a cache of a cache: a write that cannot happen
+/// is a missed record, never a failed ask, so this answers whether the
+/// file stands with the report it was given, and the caller needs no
+/// answer of it.
+pub fn note(
+    home: &Path,
+    plugin: &str,
+    code_sha256: &str,
+    operator: &str,
+    entry: &CacheEntry,
+) -> bool {
     if !plugin_shape(plugin)
         || !door::sha_shape(code_sha256)
+        || !stamp_shape(operator)
         || !door::entry_shape(&entry.name)
         || !door::sha_shape(&entry.sha256)
         || !entry.name.starts_with(&format!("{code_sha256}-"))
@@ -221,9 +334,14 @@ pub fn note(home: &Path, plugin: &str, code_sha256: &str, entry: &CacheEntry) ->
         return false;
     }
     let path = record_path(home, plugin);
-    let mut entries = read_text(&path)
+    let (stamp, mut entries) = read_text(&path)
         .and_then(|text| parse(&text))
         .unwrap_or_default();
+    if stamp != operator {
+        // Another build wrote these, or no build did: none of them
+        // stands for this one, and this entry is the first word of it.
+        entries = BTreeMap::new();
+    }
     match decide(entries.get(&entry.name), entry) {
         Note::Refused => {
             eprintln!(
@@ -269,7 +387,7 @@ pub fn note(home: &Path, plugin: &str, code_sha256: &str, entry: &CacheEntry) ->
         Ok(f) => f,
         Err(_) => return false,
     };
-    let text = format(&entries);
+    let text = format(operator, &entries);
     if file
         .write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
@@ -306,46 +424,72 @@ mod tests {
         }
     }
 
-    /// The round trip: what is written reads back entry for entry; an
-    /// empty map writes the empty set, which reads as no record rather
-    /// than a file of a shape no reader would have written.
+    /// One build's stamp, as core would read it off the installed
+    /// program; `other_stamp` is the next build's.
+    fn stamp() -> String {
+        crate::sum::sha256_hex(b"operator build one")
+    }
+
+    fn other_stamp() -> String {
+        crate::sum::sha256_hex(b"operator build two")
+    }
+
+    /// The round trip: what is written reads back stamp and entry for
+    /// entry; an empty map writes the empty set, which reads as no
+    /// record rather than a file of a shape no reader would have
+    /// written.
     #[test]
     fn a_record_reads_back_as_it_was_written() {
         let key = code_sha();
         let good = entry_for(&key);
         let mut entries = BTreeMap::new();
         entries.insert(good.name.clone(), good);
-        let text = format(&entries);
-        assert_eq!(parse(&text), Some(entries));
+        let text = format(&stamp(), &entries);
+        assert_eq!(parse(&text), Some((stamp(), entries)));
     }
 
     /// Every shape the reader refuses is no record at all: not a file,
-    /// an api of another world, a key that is no entry's name, a name
-    /// that is not its own key, a sha of another form, and an entry
-    /// named for another component's hash kept under this one's name —
-    /// the lie a hostile writer would tell to make the operator read
-    /// another bytes' entry.
+    /// an api of another world, no stamp or a stamp of another shape,
+    /// a key that is no entry's name, a name that is not its own key,
+    /// a sha of another form, and an entry named for another
+    /// component's hash kept under this one's name — the lie a hostile
+    /// writer would tell to make the operator read another bytes'
+    /// entry.
     #[test]
     fn a_file_of_another_shape_is_no_record() {
         let key = code_sha();
         let good = entry_for(&key);
+        let head = format!(
+            r#"{{"api":1,"operator":"{stamp}","entries":{{"#,
+            stamp = stamp()
+        );
         for bad in [
             String::new(),
             "{}".to_string(),
             r#"{"api":2,"entries":{}}"#.to_string(),
-            r#"{"api":1,"entries":[]}"#.to_string(),
+            // A record predating the stamp, and a stamp that is none.
             format!(
-                r#"{{"api":1,"entries":{{"nope":{{"name":"{good_name}","sha256":"{good_sha}"}}}}}}"#,
+                r#"{{"api":1,"entries":{{"{good_name}":{{"name":"{good_name}","sha256":"{good_sha}"}}}}}}"#,
                 good_name = good.name,
                 good_sha = good.sha256,
             ),
             format!(
-                r#"{{"api":1,"entries":{{"{good_name}":{{"name":"rubbish","sha256":"{good_sha}"}}}}}}"#,
+                r#"{{"api":1,"operator":"nope","entries":{{"{good_name}":{{"name":"{good_name}","sha256":"{good_sha}"}}}}}}"#,
                 good_name = good.name,
                 good_sha = good.sha256,
             ),
             format!(
-                r#"{{"api":1,"entries":{{"{good_name}":{{"name":"{good_name}","sha256":"deadbeef"}}}}}}"#,
+                r#"{{"api":1,"operator":"{good_sha}","entries":{{"nope":{{"name":"{good_name}","sha256":"{good_sha}"}}}}}}"#,
+                good_name = good.name,
+                good_sha = good.sha256,
+            ),
+            format!(
+                r#"{head}"{good_name}":{{"name":"rubbish","sha256":"{good_sha}"}}}}}}"#,
+                good_name = good.name,
+                good_sha = good.sha256,
+            ),
+            format!(
+                r#"{head}"{good_name}":{{"name":"{good_name}","sha256":"deadbeef"}}}}}}"#,
                 good_name = good.name,
             ),
             // The entry of another key's bytes under this one's name:
@@ -356,14 +500,14 @@ mod tests {
                     crate::sum::sha256_hex(b"another component")
                 );
                 format!(
-                    r#"{{"api":1,"entries":{{"{good_name}":{{"name":"{other}","sha256":"{good_sha}"}}}}}}"#,
+                    r#"{head}"{good_name}":{{"name":"{other}","sha256":"{good_sha}"}}}}}}"#,
                     good_name = good.name,
                     good_sha = good.sha256,
                 )
             },
             // More entries than the record may hold.
             format!(
-                r#"{{"api":1,"entries":{{{}}}}}"#,
+                "{head}{}",
                 (0..ENTRIES_MAX + 1)
                     .map(|i| {
                         let name = format!(
@@ -377,7 +521,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>()
                     .join(",")
-            ),
+            ) + "}}",
         ] {
             assert_eq!(parse(&bad), None, "{bad}");
         }
@@ -391,7 +535,7 @@ mod tests {
         let key = code_sha();
         let dir = record_path(&home, "a").parent().unwrap().to_path_buf();
         fs::create_dir_all(&dir).expect("the plugin's directory");
-        let mut text = format(&{
+        let mut text = format(&stamp(), &{
             let mut entries = BTreeMap::new();
             entries.insert(key.clone(), entry_for(&key));
             entries
@@ -419,19 +563,33 @@ mod tests {
             "a fresh home has records"
         );
         let good = entry_for(&key);
-        assert!(note(&home, "a", &key, &good), "the note did not land");
+        assert!(
+            note(&home, "a", &key, &stamp(), &good),
+            "the note did not land"
+        );
         assert_eq!(records(&home, "a", &key), vec![good.clone()]);
         // The note of the same report again repeats what stands: the
         // record is unchanged and the note says it landed.
-        assert!(note(&home, "a", &key, &good), "the repeat note failed");
+        assert!(
+            note(&home, "a", &key, &stamp(), &good),
+            "the repeat note failed"
+        );
         assert_eq!(records(&home, "a", &key), vec![good.clone()]);
         // Lies of every shape are refused before the file is touched.
-        assert!(!note(&home, "a", "nope", &good), "a key lie landed");
+        assert!(
+            !note(&home, "a", "nope", &stamp(), &good),
+            "a key lie landed"
+        );
+        assert!(
+            !note(&home, "a", &key, "nope", &good),
+            "a stamp of no shape landed"
+        );
         assert!(
             !note(
                 &home,
                 "a",
                 &key,
+                &stamp(),
                 &CacheEntry {
                     name: "../escape.cwasm".to_string(),
                     ..good.clone()
@@ -444,6 +602,7 @@ mod tests {
                 &home,
                 "a",
                 &key,
+                &stamp(),
                 &CacheEntry {
                     name: format!(
                         "{}-0123456789abcdef.cwasm",
@@ -455,7 +614,7 @@ mod tests {
             "a borrowed name landed"
         );
         assert!(
-            !note(&home, "../escape", &key, &good),
+            !note(&home, "../escape", &key, &stamp(), &good),
             "a plugin name of a path landed"
         );
         // The file is the plugin's own to core: 0600.
@@ -485,7 +644,7 @@ mod tests {
         let home = fresh_home("write-once");
         let key = code_sha();
         let good = entry_for(&key);
-        assert!(note(&home, "a", &key, &good));
+        assert!(note(&home, "a", &key, &stamp(), &good));
         let lie = CacheEntry {
             sha256: "f".repeat(64),
             ..good.clone()
@@ -500,7 +659,10 @@ mod tests {
             Note::Kept,
             "a repeat read as new"
         );
-        assert!(!note(&home, "a", &key, &lie), "the lying report landed");
+        assert!(
+            !note(&home, "a", &key, &stamp(), &lie),
+            "the lying report landed"
+        );
         assert_eq!(
             records(&home, "a", &key),
             vec![good.clone()],
@@ -519,11 +681,11 @@ mod tests {
             "a fresh entry read as the refused shape"
         );
         assert!(
-            note(&home, "a", &key, &other),
+            note(&home, "a", &key, &stamp(), &other),
             "the fresh entry note failed"
         );
         let text = read_text(&record_path(&home, "a")).expect("the record stands");
-        let entries = parse(&text).expect("the record reads");
+        let entries = parse(&text).expect("the record reads").1;
         assert_eq!(
             entries.get(&good.name),
             Some(&good),
@@ -548,7 +710,10 @@ mod tests {
         let home = fresh_home("rotate");
         let key = code_sha();
         let good = entry_for(&key);
-        assert!(note(&home, "a", &key, &good), "the honest record went");
+        assert!(
+            note(&home, "a", &key, &stamp(), &good),
+            "the honest record went"
+        );
         // A report naming another component's hash: no child of this
         // key, and it lands nowhere.
         assert!(
@@ -556,6 +721,7 @@ mod tests {
                 &home,
                 "a",
                 &key,
+                &stamp(),
                 &CacheEntry {
                     name: format!(
                         "{}-0123456789abcdef.cwasm",
@@ -575,7 +741,7 @@ mod tests {
             sha256: "d".repeat(64),
         };
         assert!(
-            note(&home, "a", &key, &fake),
+            note(&home, "a", &key, &stamp(), &fake),
             "the first word of a new name did not land"
         );
         // Step two: the honest name with a planted sha. The name's
@@ -589,9 +755,12 @@ mod tests {
             Note::Refused,
             "the planted sha read as a fresh entry"
         );
-        assert!(!note(&home, "a", &key, &plant), "the planted sha landed");
+        assert!(
+            !note(&home, "a", &key, &stamp(), &plant),
+            "the planted sha landed"
+        );
         let text = read_text(&record_path(&home, "a")).expect("the record stands");
-        let entries = parse(&text).expect("the record reads");
+        let entries = parse(&text).expect("the record reads").1;
         assert_eq!(
             entries.get(&good.name),
             Some(&good),
@@ -610,15 +779,18 @@ mod tests {
         let home = fresh_home("bound-entries");
         for i in 0..ENTRIES_MAX {
             let key = crate::sum::sha256_hex(i.to_string().as_bytes());
-            assert!(note(&home, "a", &key, &entry_for(&key)), "{i} did not land");
+            assert!(
+                note(&home, "a", &key, &stamp(), &entry_for(&key)),
+                "{i} did not land"
+            );
         }
         let last = crate::sum::sha256_hex(ENTRIES_MAX.to_string().as_bytes());
         assert!(
-            !note(&home, "a", &last, &entry_for(&last)),
+            !note(&home, "a", &last, &stamp(), &entry_for(&last)),
             "a fresh name landed past the whole bound"
         );
         let text = read_text(&record_path(&home, "a")).expect("the record stands");
-        let entries = parse(&text).expect("the record reads");
+        let entries = parse(&text).expect("the record reads").1;
         assert_eq!(entries.len(), ENTRIES_MAX, "the bound did not hold");
         // The note that found the file full took nothing with it: the
         // smallest key of the set stands as it did, and the refused
@@ -652,11 +824,14 @@ mod tests {
         let home = fresh_home("flood");
         let key = code_sha();
         let good = entry_for(&key);
-        assert!(note(&home, "a", &key, &good), "the honest record went");
+        assert!(
+            note(&home, "a", &key, &stamp(), &good),
+            "the honest record went"
+        );
         let other_key = crate::sum::sha256_hex(b"another component's bytes");
         let other = entry_for(&other_key);
         assert!(
-            note(&home, "a", &other_key, &other),
+            note(&home, "a", &other_key, &stamp(), &other),
             "the other key's record went"
         );
         // Forty fresh tags under the honest key, each sorting after
@@ -666,7 +841,7 @@ mod tests {
                 name: format!("{key}-ffff{i:012x}.cwasm"),
                 sha256: crate::sum::sha256_hex(i.to_string().as_bytes()),
             };
-            let landed = note(&home, "a", &key, &fake);
+            let landed = note(&home, "a", &key, &stamp(), &fake);
             if i < door::ENTRY_NAMES_MAX as u32 - 1 {
                 assert!(
                     landed,
@@ -677,7 +852,7 @@ mod tests {
             }
         }
         let text = read_text(&record_path(&home, "a")).expect("the record stands");
-        let entries = parse(&text).expect("the record reads");
+        let entries = parse(&text).expect("the record reads").1;
         assert_eq!(
             entries.get(&good.name),
             Some(&good),
@@ -704,12 +879,12 @@ mod tests {
             ..good.clone()
         };
         assert!(
-            !note(&home, "a", &key, &plant),
+            !note(&home, "a", &key, &stamp(), &plant),
             "the planted sha landed after the flood"
         );
         let text = read_text(&record_path(&home, "a")).expect("the record stands");
         assert_eq!(
-            parse(&text).expect("the record reads").get(&good.name),
+            parse(&text).expect("the record reads").1.get(&good.name),
             Some(&good),
             "the plant rewrote the honest record"
         );
@@ -745,8 +920,14 @@ mod tests {
             name: format!("{key}-fedcba9876543210.cwasm"),
             sha256: crate::sum::sha256_hex(b"this engine's compile"),
         };
-        assert!(note(&home, "a", &key, &old), "the old tag did not land");
-        assert!(note(&home, "a", &key, &fresh), "the new tag did not land");
+        assert!(
+            note(&home, "a", &key, &stamp(), &old),
+            "the old tag did not land"
+        );
+        assert!(
+            note(&home, "a", &key, &stamp(), &fresh),
+            "the new tag did not land"
+        );
         assert_eq!(
             records(&home, "a", &key),
             vec![old, fresh],
@@ -756,6 +937,214 @@ mod tests {
         assert!(
             records(&home, "a", &crate::sum::sha256_hex(b"another component")).is_empty(),
             "another key's names rode the ask"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A fresh pin drops the records of the other shas (J1): every
+    /// release makes new component bytes, and a record file that holds
+    /// none of them answers to a release the plugin no longer pins.
+    /// Align before the ask of the new bytes — whose sha256 is core's
+    /// own read of the pin — drops the records of every other sha, so
+    /// the file cannot fill up for good through a plugin's releases
+    /// and the fresh key lands on first use. The same align on a pin
+    /// the file still answers for moves nothing.
+    #[test]
+    fn a_fresh_pin_drops_the_records_of_the_other_shas() {
+        let home = fresh_home("prune-pin");
+        let v = stamp();
+        let one = crate::sum::sha256_hex(b"release one's bytes");
+        let two = crate::sum::sha256_hex(b"release two's bytes");
+        assert!(
+            note(&home, "a", &one, &v, &entry_for(&one)),
+            "one did not land"
+        );
+        assert!(
+            note(&home, "a", &two, &v, &entry_for(&two)),
+            "two did not land"
+        );
+        // The pin moved to bytes the file keeps nothing of: core's own
+        // sha, read at the pin. The records of the other shas go.
+        let three = crate::sum::sha256_hex(b"release three's bytes");
+        align(&home, "a", &three, &v);
+        assert!(
+            records(&home, "a", &one).is_empty() && records(&home, "a", &two).is_empty(),
+            "the stale keys stood under a pin the file keeps nothing of"
+        );
+        // The fresh key lands on first use, and the next ask carries it.
+        assert!(
+            note(&home, "a", &three, &v, &entry_for(&three)),
+            "the fresh pin's record did not land"
+        );
+        assert_eq!(records(&home, "a", &three), vec![entry_for(&three)]);
+        // Align with a pin the file does answer for drops nothing:
+        // the standing records, and the other key's beside them, stay.
+        assert!(
+            note(&home, "a", &two, &v, &entry_for(&two)),
+            "two did not land again"
+        );
+        align(&home, "a", &three, &v);
+        assert_eq!(
+            records(&home, "a", &three),
+            vec![entry_for(&three)],
+            "align moved a record of the pin it asked for"
+        );
+        assert_eq!(
+            records(&home, "a", &two),
+            vec![entry_for(&two)],
+            "a pin ask moved another standing key"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// An operator version change drops every record (J1): entries
+    /// another build wrote answer to that build's words, not this
+    /// one's. Align stamps-first: even a pin the file answers for
+    /// finds nothing standing once the stamp differs, and the next
+    /// note lands the file afresh under the new stamp. A build core
+    /// could not read (an empty stamp, the door being down anyway)
+    /// drops nothing: an unknown build is no known-different one.
+    #[test]
+    fn an_operator_version_change_drops_every_record() {
+        let home = fresh_home("prune-stamp");
+        let (v1, v2) = (stamp(), other_stamp());
+        let key = code_sha();
+        let other_key = crate::sum::sha256_hex(b"another component's bytes");
+        assert!(
+            note(&home, "a", &key, &v1, &entry_for(&key)),
+            "one did not land"
+        );
+        assert!(
+            note(&home, "a", &other_key, &v1, &entry_for(&other_key)),
+            "the other key did not land"
+        );
+        // The stamp decides before the pin: even asking a sha the file
+        // keeps under the old stamp, the whole file goes with it.
+        align(&home, "a", &key, &v2);
+        assert!(
+            records(&home, "a", &key).is_empty() && records(&home, "a", &other_key).is_empty(),
+            "another build's records stood under this build's stamp"
+        );
+        // The build lands afresh from the next word.
+        assert!(
+            note(&home, "a", &key, &v2, &entry_for(&key)),
+            "the new build's record did not land"
+        );
+        assert_eq!(records(&home, "a", &key), vec![entry_for(&key)]);
+        // A build core cannot read is no known-different build: align
+        // keeps what stands. (The door is down whenever the program is
+        // not there, so no ask of this moment carries anything anyway.)
+        align(&home, "a", &key, "");
+        assert_eq!(
+            records(&home, "a", &key),
+            vec![entry_for(&key)],
+            "an unread build was taken for a different one"
+        );
+        // The note's own half of the same rule: a note of another
+        // build starts the file fresh with its word, and the records
+        // of the other stamp do not stand beside it.
+        assert!(
+            note(&home, "a", &other_key, &v1, &entry_for(&other_key)),
+            "the other build's note did not land"
+        );
+        assert!(
+            records(&home, "a", &key).is_empty(),
+            "a note of another build left its records standing"
+        );
+        assert_eq!(records(&home, "a", &other_key), vec![entry_for(&other_key)]);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A forged report evicts no standing record within one version
+    /// and pin (J1, holding H1 closed under the new pruning): align
+    /// prunes only on the two facts core reads itself, and a flood of
+    /// fresh names and a planted sha leave it all unmoved. The flood
+    /// lands its names to the cap of its key, the plant is refused by
+    /// write-once, align on the honest pin drops nothing — and after
+    /// the flood the honest record still answers the ask beside the
+    /// names that landed.
+    #[test]
+    fn a_forged_report_moves_no_standing_record_within_one_stamp_and_pin() {
+        let home = fresh_home("prune-flood");
+        let v = stamp();
+        let key = code_sha();
+        let good = entry_for(&key);
+        assert!(note(&home, "a", &key, &v, &good), "the honest record went");
+        // Thirty fresh tags under the honest key, then a planted sha
+        // for the honest name: the bounds of refusal hold, and the
+        // standing name keeps its sha (the shape of the flood law).
+        for i in 0..30u32 {
+            let fake = CacheEntry {
+                name: format!("{key}-eeee{i:012x}.cwasm"),
+                sha256: crate::sum::sha256_hex(i.to_string().as_bytes()),
+            };
+            let landed = note(&home, "a", &key, &v, &fake);
+            if i < door::ENTRY_NAMES_MAX as u32 - 1 {
+                assert!(landed, "a fresh name within the cap was refused: {i}");
+            } else {
+                assert!(!landed, "a fresh name landed past the cap: {i}");
+            }
+        }
+        let plant = CacheEntry {
+            sha256: "e".repeat(64),
+            ..good.clone()
+        };
+        assert!(
+            !note(&home, "a", &key, &v, &plant),
+            "the planted sha landed"
+        );
+        // The align of the honest pin's own ask: nothing core knows has
+        // moved, so nothing core holds does.
+        align(&home, "a", &key, &v);
+        let carried = records(&home, "a", &key);
+        assert!(
+            carried.contains(&good),
+            "the flood moved the honest record from the ask"
+        );
+        assert_eq!(
+            carried.len(),
+            door::ENTRY_NAMES_MAX,
+            "align pruned within one stamp and pin, or the cap did not hold"
+        );
+        // And the plant stays refused after the align: write-once holds
+        // within one stamp and pin.
+        assert!(
+            !note(&home, "a", &key, &v, &plant),
+            "the planted sha landed after the align"
+        );
+        let text = read_text(&record_path(&home, "a")).expect("the record stands");
+        assert_eq!(
+            parse(&text).expect("the record reads").1.get(&good.name),
+            Some(&good),
+            "the plant rewrote the honest record after the align"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The stamp of the installed program is what core reads: the file
+    /// in the home's `libexec`, byte for byte — the bytes the operator
+    /// runs are the bytes the stamp answers to, and a replaced program
+    /// stamps differently. The stamp is never the door's word: the
+    /// operator that answers asks could say any version of itself.
+    #[test]
+    fn the_operator_stamp_is_core_read_of_the_installed_program() {
+        let home = fresh_home("stamp");
+        // No program: no stamp, and the door is down anyway.
+        assert_eq!(operator_stamp(&home), None);
+        let dir = home.join("libexec");
+        fs::create_dir_all(&dir).expect("the libexec of the test's home");
+        let program = dir.join(OPERATOR_PROGRAM);
+        fs::write(&program, b"the first build").expect("the program stands");
+        let first = operator_stamp(&home).expect("the stamp of the standing program");
+        assert_eq!(first, crate::sum::sha256_hex(b"the first build"));
+        // The same bytes answer the same stamp; a replaced build does
+        // not — and it is the bytes, not the door's word, that decide.
+        assert_eq!(operator_stamp(&home), Some(first.clone()));
+        fs::write(&program, b"the second build").expect("the build is replaced");
+        assert_ne!(
+            operator_stamp(&home),
+            Some(first),
+            "a replaced build stamped the same as the old"
         );
         let _ = fs::remove_dir_all(&home);
     }

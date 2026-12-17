@@ -518,6 +518,11 @@ pub fn poll_the_gate_with(
             skipped,
         };
     }
+    // The operator's build as core reads the installed program, once
+    // for the poll: the stamp of the record file and the fact the
+    // records are pruned on. Read once, so every ask of one tick
+    // stamps alike.
+    let operator = cache::operator_stamp(home).unwrap_or_default();
     // A lifted issue goes by without the door being asked at all, which
     // is how the lift always works, with the operator down or not.
     let start_issues: Vec<u64> = starts.iter().map(|(_, n)| *n).collect();
@@ -563,6 +568,7 @@ pub fn poll_the_gate_with(
                                 left,
                                 clock,
                                 component_max,
+                                operator: &operator,
                             },
                         )
                     };
@@ -830,6 +836,12 @@ struct AskOf<'a> {
     clock: &'a dyn Fn() -> Duration,
     /// The door's component cap, as the instance's setting gives it.
     component_max: usize,
+    /// The operator's build as core read it from the installed program
+    /// ([`cache::operator_stamp`]): the stamp of the record file and
+    /// the fact the records are pruned on, read once for the poll.
+    /// Empty when the program is not there or does not read — the door
+    /// is down whenever it is not, so no ask rides on that word.
+    operator: &'a str,
 }
 
 /// The one ask of the door for one issue on one gated plugin: the plugin's
@@ -855,6 +867,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         left,
         clock,
         component_max,
+        operator,
     } = a;
     let Some(sock) = sock else {
         return Gated::Unavailable(NoAnswer::Down);
@@ -1010,6 +1023,13 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     // has never stored carries nothing, compiles, and its answer
     // reports the new record.
     if let Some(key) = &code_key_of {
+        // The records are brought to what core knows of its own before
+        // the ask goes out (J1): the stamp of the installed operator,
+        // and this pin's own bytes as core read them — never a word an
+        // operator reported. A file of another build, or one that
+        // keeps nothing of the pinned bytes, answers no ask: its
+        // records go, and the fresh key lands on first use.
+        cache::align(home, &pin.name, key, operator);
         a.cache = cache::records(home, &pin.name, key);
     }
     // The ask's own time, and never more than the time the poll has
@@ -1042,7 +1062,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
             .and_then(|r| r.entry.clone())
             .or(reported);
         if let Some(entry) = entry {
-            let _ = cache::note(home, &pin.name, key, &entry);
+            let _ = cache::note(home, &pin.name, key, operator, &entry);
         }
     }
     // The ask is over: the channel ends with it, however quiet the door
