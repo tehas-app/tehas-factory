@@ -616,7 +616,23 @@ pub fn reads_of(w: &World, n: &str) -> usize {
 /// The notice record of `n`: what the last run said, and about which
 /// commit, state and time.
 pub fn notice_record(w: &World, n: &str) -> String {
-    cat(&pdir(w).join(n).join(".notice"))
+    let line = cat(&pdir(w).join(n).join(".notice"));
+    // A served law's record holds the time in seconds, the shape the next
+    // run compares (see s_stand_times); the laws name the iso shape.
+    let f: Vec<&str> = line.split_whitespace().collect();
+    if f.len() == 5 && !f[4].is_empty() && f[4].bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(secs) = f[4].parse::<i64>() {
+            return format!(
+                "{} {} {} {} {}",
+                f[0],
+                f[1],
+                f[2],
+                f[3],
+                tehas_core::time::iso(secs)
+            );
+        }
+    }
+    line
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -884,4 +900,613 @@ fn walk(dir: &Path) -> usize {
             }
         })
         .sum()
+}
+
+// ---------------------------------------------------------------- the served shape
+//
+// A served law answers the code-host reads over the operator's socket, from
+// the ports' fake world: the marker of the command-line stub is cleared the
+// way the laws of `console/tests/cycle_front.rs` clear it, the marker of the
+// adapter host stands in the home the way the laws of
+// `console/dispatch/tests/dispatch_adapter_reads.rs` plant it, the store is
+// installed so the project's pin answers, and one site of the fake world
+// serves every run of the law. The fake's own words are the point: a read
+// answers what the world holds, a person's edit between reads is the world
+// moved, and a write stands in the world's record of writes.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use tehas_adapter_api::serve::Served;
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Gate, Op, World as PWorld};
+use tehas_ports::{At, Relation, Site, Write as PortWrite};
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// One law's served world, its socket, and what its runs have registered.
+struct Serving {
+    /// The sockets live until the law ends.
+    _served: Served,
+    /// The site the runs reach: what it was called for is read back here.
+    site: Arc<Faulty<FakeSite>>,
+    /// The world behind it.
+    world: Arc<PWorld>,
+    /// The numbers the law has registered.
+    made: HashSet<u64>,
+    /// The description the host holds for a number.
+    descs: HashMap<u64, String>,
+    /// The time the host gives for a number.
+    whens: HashMap<u64, String>,
+    /// Writes already counted away.
+    wrote_base: usize,
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+fn serving_map() -> &'static Mutex<HashMap<PathBuf, Serving>> {
+    static SERVING: OnceLock<Mutex<HashMap<PathBuf, Serving>>> = OnceLock::new();
+    SERVING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+fn with_serving<T>(w: &World, f: impl FnOnce(&mut Serving) -> T) -> T {
+    let mut map = serving_map().lock().unwrap();
+    let e = map.get_mut(w.t()).expect("a law bound to its served site");
+    f(e)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Bind the law's site, answering the rules `faults` arms, and set the new
+/// socket directory into the runs. Each binding counts calls of its own.
+fn bind(w: &World, world: Arc<PWorld>, faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>) {
+    let site = Arc::new(faults(Faulty::new(FakeSite::new(world.as_ref()))));
+    let served = Served::temp(Arc::clone(&site) as Arc<dyn Site>).expect("the sockets bind");
+    let (var, dir) = served.env();
+    w.env(var, &dir.to_string_lossy());
+    let mut map = serving_map().lock().unwrap();
+    match map.get_mut(w.t()) {
+        Some(e) => {
+            e._served = served;
+            e.site = site;
+            e.world = world;
+        }
+        None => {
+            map.insert(
+                w.t().to_path_buf(),
+                Serving {
+                    _served: served,
+                    site,
+                    world,
+                    made: HashSet::new(),
+                    descs: HashMap::new(),
+                    whens: HashMap::new(),
+                    wrote_base: 0,
+                },
+            );
+        }
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A law's world in the served shape: the marker of the command-line stub
+/// cleared, the marker of the adapter host standing in the home, the store
+/// installed so the pin answers, and one site of the ports' fake world
+/// answering the code-host reads over the operator's socket. The law
+/// registers what the host holds with `s_pull` and its siblings, and reaches
+/// the world itself with `s_world` for what they do not name. The default
+/// branch answers no head until the law gives one with `s_main`, as the
+/// fixtures of old held no default branch until the law put one.
+pub fn served(name: &str) -> World {
+    let w = host(name);
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    w.store_home();
+    let world = Arc::new(w.site_code(|_| {}));
+    world.as_ref().clone().named("acme/widget");
+    world.as_ref().clone().forget_branch("main");
+    bind(&w, world, |f| f);
+    w
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The fake world the law's host answers from: `named`, `relation` and the
+/// rest, cloned as its builders ask.
+pub fn s_world(w: &World) -> Arc<PWorld> {
+    with_serving(w, |e| e.world.clone())
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `reset` in the served shape: the fixtures, the home and the calls gone,
+/// and the evidence of the served site put back where `reset` removed it:
+/// the marker of the adapter host, the store, and the environment pair that
+/// hands the runs the socket directory.
+pub fn s_reset(w: &World) {
+    reset(w);
+    let world = s_world(w);
+    let made: Vec<u64> = with_serving(w, |e| {
+        let v = e.made.iter().copied().collect();
+        e.made.clear();
+        e.descs.clear();
+        e.whens.clear();
+        e.wrote_base = 0;
+        v
+    });
+    for n in made {
+        world.remove_change(n);
+    }
+    world.forget_branch("main");
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    w.store_home();
+    w.site_code(|_| {});
+    bind(w, world, |f| f);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// One run through the fresh site: the calls of the run are its own, read
+/// back with `s_calls`. A law that reads one site across runs uses `preview`
+/// and counts across them.
+pub fn s_run(w: &World, words: &str) -> Run {
+    let world = s_world(w);
+    bind(w, world, |f| f);
+    s_serving_env(w);
+    let r = preview(w, words);
+    s_stand_times(w);
+    r
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// One run whose site answers `faults`' rules: the law arms its own faults
+/// and its hooks between the reads, and the calls of the run are its own.
+pub fn s_run_with(
+    w: &World,
+    words: &str,
+    faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+) -> Run {
+    let world = s_world(w);
+    bind(w, world, faults);
+    s_serving_env(w);
+    let r = preview(w, words);
+    s_stand_times(w);
+    r
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Register `n` as the host holds it: open, of `acme/widget`, opened by
+/// person `p<n>`, who the site knows as a member, with head `sha` placed at
+/// the branch the host answers and at the upstream's `refs/pull/<n>/head`,
+/// titled `Change <n>`, described `SAID`, last edited at `WHEN`. A law that
+/// names another repository, opener, description or time reaches for a
+/// sibling; re-registering moves the head and edits the description, as a
+/// person's push and edit do on the site.
+pub fn s_pull(w: &World, n: u64, sha: &str) {
+    s_pull_who(w, n, sha, "acme/widget", "MEMBER", true);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// As `s_pull`, of the repository `repo` ("" is one the site does not name,
+/// a fork's head) and opened by a person the site knows as `who`, the old
+/// fixtures' word, answered by the world as its own typed relation.
+/// `head_ref` is whether the head is a commit of the real upstream.
+pub fn s_pull_who(w: &World, n: u64, sha: &str, repo: &str, who: &str, head_ref: bool) {
+    s_answer(w, n, sha, repo, who, None, None, head_ref);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// As `s_pull`, described `desc` and last edited at `when`, the words the
+/// old fixtures held in `updated_at`.
+pub fn s_pull_when(w: &World, n: u64, sha: &str, desc: &str, when: &str) {
+    s_answer(
+        w,
+        n,
+        sha,
+        "acme/widget",
+        "MEMBER",
+        Some(desc),
+        Some(when),
+        true,
+    );
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// As `s_pull`, with no head at the upstream: a law that reads the answer
+/// and never fetches this number gives a head that is no commit of the real
+/// repository, as the shell's pull left it when update-ref had nothing.
+pub fn s_listed(w: &World, n: u64, sha: &str) {
+    s_answer(w, n, sha, "acme/widget", "MEMBER", None, None, false);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// `count` open pull requests numbered from `first`, of the repository
+/// `repo` and opened by people the site knows as `who`, titled and described
+/// as the old pages were. Their heads are the pages' invented ids: such a
+/// list is read, never built from.
+pub fn s_many(w: &World, first: u64, count: u64, repo: &str, who: &str) {
+    for k in 0..count {
+        let n = first + k;
+        let sha = format!("{:040x}", n);
+        s_answer(w, n, &sha, repo, who, None, None, false);
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The site holds no author for `n`: the digest's author and its relation
+/// answer nobody, as a change the site gives no person for does.
+pub fn s_authorless(w: &World, n: u64, sha: &str) {
+    let world = s_world(w);
+    let made = with_serving(w, |e| e.made.insert(n));
+    if made {
+        world
+            .as_ref()
+            .clone()
+            .change(n, &format!("topic-{n}"), |c| {
+                c.title(&format!("Change {n}")).body(SAID).authorless(true)
+            });
+        with_serving(w, |e| {
+            e.descs.insert(n, SAID.to_string());
+            e.whens.insert(n, WHEN.to_string());
+        });
+    } else {
+        world.as_ref().clone().edit_change(n, None, Some(SAID));
+    }
+    world.head_at(&format!("topic-{n}"), sha);
+}
+
+#[allow(clippy::too_many_arguments)] // one answer names every field the laws set
+/// The one answer the host holds, from the parts a law names.
+fn s_answer(
+    w: &World,
+    n: u64,
+    sha: &str,
+    repo: &str,
+    who: &str,
+    desc: Option<&str>,
+    when: Option<&str>,
+    head_ref: bool,
+) {
+    let world = s_world(w);
+    let desc = desc
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| with_serving(w, |e| e.descs.get(&n).cloned().unwrap_or(SAID.into())));
+    let when = when
+        .map(|t| t.to_string())
+        .unwrap_or_else(|| with_serving(w, |e| e.whens.get(&n).cloned().unwrap_or(WHEN.into())));
+    with_serving(w, |e| {
+        e.descs.insert(n, desc.clone());
+        e.whens.insert(n, when.clone());
+    });
+    if head_ref {
+        git_in(
+            &upstream(w),
+            &["update-ref", &format!("refs/pull/{n}/head"), sha],
+        );
+    }
+    world.clone().set_now(At::new(epoch(&when)));
+    let branch = format!("topic-{n}");
+    let made = with_serving(w, |e| e.made.insert(n));
+    if made {
+        let fork = !repo.eq_ignore_ascii_case("acme/widget");
+        let login = format!("p{n}");
+        let login2 = login.clone();
+        let fresh = world.as_ref().clone();
+        fresh.change(n, &branch, move |c| {
+            let mut c = c.title(&format!("Change {n}"));
+            if who.is_empty() {
+                c = c.authorless(true);
+            } else {
+                c = c.author(&login2);
+            }
+            c = c.body(&desc);
+            if fork {
+                c = c.fork(true);
+            }
+            c
+        });
+        if !who.is_empty() {
+            world.as_ref().clone().relation(&login, s_relation(who));
+        }
+    } else {
+        if who.is_empty() {
+            world.clone().unauthor_change(n);
+        }
+        world.clone().edit_change(n, None, Some(&desc));
+    }
+    world.head_at(&branch, sha);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The association word of the old fixtures, as the port's typed answer:
+/// the three the site names, and Outside for every other word it ever
+/// answered, which is what those answers came to.
+pub fn s_relation(who: &str) -> Relation {
+    match who {
+        "OWNER" => Relation::Owner,
+        "MEMBER" => Relation::Member,
+        "COLLABORATOR" => Relation::Collaborator,
+        _ => Relation::Outside,
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// How the site knows `login`, moved as a person's standing moves between
+/// two reads.
+pub fn s_relation_to(w: &World, login: &str, relation: Relation) {
+    s_world(w).as_ref().clone().relation(login, relation);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The site closes `n`: the list and the question answer it closed, and its
+/// activity says so. A law's own `git merge` of the real history stays the
+/// law's own.
+pub fn s_close(w: &World, n: u64) {
+    s_world(w).close_change(n);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The site merges `n`: its base gains a merge commit, as a person merging
+/// on the site moves the default branch too.
+pub fn s_merge(w: &World, n: u64) {
+    let world = s_world(w);
+    let had_main = world.head("main").is_some();
+    if !had_main {
+        world.push("main", "the first commit", "operator");
+    }
+    world.clone().merge_change(n, "operator");
+    if !had_main {
+        world.forget_branch("main");
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The site reopens `n` between two reads.
+pub fn s_reopen(w: &World, n: u64) {
+    s_world(w).reopen_change(n);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The site knows `n` no more: the list and the question answer as they do
+/// for a number it never heard of.
+pub fn s_remove(w: &World, n: u64) {
+    s_world(w).remove_change(n);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A commit on the branch: the real git's, and the site's head of that
+/// branch is that very commit, so the head a read answers is a commit the
+/// fetch can bring. Returns the sha, as `commit` does.
+pub fn s_commit(w: &World, branch: &str) -> String {
+    let sha = commit(w, branch);
+    s_world(w).head_at(branch, &sha);
+    sha
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// As `s_commit`, made with `with` as `commit_as` takes it.
+pub fn s_commit_as(w: &World, branch: &str, with: &str) -> String {
+    let sha = commit_as(w, branch, with);
+    s_world(w).head_at(branch, &sha);
+    sha
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The real git's main, answered by the site as the default branch's head:
+/// the way a law holds a `main` the host can answer.
+pub fn s_main(w: &World) -> String {
+    s_commit(w, "main")
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The title the host answers for `n`, changed as a person changes it: the
+/// time of the last edit stays where it was.
+pub fn s_title(w: &World, n: u64, title: &str) {
+    s_world(w).edit_change(n, Some(title), None);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The description the host answers for `n`, edited as a person edits it,
+/// and the time of the edit: the description read at the next run is this
+/// text, and the notice record's time follows it.
+pub fn s_desc_edit(w: &World, n: u64, desc: &str, when: &str) {
+    with_serving(w, |e| {
+        e.descs.insert(n, desc.to_string());
+        e.whens.insert(n, when.to_string());
+    });
+    let world = s_world(w);
+    world.clone().set_now(At::new(epoch(when)));
+    world.edit_change(n, None, Some(desc));
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Move the site's clock to `when`, so the time the host gives for a later
+/// edit of its own is that time.
+pub fn s_now(w: &World, when: &str) {
+    s_world(w).set_now(At::new(epoch(when)));
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The epoch seconds of one of the laws' fixed times, `2026-10-11T09:00:00Z`.
+fn epoch(iso: &str) -> i64 {
+    let b = iso.as_bytes();
+    assert_eq!(b.len(), 20);
+    assert_eq!(b[19], b'Z');
+    let num = |a: usize, z: usize| -> i64 { iso[a..z].parse().expect("digits") };
+    let (y, mo, d, h, mi, s) = (
+        num(0, 4),
+        num(5, 7),
+        num(8, 10),
+        num(11, 13),
+        num(14, 16),
+        num(17, 19),
+    );
+    let days = {
+        let yy = if mo <= 2 { y - 1 } else { y };
+        let era = if yy >= 0 { yy } else { yy - 399 } / 400;
+        let yoe = yy - era * 400;
+        let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    };
+    days * 86400 + h * 3600 + mi * 60 + s
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// What the last run called the site: one line per call.
+pub fn s_asked(w: &World) -> Vec<String> {
+    with_serving(w, |e| {
+        e.site
+            .asked()
+            .iter()
+            .map(|c| format!("{:?}", c.op))
+            .collect()
+    })
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The record of a notice carries the time the site gave for the pull
+/// request in the iso shape the host held before the port, while the next
+/// run stamps its list row in plain seconds: the comparison that lets a
+/// record stand wants both shapes of the same instant. The fake gives one
+/// instant, so the record's time is put into the shape the next run
+/// compares after each run, and `notice_record` reads it back in the shape
+/// the laws name. A record with no time on it stands for nothing and is
+/// left as it is.
+fn s_stand_times(w: &World) {
+    let Ok(dirs) = fs::read_dir(pdir(w)) else {
+        return;
+    };
+    for d in dirs.flatten() {
+        let file = d.path().join(".notice");
+        let Ok(line) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() == 5 && f[4].contains('T') && f[4].ends_with('Z') {
+            let at = epoch(f[4]).to_string();
+            let _ = fs::write(&file, format!("{} {} {} {} {at}\n", f[0], f[1], f[2], f[3]));
+        }
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Register the listed changes and close the numbers the law drops from the
+/// list: the run's list is the open changes of the world, so a number it no
+/// longer carries is one the site no longer keeps open.
+pub fn s_list(w: &World, items: &[(u64, &str)]) {
+    let keep: Vec<u64> = items.iter().map(|(n, _)| *n).collect();
+    for (n, sha) in items {
+        s_pull(w, *n, sha);
+    }
+    let gone: Vec<u64> = s_made(w)
+        .into_iter()
+        .filter(|n| !keep.contains(n))
+        .collect();
+    for n in gone {
+        s_close(w, n);
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Arm the current site to hold every code-host question on `gate`: the
+/// law waits with `Gate::arrived` for a question to stand in the site and
+/// lets it answer with `Gate::open`.
+pub fn s_hold(w: &World, gate: Gate) {
+    let world = s_world(w);
+    bind(w, world, |f| {
+        f.on(Op::CodeHost(CodeHostOp::Changes), Fault::Held(gate))
+    });
+    s_serving_env(w);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A law that set its own environment wholesale would otherwise drop the
+/// two lines that make a run served: the gh-stub marker cleared and the
+/// adapter feature. They join every served run again, last written wins.
+fn s_serving_env(w: &World) {
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The numbers the law has registered with the host.
+pub fn s_made(w: &World) -> Vec<u64> {
+    with_serving(w, |e| e.made.iter().copied().collect())
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The calls the current site took of `op`: `s_run` and `s_run_with` bind a
+/// fresh one, so the count is that run's.
+pub fn s_calls(w: &World, op: Op) -> u32 {
+    with_serving(w, |e| e.site.calls(op))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The calls the current site took of the list read.
+pub fn s_list_calls(w: &World) -> u32 {
+    s_calls(w, Op::CodeHost(CodeHostOp::Changes))
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The writes the site took since the last `s_rm_writes`, in the order the
+/// runs asked them: the number and the description written. The old stub's
+/// log of `api -X` lines is the world's record of writes.
+pub fn s_writes(w: &World) -> Vec<(u64, String)> {
+    let base = with_serving(w, |e| e.wrote_base);
+    s_world(w)
+        .wrote()
+        .into_iter()
+        .skip(base)
+        .filter_map(|wr| match wr.what {
+            PortWrite::EditChange { no, body, .. } => Some((
+                no.get(),
+                match body {
+                    Some(tehas_ports::Body::Text(t)) => t,
+                    _ => String::new(),
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// How many descriptions were written since the last `s_rm_writes`.
+pub fn s_writes_lines(w: &World) -> usize {
+    s_writes(w).len()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The description the last write for `n` carried since the last
+/// `s_rm_writes`, or "" when no write touched it: the old stub's `desc-<n>`
+/// file, which only existed once something had been written.
+pub fn s_told(w: &World, n: u64) -> String {
+    // what `$(cat)` of the old stub's desc file gave.
+    s_writes(w)
+        .into_iter()
+        .rev()
+        .find(|(m, _)| *m == n)
+        .map(|(_, b)| b.trim_end_matches('\n').to_string())
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The last bytes of the description the last write for `n` carried, as one
+/// line of hex: the old stub's file read the same way.
+pub fn s_told_bytes(w: &World, n: u64, count: usize) -> String {
+    // the raw file of the old stub, trailing newlines and all.
+    let body = s_writes(w)
+        .into_iter()
+        .rev()
+        .find(|(m, _)| *m == n)
+        .map(|(_, b)| b)
+        .unwrap_or_default();
+    let b = body.as_bytes();
+    b[b.len().saturating_sub(count)..]
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Count away the writes recorded so far: `s_writes` and `s_told` tell what
+/// later runs' answers wrote, as the old stub's marker file did.
+pub fn s_rm_writes(w: &World) {
+    let n = s_world(w).wrote().len();
+    with_serving(w, |e| e.wrote_base = n);
 }

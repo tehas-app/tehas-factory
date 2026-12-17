@@ -750,6 +750,21 @@ impl World {
         self.site.on.set(true);
     }
 
+    /// The answers of the code host, beside those of `site_issue`: the law
+    /// registers its changes, facts and branches on the ports' fake world
+    /// with `answers` and gets that world back to read its record of
+    /// writes from. The evidence of the installed adapter host is planted
+    /// as `site_issue` plants it. What the world answers only reaches a
+    /// run once the law binds a site of it over the operator's socket, as
+    /// the preview layer does: registering answers arms nothing.
+    pub fn site_code(&self, answers: impl FnOnce(&FakeWorld)) -> FakeWorld {
+        let world = self.site.world.clone();
+        answers(&world);
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        world
+    }
+
     /// A variable of every later run, reset() or not (T_ENV_ALWAYS+=).
     pub fn env_always(&self, k: &str, v: &str) {
         self.always.borrow_mut().push((k.into(), v.into()));
