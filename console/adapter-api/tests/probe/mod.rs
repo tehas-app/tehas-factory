@@ -690,6 +690,11 @@ pub struct Host {
 /// one that calls none) beside the factory's own account id it brought.
 pub type Entered = Arc<Mutex<Vec<(Option<String>, Option<std::num::NonZeroU64>)>>>;
 
+/// A sink's request through the probe's store reads its answer whole, as
+/// the fake's does; the sink laws that want the streaming path drive the
+/// real gate instead.
+impl tehas_adapter_api::shim::Sinks for Host {}
+
 /// The store's data holds the files the shim gives a write call.
 impl Given for Host {
     fn files(&mut self) -> &mut Files {

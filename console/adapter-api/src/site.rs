@@ -35,7 +35,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
+use crate::caller::{Connection, Down, End, StreamBound, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
 use crate::lend::{handle_item, links_item, Book};
 use crate::sockets::{self, Port, Socket};
@@ -246,7 +246,8 @@ impl SiteView {
     /// step. A host that does not answer the new connection is
     /// unreachable, and the call was never sent. `max_bytes` is the
     /// stream limit of a streaming method, held by the caller as well as
-    /// asked of the host.
+    /// asked of the host; `into`, where given, is the stream's own
+    /// writer: its bytes pass on as they come, not gathered here.
     /// `resolved` is the lender's answer for this call, asked by the
     /// caller before it took the lock: `over` never asks the lender, so
     /// no slow answer holds the connection.
@@ -256,7 +257,7 @@ impl SiteView {
         port: Port,
         method: &str,
         args: Vec<(String, Wire)>,
-        max_bytes: Option<u64>,
+        bound: Option<StreamBound<'_>>,
         resolved: Vec<(String, Vec<IpAddr>)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         self.ready(link)?;
@@ -315,7 +316,7 @@ impl SiteView {
             args,
             (self.until, self.until),
             &mut renew,
-            max_bytes,
+            bound,
         );
         // Stamped when the answer ends, not before the call: a long call
         // must not leave the link looking idle to the call after it.
@@ -896,7 +897,7 @@ impl Remote {
         held: bool,
         method: &str,
         mut entries: Vec<(String, Wire)>,
-        max_bytes: Option<u64>,
+        bound: Option<StreamBound<'_>>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         let links = self.view.links_for(self.port)?;
         let resolved = self.view.stamp_resolved();
@@ -932,7 +933,7 @@ impl Remote {
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
         entries.extend(links.map(|l| ("links".to_string(), l)));
         self.view
-            .over(&mut link, self.port, method, entries, max_bytes, resolved)
+            .over(&mut link, self.port, method, entries, bound, resolved)
     }
 
     /// The pin before a write or a push remote, as the shim and the native
@@ -1041,12 +1042,15 @@ impl Remote {
         }
     }
 
-    /// A method that writes a stream into `into`: the stream's bytes come
-    /// as `chunk` frames (10.2), and the end carries the method's own
-    /// answer. `limit` is the method's own bound on the stream: the
-    /// caller holds the gathered bytes to it as well, so a host that
-    /// streams past the call's limit is answered too large, never
-    /// gathered on without end.
+    /// A method that writes a stream into `into`: the bytes of each
+    /// `chunk` frame go through `into` as the frame is read (10.2,
+    /// tehas-app/tehas-factory#5174), and the end carries the method's
+    /// own answer. Nothing of the file stands here between the two: a
+    /// read cut short, by the limit or by a fault, leaves its bytes
+    /// written and answers so. `limit` is the method's own bound on the
+    /// stream: the caller holds the written bytes to it as well, so a
+    /// host that streams past the call's limit is cut there, never
+    /// written on without end.
     fn sink<A: Serialize>(
         &self,
         method: &str,
@@ -1055,14 +1059,12 @@ impl Remote {
         into: &mut dyn std::io::Write,
     ) -> p::Did {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, bytes) =
-            self.raw(false, method, vec![("args".to_string(), args)], Some(limit))?;
+        let bound = StreamBound {
+            max_bytes: limit,
+            into: Some(into),
+        };
+        let (item, _) = self.raw(false, method, vec![("args".to_string(), args)], Some(bound))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
-        into.write_all(&bytes)
-            .map_err(|_| p::Outcome::Unavailable {
-                why: p::Passing::Broken,
-                sent: p::Sent::Maybe,
-            })?;
         did
     }
 
@@ -1472,8 +1474,19 @@ impl p::CodeHost for Remote {
         self.got("branch", &(name,))
     }
     fn file(&mut self, path: &p::RepoPath, at: &p::Rev, limit: u64) -> p::Got<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.sink("file", &(path, at, limit), limit, &mut bytes)?;
+        // The file is the ports' own value, not a sink's stream: it is
+        // gathered, and a host that streams past the limit is answered
+        // the ports' too large with nothing taken.
+        let args =
+            encode(&(path, at, limit)).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let bound = StreamBound {
+            max_bytes: limit,
+            into: None,
+        };
+        let (item, bytes) =
+            self.raw(false, "file", vec![("args".to_string(), args)], Some(bound))?;
+        let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        did?;
         Ok(bytes)
     }
     fn changes(

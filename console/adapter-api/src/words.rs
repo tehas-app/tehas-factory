@@ -207,6 +207,13 @@ pub trait Keys {
     /// Whether `bytes` hold a secret the host keeps, the factory's
     /// tokens the keys gave among them.
     fn secret_in(&self, bytes: &[u8]) -> bool;
+    /// The length of the longest secret `secret_in` answers true for, so
+    /// a stream checker knows how many bytes to hold back at its tail:
+    /// a secret of this length may begin that far before it is read.
+    /// Zero when the keys keep none.
+    fn longest_secret(&self) -> usize {
+        0
+    }
     /// What core sent with the port call in flight beside its token.
     fn stamp(&self) -> Stamp {
         Stamp::default()
