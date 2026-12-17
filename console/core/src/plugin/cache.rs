@@ -17,10 +17,16 @@
 //! replaces or removes a name that stands: the rotation of names that
 //! would make room for a planted entry is refused at both ends, here
 //! and at the door, where a report must name the very bytes of the ask
-//! that produced it. The same engine and config compile the same bytes
-//! to the same entry, so an honest recompile reproduces the recorded
-//! sha256; a report of another one is the shape of tampering, and it
-//! loses nothing core holds.
+//! that produced it. The bounds of the record are kept by refusal,
+//! never by eviction: the file holds at most [`ENTRIES_MAX`] entries
+//! and one component's key at most [`door::ENTRY_NAMES_MAX`] names,
+//! one per engine build kept, and a fresh name past either is refused
+//! and said on the log — the shape of a flood aimed at the records
+//! that stand, answered as the plant is: nothing core holds moves. The
+//! same engine and config compile the same bytes to the same entry, so
+//! an honest recompile reproduces the recorded sha256; a report of
+//! another one is the shape of tampering, and it loses nothing core
+//! holds.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,10 +45,9 @@ pub const RECORD_FILE: &str = "cache.json";
 /// record at all rather than being read whole.
 pub const RECORD_MAX: usize = 64 << 10;
 
-/// The most entries one record file may hold. A plugin recompiles the
-/// entry of the oldest key when its thirty-third arrives; the cache is
-/// an answer of time, never of space, and a missed record costs a
-/// compile, not an ask.
+/// The most entries one record file may hold. Past it a fresh name is
+/// refused and said on the log: no report evicts a name that stands,
+/// and a full record costs the refused bytes a compile, never an ask.
 pub const ENTRIES_MAX: usize = 32;
 
 /// The file as it is written: one record per entry name, the name its
@@ -188,8 +193,11 @@ pub fn decide(held: Option<&CacheEntry>, entry: &CacheEntry) -> Note {
 /// bytes, so the next ask of them carries its record: read the file,
 /// set this entry unless a record of this name already stands with
 /// another sha256 (then the note is refused, kept as it is, and said
-/// on the log — H5's write-once), hold the whole to [`ENTRIES_MAX`]
-/// (the oldest key going first, the smallest key of the set), and
+/// on the log — H5's write-once), let a name that does not stand yet
+/// land only while the file holds fewer than [`ENTRIES_MAX`] entries
+/// and this key fewer than [`door::ENTRY_NAMES_MAX`] names (past
+/// either the fresh name is refused and said on the log: the bounds
+/// hold by refusal, and no report evicts a name that stands), and
 /// rename the new file into place. The record is a cache of a cache: a
 /// write that cannot happen is a missed record, never a failed ask, so
 /// this answers whether the file stands with the report it was given,
@@ -207,24 +215,42 @@ pub fn note(home: &Path, plugin: &str, code_sha256: &str, entry: &CacheEntry) ->
     let mut entries = read_text(&path)
         .and_then(|text| parse(&text))
         .unwrap_or_default();
-    if decide(entries.get(&entry.name), entry) == Note::Refused {
-        eprintln!(
-            "tehas: a report named {} with another sha256 than the one core keeps; the record stands as it was",
-            entry.name
-        );
-        return false;
+    match decide(entries.get(&entry.name), entry) {
+        Note::Refused => {
+            eprintln!(
+                "tehas: a report named {} with another sha256 than the one core keeps; the record stands as it was",
+                entry.name
+            );
+            return false;
+        }
+        Note::Stored => {
+            // A name core has never been told. It lands whole beside
+            // the names that stand, or it does not land at all: a
+            // flood of fresh names is the shape of a hand aiming at
+            // the records that stand — before the caps stood, it grew
+            // the file past its bound, eviction took the honest record
+            // as the smallest, and the plant rode in under the name.
+            let child = format!("{code_sha256}-");
+            if entries.keys().filter(|k| k.starts_with(&child)).count() >= door::ENTRY_NAMES_MAX {
+                eprintln!(
+                    "tehas: a report named {} under a key that holds its whole set of names; the fresh name is refused, and nothing core holds moves",
+                    entry.name
+                );
+                return false;
+            }
+            if entries.len() >= ENTRIES_MAX {
+                eprintln!(
+                    "tehas: a report named {} and the record holds its whole bound of entries; the fresh name is refused, and nothing core holds moves",
+                    entry.name
+                );
+                return false;
+            }
+        }
+        // What already stands with these very bytes' sha256 repeats
+        // itself: the note lands as it is, growing nothing.
+        Note::Kept => {}
     }
-    // The name its own key: a fresh name lands whole beside the names
-    // already held for these bytes, and no report moves or removes a
-    // name that stands.
     entries.insert(entry.name.clone(), entry.clone());
-    while entries.len() > ENTRIES_MAX {
-        let oldest = match entries.first_key_value() {
-            Some((key, _)) => key.clone(),
-            None => break,
-        };
-        entries.remove(&oldest);
-    }
     let dir = path.parent().expect("the path names a file");
     if fs::create_dir_all(dir).is_err() {
         return false;
@@ -560,27 +586,115 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
-    /// The record holds to its entry bound: the thirty-third note takes
-    /// the smallest key with it, and nothing else went.
+    /// The record holds to its entry bound by refusal: the
+    /// thirty-third fresh name is refused and said on the log, and
+    /// every name that stands, the smallest key with them, stands on.
     #[test]
-    fn the_record_holds_to_its_entry_bound() {
+    fn the_record_refuses_a_new_name_past_its_bound() {
         let home = fresh_home("bound-entries");
-        for i in 0..ENTRIES_MAX + 1 {
+        for i in 0..ENTRIES_MAX {
             let key = crate::sum::sha256_hex(i.to_string().as_bytes());
             assert!(note(&home, "a", &key, &entry_for(&key)), "{i} did not land");
         }
+        let last = crate::sum::sha256_hex(ENTRIES_MAX.to_string().as_bytes());
+        assert!(
+            !note(&home, "a", &last, &entry_for(&last)),
+            "a fresh name landed past the whole bound"
+        );
         let text = read_text(&record_path(&home, "a")).expect("the record stands");
         let entries = parse(&text).expect("the record reads");
         assert_eq!(entries.len(), ENTRIES_MAX, "the bound did not hold");
-        // Each note that fills the file takes the smallest key of the
-        // set with it, so of the 33 keys the smallest is the one gone.
-        let smallest = (0..=ENTRIES_MAX)
+        // The note that found the file full took nothing with it: the
+        // smallest key of the set stands as it did, and the refused
+        // name never landed.
+        let smallest = (0..ENTRIES_MAX)
             .map(|i| crate::sum::sha256_hex(i.to_string().as_bytes()))
             .min()
             .expect("a smallest key");
-        assert_eq!(look(&home, "a", &smallest), None, "the oldest key stood");
-        let last = crate::sum::sha256_hex(ENTRIES_MAX.to_string().as_bytes());
-        assert!(look(&home, "a", &last).is_some(), "the newest went");
+        assert!(
+            look(&home, "a", &smallest).is_some(),
+            "a full record evicted the smallest key"
+        );
+        assert_eq!(look(&home, "a", &last), None, "the refused name landed");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The flood the re-read names is refused at the record: thirty
+    /// fresh tags under the honest key, then the honest name with a
+    /// planted sha. No report evicts a name that stands: the honest
+    /// record keeps its sha and the other key's record keeps itself,
+    /// and the fresh names land only to the cap of one key's set —
+    /// past it they are refused and said on the log. Before the caps
+    /// stood, the flood grew the file past its bound until eviction
+    /// took the honest record as the smallest, and the plant rode in
+    /// under the name.
+    #[test]
+    fn a_flood_of_names_under_one_key_moves_no_standing_record() {
+        let home = fresh_home("flood");
+        let key = code_sha();
+        let good = entry_for(&key);
+        assert!(note(&home, "a", &key, &good), "the honest record went");
+        let other_key = crate::sum::sha256_hex(b"another component's bytes");
+        let other = entry_for(&other_key);
+        assert!(
+            note(&home, "a", &other_key, &other),
+            "the other key's record went"
+        );
+        // Forty fresh tags under the honest key, each sorting after
+        // the honest one, each with a sha of the flood's naming.
+        for i in 0..40u32 {
+            let fake = CacheEntry {
+                name: format!("{key}-ffff{i:012x}.cwasm"),
+                sha256: crate::sum::sha256_hex(i.to_string().as_bytes()),
+            };
+            let landed = note(&home, "a", &key, &fake);
+            if i < door::ENTRY_NAMES_MAX as u32 - 1 {
+                assert!(
+                    landed,
+                    "a fresh name within the cap of its key was refused: {i}"
+                );
+            } else {
+                assert!(!landed, "a fresh name landed past the cap of one key: {i}");
+            }
+        }
+        let text = read_text(&record_path(&home, "a")).expect("the record stands");
+        let entries = parse(&text).expect("the record reads");
+        assert_eq!(
+            entries.get(&good.name),
+            Some(&good),
+            "the flood moved the honest record"
+        );
+        assert_eq!(
+            entries.get(&other.name),
+            Some(&other),
+            "the flood took another key's record with it"
+        );
+        let under_key = entries
+            .keys()
+            .filter(|k| k.starts_with(&format!("{key}-")))
+            .count();
+        assert_eq!(
+            under_key,
+            door::ENTRY_NAMES_MAX,
+            "one key holds more names than its cap, or fewer than it may"
+        );
+        // The plant the flood was for: the honest name with a planted
+        // sha. The name's write-once sha stands, flood or no flood.
+        let plant = CacheEntry {
+            sha256: "e".repeat(64),
+            ..good.clone()
+        };
+        assert!(
+            !note(&home, "a", &key, &plant),
+            "the planted sha landed after the flood"
+        );
+        let text = read_text(&record_path(&home, "a")).expect("the record stands");
+        assert_eq!(
+            parse(&text).expect("the record reads").get(&good.name),
+            Some(&good),
+            "the plant rewrote the honest record"
+        );
+        assert_eq!(look(&home, "a", &key), Some(good));
         let _ = fs::remove_dir_all(&home);
     }
 

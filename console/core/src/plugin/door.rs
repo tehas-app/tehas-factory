@@ -434,6 +434,13 @@ pub struct CacheEntry {
 /// room for a longer compatibility tag should the engine's grow.
 pub const ENTRY_NAME_MAX: usize = 256;
 
+/// The most entry names one component's record set may hold: one per
+/// engine build kept. The record of one component's bytes is whole
+/// within it: [`cache`](super::cache) refuses a fresh name past the
+/// cap rather than move a name that stands, and the door reads no ask
+/// that carries more records than it.
+pub const ENTRY_NAMES_MAX: usize = 4;
+
 /// The length of a sha256 in hex text.
 pub const SHA256_HEX: usize = 64;
 
