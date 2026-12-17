@@ -987,6 +987,23 @@ fn the_cap_holds_under_a_storm() {
         String::new(),
     );
     let release = Release::new();
+    // The cache is warmed first: one ask stores the component, and
+    // every storm ask carries its record, so the storm goes the
+    // deserializing road. The compiles' own caps answer at most two
+    // compiles of these bytes in all; the laws of those caps ask
+    // elsewhere, and here the cap to prove is the runs' cap, filled by
+    // runs and not starved by compiles.
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &law_ask("law-warm", 0),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let record = receipt
+        .expect("the warm ask answered")
+        .entry
+        .expect("the warm ask stored its compile");
     // The sampler watches the door while every ask is held inside its
     // head call: the runs at once never pass the operator's cap, which
     // the door shares and does not answer with a count of its own.
@@ -1012,8 +1029,10 @@ fn the_cap_holds_under_a_storm() {
         let answers = answers.clone();
         let path = path.clone();
         let release = release.clone();
+        let record = record.clone();
         askers.push(thread::spawn(move || {
-            let a = law_ask(&format!("law-{at}"), at as u64 + 1);
+            let mut a = law_ask(&format!("law-{at}"), at as u64 + 1);
+            a.cache = vec![record.clone()];
             let result = ask_the_door(
                 &path,
                 &a,
@@ -1613,12 +1632,15 @@ fn the_stored_entry_is_reported_even_when_the_run_goes_past_its_time() {
 }
 
 /// A compile past the door's own bound is no reason to hold the
-/// plugin's place at the door: at the bound the place frees — a second
-/// ask of the same plugin is met with no `Full` — and the ask itself is
-/// answered as timed out on the compile. The compile runs out on its
-/// thread all the same: it still stores its entry, and its word, said
-/// before the timeout's answer, brings the record to the asker that is
-/// still reading. The next ask of these bytes, carrying that record,
+/// plugin's place at the door: at the bound the place frees and the
+/// ask itself is answered as timed out on the compile, while the
+/// compile runs out on its thread all the same. While it runs, it is
+/// the compile's own marker that answers later asks of these bytes
+/// busy at once (H2) — no place, no waiting, and no second compile of
+/// bytes already compiling; the place stands free, and the ask that
+/// follows the compile's end gets through. The word, said before the
+/// timeout's answer, brings the record to the asker that is still
+/// reading; the next ask of these bytes, carrying that record,
 /// deserializes and compiles nothing new.
 #[test]
 fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
@@ -1650,11 +1672,14 @@ fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
         )
     });
     // Past the door's bound and inside the stub's end: the plugin's
-    // place at the door stands free. Before the bound stood, this ask
-    // met `Full` — the slow compile held the place to its very end.
-    // The margins: three hundred ms of bound, three hundred of grace
-    // here, three hundred more before the stub's end.
+    // place at the door stands free, and the running compile answers
+    // this ask busy at once. Before the compile caps stood, this ask
+    // waited its own compile out — a second compile of the very same
+    // bytes, standing beside the first. The margins: three hundred ms
+    // of bound, three hundred of grace here, three hundred more before
+    // the stub's end.
     thread::sleep(Duration::from_millis(600));
+    let at = Instant::now();
     let (second, _seen) = ask_the_door(
         &path,
         &law_ask("slow-place", 96),
@@ -1663,8 +1688,13 @@ fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
         Duration::from_secs(30),
     );
     assert!(
-        !matches!(second, Err(Stopped::Ended(Ended::Full))),
-        "the door held the plugin's place past its compile bound: {second:?}"
+        matches!(second, Err(Stopped::Ended(Ended::Full))),
+        "an ask during the running compile of its bytes was not met busy: {second:?}"
+    );
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "the busy answer waited the compile instead of answering at once: {:?}",
+        at.elapsed()
     );
     let Reported {
         receipt, reported, ..
@@ -1677,15 +1707,15 @@ fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
         "the ask did not end timed out on the compile"
     );
     let entry = reported.expect("the late compile said its entry with the door's word");
-    // The next ask of these bytes carries the late compile's record:
-    // deserialized, no new compile. (The second ask above compiled
-    // these bytes for itself: two compiles stand, and this ask adds
-    // none.)
+    // The busy ask added no compile: one stands, the first ask's own.
     assert_eq!(
         service.compiles(),
-        2,
-        "the compiles are not as the law stands"
+        1,
+        "an ask during the running compile started another"
     );
+    // The next ask of these bytes carries the late compile's record:
+    // deserialized, no new compile. (The plugin's place freed at the
+    // bound: this ask reaches the door and the cache.)
     let mut third = law_ask("slow-place", 97);
     third.cache = vec![entry];
     let (third, _seen) = ask_the_door_receipt(
@@ -1702,8 +1732,258 @@ fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
     );
     assert_eq!(
         service.compiles(),
-        2,
+        1,
         "the late compile's entry compiled afresh"
+    );
+}
+
+/// The probe's bytes with a custom section of their own: still the
+/// probe, still audited, and another sha256 — so a law's several slow
+/// components are several components to the compile cache.
+fn probe_variant(tag: u8) -> Vec<u8> {
+    let mut v = PROBE.to_vec();
+    // A wasm custom section: id 0, a six-byte payload (the name `law`
+    // with its length byte, then two bytes of data), whole at the tail
+    // of the binary.
+    v.extend_from_slice(&[0x00, 0x06, 0x03, b'l', b'a', b'w', tag, 0x00]);
+    v
+}
+
+/// A burst of asks of one slow component starts one compile: the first
+/// ask waits the compile out, and every ask that reaches the door
+/// while the compile runs is met busy at once — no waiting to the
+/// door's bound, no second compile, and no second copy of the bytes in
+/// Cranelift's hands. The gate holds on the busy answer, fails closed,
+/// and asks again next poll. Before the marker stood, each ask of the
+/// burst started a compile of the same bytes beside the first.
+#[test]
+fn a_burst_of_asks_of_one_slow_component_starts_one_compile() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    service.set_compile_delay(Duration::from_millis(900));
+    service.set_compile_wait(Duration::from_millis(300));
+    let release = Release::new();
+    let a = law_ask("burst", 101);
+    let path2 = path.clone();
+    let release2 = release.clone();
+    let first = thread::spawn(move || {
+        ask_the_door_report(
+            &path2,
+            &a,
+            vec![Script::Say],
+            &release2,
+            Duration::from_secs(30),
+            Some(Duration::from_secs(30)),
+        )
+    });
+    // Past the door's bound (the plugin's place frees there) and well
+    // inside the stub's end: the burst. The margins: three hundred ms
+    // of bound, a hundred of grace, and the stub runs to nine hundred.
+    thread::sleep(Duration::from_millis(400));
+    for key in 102..105u64 {
+        let at = Instant::now();
+        let (answer, _seen) = ask_the_door(
+            &path,
+            &law_ask("burst", key),
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        assert!(
+            matches!(answer, Err(Stopped::Ended(Ended::Full))),
+            "an ask of the burst was not met busy at once: {answer:?}"
+        );
+        assert!(
+            at.elapsed() < Duration::from_millis(200),
+            "the busy answer waited the compile instead of answering at once: {:?}",
+            at.elapsed()
+        );
+    }
+    let _reported = first.join().expect("the first ask ends");
+    assert_eq!(
+        service.compiles(),
+        1,
+        "a burst of asks of one slow component started more than one compile"
+    );
+}
+
+/// The caps hold across components: while two slow components compile,
+/// a third's first ask is answered busy at once and starts nothing,
+/// and the compiles their askers abandoned — each gave up at its own
+/// compile bound, as the gate's does, never waiting the door's — are
+/// still held to the caps until they end. The operator of a crafted
+/// slow component cannot stack compiles past the bounds.
+#[test]
+fn a_third_slow_component_while_two_compile_is_answered_busy() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred; the door waits its default
+    // fifteen minutes, so the door never frees the compiles — and the
+    // askers give up at their own short bound at once: three asks, all
+    // abandoned, and the compiles are abandoned too.
+    service.set_compile_delay(Duration::from_millis(900));
+    let release = Release::new();
+    let abandoned = |plugin: &'static str, key: u64, code: Vec<u8>| {
+        let path = path.clone();
+        let release = release.clone();
+        thread::spawn(move || {
+            let mut a = law_ask(plugin, key);
+            a.code = Code::Component(code);
+            let reported = ask_the_door_report(
+                &path,
+                &a,
+                vec![Script::Say],
+                &release,
+                Duration::from_secs(30),
+                Some(Duration::from_millis(150)),
+            );
+            // The asker is gone at its own bound, long before the
+            // compile ends: the compiles stand abandoned.
+            assert!(
+                matches!(reported.receipt, Err(Stopped::Late)),
+                "{plugin}: the ask read otherwise: {:?}",
+                reported.receipt
+            );
+        })
+    };
+    let one = abandoned("cap-a", 111, PROBE.to_vec());
+    let two = abandoned("cap-b", 112, probe_variant(1));
+    wait_until("the two compiles stand in flight", || {
+        service.compiling() == 2
+    });
+    // The third slow component, while both compile: busy at once, and
+    // no third compile starts anywhere.
+    let at = Instant::now();
+    let mut third = law_ask("cap-c", 113);
+    third.code = Code::Component(probe_variant(2));
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &third,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Full))),
+        "a third slow component was not met busy while two compile: {answer:?}"
+    );
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "the busy answer waited instead of answering at once: {:?}",
+        at.elapsed()
+    );
+    assert!(
+        service.compiling() <= 2,
+        "the caps let a third compile in flight"
+    );
+    one.join().expect("the first abandoned ask ends");
+    two.join().expect("the second abandoned ask ends");
+    wait_until("the two abandoned compiles end", || service.compiles() == 2);
+    // The places free with the compiles, not with their asks: the set
+    // empties with them, and a compile never holds a place past its
+    // own end.
+    wait_until("the places freed with the compiles", || {
+        service.compiling() == 0
+    });
+}
+
+/// The record of a compile that outlived its ask is not lost with the
+/// timeout. In production the asker's compile bound never exceeds the
+/// door's, so the asker of an overrun compile is gone before the door
+/// speaks: it leaves with nothing, as it did before the late word. The
+/// entry stands in the cache and on the list of entries stored and not
+/// yet reported, and the next ask of those bytes is met with the
+/// door's word naming it before anything else — the asker takes the
+/// record of the compile, and core binds it to that ask's bytes as it
+/// binds every report (G2). Before the list stood, the record was
+/// heard by no asker at all and every poll compiled the bytes again.
+#[test]
+fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred; the door waits three
+    // hundred; the asker's compile bound is a hundred and fifty — the
+    // production shape, the asker never outlasting the door.
+    service.set_compile_delay(Duration::from_millis(900));
+    service.set_compile_wait(Duration::from_millis(300));
+    let release = Release::new();
+    let first = ask_the_door_report(
+        &path,
+        &law_ask("late-list", 121),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+        Some(Duration::from_millis(150)),
+    );
+    assert!(
+        matches!(first.receipt, Err(Stopped::Late)),
+        "the asker of the overrun compile read otherwise: {:?}",
+        first.receipt
+    );
+    assert!(
+        first.reported.is_none(),
+        "the abandoned ask heard the word it could not have"
+    );
+    // The compile ends on its thread and remembers its entry,
+    // unreported; its place in the caps frees with it. The law waits
+    // the word onto the list before the next ask is sent, so no ask
+    // races the late compile's last step.
+    wait_until("the abandoned compile ended", || service.compiling() == 0);
+    wait_until("the late entry landed unreported", || service.late() == 1);
+    assert_eq!(service.compiles(), 1, "the abandoned compile did not land");
+    // The next ask of these bytes, carrying no record: the door says
+    // the late entry with its word before anything else, and the
+    // asker keeps the record of the compile with it — the ask's own
+    // ending is as the overrun's was, and the record rides anyway.
+    let second = ask_the_door_report(
+        &path,
+        &law_ask("late-list", 122),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+        Some(Duration::from_secs(30)),
+    );
+    let entry = second
+        .reported
+        .expect("the late entry reached the next ask of its bytes");
+    assert!(
+        entry.name.starts_with(&tehas_core::sum::sha256_hex(PROBE))
+            && entry.name.ends_with(".cwasm"),
+        "the word named another component's entry: {}",
+        entry.name
+    );
+    // The record answers the next ask: deserialized, and the compile
+    // count stands at two — the abandoned one and the second ask's
+    // own, which the list carried home.
+    wait_until("the second compile ended", || service.compiling() == 0);
+    let mut third = law_ask("late-list", 123);
+    third.cache = vec![entry];
+    let (third, _seen) = ask_the_door_receipt(
+        &path,
+        &third,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        third.expect("the recorded ask answered").bytes,
+        ALLOW,
+        "the late entry the next ask carried did not answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        2,
+        "the carried record compiled afresh: {} compiles",
+        service.compiles()
     );
 }
 

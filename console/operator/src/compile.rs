@@ -45,12 +45,14 @@
 //! is never followed, and a temp file is made with `O_CREAT` and
 //! `O_EXCL`, so no planted name is ever written through.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use rustix::fs::{self as rfs, AtFlags, Dir, FileType, Mode, OFlags};
@@ -64,6 +66,29 @@ use wasmtime::Engine;
 /// component's `.cwasm` is about 43 MB, so this is room for a score of
 /// plugin versions before the oldest starts going.
 pub const CACHE_MAX: u64 = 1 << 30;
+
+/// The most compiles this cache may have in flight for one component's
+/// bytes. A compile outliving its ask cannot be interrupted (wasmtime
+/// gives no way), and an ask that started another on the same bytes
+/// every poll would stack Cranelift's working sets one per poll, to
+/// the operator's memory and every plugin's runs with it. So an ask
+/// whose bytes are already compiling starts no second compile: it is
+/// answered busy at once, as a run whose place is taken, the gate
+/// holds, and the poll asks again next time.
+pub(crate) const COMPILES_PER_SHA_MAX: usize = 1;
+
+/// The most compiles this cache may have in flight in all, across
+/// components: room for two plugins to come up at once, and the bound
+/// on what any number of slow components can hold in the operator's
+/// memory at one moment. Past it a fresh compile is refused the same
+/// busy way, and the operator that is compiling keeps its runs.
+pub(crate) const COMPILES_ALL_MAX: usize = 2;
+
+/// The most late entries this cache may remember as stored and not yet
+/// reported: one per abandoned compile, and a bound on what the
+/// operator remembers of its own entries when core never asks of those
+/// bytes again.
+const LATE_MAX: usize = 32;
 
 /// The cache of one operator: the directory it stands in under the
 /// operator's own data, the tag of the engine's precompile
@@ -80,6 +105,17 @@ pub(crate) struct Cache {
     /// sets it; a law of the cold compile sets it and watches the
     /// ask's patience around it.
     delay: AtomicU64,
+    /// Compiles now in flight: the sha256 of the component bytes and
+    /// how many of them this cache is compiling. One per sha, at most
+    /// [`COMPILES_ALL_MAX`] in all: an ask whose bytes are already
+    /// compiling is answered busy and starts nothing.
+    compiling: Mutex<BTreeMap<String, usize>>,
+    /// Entries a compile stored after its ask was answered, not yet
+    /// reported: component sha256 → the entry. The next ask of those
+    /// bytes reports its entry with the door's word, as the compile
+    /// would have done had its asker still been reading, and core
+    /// binds it to that ask's bytes as it binds every report (G2).
+    late: Mutex<BTreeMap<String, door::CacheEntry>>,
 }
 
 impl Cache {
@@ -112,6 +148,8 @@ impl Cache {
             compiled: AtomicUsize::new(0),
             made: AtomicU64::new(0),
             delay: AtomicU64::new(0),
+            compiling: Mutex::new(BTreeMap::new()),
+            late: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -128,6 +166,68 @@ impl Cache {
         self.compiled.load(Ordering::Relaxed)
     }
 
+    /// How many compiles stand in flight now, held or abandoned: the
+    /// number the laws of the compile caps read.
+    pub(crate) fn compiling(&self) -> usize {
+        self.compiling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .sum()
+    }
+
+    /// Take the place of one compile of these bytes: None when a
+    /// compile of them already stands in flight, or the whole set is
+    /// full (the caps of [`COMPILES_PER_SHA_MAX`] and
+    /// [`COMPILES_ALL_MAX`]). The place frees with the [`Place`], so
+    /// with the compile that holds it, whichever way it ended.
+    fn take_compile(&self, bytes: &[u8]) -> Option<Place<'_>> {
+        let key = sha256_hex(bytes);
+        let mut compiling = self
+            .compiling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if compiling.get(&key).copied().unwrap_or(0) >= COMPILES_PER_SHA_MAX
+            || (!compiling.contains_key(&key) && compiling.len() >= COMPILES_ALL_MAX)
+        {
+            return None;
+        }
+        *compiling.entry(key.clone()).or_insert(0) += 1;
+        Some(Place { cache: self, key })
+    }
+
+    /// Remember the entry of a compile that stored after its ask was
+    /// answered, for the next ask of those bytes to report. The list
+    /// is the operator's own memory of its own entries: a full one
+    /// loses the newest word, never a record core holds.
+    pub(crate) fn note_late(&self, bytes: &[u8], entry: &door::CacheEntry) {
+        let key = sha256_hex(bytes);
+        let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
+        if late.len() >= LATE_MAX && !late.contains_key(&key) {
+            late.pop_first();
+        }
+        late.insert(key, entry.clone());
+    }
+
+    /// The entry a late compile stored for these bytes, if one stands
+    /// unreported: taken out of the list, for the asker to be told.
+    pub(crate) fn take_late(&self, bytes: &[u8]) -> Option<door::CacheEntry> {
+        self.late
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&sha256_hex(bytes))
+    }
+
+    /// How many entries stand stored and not yet reported: the number
+    /// the law of the late list reads to see a word has landed before
+    /// the ask that is to carry it is sent.
+    pub(crate) fn late_len(&self) -> usize {
+        self.late
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     /// The component of these audited bytes: the cached compile when the
     /// cache holds it, its bytes match a record the ask carries, and it
     /// deserializes; a fresh compile otherwise, kept for the next ask of
@@ -139,13 +239,16 @@ impl Cache {
     /// can vouch here, and none matching, or bytes that do not match it,
     /// and the entry is deleted and the bytes compiled afresh. When this
     /// call stores a new entry it answers with its record, so the ask
-    /// can carry it to core: the second half of the pair.
+    /// can carry it to core: the second half of the pair. A compile
+    /// answers [`Compile::Busy`] when these bytes are already compiling
+    /// or the whole set of compiles is full (H2): the ask is answered
+    /// as one whose place is taken, and the poll asks again next time.
     pub(crate) fn component(
         &self,
         engine: &Engine,
         bytes: &[u8],
         records: &[door::CacheEntry],
-    ) -> Result<(Component, Option<door::CacheEntry>), String> {
+    ) -> Result<(Component, Option<door::CacheEntry>), Compile> {
         let name = self.name(bytes);
         // Every carried name is judged, and only this engine's own tag
         // answers (H4): after a rebuild the old tag's record stands
@@ -168,6 +271,11 @@ impl Cache {
             // or an orphan, and is never deserialized.
             self.drop(&name);
         }
+        // The compile's place in the caps (H2): the deserializing road
+        // above needs none and never waits on a compile of its own
+        // bytes; the compile road takes its place here and frees it
+        // when it ends, however far past its ask's bound it runs.
+        let _place = self.take_compile(bytes).ok_or(Compile::Busy)?;
         // The law's stand-in for a slow machine, before the compile
         // proper: a door of an instance carries no delay, and sleeps
         // nothing.
@@ -175,8 +283,9 @@ impl Cache {
         if wait > 0 {
             std::thread::sleep(Duration::from_nanos(wait));
         }
-        let component = Component::new(engine, bytes)
-            .map_err(|e| format!("the plugin's gate component does not compile: {e}"))?;
+        let component = Component::new(engine, bytes).map_err(|e| {
+            Compile::Failed(format!("the plugin's gate component does not compile: {e}"))
+        })?;
         self.compiled.fetch_add(1, Ordering::Relaxed);
         // The cache never stops an ask: what cannot be kept is simply
         // not kept, and the next ask of these bytes compiles again.
@@ -412,6 +521,47 @@ impl Cache {
             }
             if rfs::unlinkat(dir, &name[..], AtFlags::empty()).is_ok() {
                 total = total.saturating_sub(len);
+            }
+        }
+    }
+}
+
+/// Why a compile did not answer with a component: its place in the
+/// caps was taken, or the compile itself refused the bytes. The first
+/// is an ordinary moment the gate answers busy; the second is the
+/// ask's own failure, said in the ask's words.
+#[derive(Debug)]
+pub(crate) enum Compile {
+    /// These bytes are already compiling, or the whole set of compiles
+    /// is full: the ask is answered as one whose place is taken, and
+    /// the poll asks again on its next look.
+    Busy,
+    /// The compile refused these bytes, in the words the ask's failure
+    /// answer carries.
+    Failed(String),
+}
+
+/// A compile's place in the caps of [`COMPILES_PER_SHA_MAX`] and
+/// [`COMPILES_ALL_MAX`]: one entry of the cache's in-flight set, freed
+/// when the compile ends, however it ended. A compile that runs past
+/// its ask's bound holds its place the whole way; an abandoned ask
+/// never lets a second compile of the same bytes start under it.
+struct Place<'a> {
+    cache: &'a Cache,
+    key: String,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut compiling = self
+            .cache
+            .compiling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = compiling.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                compiling.remove(&self.key);
             }
         }
     }

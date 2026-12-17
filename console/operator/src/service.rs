@@ -42,7 +42,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::compile::Cache;
+use crate::compile::{Cache, Compile};
 use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{self, KIND_ASK};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
@@ -572,6 +572,19 @@ impl Service {
         self.compiles.compiled()
     }
 
+    /// How many compiles this door has in flight now, held or
+    /// abandoned — the number the laws of the compile caps read to see
+    /// it never pass the bounds of `crate::compile`.
+    pub fn compiling(&self) -> usize {
+        self.compiles.compiling()
+    }
+
+    /// How many entries this door has stored and not yet reported: the
+    /// list the next ask of those bytes carries home.
+    pub fn late(&self) -> usize {
+        self.compiles.late_len()
+    }
+
     /// The law's slow-compile stand-in: every fresh compile of this
     /// door's cache waits `at` first, so a law can stand a compile
     /// longer than a run's time and read what the ask does around it.
@@ -703,12 +716,43 @@ impl Service {
                         whys.join("; ")
                     ))));
                 }
+                // The word of a compile that outlived its ask goes
+                // first, before anything else of this ask: an entry
+                // stored after its ask was answered stands on the
+                // list of entries stored and not yet reported, and the
+                // next ask of those bytes reports it with the door's
+                // word — the record the abandoned compile could not
+                // deliver itself. The asker binds it to this ask's
+                // bytes as it binds every report (G2), and the next
+                // ask of them carries it.
+                if let Some(mut words) = word_stream.as_ref().and_then(|s| s.try_clone().ok()) {
+                    if let Some(late) = self.compiles.take_late(bytes) {
+                        let _ = write_answer(
+                            &mut words,
+                            ask.key,
+                            ask.id,
+                            &Answer::Started { entry: Some(late) },
+                        );
+                    }
+                }
                 // The compile cache of the operator's own directory
                 // answers the second ask of these bytes, and only with
                 // the record core carries (H5): the file there is
                 // deserialized only when its bytes match it, and an ask
                 // whose compile stores a new entry carries its record
                 // back to core in the answer.
+                //
+                // The caps on compiles in flight (H2, and the polls'
+                // side of G3): at most one compile of one component's
+                // bytes and two in all. A compile whose place is taken
+                // says so at once, from its thread, as the ask's thread
+                // is barely started: the ask is answered busy, the gate
+                // holds as it holds on a taken place, fails closed, and
+                // asks again next poll — no poll waits a full compile
+                // bound on bytes some earlier ask is already
+                // compiling, and the abandoned compiles of abandoned
+                // asks cannot stack past the caps. A busy ask keeps no
+                // place and the deserializing road needs none.
                 //
                 // The compile goes on a thread of its own, waited on to
                 // the door's own bound. Within the bound all is as it
@@ -719,9 +763,12 @@ impl Service {
                 // while the compile itself runs out on its thread
                 // (wasmtime cannot be interrupted), still storing its
                 // entry, and still saying the door's word — before the
-                // answer — if the asker can hear it. The connection
-                // thread waits the compile out all the same, but holds
-                // nothing of the door's while it does.
+                // answer — if the asker can hear it. What it stored
+                // past the answer goes on the list for the next ask of
+                // these bytes, and its place in the caps frees when it
+                // ends. The connection thread waits the compile out all
+                // the same, but holds nothing of the door's while it
+                // does.
                 let bound = Duration::from_nanos(self.compile_wait.load(Ordering::Relaxed));
                 let (tx, rx) = mpsc::channel();
                 let overrun = Arc::new(AtomicBool::new(false));
@@ -734,6 +781,12 @@ impl Service {
                         let made = compiles.component(engine, bytes, records);
                         if said.load(Ordering::SeqCst) {
                             if let Ok((_, Some(entry))) = &made {
+                                // Stored past its ask's answer: keep
+                                // the entry for the next ask of these
+                                // bytes to report, and say the word
+                                // still, for the asker that is
+                                // reading past its bound.
+                                compiles.note_late(bytes, entry);
                                 if let Some(mut stream) = word_stream {
                                     let _ = write_answer(
                                         &mut stream,
@@ -749,7 +802,11 @@ impl Service {
                         let _ = tx.send(made);
                     });
                     match rx.recv_timeout(bound) {
-                        Ok(made) => made.map_err(|why| failed(wasmtime::Error::msg(why))),
+                        Ok(Ok(made)) => Ok(made),
+                        // The place was taken: the fast busy answer,
+                        // the gate holds and asks again next poll.
+                        Ok(Err(Compile::Busy)) => Err(Stopped::Ended(door::Ended::Full)),
+                        Ok(Err(Compile::Failed(why))) => Err(failed(wasmtime::Error::msg(why))),
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             // Past the door's patience: the plugin's
                             // place goes, the compile keeps its thread.
