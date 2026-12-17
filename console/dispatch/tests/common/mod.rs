@@ -1023,6 +1023,171 @@ pub fn label_of_mark(key: &str) -> String {
     .to_string()
 }
 
+/// A mark's word as `host/labels.tsv` names it, the file that owns the
+/// label words: `""` for a mark the file gives no word, as an unknown one
+/// and a retired one are. A project's own mark carries its name.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn table_mark_name(mark: &tehas_ports::Mark) -> String {
+    use tehas_ports::Mark;
+    let key = match mark {
+        Mark::Project(name) => return name.as_str().to_string(),
+        Mark::Act(a) => format!("Act::{a:?}"),
+        Mark::State(s) => format!("State::{s:?}"),
+        Mark::Choice(c) => format!("Choice::{c:?}"),
+        Mark::Epic => "Mark::Epic".to_string(),
+        _ => return String::new(),
+    };
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/labels.tsv"
+    ))
+    .lines()
+    .find(|l| l.split('\t').next_back() == Some(key.as_str()))
+    .and_then(|l| l.split('\t').next())
+    .unwrap_or_default()
+    .to_string()
+}
+
+/// A marker's text as `host/markers.tsv` writes it: the row's open text
+/// with each field's value in its slot, an optional field with no value
+/// left out with the space before it, and a block closed by the row's
+/// close line. None for a marker the file holds no row for, as a
+/// project's own marker and an unwritable one.
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn table_marker_text(m: &tehas_ports::Marker) -> Option<String> {
+    use tehas_ports::{Marker, QuestionKind, Ref, TicketKey};
+    type Filled = (
+        &'static str,
+        Vec<(&'static str, Option<String>)>,
+        Option<String>,
+    );
+    let yes = |b: bool| if b { "1" } else { "0" }.to_string();
+    let (kind, fields, note): Filled = match m {
+        Marker::Question {
+            kind,
+            blueprint,
+            turn,
+        } => {
+            let kind = match kind {
+                QuestionKind::Plan => "plan",
+                QuestionKind::Park => "park",
+                _ => return None,
+            };
+            (
+                "Question",
+                vec![
+                    ("kind", Some(kind.into())),
+                    ("issue", Some(blueprint.get().to_string())),
+                    ("turn", Some(turn.get().to_string())),
+                ],
+                None,
+            )
+        }
+        Marker::Blocked { by } => {
+            let numbers: Option<Vec<String>> = by
+                .iter()
+                .map(|t| match t {
+                    Ref::Here(TicketKey::Number(n)) => Some(n.get().to_string()),
+                    _ => None,
+                })
+                .collect();
+            ("Blocked", vec![("by", Some(numbers?.join(",")))], None)
+        }
+        Marker::HoldCleared => ("HoldCleared", vec![], None),
+        Marker::Park(p) => (
+            "Park",
+            vec![
+                ("issue", Some(p.blueprint.get().to_string())),
+                ("step", Some(p.step.as_str().into())),
+                ("kind", Some(p.kind.as_str().into())),
+                ("provider", Some(yes(p.provider))),
+                ("sig", Some(p.sig.as_str().into())),
+            ],
+            None,
+        ),
+        Marker::Finish(f) => {
+            let result = match f.result {
+                tehas_ports::FinishResult::Opened => "opened",
+                tehas_ports::FinishResult::Refused => "refused",
+                tehas_ports::FinishResult::Stopped => "stopped",
+            };
+            (
+                "Finish",
+                vec![
+                    ("issue", Some(f.blueprint.get().to_string())),
+                    ("result", Some(result.into())),
+                    ("by", f.by_poll.then(|| "poll".into())),
+                ],
+                None,
+            )
+        }
+        Marker::LastAttempt(l) => (
+            "LastAttempt",
+            vec![("base", Some(l.base.as_str().into()))],
+            Some(l.note.as_str().to_string()),
+        ),
+        Marker::Millwright(w) => {
+            let action = match w.action {
+                tehas_ports::MillwrightAction::Retry => "retry",
+                tehas_ports::MillwrightAction::Change => "change",
+                tehas_ports::MillwrightAction::Answer => "answer",
+                tehas_ports::MillwrightAction::Finish => "finish",
+                tehas_ports::MillwrightAction::Person => "person",
+                tehas_ports::MillwrightAction::Ask => "ask",
+            };
+            (
+                "Millwright",
+                vec![
+                    ("issue", Some(w.blueprint.get().to_string())),
+                    ("action", Some(action.into())),
+                ],
+                None,
+            )
+        }
+        Marker::TicketOf(Ref::Here(key)) => {
+            let key = match key {
+                TicketKey::Number(n) => n.get().to_string(),
+                TicketKey::Key(k) => k.as_str().to_string(),
+            };
+            ("TicketOf", vec![("ticket", Some(key))], None)
+        }
+        Marker::Link { blueprint, remove } => (
+            "Link",
+            vec![
+                ("blueprint", Some(blueprint.get().to_string())),
+                ("remove", remove.then(|| "1".into())),
+            ],
+            None,
+        ),
+        Marker::Declined { question } => (
+            "Declined",
+            vec![("question", Some(question.as_str().to_string()))],
+            None,
+        ),
+        _ => return None,
+    };
+    let row = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../host/markers.tsv"
+    ))
+    .lines()
+    .filter(|l| !l.starts_with('#'))
+    .map(|l| l.split('\t').collect::<Vec<_>>())
+    .find(|cols| cols.first() == Some(&kind) && cols.len() >= 3)?;
+    let mut text = row[1].to_string();
+    for (name, value) in fields {
+        let slot = format!("{{{name}}}");
+        text = match value {
+            Some(v) => text.replace(&slot, &v),
+            None => text.replace(&format!(" {name}={slot}"), ""),
+        };
+    }
+    Some(match note {
+        Some(note) => format!("{text}\n{note}\n{}", row[2]),
+        None => text,
+    })
+}
+
 /// The ready mark's word, so the harness names it once.
 pub const READY_MARK: &str = "tehas:ready";
 #[allow(dead_code)] // only the planning worlds name it
@@ -3124,4 +3289,1065 @@ pub enum Part {
 pub struct Patched {
     pub title: Option<String>,
     pub body: Option<String>,
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The harness world of a poll on the adapter branch: `world` served as the
+/// operator's site over the dispatcher's own caller socket, and no gh to
+/// run. The gh first on the PATH is the denied one, which records each run
+/// and fails, and the App's token program records what it is asked. The
+/// settings and the checkout are named after the world's own project. Keep
+/// the returned host alive while the case polls, and ask the world itself
+/// what its site took.
+pub fn slot_lines(world: &tehas_ports::fake::World, w: &World) -> Vec<String> {
+    let repo = world.project().as_str().to_string();
+    vec![
+        format!("TEHAS_REPO={repo}"),
+        format!("TEHAS_WORK_REPO={}", w.checkout().display()),
+    ]
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+pub fn served_world(
+    world: &tehas_ports::fake::World,
+    name: &str,
+    slots: u32,
+) -> (World, tehas_adapter_api::serve::Served) {
+    let fake = std::sync::Arc::new(tehas_ports::fake::FakeSite::new(world));
+    let site = std::sync::Arc::new(CleanIds::new(fake));
+    let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+    let w = World::new(name);
+    // No stub gh: the denied one is the first on the PATH.
+    std::fs::remove_file(w.t().join("bin/gh")).expect("the stub gh is gone");
+    w.home_file("libexec/tehas-adapter", "");
+    let token = w.home.join("bin/tehasbot");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    tehas_core::testing::write_exe(
+        &token,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+    )
+    .unwrap();
+    let (sock, dir) = served.env();
+    w.env(sock, &dir.to_string_lossy());
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    // The checkout is a clone of the setting, whatever the site names.
+    let repo = world.project().as_str().to_string();
+    let origin = format!("https://example.test/{repo}.git");
+    let config = w.checkout().join(".git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let upstream = w.upstream().display().to_string();
+    assert!(text.contains(&upstream), "{text}");
+    std::fs::write(&config, text.replace(&upstream, &origin)).unwrap();
+    w.slots(
+        slots,
+        &[
+            &format!("TEHAS_REPO={repo}"),
+            &format!("TEHAS_WORK_REPO={}", w.checkout().display()),
+        ],
+    );
+    (w, served)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The bot known by its login alone: the record of user ids keeps no pair
+/// of the bot's. The fake names an account's id as text, which no user id
+/// is, so a served comment can never match the bot by id.
+pub fn bot_by_login(w: &World) {
+    let file = Home::new(&w.home).state(State::AccountIds);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.starts_with("tehas-bot"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&file, kept).unwrap();
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// A second served round for the same host: `world` behind a fresh socket,
+/// named over the first. The command of a later poll takes the later socket
+/// directory. Keep the returned host alive while that poll runs.
+pub fn re_serve(w: &World, world: &tehas_ports::fake::World) -> tehas_adapter_api::serve::Served {
+    let fake = std::sync::Arc::new(tehas_ports::fake::FakeSite::new(world));
+    let site = std::sync::Arc::new(CleanIds::new(fake));
+    let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+    let (sock, dir) = served.env();
+    w.env(sock, &dir.to_string_lossy());
+    served
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The id the served fake's board answers for the approval mark, which the
+/// ready laws pin `tehas:ready` to. A node id the store can keep: letters
+/// and digits with `_`, no `:`.
+pub const READY_PIN: &str = "LA_act_approve";
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The approval mark of the served fake, with the board answering it by
+/// [`READY_PIN`], the id the ready laws pin `tehas:ready` to.
+pub fn ready_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
+    let m = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
+    world.board_id(&m, READY_PIN);
+    m
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The id the served fake's board answers for the plan mark, which the
+/// planning laws pin `tehas:plan` to.
+pub const PLAN_PIN: &str = "LA_act_plan";
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The plan mark of the served fake, with the board answering it by
+/// [`PLAN_PIN`], the id the planning laws pin `tehas:plan` to.
+pub fn plan_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
+    let m = tehas_ports::Mark::Act(tehas_ports::Act::Plan);
+    world.board_id(&m, PLAN_PIN);
+    m
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The pins spell the ready mark as the approval's, so the board's answer
+/// reads a ready issue as the site marks it.
+pub fn pin_ready(w: &World) {
+    pins_saved(w, &[(READY_MARK, READY_PIN)]);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Save the pins of the served laws: each tehas word to the id the fake's
+/// marks read answers for its mark, clean of `:` as the store keeps them.
+pub fn pins_saved(w: &World, list: &[(&str, &str)]) {
+    let pins: tehas_core::label_pins::Pins = list
+        .iter()
+        .map(|(word, id)| (word.to_string(), id.to_string()))
+        .collect();
+    tehas_core::label_pins::save(&w.home, &pins).unwrap();
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The account of `login` on the served site, named by the id the home
+/// records at `state/account-ids`: the id the credit judge compares with.
+pub fn credited(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::Account {
+    let mut a = world.account(login, tehas_ports::Realm::CodeHost);
+    a.id = Some(tehas_ports::AccountId::new(uid(login).to_string()));
+    a
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The application of `mark` by a credited `login` at `at`: the labeled
+/// event of the served fake, for a ticket spec whose credit must stand.
+pub fn credited_mark(
+    world: &tehas_ports::fake::World,
+    mark: tehas_ports::Mark,
+    login: &str,
+    at: i64,
+    pin: &str,
+) -> tehas_ports::TicketEvent {
+    let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(mark));
+    e.by = Some(credited(world, login));
+    e.at = Some(tehas_ports::At::new(at));
+    e.mark_id = Some(tehas_ports::MarkId::new(pin));
+    e.event_id = Some(tehas_ports::EventId::new(format!("E-{login}-{at}")));
+    e
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// What the denied programs were asked, one run a line.
+pub fn denied(w: &World) -> String {
+    std::fs::read_to_string(w.t().join("denied")).unwrap_or_default()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// No line of the denied programs is a run of gh.
+#[track_caller]
+pub fn no_gh_ran(w: &World) {
+    let runs = denied(w);
+    let ran = runs.lines().any(|l| l.starts_with("gh "));
+    assert!(!ran, "gh ran: {runs}");
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The texts of the notes the served fake took on issue `n`, oldest first,
+/// each marker of one on its own line beside its text: what `said` reads
+/// of the gh stub, read of the ports' fake.
+pub fn said_of(world: &tehas_ports::fake::World, n: u64) -> Vec<String> {
+    use tehas_ports::{Body, Write};
+    let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
+    world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            Write::TicketNote {
+                ticket,
+                body,
+                markers,
+            } if ticket == key => {
+                let text = match body {
+                    Body::Text(t) => t,
+                    Body::Summed(_) => String::new(),
+                };
+                let mut out = text;
+                for m in markers {
+                    // The wire words, as `host/markers.tsv` writes them,
+                    // so a law can name a marker the way the site shows it.
+                    let text =
+                        table_marker_text(&m).unwrap_or_else(|| tehas_ports::fake::marker_text(&m));
+                    out.push_str(&format!("\n<!-- {text} -->"));
+                }
+                Some(out)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The edits of issue `n`'s own text the served fake took, oldest first:
+/// what `patched` reads of the gh stub, read of the ports' fake.
+pub fn patched_of(world: &tehas_ports::fake::World, n: u64) -> Vec<Patched> {
+    use tehas_ports::{Body, Write};
+    let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
+    world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            Write::EditTicket {
+                ticket,
+                title,
+                text,
+                ..
+            } if ticket == key => Some(Patched {
+                title,
+                body: text.map(|b| match b {
+                    Body::Text(t) => t,
+                    Body::Summed(_) => String::new(),
+                }),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fake site with the marks read's ids made clean: the fake names a
+/// mark's id from its word, `LA_act:approve` and the like, and the store
+/// keeps a label id as a node id, which knows no `:`. The served laws
+/// answer theirs with `:` turned into `_`; their pins and events name the
+/// id the same way. Only the marks read changes: every other read and
+/// write answers as the fake answers it.
+#[allow(dead_code)] // each test file uses a part of this module
+pub struct CleanIds {
+    inner: std::sync::Arc<dyn tehas_ports::Site>,
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The same id without `:`: the node id the store keeps.
+pub fn clean_id(id: &tehas_ports::MarkId) -> tehas_ports::MarkId {
+    tehas_ports::MarkId::new(id.as_str().replace(':', "_"))
+}
+
+impl CleanIds {
+    pub fn new(site: std::sync::Arc<dyn tehas_ports::Site>) -> Self {
+        Self { inner: site }
+    }
+}
+
+impl tehas_ports::Site for CleanIds {
+    fn configure_instance(&self, words: &tehas_ports::InstanceWords) {
+        self.inner.configure_instance(words);
+    }
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        self.inner.realms()
+    }
+    fn tickets(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        let h = self.inner.tickets(by, caller)?;
+        Ok(Box::new(CleanTickets { inner: h }))
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        let h = self.inner.ticket_writes(by, caller)?;
+        Ok(Box::new(CleanTicketWrites { inner: h }))
+    }
+    fn blueprints(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        self.inner.blueprints(by, caller)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        let h = self.inner.blueprint_writes(by, caller)?;
+        Ok(Box::new(CleanBlueprintWrites { inner: h }))
+    }
+    fn code_host(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        self.inner.code_host(by, caller)
+    }
+    fn code_host_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        self.inner.code_host_writes(by, caller)
+    }
+    fn identity(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        self.inner.identity(by, caller)
+    }
+    fn board(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        self.inner.board(by, caller)
+    }
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        self.inner.meter()
+    }
+    /// The words of `host/labels.tsv`, not the fake's group and name: the
+    /// poll inverts `mark_name` over the closed mark list, so a label word
+    /// like `tehas:question` answers its typed mark, and a mark write that
+    /// adds a label lands as the typed mark it is on a real host.
+    fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
+        let text = table_mark_name(mark);
+        if text.is_empty() {
+            self.inner.mark_name(mark)
+        } else {
+            text
+        }
+    }
+    fn until(&self, until: tehas_ports::At) -> std::sync::Arc<dyn tehas_ports::Site> {
+        std::sync::Arc::new(Self {
+            inner: self.inner.until(until),
+        })
+    }
+}
+
+/// The tickets handle with the marks read's ids rewritten; every other
+/// read forwards as it is.
+#[allow(dead_code)] // each test file uses a part of this module
+struct CleanTickets {
+    inner: Box<dyn tehas_ports::Tickets + Send>,
+}
+
+impl tehas_ports::Reports for CleanTickets {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl tehas_ports::Cites for CleanTickets {
+    fn cite(&self, what: &tehas_ports::Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &tehas_ports::Cite) -> Option<tehas_ports::WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl tehas_ports::Tickets for CleanTickets {
+    fn what_is(&mut self, number: std::num::NonZeroU64) -> tehas_ports::Got<tehas_ports::Item> {
+        self.inner.what_is(number)
+    }
+    fn count(&mut self, filter: &tehas_ports::Filter) -> tehas_ports::Got<u64> {
+        self.inner.count(filter)
+    }
+    fn kinds(&mut self) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Kind>> {
+        self.inner.kinds()
+    }
+    fn targets(
+        &mut self,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Target>> {
+        self.inner.targets(bound)
+    }
+    fn ticket(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        depth: tehas_ports::Depth,
+        history: Option<tehas_ports::Window>,
+    ) -> tehas_ports::Got<tehas_ports::Ticket> {
+        self.inner.ticket(key, depth, history)
+    }
+    fn what_are(
+        &mut self,
+        numbers: &[std::num::NonZeroU64],
+    ) -> Vec<(std::num::NonZeroU64, tehas_ports::Got<tehas_ports::Item>)> {
+        self.inner.what_are(numbers)
+    }
+    fn list(
+        &mut self,
+        filter: &tehas_ports::Filter,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketDigest>> {
+        self.inner.list(filter, bound)
+    }
+    fn recent(
+        &mut self,
+        filter: &tehas_ports::Filter,
+        first: std::num::NonZeroU32,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
+        self.inner.recent(filter, first)
+    }
+    fn several(
+        &mut self,
+        keys: &[tehas_ports::TicketKey],
+    ) -> Vec<(
+        tehas_ports::TicketKey,
+        tehas_ports::Got<tehas_ports::TicketDigest>,
+    )> {
+        self.inner.several(keys)
+    }
+    fn several_with_closers(
+        &mut self,
+        keys: &[tehas_ports::TicketKey],
+    ) -> Vec<(
+        tehas_ports::TicketKey,
+        tehas_ports::Got<tehas_ports::WithCloser>,
+    )> {
+        self.inner.several_with_closers(keys)
+    }
+    fn history(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        window: tehas_ports::Window,
+        only: Option<&[tehas_ports::HappenedKind]>,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketEvent>> {
+        self.inner.history(key, window, only)
+    }
+    fn notes(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        window: tehas_ports::Window,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::Comment>> {
+        self.inner.notes(key, window)
+    }
+    fn note_edits(
+        &mut self,
+        id: &tehas_ports::CommentId,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
+        self.inner.note_edits(id, bound)
+    }
+    fn blockers(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Blocker>> {
+        self.inner.blockers(key)
+    }
+    fn parts(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Part>> {
+        self.inner.parts(key)
+    }
+    fn closed_since(
+        &mut self,
+        filter: &tehas_ports::Filter,
+        since: tehas_ports::At,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::ClosedTicket>> {
+        self.inner.closed_since(filter, since, bound)
+    }
+    fn search(
+        &mut self,
+        words: &str,
+        within: tehas_ports::Within,
+        open: Option<bool>,
+        first: std::num::NonZeroU32,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
+        self.inner.search(words, within, open, first)
+    }
+    fn filed_by(
+        &mut self,
+        by: &tehas_ports::AccountId,
+        since: tehas_ports::At,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Filed>> {
+        self.inner.filed_by(by, since, bound)
+    }
+    fn find_marked(
+        &mut self,
+        mark: &tehas_ports::Mark,
+        kind: &tehas_ports::MarkerKind,
+        key: &tehas_ports::MarkerKey,
+        open: Option<bool>,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketKey>> {
+        self.inner.find_marked(mark, kind, key, open)
+    }
+    fn marks(
+        &mut self,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::MarkHeld>> {
+        let whole = self.inner.marks(bound)?;
+        let items = whole
+            .into_items()
+            .into_iter()
+            .map(|h| tehas_ports::MarkHeld::new(h.mark, clean_id(&h.id)))
+            .collect();
+        Ok(tehas_ports::Whole::new(items))
+    }
+    fn delta(
+        &mut self,
+        from: Option<&tehas_ports::Cursor>,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::TicketDelta> {
+        self.inner.delta(from, bound)
+    }
+    fn new_ticket_link(&self, title: &str, text: &str) -> tehas_ports::WebLink {
+        self.inner.new_ticket_link(title, text)
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Ticket `n` added to a served world that is already built: the fake is
+/// one world under its clones, so a clone carries the new ticket to the
+/// site that is already served.
+pub fn add_ticket(
+    world: &tehas_ports::fake::World,
+    n: u64,
+    f: impl FnOnce(tehas_ports::fake::TicketSpec) -> tehas_ports::fake::TicketSpec,
+) {
+    let _ = world.clone().ticket(n, f);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// Change `n`, from branch `head`, added to a served world already built.
+pub fn add_change(
+    world: &tehas_ports::fake::World,
+    n: u64,
+    head: &str,
+    f: impl FnOnce(tehas_ports::fake::ChangeSpec) -> tehas_ports::fake::ChangeSpec,
+) {
+    let _ = world.clone().change(n, head, f);
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The account of `login`, of `kind` and `standing`, added to a served
+/// world already built.
+pub fn add_account(
+    world: &tehas_ports::fake::World,
+    login: &str,
+    kind: tehas_ports::AccountKind,
+    standing: tehas_ports::Standing,
+) {
+    let _ = world.clone().with_account(login, kind, standing);
+}
+
+// ---------------------------------------------------------------------------
+// The served host's comment ids. The fake names a note it posts `comment-N`
+// while the dispatcher keeps a posted question by the number its answer
+// carries (its post parses the id as a number, as a real host answers one),
+// and edits a comment by the id it stored. A note a law seeded keeps its own
+// number: only the ids the fake makes itself are numbered, from 9000 up,
+// which no law's seed reaches.
+
+#[allow(dead_code)] // each test file uses a part of this module
+const NUM_BASE: u64 = 9_000;
+
+/// The site's `comment-N` as the number a host would answer, as this pair
+/// of wrappers name it on both sides.
+#[allow(dead_code)] // each test file uses a part of this module
+fn num_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
+    match id
+        .as_str()
+        .strip_prefix("comment-")
+        .and_then(|n| n.parse::<u64>().ok())
+    {
+        Some(n) => tehas_ports::CommentId::new((NUM_BASE + n).to_string()),
+        None => id.clone(),
+    }
+}
+
+/// The number this file gave back to the site's own name.
+#[allow(dead_code)] // each test file uses a part of this module
+fn denum_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
+    match id.as_str().parse::<u64>() {
+        Ok(n) if n >= NUM_BASE => tehas_ports::CommentId::new(format!("comment-{}", n - NUM_BASE)),
+        _ => id.clone(),
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+fn num_comment(c: tehas_ports::Comment) -> tehas_ports::Comment {
+    let mut c = c;
+    c.id = num_id(&c.id);
+    c
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+fn num_posted(
+    p: tehas_ports::Posted<tehas_ports::CommentId>,
+) -> tehas_ports::Posted<tehas_ports::CommentId> {
+    let mut p = p;
+    p.id = num_id(&p.id);
+    p
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The tickets writes with the posts numbered and the edits addressed by the
+/// numbers the reads gave; every other part forwards as it is.
+struct CleanTicketWrites {
+    inner: Box<dyn tehas_ports::TicketWrites + Send>,
+}
+
+impl tehas_ports::Reports for CleanTicketWrites {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl tehas_ports::Cites for CleanTicketWrites {
+    fn cite(&self, what: &tehas_ports::Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &tehas_ports::Cite) -> Option<tehas_ports::WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl tehas_ports::Tickets for CleanTicketWrites {
+    fn what_is(&mut self, number: std::num::NonZeroU64) -> tehas_ports::Got<tehas_ports::Item> {
+        self.inner.what_is(number)
+    }
+    fn count(&mut self, filter: &tehas_ports::Filter) -> tehas_ports::Got<u64> {
+        self.inner.count(filter)
+    }
+    fn kinds(&mut self) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Kind>> {
+        self.inner.kinds()
+    }
+    fn targets(
+        &mut self,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Target>> {
+        self.inner.targets(bound)
+    }
+    fn ticket(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        depth: tehas_ports::Depth,
+        history: Option<tehas_ports::Window>,
+    ) -> tehas_ports::Got<tehas_ports::Ticket> {
+        self.inner.ticket(key, depth, history)
+    }
+    fn what_are(
+        &mut self,
+        numbers: &[std::num::NonZeroU64],
+    ) -> Vec<(std::num::NonZeroU64, tehas_ports::Got<tehas_ports::Item>)> {
+        self.inner.what_are(numbers)
+    }
+    fn list(
+        &mut self,
+        filter: &tehas_ports::Filter,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketDigest>> {
+        self.inner.list(filter, bound)
+    }
+    fn recent(
+        &mut self,
+        filter: &tehas_ports::Filter,
+        first: std::num::NonZeroU32,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
+        self.inner.recent(filter, first)
+    }
+    fn several(
+        &mut self,
+        keys: &[tehas_ports::TicketKey],
+    ) -> Vec<(
+        tehas_ports::TicketKey,
+        tehas_ports::Got<tehas_ports::TicketDigest>,
+    )> {
+        self.inner.several(keys)
+    }
+    fn several_with_closers(
+        &mut self,
+        keys: &[tehas_ports::TicketKey],
+    ) -> Vec<(
+        tehas_ports::TicketKey,
+        tehas_ports::Got<tehas_ports::WithCloser>,
+    )> {
+        self.inner.several_with_closers(keys)
+    }
+    fn history(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        window: tehas_ports::Window,
+        only: Option<&[tehas_ports::HappenedKind]>,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketEvent>> {
+        self.inner.history(key, window, only)
+    }
+    fn notes(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        window: tehas_ports::Window,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::Comment>> {
+        let took = self.inner.notes(key, window)?;
+        let mut took = took;
+        took.items = took.items.into_iter().map(num_comment).collect();
+        Ok(took)
+    }
+    fn note_edits(
+        &mut self,
+        id: &tehas_ports::CommentId,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
+        self.inner.note_edits(&denum_id(id), bound)
+    }
+    fn blockers(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Blocker>> {
+        self.inner.blockers(key)
+    }
+    fn parts(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Part>> {
+        self.inner.parts(key)
+    }
+    fn closed_since(
+        &mut self,
+        filter: &tehas_ports::Filter,
+        since: tehas_ports::At,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::ClosedTicket>> {
+        self.inner.closed_since(filter, since, bound)
+    }
+    fn search(
+        &mut self,
+        words: &str,
+        within: tehas_ports::Within,
+        open: Option<bool>,
+        first: std::num::NonZeroU32,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
+        self.inner.search(words, within, open, first)
+    }
+    fn filed_by(
+        &mut self,
+        by: &tehas_ports::AccountId,
+        since: tehas_ports::At,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Filed>> {
+        self.inner.filed_by(by, since, bound)
+    }
+    fn find_marked(
+        &mut self,
+        mark: &tehas_ports::Mark,
+        kind: &tehas_ports::MarkerKind,
+        key: &tehas_ports::MarkerKey,
+        open: Option<bool>,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketKey>> {
+        self.inner.find_marked(mark, kind, key, open)
+    }
+    fn marks(
+        &mut self,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::MarkHeld>> {
+        self.inner.marks(bound)
+    }
+    fn delta(
+        &mut self,
+        from: Option<&tehas_ports::Cursor>,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::TicketDelta> {
+        self.inner.delta(from, bound)
+    }
+    fn new_ticket_link(&self, title: &str, text: &str) -> tehas_ports::WebLink {
+        self.inner.new_ticket_link(title, text)
+    }
+}
+
+impl tehas_ports::TicketWrites for CleanTicketWrites {
+    fn apply(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        step: &tehas_ports::Step,
+    ) -> (
+        tehas_ports::Applied<tehas_ports::StepPart>,
+        Option<tehas_ports::Posted<tehas_ports::CommentId>>,
+    ) {
+        let (applied, posted) = self.inner.apply(key, step);
+        (applied, posted.map(num_posted))
+    }
+    fn prepare(&mut self) -> Result<(), tehas_ports::Unprepared> {
+        self.inner.prepare()
+    }
+    fn prepare_one(&mut self, mark: &tehas_ports::Mark) -> tehas_ports::Did {
+        self.inner.prepare_one(mark)
+    }
+    fn ensure_mark(&mut self, spec: &tehas_ports::MarkSpec) -> tehas_ports::Did {
+        self.inner.ensure_mark(spec)
+    }
+    fn mark(&mut self, key: &tehas_ports::TicketKey, mark: &tehas_ports::Mark) -> tehas_ports::Did {
+        self.inner.mark(key, mark)
+    }
+    fn unmark(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        mark: &tehas_ports::Mark,
+    ) -> tehas_ports::Did {
+        self.inner.unmark(key, mark)
+    }
+    fn close(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        reason: &tehas_ports::CloseReason,
+    ) -> tehas_ports::Did {
+        self.inner.close(key, reason)
+    }
+    fn note(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        body: &str,
+        markers: &[tehas_ports::Marker],
+    ) -> tehas_ports::Got<tehas_ports::Posted<tehas_ports::CommentId>> {
+        self.inner.note(key, body, markers).map(num_posted)
+    }
+    fn file(
+        &mut self,
+        new: &tehas_ports::NewTicket,
+    ) -> tehas_ports::Got<tehas_ports::Posted<tehas_ports::TicketKey>> {
+        self.inner.file(new)
+    }
+    fn edit(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        title: Option<&str>,
+        text: Option<&str>,
+        markers: &tehas_ports::MarkerEdit,
+        since: &tehas_ports::Revision,
+    ) -> tehas_ports::Got<tehas_ports::WebLink> {
+        self.inner.edit(key, title, text, markers, since)
+    }
+    fn set_kind(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        kind: Option<&tehas_ports::Kind>,
+    ) -> tehas_ports::Did {
+        self.inner.set_kind(key, kind)
+    }
+    fn wait_on(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        on: &tehas_ports::Item,
+    ) -> tehas_ports::Did {
+        self.inner.wait_on(key, on)
+    }
+    fn stop_waiting(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        on: &tehas_ports::Item,
+    ) -> tehas_ports::Did {
+        self.inner.stop_waiting(key, on)
+    }
+    fn assign(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        who: &tehas_ports::AccountId,
+    ) -> tehas_ports::Did {
+        self.inner.assign(key, who)
+    }
+    fn add_part(
+        &mut self,
+        parent: &tehas_ports::TicketKey,
+        child: &tehas_ports::TicketKey,
+    ) -> tehas_ports::Did {
+        self.inner.add_part(parent, child)
+    }
+    fn new_target(
+        &mut self,
+        title: &str,
+        due: Option<tehas_ports::At>,
+    ) -> tehas_ports::Got<tehas_ports::TargetId> {
+        self.inner.new_target(title, due)
+    }
+    fn edit_target(
+        &mut self,
+        id: &tehas_ports::TargetId,
+        edit: &tehas_ports::TargetEdit,
+    ) -> tehas_ports::Did {
+        self.inner.edit_target(id, edit)
+    }
+    fn set_target(
+        &mut self,
+        key: &tehas_ports::TicketKey,
+        target: Option<&tehas_ports::TargetId>,
+    ) -> tehas_ports::Did {
+        self.inner.set_target(key, target)
+    }
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The blueprint writes with the comment edits addressed and timed as a
+/// host would: the dispatcher keeps a question's comment by the number its
+/// post answered and edits it at the revision it summed from the text it
+/// read. The fake names notes it posts itself and counts revisions apart
+/// from the text, so a comment whose text still sums as it was read is
+/// passed on at the revision the fake holds, and one whose text moved keeps
+/// the `since` it was sent with, which the fake answers as changed.
+struct CleanBlueprintWrites {
+    inner: Box<dyn tehas_ports::BlueprintWrites + Send>,
+}
+
+impl tehas_ports::Reports for CleanBlueprintWrites {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl tehas_ports::Cites for CleanBlueprintWrites {
+    fn cite(&self, what: &tehas_ports::Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &tehas_ports::Cite) -> Option<tehas_ports::WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl tehas_ports::Blueprints for CleanBlueprintWrites {
+    fn blueprint(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        depth: tehas_ports::Depth,
+    ) -> tehas_ports::Got<tehas_ports::Blueprint> {
+        self.inner.blueprint(no, depth)
+    }
+    fn several(
+        &mut self,
+        nos: &[tehas_ports::BlueprintNo],
+        depth: tehas_ports::Depth,
+    ) -> Vec<(
+        tehas_ports::BlueprintNo,
+        tehas_ports::Got<tehas_ports::Blueprint>,
+    )> {
+        self.inner.several(nos, depth)
+    }
+    fn comments(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Comment>> {
+        let whole = self.inner.comments(no, bound)?;
+        let items = whole.into_items().into_iter().map(num_comment).collect();
+        Ok(tehas_ports::Whole::new(items))
+    }
+    fn comments_by_id(
+        &mut self,
+        ids: &[tehas_ports::CommentId],
+    ) -> Vec<(
+        tehas_ports::CommentId,
+        tehas_ports::Got<tehas_ports::Comment>,
+    )> {
+        let ask: Vec<tehas_ports::CommentId> = ids.iter().map(denum_id).collect();
+        let read = self.inner.comments_by_id(&ask);
+        read.into_iter()
+            .map(|(id, got)| {
+                let shown = num_id(&id);
+                (shown, got.map(num_comment))
+            })
+            .collect()
+    }
+    fn body_edits(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
+        self.inner.body_edits(no, bound)
+    }
+    fn search(
+        &mut self,
+        words: &str,
+        within: tehas_ports::Within,
+        open: Option<bool>,
+        first: std::num::NonZeroU32,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::BlueprintHit>> {
+        self.inner.search(words, within, open, first)
+    }
+    fn attachments(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Attachment>> {
+        self.inner.attachments(no)
+    }
+    fn attachments_in(&self, text: &str) -> Vec<tehas_ports::Attachment> {
+        self.inner.attachments_in(text)
+    }
+    fn fetch(
+        &mut self,
+        a: &tehas_ports::AttachmentId,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> tehas_ports::Did {
+        self.inner.fetch(a, limit, into)
+    }
+    fn delta(
+        &mut self,
+        from: Option<&tehas_ports::Cursor>,
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<tehas_ports::BlueprintDelta> {
+        self.inner.delta(from, bound)
+    }
+}
+
+impl tehas_ports::BlueprintWrites for CleanBlueprintWrites {
+    fn open(
+        &mut self,
+        new: &tehas_ports::NewBlueprint,
+    ) -> tehas_ports::Got<tehas_ports::Posted<tehas_ports::BlueprintNo>> {
+        self.inner.open(new)
+    }
+    fn edit(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        markers: &tehas_ports::MarkerEdit,
+        since: &tehas_ports::Revision,
+    ) -> tehas_ports::Got<tehas_ports::WebLink> {
+        self.inner.edit(no, title, body, markers, since)
+    }
+    fn comment(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        body: &str,
+        markers: &[tehas_ports::Marker],
+    ) -> tehas_ports::Got<tehas_ports::Posted<tehas_ports::CommentId>> {
+        self.inner.comment(no, body, markers).map(num_posted)
+    }
+    fn edit_comment(
+        &mut self,
+        id: &tehas_ports::CommentId,
+        body: &str,
+        markers: &tehas_ports::MarkerEdit,
+        since: &tehas_ports::Revision,
+    ) -> tehas_ports::Got<tehas_ports::WebLink> {
+        let asked = denum_id(id);
+        let since = match self
+            .inner
+            .comments_by_id(std::slice::from_ref(&asked))
+            .pop()
+        {
+            Some((_, Ok(c))) if tehas_core::approval::body_sum(&c.body) == since.as_str() => {
+                c.revision.clone()
+            }
+            _ => since.clone(),
+        };
+        self.inner.edit_comment(&asked, body, markers, &since)
+    }
 }
