@@ -175,6 +175,33 @@ const LAWS_TABLE: &str = include_str!("../fixtures/laws-table.json");
 /// the instance's repository.
 const LAWS_REACH: &str = include_str!("../fixtures/laws-reach.json");
 
+/// The runtime of the laws that install their own route table and their
+/// own reach, as [`runtime_hosts`] does for the laws' fixture files: the
+/// installed `dist/routes.json` is `table`, the release is rewritten to
+/// its hash and to the reach `reach`, and the production `open` answers
+/// with the runtime or its reason, so a law reads the hold of a table
+/// and a reach it chose, not the fixture's.
+pub fn runtime_words(cfg: &Config, table: &str, reach: &str) -> Result<Arc<host::Runtime>, String> {
+    let dir = cfg.component.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(dir.join("dist")).expect("the dist directory");
+    fs::write(dir.join("dist/routes.json"), table).expect("the routes file goes");
+    let bytes = fs::read(&cfg.component).unwrap_or_default();
+    let (pin, defaults) = laws_release_words(&bytes, table, reach);
+    // The laws' table binds the instance's word, as the carrier's does.
+    let repository = cfg.repo.as_deref().unwrap_or("acme/widgets");
+    host::Runtime::open(
+        &cfg.component,
+        &cfg.id,
+        &[],
+        Some(repository),
+        &host::Release {
+            pin: &pin,
+            defaults: &defaults,
+        },
+    )
+    .map(Arc::new)
+}
+
 /// The pin and default entries rewritten to the laws' installed files:
 /// the pin's component sha and the entry's wasm hash become the
 /// component's own, the entry's routes hash that of the installed file,
@@ -183,10 +210,16 @@ const LAWS_REACH: &str = include_str!("../fixtures/laws-reach.json");
 /// `laws_release` writes them, read here because the entry's fields are
 /// the production `open`'s subject.
 fn laws_release(wasm: &[u8]) -> (String, Vec<u8>) {
+    laws_release_words(wasm, LAWS_TABLE, LAWS_REACH)
+}
+
+/// As [`laws_release`], on the table and reach a law names: the routes
+/// hash and the entry's reach are the law's own words.
+fn laws_release_words(wasm: &[u8], table: &str, reach: &str) -> (String, Vec<u8>) {
     use tehas_core::features::AdapterPin;
     let real = AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
     let sha = tehas_core::sum::sha256_hex(wasm);
-    let routes = tehas_core::sum::sha256_hex(LAWS_TABLE.as_bytes());
+    let routes = tehas_core::sum::sha256_hex(table.as_bytes());
     let pin = COMPONENT_PIN.replace(real.component.as_str(), &sha);
     let mut all: serde_json::Value =
         serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
@@ -206,7 +239,7 @@ fn laws_release(wasm: &[u8]) -> (String, Vec<u8>) {
     );
     entry.insert(
         "reach".to_string(),
-        serde_json::from_str(LAWS_REACH).expect("the reach reads"),
+        serde_json::from_str(reach).expect("the reach reads"),
     );
     (pin, all.to_string().into_bytes())
 }

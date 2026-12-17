@@ -2906,6 +2906,7 @@ fn fixture_reach() -> tehas_ports::Reach {
         chosen: vec![Chosen {
             method: "POST".to_string(),
             path: "/v9/comment".to_string(),
+            carried: None,
         }],
         persisted: Some(Persisted {
             origin: "depot".to_string(),
