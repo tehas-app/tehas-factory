@@ -207,7 +207,11 @@ has what the machine needs.
 
 To install from files you downloaded yourself, for example on a host that
 cannot reach GitHub, pass their directory. The newest release's tag comes from
-`gh release view -R tehas-app/tehas-factory --json tagName`. Check the tarball
+`gh release view -R tehas-app/tehas-factory --json tagName`. A release
+through 2.2 carries the same tree twice, under `tehas-factory-<tag>/` and
+under the older `tehas-<tag>/`, six files beside the notes: two tarballs,
+each with its `.sha256` and its `.minisig`. Either package installs the same
+way; the steps below take the older name. Check the tarball
 with minisign and `host/release/minisign.pub` from the repository, then take
 the installer out of it:
 

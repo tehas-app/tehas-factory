@@ -64,10 +64,14 @@ never wrong. A pin of either shape
 is written to `versions.env` in lower case, so a value `git rev-parse` or a
 registry gave in upper case is accepted.
 
-What it writes is `tehas-<tag>-linux-<arch>.tar.gz` and one `.sha256` file
-beside it, and it writes neither before both are ready, so a run that fails
-leaves no tarball for the next one to be refused against. Unpacked, the tarball
-is a single `tehas-<tag>/` directory holding what `install.sh` reads: its
+What it writes is `tehas-factory-<tag>-linux-<arch>.tar.gz` and
+`tehas-<tag>-linux-<arch>.tar.gz`, each with one `.sha256` file beside it,
+and it writes none of them before all are ready, so a run that fails leaves
+no tarball for the next one to be refused against. A tag older than the
+first release under the new name writes the older file and its `.sha256`
+alone. The two files are read back after the write and compared entry by
+entry, and a difference leaves neither. Unpacked, a tarball
+is a single top directory, named for its file, holding what `install.sh` reads: its
 `bin/`, `libexec/`, `lib/` and `host/`, the top-level files an install needs,
 `instances/example/`, the console as `libexec/console` and the other three
 programs when they were given, a `VERSION` file with the tag, a `COMMIT` file
@@ -337,11 +341,13 @@ on the same kind of runner, so a commit the gate passed is one the release can
 build. It resolves the pins, runs
 the pack command above (which refuses any program whose e_machine is not the
 one its `--arch` promises) with the front and the plugin engine
-`api/engine/pin` names ("The plugin engine", below), signs the tarball with
-minisign, checks the signature against `host/release/minisign.pub`, and
-publishes the release with three files for each architecture: the tarball
-named above, its `.sha256` and its `.minisig`. Nothing else is published
-beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
+`api/engine/pin` names ("The plugin engine", below), signs each tarball with
+minisign by its exact name, checks each signature against
+`host/release/minisign.pub`, and publishes the release with six files for
+each architecture: the two tarballs, each with its `.sha256` and its
+`.minisig`. Nothing else is published beside them. A release through 2.2
+publishes the six; from 2.3 a release publishes the `tehas-factory-` three
+alone. Under its top folder a tarball carries, beside the programs:
 
 | Path | What it is |
 | --- | --- |
@@ -353,9 +359,12 @@ beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
 | `libexec/adapter/dist/routes.json`, `libexec/adapter/dist/operations.json` | the adapter's route table and its persisted operations, which the host reads beside the component; the pack carries all three from the one checked plugin package and refuses a table whose hash is not the `routes_sha256` of the default entry of the pinned component |
 
-The one signature covers every file of the tarball. The tarball holds files
-and directories only, under one top directory, so `tehas update` and the
-installer of every release since 2.0 take it. Releases up to v2.1.0-beta.2
+The signature of a package covers every file of it, and its comment names
+the file it signs. The two packages hold the same files: the pack reads the
+two written files back and compares them entry by entry before either is
+signed, so a release never signs two packages that disagree. A package holds
+files and directories only, under one top directory, so `tehas update` and
+the installer of every release since 2.0 take it. Releases up to v2.1.0-beta.2
 also published `install`, the front and the plugin lists as files of their
 own, each signed; those releases keep them.
 
@@ -507,9 +516,12 @@ served from the repository and run as root:
 curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- boss
 ```
 
-From v2.1.0-beta.3 a release publishes its tarball, its `.sha256` and its
-`.minisig` only: the installer is inside the tarball, at
-`tehas-<version>/host/release/install`, and no longer published beside it.
+From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
+and their `.minisig` files only: the installer is inside each tarball, at
+its `<top>/host/release/install`, and no longer published beside it. A
+release from v2.2.0-alpha.6 through 2.2 publishes six files: the same tree
+twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
+host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`
 names) of this machine: the asset is `tehas-<version>-linux-<arch>.tar.gz`,
 `<arch>` the architecture `uname -m` answers. The release workflow builds for
@@ -540,10 +552,10 @@ upstream. Every download get makes, the newest-release lookup
 among them, refuses anything but https, a redirect included.
 
 A host that will not pipe a script can do the same steps by hand. Take the
-three files of a release, with `gh`:
+files of a release, the three older-named ones, with `gh`:
 
 ```
-gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*'
+gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-v*'
 ```
 
 or with `curl` of the tarball, its `.sha256` and its `.minisig` from the

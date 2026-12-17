@@ -497,9 +497,14 @@ save what [Amended for 2.1](#amended-for-21) changes for 2.1.
   entries and its blessed list at `api/plugins-default` and
   `api/plugins-blessed`, so a chain run reads the adapter's default entry
   and the blessed list from a release alone;
-- a release publishes three files per architecture: the tarball, its
-  `.sha256` and its `.minisig`. Amended for 2.1: from v2.1.0-beta.3 the
-  front and the lists are no longer files of their own beside it.
+- a release publishes its files per architecture: the tarball, its
+  `.sha256` and its `.minisig`. Through 2.2 a release carries the packed
+  tree twice over, under `tehas-factory-<tag>/` and under the older
+  `tehas-<tag>/`, and publishes six files: the two tarballs with their
+  `.sha256` and `.minisig`. From 2.3 a release carries the
+  `tehas-factory-` tarball alone and publishes three files. Amended for
+  2.1: from v2.1.0-beta.3 the front and the lists are no longer files of
+  their own beside it.
 
 A command tehas adds in 2.x may take a word that is not kept for the parts,
 and then wins over a part of that word. A part that wants its word for good
