@@ -8,6 +8,8 @@
 //! files in `fx/`, named as the stubs read them (the comments of GH and PAGE
 //! say which); every stub records its calls in `calls/<name>`.
 
+#![allow(dead_code)] // each test file uses a part of this module
+
 pub mod replies;
 pub mod words;
 use serde_json::{json, Value};
@@ -1010,7 +1012,6 @@ pub struct Run {
 
 /// A mark's label as `host/labels.tsv` names it, by the mark's key there:
 /// the table owns the word.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn label_of_mark(key: &str) -> String {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1026,7 +1027,6 @@ pub fn label_of_mark(key: &str) -> String {
 /// A mark's word as `host/labels.tsv` names it, the file that owns the
 /// label words: `""` for a mark the file gives no word, as an unknown one
 /// and a retired one are. A project's own mark carries its name.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn table_mark_name(mark: &tehas_ports::Mark) -> String {
     use tehas_ports::Mark;
     let key = match mark {
@@ -1053,7 +1053,6 @@ pub fn table_mark_name(mark: &tehas_ports::Mark) -> String {
 /// left out with the space before it, and a block closed by the row's
 /// close line. None for a marker the file holds no row for, as a
 /// project's own marker and an unwritable one.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn table_marker_text(m: &tehas_ports::Marker) -> Option<String> {
     use tehas_ports::{Marker, QuestionKind, Ref, TicketKey};
     type Filled = (
@@ -1190,11 +1189,9 @@ pub fn table_marker_text(m: &tehas_ports::Marker) -> Option<String> {
 
 /// The ready mark's word, so the harness names it once.
 pub const READY_MARK: &str = "tehas:ready";
-#[allow(dead_code)] // only the planning worlds name it
 pub const PLAN_MARK: &str = "tehas:plan";
 
 /// gh's own words for a server failure, for a stub answer that is retried.
-#[allow(dead_code)] // only the poll's and the approval's tests give it
 pub const BAD_GATEWAY: &str = "HTTP 502: Bad Gateway";
 
 /// One host, as reset() leaves it.
@@ -1223,7 +1220,6 @@ pub fn synthetic(path: &str) -> PathBuf {
         .join(path)
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 impl World {
     pub fn new(name: &str) -> World {
         let t = TestDir::new(&format!("dispatch-{name}"));
@@ -1801,7 +1797,6 @@ impl World {
 
     /// The sum on record of the question comment `id` asked, and its form, as
     /// the store keeps them; None when no such question is kept.
-    #[allow(dead_code)] // each test file uses a part of this module
     pub fn question_sum(&self, id: u64) -> Option<(Option<String>, Option<String>)> {
         use rusqlite::OptionalExtension;
         self.journal()
@@ -3115,7 +3110,6 @@ fn text_of(v: &Value) -> String {
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The epoch of a time `date -d` reads.
 pub fn epoch(when: &str) -> i64 {
     let out = Command::new("date")
@@ -3126,7 +3120,6 @@ pub fn epoch(when: &str) -> i64 {
     String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// jq -c `filter` of `input`, its output without the last newline.
 pub fn jq(filter: &str, input: &str) -> String {
     jq_with(&["-c", filter], input)
@@ -3153,13 +3146,11 @@ fn jq_with(args: &[&str], input: &str) -> String {
     s.trim_end_matches('\n').to_string()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The sha256 of the body `Words.`, which an approval is recorded against.
 pub fn wsum() -> String {
     format!("{:x}", Sha256::digest(b"Words."))
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The GitHub user id of a login in a test: the sum of its characters.
 pub fn uid(login: &str) -> u64 {
     login
@@ -3169,19 +3160,16 @@ pub fn uid(login: &str) -> u64 {
         .sum()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// A container id: the digit 64 times.
 pub fn slice_id(digit: char) -> String {
     std::iter::repeat_n(digit, 64).collect()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// One line of a park's body, its box ticked for "x" alone.
 pub fn park_box(mark: &str, text: &str) -> String {
     format!("- [{}] {text}\n", if mark == "x" { "x" } else { " " })
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The body of a park comment, as q_render writes it. Three boxes: the
 /// comments retry, the text-only retry and the one to leave it. Two: the
 /// shape before the text-only box, the comments retry and the leave box.
@@ -3205,7 +3193,6 @@ pub fn park_body(boxes: &[&str]) -> String {
     b
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The body of a planning question of #7: its two option boxes, the box to
 /// end it, its turn [1] and a line of the host's own before the boxes.
 pub fn plan_body(b1: &str, b2: &str, end: &str, turn: u64, extra: &str) -> String {
@@ -3220,7 +3207,6 @@ pub fn plan_body(b1: &str, b2: &str, end: &str, turn: u64, extra: &str) -> Strin
     )
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The question of a session whose last turn filed `urls`, as the host
 /// posted it.
 pub fn plan_filed_body(turn: u64, urls: &[&str]) -> String {
@@ -3232,13 +3218,11 @@ pub fn plan_filed_body(turn: u64, urls: &[&str]) -> String {
     plan_body(" ", "x", " ", turn, &extra)
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// One comment as REST lists it.
 pub fn icomment(id: u64, who: &str, created: &str, updated: &str, body: &str) -> Value {
     json!({"id": id, "user": {"login": who}, "created_at": created, "updated_at": updated, "body": body})
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// A program run to its end, its two streams as one.
 pub fn run(mut c: Command) -> Run {
     let (mut r, w) = std::io::pipe().unwrap();
@@ -3256,42 +3240,36 @@ pub fn run(mut c: Command) -> Run {
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// `want` is in `got`.
 #[track_caller]
 pub fn has(got: &str, want: &str) {
     assert!(got.contains(want), "{want:?} is not in:\n{got}");
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// `want` is not in `got`.
 #[track_caller]
 pub fn lacks(got: &str, want: &str) {
     assert!(!got.contains(want), "{want:?} should not be in:\n{got}");
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The lines of `text` that start with `prefix`.
 pub fn count_lines(text: &str, prefix: &str) -> usize {
     text.lines().filter(|l| l.starts_with(prefix)).count()
 }
 
 /// A change of one mark: put on, or taken off.
-#[allow(dead_code)] // each test file uses a part of this module
 pub enum Part {
     On(tehas_ports::Mark),
     Off(tehas_ports::Mark),
 }
 
 /// An edit of an issue the site was sent: the title and text it set.
-#[allow(dead_code)] // each test file uses a part of this module
 #[derive(Debug)]
 pub struct Patched {
     pub title: Option<String>,
     pub body: Option<String>,
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The harness world of a poll on the adapter branch: `world` served as the
 /// operator's site over the dispatcher's own caller socket, and no gh to
 /// run. The gh first on the PATH is the denied one, which records each run
@@ -3307,7 +3285,6 @@ pub fn slot_lines(world: &tehas_ports::fake::World, w: &World) -> Vec<String> {
     ]
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn served_world(
     world: &tehas_ports::fake::World,
     name: &str,
@@ -3349,7 +3326,6 @@ pub fn served_world(
     (w, served)
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The bot known by its login alone: the record of user ids keeps no pair
 /// of the bot's. The fake names an account's id as text, which no user id
 /// is, so a served comment can never match the bot by id.
@@ -3364,7 +3340,6 @@ pub fn bot_by_login(w: &World) {
     std::fs::write(&file, kept).unwrap();
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// A second served round for the same host: `world` behind a fresh socket,
 /// named over the first. The command of a later poll takes the later socket
 /// directory. Keep the returned host alive while that poll runs.
@@ -3377,13 +3352,11 @@ pub fn re_serve(w: &World, world: &tehas_ports::fake::World) -> tehas_adapter_ap
     served
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The id the served fake's board answers for the approval mark, which the
 /// ready laws pin `tehas:ready` to. A node id the store can keep: letters
 /// and digits with `_`, no `:`.
 pub const READY_PIN: &str = "LA_act_approve";
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The approval mark of the served fake, with the board answering it by
 /// [`READY_PIN`], the id the ready laws pin `tehas:ready` to.
 pub fn ready_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
@@ -3392,12 +3365,10 @@ pub fn ready_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
     m
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The id the served fake's board answers for the plan mark, which the
 /// planning laws pin `tehas:plan` to.
 pub const PLAN_PIN: &str = "LA_act_plan";
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The plan mark of the served fake, with the board answering it by
 /// [`PLAN_PIN`], the id the planning laws pin `tehas:plan` to.
 pub fn plan_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
@@ -3406,14 +3377,12 @@ pub fn plan_mark(world: &tehas_ports::fake::World) -> tehas_ports::Mark {
     m
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The pins spell the ready mark as the approval's, so the board's answer
 /// reads a ready issue as the site marks it.
 pub fn pin_ready(w: &World) {
     pins_saved(w, &[(READY_MARK, READY_PIN)]);
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// Save the pins of the served laws: each tehas word to the id the fake's
 /// marks read answers for its mark, clean of `:` as the store keeps them.
 pub fn pins_saved(w: &World, list: &[(&str, &str)]) {
@@ -3424,7 +3393,6 @@ pub fn pins_saved(w: &World, list: &[(&str, &str)]) {
     tehas_core::label_pins::save(&w.home, &pins).unwrap();
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The account of `login` on the served site, named by the id the home
 /// records at `state/account-ids`: the id the credit judge compares with.
 pub fn credited(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::Account {
@@ -3433,7 +3401,6 @@ pub fn credited(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::A
     a
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The application of `mark` by a credited `login` at `at`: the labeled
 /// event of the served fake, for a ticket spec whose credit must stand.
 pub fn credited_mark(
@@ -3451,13 +3418,11 @@ pub fn credited_mark(
     e
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// What the denied programs were asked, one run a line.
 pub fn denied(w: &World) -> String {
     std::fs::read_to_string(w.t().join("denied")).unwrap_or_default()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// No line of the denied programs is a run of gh.
 #[track_caller]
 pub fn no_gh_ran(w: &World) {
@@ -3466,7 +3431,6 @@ pub fn no_gh_ran(w: &World) {
     assert!(!ran, "gh ran: {runs}");
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The texts of the notes the served fake took on issue `n`, oldest first,
 /// each marker of one on its own line beside its text: what `said` reads
 /// of the gh stub, read of the ports' fake.
@@ -3501,7 +3465,6 @@ pub fn said_of(world: &tehas_ports::fake::World, n: u64) -> Vec<String> {
         .collect()
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The edits of issue `n`'s own text the served fake took, oldest first:
 /// what `patched` reads of the gh stub, read of the ports' fake.
 pub fn patched_of(world: &tehas_ports::fake::World, n: u64) -> Vec<Patched> {
@@ -3534,12 +3497,10 @@ pub fn patched_of(world: &tehas_ports::fake::World, n: u64) -> Vec<Patched> {
 /// answer theirs with `:` turned into `_`; their pins and events name the
 /// id the same way. Only the marks read changes: every other read and
 /// write answers as the fake answers it.
-#[allow(dead_code)] // each test file uses a part of this module
 pub struct CleanIds {
     inner: std::sync::Arc<dyn tehas_ports::Site>,
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The same id without `:`: the node id the store keeps.
 pub fn clean_id(id: &tehas_ports::MarkId) -> tehas_ports::MarkId {
     tehas_ports::MarkId::new(id.as_str().replace(':', "_"))
@@ -3641,7 +3602,6 @@ impl tehas_ports::Site for CleanIds {
 
 /// The tickets handle with the marks read's ids rewritten; every other
 /// read forwards as it is.
-#[allow(dead_code)] // each test file uses a part of this module
 struct CleanTickets {
     inner: Box<dyn tehas_ports::Tickets + Send>,
 }
@@ -3815,7 +3775,6 @@ impl tehas_ports::Tickets for CleanTickets {
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// Ticket `n` added to a served world that is already built: the fake is
 /// one world under its clones, so a clone carries the new ticket to the
 /// site that is already served.
@@ -3827,7 +3786,6 @@ pub fn add_ticket(
     let _ = world.clone().ticket(n, f);
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// Change `n`, from branch `head`, added to a served world already built.
 pub fn add_change(
     world: &tehas_ports::fake::World,
@@ -3838,7 +3796,6 @@ pub fn add_change(
     let _ = world.clone().change(n, head, f);
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The account of `login`, of `kind` and `standing`, added to a served
 /// world already built.
 pub fn add_account(
@@ -3858,12 +3815,10 @@ pub fn add_account(
 // number: only the ids the fake makes itself are numbered, from 9000 up,
 // which no law's seed reaches.
 
-#[allow(dead_code)] // each test file uses a part of this module
 const NUM_BASE: u64 = 9_000;
 
 /// The site's `comment-N` as the number a host would answer, as this pair
 /// of wrappers name it on both sides.
-#[allow(dead_code)] // each test file uses a part of this module
 fn num_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
     match id
         .as_str()
@@ -3876,7 +3831,6 @@ fn num_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
 }
 
 /// The number this file gave back to the site's own name.
-#[allow(dead_code)] // each test file uses a part of this module
 fn denum_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
     match id.as_str().parse::<u64>() {
         Ok(n) if n >= NUM_BASE => tehas_ports::CommentId::new(format!("comment-{}", n - NUM_BASE)),
@@ -3884,14 +3838,12 @@ fn denum_id(id: &tehas_ports::CommentId) -> tehas_ports::CommentId {
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 fn num_comment(c: tehas_ports::Comment) -> tehas_ports::Comment {
     let mut c = c;
     c.id = num_id(&c.id);
     c
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 fn num_posted(
     p: tehas_ports::Posted<tehas_ports::CommentId>,
 ) -> tehas_ports::Posted<tehas_ports::CommentId> {
@@ -3900,7 +3852,6 @@ fn num_posted(
     p
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The tickets writes with the posts numbered and the edits addressed by the
 /// numbers the reads gave; every other part forwards as it is.
 struct CleanTicketWrites {
@@ -4193,7 +4144,6 @@ impl tehas_ports::TicketWrites for CleanTicketWrites {
     }
 }
 
-#[allow(dead_code)] // each test file uses a part of this module
 /// The blueprint writes with the comment edits addressed and timed as a
 /// host would: the dispatcher keeps a question's comment by the number its
 /// post answered and edits it at the revision it summed from the text it
