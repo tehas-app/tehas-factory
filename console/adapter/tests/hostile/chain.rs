@@ -154,25 +154,23 @@ impl Keys for KitKeys {
     }
 }
 
-/// The stamp of a stamped call: a request id, no bound (the class none
+/// The stamp of a stamped call: a request id, no scope (the class none
 /// and the class person stamp none), and the upstream resolved to the
 /// loopback the fake listens on.
 pub fn stamp(request: [u8; 16]) -> Stamp {
     Stamp {
         request: Some(request),
-        bound: None,
+        scope: None,
         resolved: vec![(NAME.to_string(), vec![loopback()])],
     }
 }
 
-/// The stamp of a factory call through the upstream: its bound comes
-/// with the frame, or the gate holds the request unsent.
+/// The stamp of a factory call through the upstream: its scope word
+/// comes with the frame, or the gate holds the request unsent. The
+/// read word answers the pairs the laws check, from the one table.
 pub fn stamped_bound(request: [u8; 16]) -> Stamp {
     Stamp {
-        bound: Some(vec![
-            ("issues".to_string(), "read".to_string()),
-            ("contents".to_string(), "read".to_string()),
-        ]),
+        scope: Some(Scope::Read),
         ..stamp(request)
     }
 }
