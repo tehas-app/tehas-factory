@@ -1212,9 +1212,9 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
 }
 
 /// A persisted operation is made of the text the adapter's release holds
-/// and the sha256 the signed vetted entry or the host's corpus gives,
-/// never of the release file's own: an entry whose text and sha256 were
-/// both changed together is no operation.
+/// and the sha256 the signed vetted entry gives, never of the release
+/// file's own: an entry whose text and sha256 were both changed together
+/// is no operation.
 #[test]
 fn an_operation_is_held_to_the_vetted_hash_never_the_files_own() {
     let list: serde_json::Value =
@@ -1230,29 +1230,6 @@ fn an_operation_is_held_to_the_vetted_hash_never_the_files_own() {
     let own = sum(&changed);
     assert!(op_new(name, Kind::Query, &own, &changed).is_ok());
     assert!(op_new(name, Kind::Query, &vetted, &changed).is_err());
-}
-
-/// Every document the GitHub adapter sends, as its corpus file holds it,
-/// is an operation the host makes: the persisted operations of the
-/// adapter's release are those texts.
-#[test]
-fn every_document_of_the_github_corpus_is_an_operation_the_host_makes() {
-    let file =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../adapter/query-corpus.json");
-    let held: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(file).expect("the corpus file")).unwrap();
-    let ops = held["operations"].as_array().unwrap();
-    assert!(ops.len() > 50, "{}", ops.len());
-    for o in ops {
-        let name = o["name"].as_str().unwrap();
-        let made = op_new(
-            name,
-            Kind::Query,
-            o["sha256"].as_str().unwrap(),
-            o["text"].as_str().unwrap(),
-        );
-        assert!(made.is_ok(), "{name}: {made:?}");
-    }
 }
 
 /// A route of no persisted operation on `path`, of `method`, taking the
