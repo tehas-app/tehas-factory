@@ -366,6 +366,16 @@ pub struct Ask {
     /// component is compiled again from the audited bytes. An ask of
     /// JavaScript carries none: only a compiled component has an entry.
     pub cache: Option<CacheEntry>,
+    /// Whether this ask was written in the new shape: the asker wrote
+    /// the record's tail, empty or not. Only such an ask is answered
+    /// with the door's record reports (`Stored`, and the report that
+    /// says the compile is done); an ask from before the tail decodes
+    /// as one that takes none, and is answered as it was answered
+    /// before the reports existed, so a door and an asker of different
+    /// releases meet as silence and old answers, never as an answer the
+    /// older decoder refuses. The door's decoder sets it from the wire:
+    /// the tail says it, and a body ending at the modules does not.
+    pub takes_reports: bool,
 }
 
 /// One core module the ask carries: the name the manifest gives it, and
@@ -545,6 +555,9 @@ impl Ask {
             code: code.into(),
             modules: Vec::new(),
             cache: None,
+            // An ask built by this codec reads the door's record
+            // reports and says so on the wire.
+            takes_reports: true,
         }
     }
 
@@ -598,11 +611,17 @@ impl Ask {
         // The record of this entry, when core has one (H5). It rides
         // behind the modules, and a frame without it reads as "no
         // record": the field is added at the tail, so the shape every
-        // asker wrote before it stands decodes as it did.
+        // asker wrote before it stands decodes as it did. An asker
+        // that reads the door's record reports always writes the tail,
+        // a bare `0` when it holds no record: the report is sent only
+        // to an ask that showed the new shape, so a decoder from
+        // before it never meets an answer it cannot read.
         if let Some(entry) = &self.cache {
             body.push(1);
             bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
             bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+        } else if self.takes_reports {
+            body.push(0);
         }
         // The body's own bound is the door's reading bound: the code and
         // the modules, each held to the cap, always fit it, so a frame
@@ -651,19 +670,22 @@ impl Ask {
         }
         // The record behind the modules, when the asker has one: its
         // shapes are the wire's own, and a record of another shape is
-        // no ask. A body that ends at the modules is the old shape and
-        // reads as no record.
-        let cache = if r.at_end() {
-            None
+        // no ask. A body that ends at the modules is the old shape: no
+        // record, and no reading of the door's reports either. A bare
+        // `0` is the new shape with no record held: the ask took the
+        // tail, so the door may answer it with a report.
+        let (cache, takes_reports) = if r.at_end() {
+            (None, false)
         } else {
             match r.u8()? {
+                0 => (None, true),
                 1 => {
                     let name = r.text(ENTRY_NAME_MAX)?;
                     let sha256 = r.text(SHA256_HEX)?;
                     if !entry_shape(&name) || !sha_shape(&sha256) {
                         return Err(DOOR_REFUSALS[0]);
                     }
-                    Some(CacheEntry { name, sha256 })
+                    (Some(CacheEntry { name, sha256 }), true)
                 }
                 _ => return Err(DOOR_REFUSALS[0]),
             }
@@ -685,6 +707,7 @@ impl Ask {
             code,
             modules,
             cache,
+            takes_reports,
         })
     }
 }
@@ -1417,10 +1440,13 @@ mod tests {
     /// never taken.
     #[test]
     fn a_module_frame_past_its_caps_is_refused_before_it_allocates() {
-        // A frame of no modules ends with its zero count: the laws build
-        // on that head and append the shape they speak of.
+        // A frame of no modules, written in the old shape, ends with
+        // its zero count: the laws build on that head and append the
+        // shape they speak of.
         let head = |a: &Ask| -> Vec<u8> {
-            let mut body = a.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+            let mut plain = a.clone();
+            plain.takes_reports = false;
+            let mut body = plain.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
             body.truncate(body.len() - 2);
             body
         };
@@ -1588,7 +1614,11 @@ mod tests {
         );
         // On the way in: the claim is read against the cap, not the
         // bytes, so the door never allocates past the cap for a claim.
-        let mut body = law_ask(3).encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+        // The old shape: the body ends at the module count, which the
+        // claim is written over.
+        let mut plain = law_ask(3);
+        plain.takes_reports = false;
+        let mut body = plain.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
         // The code stands where the last zero-length component stood:
         // rewrite its kind and length as a claim one past the cap.
         let claim = {
@@ -1737,10 +1767,12 @@ mod tests {
         assert!(!back.holds(), "an allow does not hold the act");
     }
 
-    /// A record of a stored entry rides the ask whole, and the shape
-    /// without one still reads as no record (H5, expand before
-    /// contract): the frame an asker wrote before the record stood is
-    /// read as it was.
+    /// A record of a stored entry rides the ask whole, and the shapes
+    /// without one still read (H5, expand before contract): a new
+    /// asker writes the tail as a bare `0` and reads as taking the
+    /// door's reports; the frame an asker wrote before the tail stood
+    /// ends at the modules, reads as no record, and reads as taking no
+    /// reports either.
     #[test]
     fn an_ask_carries_its_record_and_the_old_shape_still_reads() {
         let mut a = law_ask(11);
@@ -1751,13 +1783,28 @@ mod tests {
         let frame = a.encode().expect("an ask with a record frames");
         let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask reads back");
         assert_eq!(back.cache, a.cache, "the record rode wrong");
-        // The old shape: no trailing byte at all. The record stands
-        // behind the modules, so what a former asker wrote simply ends
-        // at the module count and reads as no record.
+        assert!(back.takes_reports, "an ask carrying a record read as not taking reports");
+        // The new shape with no record: the tail stands as a bare `0`.
         let plain = law_ask(11);
         let frame = plain.encode().expect("an ask without a record frames");
-        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the old shape still reads");
+        assert_eq!(
+            *frame.last().expect("the tail byte"),
+            0,
+            "an asker that takes reports must write the empty tail"
+        );
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the empty tail reads");
         assert_eq!(back.cache, None, "an absent record read as one");
+        assert!(back.takes_reports, "the empty tail did not say the new shape");
+        // The old shape: no trailing byte at all. The record stands
+        // behind the modules, so what a former asker wrote simply ends
+        // at the module count and reads as no record — and as an asker
+        // that understands no report.
+        let old = Ask::decode(&frame[HEAD_LEN..frame.len() - 1]).expect("the old shape still reads");
+        assert_eq!(old.cache, None, "the old shape read a record");
+        assert!(
+            !old.takes_reports,
+            "the old shape read as taking the door's reports"
+        );
     }
 
     /// A record of a shape the wire does not name is refused on the way
@@ -1771,7 +1818,11 @@ mod tests {
             out
         };
         let body_of = |name: &str, sha: &str| -> Vec<u8> {
-            let mut body = law_ask(1).encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+            // The old-shape body, ending at the module count: the
+            // record tail is appended by hand onto it.
+            let mut plain = law_ask(1);
+            plain.takes_reports = false;
+            let mut body = plain.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
             body.push(1);
             body.extend_from_slice(&text(name));
             body.extend_from_slice(&text(sha));

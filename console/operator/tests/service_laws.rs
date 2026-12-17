@@ -1376,6 +1376,61 @@ fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
     );
 }
 
+/// The door's record reports ride only an ask that showed the new
+/// shape: an ask written before the record's tail stood decodes as one
+/// that takes no reports, and its answer is the plain returned bytes
+/// even when the door kept a new entry — the entry stands in the cache
+/// all the same. An ask of the new shape is answered with the report
+/// of its store.
+#[test]
+fn an_old_shape_ask_is_answered_the_way_it_was_before_the_reports() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let mut old = law_ask("skew", 91);
+    old.takes_reports = false;
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &old,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let receipt = receipt.expect("the old-shape ask is answered");
+    assert_eq!(receipt.bytes, ALLOW, "the old ask lost its answer");
+    assert!(
+        receipt.entry.is_none(),
+        "the door sent a record report to an ask that takes none"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the old ask's bytes did not compile and store"
+    );
+    // The same bytes, asked in the new shape: the unrecorded ask drops
+    // the entry, compiles, and its answer reports the store.
+    let (again, _seen) = ask_the_door_receipt(
+        &path,
+        &law_ask("skew", 92),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let again = again.expect("the new-shape ask is answered");
+    assert!(
+        again.entry.is_some(),
+        "a new-shape ask got no report of its store"
+    );
+    assert_eq!(
+        service.compiles(),
+        2,
+        "the new-shape ask did not compile to store"
+    );
+}
+
 /// What an ask may deserialize is bounded by the record it carries
 /// (H5), end to end through the door: the answer that stored an entry
 /// reports its name and its bytes' sha256 truly; an ask of the same

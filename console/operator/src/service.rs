@@ -819,12 +819,17 @@ impl Service {
                 return;
             }
         };
+        // A record report rides only an ask that showed the new shape:
+        // an asker from before the tail would refuse the answer it
+        // cannot decode, so the door answers it as it answered before
+        // the reports existed — and keeps the entry all the same, for
+        // an ask of the new shape to carry later.
         let out = match self.run(&ask, channel) {
-            Ok((bytes, Some(entry))) => Answer::Stored {
+            Ok((bytes, Some(entry))) if ask.takes_reports => Answer::Stored {
                 returned: bytes,
                 entry,
             },
-            Ok((bytes, None)) => Answer::Returned(bytes),
+            Ok((bytes, _)) => Answer::Returned(bytes),
             Err(stopped) => Answer::of(&stopped),
         };
         let _ = write_answer(stream, key, id, &out);
