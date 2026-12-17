@@ -181,7 +181,6 @@ mod front;
 mod history;
 mod label;
 mod labels;
-mod login_token;
 mod notice;
 mod now;
 mod order;
@@ -698,29 +697,6 @@ mod wiring {
             }
             Settled::Refused(_) => None,
         }
-    }
-
-    fn curl_on_path() -> Option<std::path::PathBuf> {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .map(|d| d.join("curl"))
-            .find(|p| tehas_core::file::runnable(p))
-    }
-
-    /// Who a person's token is: the login GitHub's `GET /user` names, asked
-    /// through the adapter's authorised curl, found as [`curl_on_path`]
-    /// finds it.
-    /// None for a repository that is not `owner/name`.
-    pub(crate) fn token_login(repo: &str) -> Option<Box<crate::login_token::Whose>> {
-        use tehas_github::Trade;
-        let curl = curl_on_path().map_or_else(
-            tehas_github::AuthorisedCurl::default,
-            tehas_github::AuthorisedCurl::at,
-        );
-        let access = tehas_github::Access::new(curl, repo)?;
-        Some(Box::new(move |token: &str| {
-            access.user(token).map(|person| person.login)
-        }))
     }
 
     /// A mark as the site spells it, for a command that writes its label
