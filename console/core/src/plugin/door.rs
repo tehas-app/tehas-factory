@@ -1325,7 +1325,11 @@ pub fn ask_report_at(
 ) -> (Result<Receipt, Stopped>, Option<CacheEntry>) {
     // The compile phase stands for a component ask of an asker that
     // takes reports alone: the door sends the word to no other, and a
-    // script ask has no compile to wait on.
+    // script ask has no compile to wait on. The compile's bound is the
+    // patience of that phase only: an ask that can never receive the
+    // word is timed out by the run's own limit, or a silent door would
+    // hold a script ask for the compile's quarter of an hour on the
+    // strength of a bound that was never its ask's to wait.
     let two_phase =
         compile_bound.is_some() && a.takes_reports && matches!(a.code, Code::Component(_));
     let mut deadline = Instant::now()
@@ -1345,6 +1349,30 @@ pub fn ask_report_at(
     {
         return (Err(Stopped::Crashed), None);
     }
+    // Every entry the door reports is bound to this ask before core
+    // keeps it: the name's hash part must be the sha256 of the very
+    // component bytes this ask sent, taken here from what core holds,
+    // never from the name the operator wrote. A report naming another
+    // component's hash is the shape of a rotation aimed at core's
+    // record — a name core never vouched for, under an ask that
+    // compiled nothing of it — so it is refused and said on the log,
+    // and its entry reaches no record.
+    let asked_sha: Option<String> = match &a.code {
+        Code::Component(bytes) => Some(crate::sum::sha256_hex(bytes)),
+        Code::Script { .. } => None,
+    };
+    let binds = |entry: &CacheEntry| match &asked_sha {
+        Some(sha) => entry_shape(&entry.name) && entry.name.starts_with(sha.as_str()),
+        // A script ask has no compile and no entry: whatever it names,
+        // no report of it binds to what this ask sent.
+        None => false,
+    };
+    let refused = |entry: &CacheEntry| {
+        eprintln!(
+            "tehas: the door reported {} for an ask of another component's bytes; the entry was dropped",
+            entry.name
+        );
+    };
     let mut stored: Option<CacheEntry> = None;
     let mut started = false;
     loop {
@@ -1365,6 +1393,17 @@ pub fn ask_report_at(
             // if it named one, is the asker's to keep, and the run's
             // time starts here — once. A second word changes nothing.
             Ok((key, id, Answer::Started { entry })) if key == a.key && id == a.id => {
+                // The word stands whatever its entry says: a report of
+                // another component's name is refused, but the door's
+                // word that the component is ready is the door's own.
+                let entry = match entry {
+                    Some(entry) if binds(&entry) => Some(entry),
+                    Some(entry) => {
+                        refused(&entry);
+                        None
+                    }
+                    None => None,
+                };
                 if entry.is_some() && stored.is_none() {
                     stored = entry;
                 }
@@ -1378,6 +1417,12 @@ pub fn ask_report_at(
                 let seen = stored.clone();
                 return (
                     mapped(answer).map(|mut r| {
+                        if let Some(entry) = &r.entry {
+                            if !binds(entry) {
+                                refused(entry);
+                                r.entry = None;
+                            }
+                        }
                         if r.entry.is_none() {
                             r.entry = seen.clone();
                         }
@@ -2009,6 +2054,74 @@ mod tests {
         assert_eq!(receipt.entry, Some(entry), "the report was lost");
     }
 
+    /// A report that names another component's hash is refused where
+    /// the asker reads it: the name's hash part must be the sha256 of
+    /// the very bytes this ask sent, computed from what core holds and
+    /// never from the name the operator wrote. Neither the word's
+    /// entry nor a stored answer's entry survives under an alien name,
+    /// and the ask's own ending is answered whole — the record of bytes
+    /// this ask never compiled reaches no record.
+    #[test]
+    fn an_entry_named_for_another_component_is_refused_and_lost() {
+        let alien = CacheEntry {
+            name: format!("{}-{:016x}.cwasm", "a".repeat(64), 0xabcd_u64),
+            sha256: "d".repeat(64),
+        };
+        // The word's entry: the door's word stands, its alien entry
+        // does not.
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let word = Answer::Started {
+            entry: Some(alien.clone()),
+        }
+        .encode(42, 1)
+        .expect("the word frames");
+        door_end.write_all(&word).expect("the word goes out");
+        let frame = Answer::Returned(b"allow".to_vec())
+            .encode(42, 1)
+            .expect("an answer frames");
+        door_end.write_all(&frame).expect("the answer goes out");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(10),
+            COMPONENT_MAX,
+            Some(Duration::from_secs(30)),
+        );
+        let receipt = receipt.expect("the ask is answered on its own bytes");
+        assert_eq!(receipt.bytes, b"allow", "the answer was lost");
+        assert!(receipt.entry.is_none(), "the alien entry rode the receipt");
+        assert!(stored.is_none(), "the alien entry was kept for a record");
+        // The stored answer's entry: the run's bytes stand, the report
+        // does not.
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let stored_frame = Answer::Stored {
+            returned: b"allow".to_vec(),
+            entry: alien.clone(),
+        }
+        .encode(42, 1)
+        .expect("a stored answer frames");
+        door_end
+            .write_all(&stored_frame)
+            .expect("the answer goes out");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let receipt = ask_receipt_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(10),
+            COMPONENT_MAX,
+        )
+        .expect("the ask is answered");
+        assert_eq!(receipt.bytes, b"allow", "the stored answer was lost");
+        assert!(
+            receipt.entry.is_none(),
+            "a report of another component's entry landed"
+        );
+    }
+
     /// The answer's reader bounds the claim of the head, not the other
     /// way round: a head of an answer claiming a body wider than the
     /// widest answer there is is refused as `Shape` at the head, before
@@ -2135,10 +2248,17 @@ mod tests {
         assert!(!sha_shape(""));
     }
 
-    /// The name of a law's own entry: sixty-four hex, the compatibility
-    /// tag's sixteen hex, and the ending, as `compile` writes it.
+    /// The name of a law's own entry: the sha256 of the bytes a law's
+    /// ask carries, the compatibility tag's sixteen hex, and the
+    /// ending, as `compile` writes it. The asker binds every report to
+    /// the bytes of the ask that produced it, so a law's entry must be
+    /// named by what its own ask sent.
     fn entry_name() -> String {
-        format!("{}-{:016x}.cwasm", "a".repeat(64), 0xabcd_u64)
+        format!(
+            "{}-{:016x}.cwasm",
+            crate::sum::sha256_hex(b"(component)"),
+            0xabcd_u64
+        )
     }
 
     /// The door names its socket once, so the asker and the unit cannot

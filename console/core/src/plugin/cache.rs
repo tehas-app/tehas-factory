@@ -11,10 +11,16 @@
 //!
 //! The record is write-once per entry name: core keeps the first
 //! sha256 it was told for a name and refuses a different one for the
-//! same name, said on the log. The same engine and config compile the
-//! same bytes to the same entry, so an honest recompile reproduces the
-//! recorded sha256; a report of another one is the shape of tampering,
-//! and it loses nothing core holds.
+//! same name, said on the log. A name stands whole beside the names of
+//! its own component bytes — a new compatibility tag is a new name and
+//! lands as the first word of it, and no report of another name ever
+//! replaces or removes a name that stands: the rotation of names that
+//! would make room for a planted entry is refused at both ends, here
+//! and at the door, where a report must name the very bytes of the ask
+//! that produced it. The same engine and config compile the same bytes
+//! to the same entry, so an honest recompile reproduces the recorded
+//! sha256; a report of another one is the shape of tampering, and it
+//! loses nothing core holds.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,15 +45,16 @@ pub const RECORD_MAX: usize = 64 << 10;
 /// compile, not an ask.
 pub const ENTRIES_MAX: usize = 32;
 
-/// The file as it is written: one entry per component bytes, under the
-/// sha256 of those bytes, which is the only word the asker and the
-/// operator agree on without the engine.
+/// The file as it is written: one record per entry name, the name its
+/// own key. The name is the sha256 of the component bytes and the
+/// engine's compatibility tag, so a rebuilt engine's entry stands
+/// beside the old one's, and no report of another name can move it.
 pub fn format(entries: &BTreeMap<String, CacheEntry>) -> String {
     let body = entries
         .iter()
-        .map(|(k, e)| {
+        .map(|(name, e)| {
             (
-                k.clone(),
+                name.clone(),
                 serde_json::json!({ "name": e.name, "sha256": e.sha256 }),
             )
         })
@@ -56,11 +63,12 @@ pub fn format(entries: &BTreeMap<String, CacheEntry>) -> String {
     serde_json::to_string(&file).unwrap_or_default()
 }
 
-/// The file's text, read back: every key the sha256 of a component,
+/// The file's text, read back: every key the shape of an entry name,
 /// every entry an entry name and a sha256 of the shape the door
-/// allows, and the name the child of its own key. A file of another
-/// shape, or a single line of it, reads as no record at all: the ask
-/// carries nothing, the operator recompiles, and nothing is lost.
+/// allows, and the name the key itself — the record says nothing of a
+/// name that the file does not keep whole. A file of another shape, or
+/// a single line of it, reads as no record at all: the ask carries
+/// nothing, the operator recompiles, and nothing is lost.
 pub fn parse(text: &str) -> Option<BTreeMap<String, CacheEntry>> {
     let v: Value = serde_json::from_str(text).ok()?;
     if v.get("api")? != 1 {
@@ -71,22 +79,19 @@ pub fn parse(text: &str) -> Option<BTreeMap<String, CacheEntry>> {
         return None;
     }
     let mut out = BTreeMap::new();
-    for (key, e) in entries {
-        if !door::sha_shape(key) {
+    for (name, e) in entries {
+        if !door::entry_shape(name) {
             return None;
         }
-        let name = e.get("name")?.as_str()?;
+        let held = e.get("name")?.as_str()?;
         let sha256 = e.get("sha256")?.as_str()?;
-        if !door::entry_shape(name) || !door::sha_shape(sha256) {
-            return None;
-        }
-        if !name.starts_with(&format!("{key}-")) {
+        if held != name || !door::sha_shape(sha256) {
             return None;
         }
         out.insert(
-            key.clone(),
+            name.clone(),
             CacheEntry {
-                name: name.to_string(),
+                name: name.clone(),
                 sha256: sha256.to_string(),
             },
         );
@@ -129,15 +134,22 @@ fn read_text(path: &Path) -> Option<String> {
 }
 
 /// The record the asker carries for one plugin's component bytes: the
-/// entry the operator kept for them last, when the record file says
-/// there is one. None for a plugin that never stored, a record that
-/// cannot be read, and every shape the reader refuses.
+/// entry the operator kept for them, when the record file says there
+/// is one. Every name standing under the component's hash answers, and
+/// the first of them goes on the ask: the door vouches only for the
+/// name it expects, and a carried name it does not know costs that ask
+/// a compile, never a deserialization. None for a plugin that never
+/// stored, a record that cannot be read, and every shape the reader
+/// refuses.
 pub fn look(home: &Path, plugin: &str, code_sha256: &str) -> Option<CacheEntry> {
     if !plugin_shape(plugin) || !door::sha_shape(code_sha256) {
         return None;
     }
     let text = read_text(&record_path(home, plugin))?;
-    parse(&text)?.remove(code_sha256)
+    let child = format!("{code_sha256}-");
+    parse(&text)?
+        .into_values()
+        .find(|e| e.name.starts_with(&child))
 }
 
 /// What one note of a reported entry does to a record the file already
@@ -195,14 +207,17 @@ pub fn note(home: &Path, plugin: &str, code_sha256: &str, entry: &CacheEntry) ->
     let mut entries = read_text(&path)
         .and_then(|text| parse(&text))
         .unwrap_or_default();
-    if decide(entries.get(code_sha256), entry) == Note::Refused {
+    if decide(entries.get(&entry.name), entry) == Note::Refused {
         eprintln!(
             "tehas: a report named {} with another sha256 than the one core keeps; the record stands as it was",
             entry.name
         );
         return false;
     }
-    entries.insert(code_sha256.to_string(), entry.clone());
+    // The name its own key: a fresh name lands whole beside the names
+    // already held for these bytes, and no report moves or removes a
+    // name that stands.
+    entries.insert(entry.name.clone(), entry.clone());
     while entries.len() > ENTRIES_MAX {
         let oldest = match entries.first_key_value() {
             Some((key, _)) => key.clone(),
@@ -262,17 +277,19 @@ mod tests {
     #[test]
     fn a_record_reads_back_as_it_was_written() {
         let key = code_sha();
+        let good = entry_for(&key);
         let mut entries = BTreeMap::new();
-        entries.insert(key.clone(), entry_for(&key));
+        entries.insert(good.name.clone(), good);
         let text = format(&entries);
         assert_eq!(parse(&text), Some(entries));
     }
 
     /// Every shape the reader refuses is no record at all: not a file,
-    /// an api of another world, a key that is no sha256, an entry name
-    /// of another form, a sha of another form, and a name that is not
-    /// the child of its own key — the lie a hostile writer would tell
-    /// to make the operator read another bytes' entry.
+    /// an api of another world, a key that is no entry's name, a name
+    /// that is not its own key, a sha of another form, and an entry
+    /// named for another component's hash kept under this one's name —
+    /// the lie a hostile writer would tell to make the operator read
+    /// another bytes' entry.
     #[test]
     fn a_file_of_another_shape_is_no_record() {
         let key = code_sha();
@@ -288,29 +305,41 @@ mod tests {
                 good_sha = good.sha256,
             ),
             format!(
-                r#"{{"api":1,"entries":{{"{key}":{{"name":"rubbish","sha256":"{good_sha}"}}}}}}"#,
+                r#"{{"api":1,"entries":{{"{good_name}":{{"name":"rubbish","sha256":"{good_sha}"}}}}}}"#,
+                good_name = good.name,
                 good_sha = good.sha256,
             ),
             format!(
-                r#"{{"api":1,"entries":{{"{key}":{{"name":"{good_name}","sha256":"deadbeef"}}}}}}"#,
+                r#"{{"api":1,"entries":{{"{good_name}":{{"name":"{good_name}","sha256":"deadbeef"}}}}}}"#,
                 good_name = good.name,
             ),
-            // The name of another key's entry under this one.
-            format!(
-                r#"{{"api":1,"entries":{{"{key}":{{"name":"{}-0123456789abcdef.cwasm","sha256":"{good_sha}"}}}}}}"#,
-                crate::sum::sha256_hex(b"another component"),
-                good_sha = good.sha256,
-            ),
+            // The entry of another key's bytes under this one's name:
+            // the record keeps each name whole, key and entry one.
+            {
+                let other = format!(
+                    "{}-0123456789abcdef.cwasm",
+                    crate::sum::sha256_hex(b"another component")
+                );
+                format!(
+                    r#"{{"api":1,"entries":{{"{good_name}":{{"name":"{other}","sha256":"{good_sha}"}}}}}}"#,
+                    good_name = good.name,
+                    good_sha = good.sha256,
+                )
+            },
             // More entries than the record may hold.
             format!(
                 r#"{{"api":1,"entries":{{{}}}}}"#,
                 (0..ENTRIES_MAX + 1)
-                    .map(|i| format!(
-                        r#""{}":{{"name":"{}-0123456789abcdef.cwasm","sha256":"{}"}}"#,
-                        crate::sum::sha256_hex(i.to_string().as_bytes()),
-                        crate::sum::sha256_hex(i.to_string().as_bytes()),
-                        good.sha256,
-                    ))
+                    .map(|i| {
+                        let name = format!(
+                            "{}-0123456789abcdef.cwasm",
+                            crate::sum::sha256_hex(i.to_string().as_bytes())
+                        );
+                        format!(
+                            r#""{name}":{{"name":"{name}","sha256":"{sha}"}}"#,
+                            sha = good.sha256
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(",")
             ),
@@ -408,7 +437,8 @@ mod tests {
     /// `decide`'s `Refused` (the one condition the refusal is said
     /// under), and the first sha256 core was told stands unchanged. A
     /// report of a different entry of the same key, a new
-    /// compatibility tag, is not that shape and stands in its place.
+    /// compatibility tag, is not that shape: it stands whole beside
+    /// the names already held, and removes nothing.
     #[test]
     fn a_second_report_of_another_sha256_for_the_same_name_changes_nothing() {
         let home = fresh_home("write-once");
@@ -436,13 +466,14 @@ mod tests {
             "the lying report overwrote the record"
         );
         // Another entry of the same key: a new compatibility tag, a
-        // different file. Not the refused shape; it stands.
+        // different name, no record of which stands yet. Not the
+        // refused shape; it lands beside the first, whole.
         let other = CacheEntry {
             name: format!("{key}-fedcba9876543210.cwasm"),
             sha256: "e".repeat(64),
         };
         assert_eq!(
-            decide(Some(&good), &other),
+            decide(None, &other),
             Note::Stored,
             "a fresh entry read as the refused shape"
         );
@@ -450,7 +481,82 @@ mod tests {
             note(&home, "a", &key, &other),
             "the fresh entry note failed"
         );
-        assert_eq!(look(&home, "a", &key), Some(other));
+        let text = read_text(&record_path(&home, "a")).expect("the record stands");
+        let entries = parse(&text).expect("the record reads");
+        assert_eq!(
+            entries.get(&good.name),
+            Some(&good),
+            "the new name moved the first record"
+        );
+        assert_eq!(entries.get(&other.name), Some(&other));
+        // The ask carries the first name of the set.
+        assert_eq!(look(&home, "a", &key), Some(good.clone()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The rotation the re-read names is refused at both ends: a
+    /// report naming another component's hash is refused outright, and
+    /// the two-step rotation — a fake name under this key first, then
+    /// the real name with a planted sha256 — leaves the genuine record
+    /// whole. The fake name can no more replace the honest record than
+    /// a planted sha can re-write it: one name, one sha256, kept from
+    /// the first word core was told of it.
+    #[test]
+    fn the_rotation_of_names_leaves_the_genuine_record_whole() {
+        let home = fresh_home("rotate");
+        let key = code_sha();
+        let good = entry_for(&key);
+        assert!(note(&home, "a", &key, &good), "the honest record went");
+        // A report naming another component's hash: no child of this
+        // key, and it lands nowhere.
+        assert!(
+            !note(
+                &home,
+                "a",
+                &key,
+                &CacheEntry {
+                    name: format!(
+                        "{}-0123456789abcdef.cwasm",
+                        crate::sum::sha256_hex(b"another component")
+                    ),
+                    sha256: "f".repeat(64),
+                }
+            ),
+            "a name under another key landed"
+        );
+        // Step one of the rotation: a fake tag under this key, with a
+        // sha of the attacker's naming. A name core had never been
+        // told: it lands, as the first word of that name — and moves
+        // nothing that stands.
+        let fake = CacheEntry {
+            name: format!("{key}-0000000000000000.cwasm"),
+            sha256: "d".repeat(64),
+        };
+        assert!(
+            note(&home, "a", &key, &fake),
+            "the first word of a new name did not land"
+        );
+        // Step two: the honest name with a planted sha. The name's
+        // write-once sha stands: the plant is refused, said on the log.
+        let plant = CacheEntry {
+            sha256: "e".repeat(64),
+            ..good.clone()
+        };
+        assert_eq!(
+            decide(Some(&good), &plant),
+            Note::Refused,
+            "the planted sha read as a fresh entry"
+        );
+        assert!(!note(&home, "a", &key, &plant), "the planted sha landed");
+        let text = read_text(&record_path(&home, "a")).expect("the record stands");
+        let entries = parse(&text).expect("the record reads");
+        assert_eq!(
+            entries.get(&good.name),
+            Some(&good),
+            "the rotation moved the genuine record"
+        );
+        assert_eq!(entries.get(&fake.name), Some(&fake));
+        assert_eq!(entries.len(), 2, "the rotation added or lost records");
         let _ = fs::remove_dir_all(&home);
     }
 
