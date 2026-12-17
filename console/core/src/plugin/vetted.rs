@@ -438,6 +438,13 @@ pub struct Entry {
     pub vendor: BTreeMap<String, Vendor>,
     /// Each WebAssembly module, hashed and rebuilt.
     pub wasm: BTreeMap<String, Wasm>,
+    /// The modules and the source of a package built outside tehas,
+    /// whose build cannot be repeated byte for byte: its modules are
+    /// hashed, never rebuilt, and an entry carrying it is never blessed
+    /// (the decision of 2026-12-16). None: every module of the entry is
+    /// rebuilt.
+    #[serde(default)]
+    pub external: Option<External>,
     /// The network origins, with their credential flags: an adapter's
     /// entry has them, an ordinary plugin's has none.
     pub origins: Option<Vec<Origin>>,
@@ -462,6 +469,31 @@ pub struct Entry {
     pub refusal: Option<String>,
 }
 
+impl Entry {
+    /// How the entry's modules came to be: `External` when the entry
+    /// flags a package built outside tehas, `Rebuilt` otherwise.
+    pub fn provenance(&self) -> Provenance {
+        match &self.external {
+            Some(_) => Provenance::External,
+            None => Provenance::Rebuilt,
+        }
+    }
+
+    /// The hash the entry holds for the module `name`: the rebuilt map
+    /// first, the external map beside it. One lookup, so a module of
+    /// either provenance is held to its hash the same way: whatever the
+    /// bytes go, they answer to the entry's hash of them and no other.
+    pub fn module_sha256(&self, name: &str) -> Option<&str> {
+        if let Some(w) = self.wasm.get(name) {
+            return Some(w.sha256.as_str());
+        }
+        self.external
+            .as_ref()
+            .and_then(|x| x.wasm.get(name))
+            .map(|w| w.sha256.as_str())
+    }
+}
+
 /// A vendor library as the audit answered of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -481,6 +513,41 @@ pub struct Wasm {
     /// Whether the audit rebuilt it and it matched: a core plugin's
     /// module is never binary only.
     pub rebuilt: bool,
+}
+
+/// What a package built outside tehas binds in place of rebuilt
+/// modules: the modules by name, hashed, and the source they were built
+/// from. A rebuild cannot be asked of such a package (its Wizer
+/// snapshot's heap data differs between builds), so its modules stand on
+/// their sha256 alone, with the source named beside them (the decision
+/// of 2026-12-16). An entry carrying one is never blessed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct External {
+    /// Each WebAssembly module by name and hash: no module named here
+    /// is also named in the entry's `wasm`.
+    pub wasm: BTreeMap<String, ExternalWasm>,
+    /// The source the package was built from: `<repo>@<commit>`, owner
+    /// and name at the 40-hex commit the build was made at.
+    pub source: String,
+}
+
+/// One WebAssembly module of an external package: hashed, never rebuilt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalWasm {
+    pub sha256: String,
+}
+
+/// How the modules of an accepted entry came to be. The one word for
+/// both provenances, carried wherever the accepted entry's data runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provenance {
+    /// Rebuilt from the entry's source and matched byte for byte.
+    Rebuilt,
+    /// Built outside tehas, not rebuilt: its modules stand on their
+    /// sha256 alone.
+    External,
 }
 
 /// One network origin an adapter's entry binds.
@@ -878,6 +945,42 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
                 "the plugin {plugin}'s module {} is not hashed and rebuilt",
                 super::shown(name, false)
             ));
+        }
+    }
+    // The external package of a third-party entry (the decision of
+    // 2026-12-16): its modules take the same name and hash checks as
+    // the rebuilt ones, no module crosses the two maps, and the entry
+    // is never blessed: the blessed mark speaks for a rebuild, which an
+    // external package cannot show.
+    if let Some(x) = &e.external {
+        let pinned = x
+            .source
+            .split_once('@')
+            .is_some_and(|(repo, commit)| is_repo(repo) && is_commit(commit));
+        if !pinned {
+            return Err(format!(
+                "the plugin {plugin}'s external source is not a repository at a commit: {}",
+                super::shown(&x.source, false)
+            ));
+        }
+        if e.blessed {
+            return Err(format!(
+                "the plugin {plugin}'s entry is blessed and external at once: a package built outside tehas is never blessed"
+            ));
+        }
+        for (name, w) in &x.wasm {
+            if e.wasm.contains_key(name) {
+                return Err(format!(
+                    "the plugin {plugin}'s module {} is named rebuilt and external at once",
+                    super::shown(name, false)
+                ));
+            }
+            if name.is_empty() || !is_sha256(&w.sha256) {
+                return Err(format!(
+                    "the plugin {plugin}'s external module {} is not hashed",
+                    super::shown(name, false)
+                ));
+            }
         }
     }
     if e.grants.iter().any(|g| g.is_empty()) {
@@ -2047,6 +2150,9 @@ pub struct Running {
     pub dist_sha256: String,
     pub routes_sha256: Option<String>,
     pub source: EntrySource,
+    /// How the running entry's modules came to be: a surface shows
+    /// "external" beside a plugin whose provenance is `External`.
+    pub provenance: Provenance,
 }
 
 /// Why the plugin holds, named (4.1: a hold names the cause; the adapter
@@ -2965,6 +3071,7 @@ fn running(e: &Entry, source: EntrySource) -> Running {
         dist_sha256: e.dist_sha256.clone(),
         routes_sha256: e.routes_sha256.clone(),
         source,
+        provenance: e.provenance(),
     }
 }
 

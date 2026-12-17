@@ -132,11 +132,13 @@ fn release_routes_sha256(
             "the release's adapter pin and its default entry name another version".to_string(),
         );
     }
+    // One lookup over the entry's rebuilt and external maps alike: a
+    // module of either provenance answers to the entry's hash of it
+    // here, and none is checked by a weaker path of its own.
     let wasm = entry
-        .wasm
-        .get(ADAPTER_WASM)
+        .module_sha256(ADAPTER_WASM)
         .ok_or(format!("the release's default entry names no {ADAPTER_WASM}"))?;
-    if wasm.sha256 != pinned.component {
+    if wasm != pinned.component {
         return Err(
             "the release's default entry names another component than its adapter pin".to_string(),
         );

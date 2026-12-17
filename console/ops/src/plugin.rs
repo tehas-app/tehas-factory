@@ -198,6 +198,10 @@ pub struct Row {
     /// accepted a signed list, the list_serial of the release's default
     /// entry it runs the adapter by. None: neither covers the plugin.
     pub vetted_serial: Option<i64>,
+    /// The standing vetted entry of the plugin at the row's commit flags
+    /// a package built outside tehas: the listing says `external` beside
+    /// the name. True only for a row the list marks so.
+    pub external: bool,
     /// Named on `TEHAS_PLUGINS_OFF`, and the reason its enablement record
     /// keeps. The listing says off with it, whatever state.json holds: the
     /// host serves nothing of the plugin. None: not named there.
@@ -280,6 +284,7 @@ pub fn rows(
                     tokens_today,
                     package_sha256: None,
                     vetted_serial: None,
+                    external: false,
                     off,
                     annex: None,
                     standing_why: Some(ON_ITS_OWN.to_string()),
@@ -295,6 +300,7 @@ pub fn rows(
                     tokens_today,
                     package_sha256: None,
                     vetted_serial: None,
+                    external: false,
                     off,
                     annex: None,
                     standing_why: Some(ON_ITS_OWN.to_string()),
@@ -365,6 +371,7 @@ fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
                 tokens_today: 0,
                 package_sha256,
                 vetted_serial: None,
+                external: false,
                 off: None,
                 annex: Some(d.annex),
                 standing_why,
@@ -408,6 +415,7 @@ fn adapter_row(
         tokens_today: 0,
         package_sha256: None,
         vetted_serial,
+        external: false,
         off: None,
         annex: None,
         standing_why: Some(RUN_BY_THE_HOST.to_string()),
@@ -843,9 +851,14 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
                     l["result"].as_str().unwrap_or("running")
                 ),
             };
+            let named = if r.external {
+                format!("{} external", r.pin.name)
+            } else {
+                r.pin.name.clone()
+            };
             format!(
                 "{}\t{}@{}\t{state}\tgrants: {grants}\t{last}\ttokens today: {}",
-                r.pin.name, r.pin.url, r.pin.commit, r.tokens_today
+                named, r.pin.url, r.pin.commit, r.tokens_today
             )
         })
         .collect()
@@ -986,6 +999,16 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             // The adapter's row reads its serial from the list the update
             // stored, through the same reader, when the host has one.
             let accepted = stored_list(&home);
+            // A row whose standing vetted entry flags a package built
+            // outside tehas says so: the listing shows `external`
+            // beside the name. An entry at another commit, or no list,
+            // marks nothing.
+            for row in &mut rows {
+                row.external = accepted
+                    .as_ref()
+                    .and_then(|l| vetted_entry(l, &row.pin.name, &row.pin.commit))
+                    .is_some_and(|e| e.external.is_some());
+            }
             rows.push(adapter_row(&home, &get, RELEASE_PIN, accepted.as_ref()));
             if json_out {
                 outln!("{}", json(&rows).dump());
@@ -2418,6 +2441,7 @@ mod tests {
             tokens_today: 0,
             package_sha256: Some("a".repeat(64)),
             vetted_serial: Some(7),
+            external: false,
             off: None,
             annex: None,
             standing_why: Some(ON_ITS_OWN.to_string()),
@@ -2428,6 +2452,35 @@ mod tests {
             "a".repeat(64)
         );
         assert_eq!(json(std::slice::from_ref(&r)), J::parse(&want).unwrap());
+    }
+
+    /// A row whose standing vetted entry flags a package built outside
+    /// tehas says `external` beside the name; an ordinary row says what
+    /// it always said.
+    #[test]
+    fn the_listing_says_external_beside_an_external_plugin() {
+        let row = |external: bool| Row {
+            pin: Pin {
+                name: "floorplan".into(),
+                url: URL.into(),
+                commit: PIN.into(),
+            },
+            grants: vec!["view".into()],
+            state: State::new(Word::Ready, PIN),
+            last: None,
+            tokens_today: 0,
+            package_sha256: None,
+            vetted_serial: Some(7),
+            external,
+            off: None,
+            annex: None,
+            standing_why: Some(ON_ITS_OWN.to_string()),
+            kind: Kind::Plugin,
+        };
+        let lines = text(std::slice::from_ref(&row(true)));
+        assert!(lines[0].starts_with("floorplan external\t"), "{lines:?}");
+        let lines = text(std::slice::from_ref(&row(false)));
+        assert!(lines[0].starts_with("floorplan\t"), "{lines:?}");
     }
 
     #[test]
