@@ -8,8 +8,12 @@
 //! it through the caller socket the operator names them, and the served
 //! side checks each peer before it reads a frame of its.
 //!
-//! - `config`: what the host needs to start, read once and fail closed.
-//! - `peer`: the one audited peer check of a served connection (#4346).
+//! - `config`: what the host needs to start, read once and fail closed,
+//!   and the child's config of its arguments alone (DS4 3.2).
+//! - `peer`: the one audited peer check of a served connection (#4346),
+//!   and the child's rule of its own account.
+//! - `confine`: the child's fence, up before any thread: no_new_privs,
+//!   Landlock and the small seccomp filter (DS4 3.2).
 //! - `host`: the engine, the component, and the accept loop that brings
 //!   a connection to `tehas_adapter_api::serve`.
 //! - `fetch`: the fetch-only one-shot of 10.8.
@@ -27,6 +31,7 @@
 extern crate self as tehas_adapter;
 
 pub mod config;
+pub mod confine;
 pub mod egress;
 pub mod fetch;
 pub mod host;

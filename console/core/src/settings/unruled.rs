@@ -217,6 +217,7 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the pinned tsc of the kit's type check, a workspace test",
     ),
     ("TEHAS_KNOWN", "a rehearsal test's placeholder setting"),
+    ("TEHAS_ADAPTER_", "the prefix of the service's settings, kept from the child by name"),
 ];
 
 /// Every name that starts with one of these.
