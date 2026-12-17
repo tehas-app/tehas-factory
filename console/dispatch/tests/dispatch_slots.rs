@@ -8,8 +8,8 @@
 mod common;
 
 use common::{
-    credited_mark, has, no_pinned_tool_ran, patched_of, pin_ready, ready_mark, served_world, slot_lines,
-    World, MINIMAL, READY_PIN,
+    credited_mark, has, no_pinned_tool_ran, patched_of, pin_ready, ready_mark, served_world,
+    slot_lines, World, MINIMAL, READY_PIN,
 };
 use tehas_ports::{Mark, State};
 

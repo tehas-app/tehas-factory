@@ -7,8 +7,8 @@ mod common;
 
 use common::Part::{Off, On};
 use common::{
-    has, jq, label_of_mark, lacks, no_pinned_tool_ran, patched_of, pins_saved, plan_body, re_serve, said_of,
-    World, PLAN_PIN,
+    has, jq, label_of_mark, lacks, no_pinned_tool_ran, patched_of, pins_saved, plan_body, re_serve,
+    said_of, World, PLAN_PIN,
 };
 use serde_json::{json, Value};
 use std::fs::{self, File};
