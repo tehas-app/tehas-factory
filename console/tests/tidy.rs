@@ -1,14 +1,17 @@
 //! `console tidy run`: the settings and the words it refuses before its first
 //! call, and its help, on a host where a call to GitHub fails the case; and
-//! the cases ported from test/tidy_test.sh (T15), where it reaches GitHub
-//! through the shared stub: which labels come off a closed issue, which never
-//! do, what an open issue keeps, tehas:shipped on the issue a merged pull
-//! request closed, the one search and the one closer read and their timeouts
-//! and the dry run, through the console's wiring of the tickets port. The
-//! stub answers the search from `closed.json` and the closer read from one
-//! `closer-<number>.json` per issue, and marker files make a call fail or
-//! hang. The rule of the closers' read is tested on the ports' fake
-//! (console/ops/src/tidy.rs).
+//! the cases ported from test/tidy_test.sh (T15). Since the built-in code
+//! host left the workspace the poll asks the operator's site for the words of
+//! the marks and reads the closers through the tickets port: the laws arm the
+//! site with the ports' fake (`serve_keeping_gh`, the stub gh kept for what
+//! the ports do not answer), and the words the poll searches, removes and
+//! adds are the site's own words for the typed marks, read off the fake. The
+//! stub answers the search from `closed.json` and records the edits; a marker
+//! file makes the search fail or hang. The closer of an issue is seeded as a
+//! typed ticket on the fake's world, and what the read was asked is the
+//! fake's record: a ticket the world does not hold fails the read whole, so
+//! an issue that must not be asked is held off the world. The rule of the
+//! closers' read is tested on the ports' fake (console/ops/src/tidy.rs).
 
 mod common;
 
@@ -17,62 +20,65 @@ use serde_json::json;
 use std::fs;
 use std::time::{Duration, Instant};
 use tehas_core::testing::install_gh_shim;
+use tehas_ports::fake::{Op, TicketsOp, World as FakeWorld};
+use tehas_ports::{Act, ChangeNo, CloseReason, Closer, Mark, Site as _, State};
 
-/// The label of one of the poll's marks, as host/labels.tsv, the table's
-/// one owner, names it, read by the harness: this file spells no label the
-/// table has.
-fn word(mark: &str) -> &'static str {
-    label_of(mark).leak()
-}
-
-fn running() -> &'static str {
-    word("State::Running")
-}
-fn awaiting() -> &'static str {
-    word("State::AwaitingMerge")
-}
-fn question() -> &'static str {
-    word("State::Question")
-}
-fn planning() -> &'static str {
-    word("State::Planning")
-}
-fn refreshing() -> &'static str {
-    word("State::Refreshing")
-}
-fn blocked() -> &'static str {
-    word("Act::Block")
-}
-fn ready() -> &'static str {
-    word("Act::Approve")
-}
-fn plan() -> &'static str {
-    word("Act::Plan")
-}
-fn refine() -> &'static str {
-    word("Act::Refine")
-}
-fn shipped() -> &'static str {
-    word("State::Shipped")
-}
-fn replaced() -> &'static str {
-    word("State::Replaced")
-}
-fn refined() -> &'static str {
-    word("State::Refined")
-}
-fn keep() -> &'static str {
-    word("State::NeedsPerson")
-}
-fn epic() -> &'static str {
-    word("Mark::Epic")
+/// The label of one of the poll's marks, as the site spells it: the ports'
+/// fake's word for a typed mark, read off the fake. The poll asks the served
+/// site for these words and keeps no table of its own; this file spells no
+/// word either, save the person's labels the table has never named.
+fn word(mark: Mark) -> String {
+    tehas_ports::fake::FakeSite::new(&FakeWorld::new()).mark_name(&mark)
 }
 
-/// The labels a closed issue can still carry that no table names: tehas:urgent
+fn running() -> String {
+    word(Mark::State(State::Running))
+}
+fn awaiting() -> String {
+    word(Mark::State(State::AwaitingMerge))
+}
+fn question() -> String {
+    word(Mark::State(State::Question))
+}
+fn planning() -> String {
+    word(Mark::State(State::Planning))
+}
+fn refreshing() -> String {
+    word(Mark::State(State::Refreshing))
+}
+fn blocked() -> String {
+    word(Mark::Act(Act::Block))
+}
+fn ready() -> String {
+    word(Mark::Act(Act::Approve))
+}
+fn plan() -> String {
+    word(Mark::Act(Act::Plan))
+}
+fn refine() -> String {
+    word(Mark::Act(Act::Refine))
+}
+fn shipped() -> String {
+    word(Mark::State(State::Shipped))
+}
+fn replaced() -> String {
+    word(Mark::State(State::Replaced))
+}
+fn refined() -> String {
+    word(Mark::State(State::Refined))
+}
+fn keep() -> String {
+    word(Mark::State(State::NeedsPerson))
+}
+fn epic() -> String {
+    word(Mark::Epic)
+}
+
+/// The labels a closed issue can still carry that no mark names: tehas:urgent
 /// and tehas:next went with the priority field and tehas:prototype with T16,
 /// so a repository can hold them from 1.x and the cases pin that the poll
-/// never moves one. They are spelled here, the only place that names them as
-/// the poll's own words are named by host/labels.tsv.
+/// never moves one. They are spelled here, the only place that names them;
+/// the poll's own words are the site's.
 const URGENT: &str = "tehas:urgent";
 const NEXT: &str = "tehas:next";
 const PROTOTYPE: &str = "tehas:prototype";
@@ -94,22 +100,27 @@ fn tidy(w: &World, words: &str) -> Run {
 
 #[track_caller]
 fn rc(r: &Run, want: i32) {
-    assert_eq!(r.rc, want, "exit {} and not {want}:\n{}", r.rc, r.out);
+    assert_eq!(r.rc, want, "exit {want} and not {}:\n{}", r.rc, r.out);
 }
 
 #[test]
 fn without_the_repository_nothing_is_called_exit_78() {
     let w = host("no-repo");
     w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    // The words of the marks come from the kept site before any setting is
+    // read: the site stands, the repository is missing, and nothing is called.
+    let _st = w.serve_keeping_gh(FakeWorld::new());
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "TEHAS_REPO is not set");
+    assert_eq!(_st.asked().len(), 0, "the site was asked");
 }
 
 #[test]
 fn a_tehas_tidy_wait_that_is_no_number_of_seconds_stops_it_before_the_first_call_exit_78() {
     for bad in ["0", "007", "soon", "100000"] {
         let w = host(&format!("wait-{bad}"));
+        let _st = w.serve_keeping_gh(FakeWorld::new());
         w.set_env(&[&format!("TEHAS_TIDY_WAIT={bad}")]);
         let r = tidy(&w, "");
         rc(&r, 78);
@@ -117,6 +128,7 @@ fn a_tehas_tidy_wait_that_is_no_number_of_seconds_stops_it_before_the_first_call
             &r.out,
             &format!("TEHAS_TIDY_WAIT is not a number of seconds: {bad}"),
         );
+        assert_eq!(_st.asked().len(), 0, "the site was asked");
     }
 }
 
@@ -124,6 +136,7 @@ fn a_tehas_tidy_wait_that_is_no_number_of_seconds_stops_it_before_the_first_call
 fn an_unknown_argument_is_refused_before_the_settings_are_read_exit_64() {
     let w = host("unknown");
     w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    let _st = w.serve_keeping_gh(FakeWorld::new());
     let r = tidy(&w, "--dryrun");
     rc(&r, 64);
     has(&r.out, "tehas tidy: unknown argument: --dryrun");
@@ -134,9 +147,14 @@ fn an_unknown_argument_is_refused_before_the_settings_are_read_exit_64() {
 fn help_prints_the_usage_and_calls_nothing() {
     let w = host("help");
     w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    // The usage names the label of a merge as the site spells it: the words
+    // are asked, and no read of any port follows.
+    let _st = w.serve_keeping_gh(FakeWorld::new());
     let r = tidy(&w, "--help");
     rc(&r, 0);
     has(&r.out, "Usage:");
+    has(&r.out, &shipped());
+    assert_eq!(_st.asked().len(), 0, "the site was asked");
 }
 
 #[test]
@@ -146,20 +164,19 @@ fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
     // setting (#3694, hard rule 2). The host here never installs one.
     let w = host("no-shim");
     w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
+    let _st = w.serve_keeping_gh(FakeWorld::new());
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "cannot be run");
     has(&r.out, &w.home.join("shim/gh").display().to_string());
 }
 
-/// The answers of the stub for a tidy poll: the search from `closed.json`,
-/// the edits that answer only for the issue `edit-fails-on` names, and the
-/// closer read built from the issues the query names, one `closer-<n>.json`
-/// each. A named issue with no file closes the call: the stub answers
-/// nothing about an issue the caller named, and a caller that reads no
-/// answer adds no label, so a case would pass for the wrong reason. A marker
-/// file makes a call fail or hang; a hang that runs to its end leaves its
-/// own marker, so a case reads that the wait cut it.
+/// The answers of the stub for a tidy poll: the search from `closed.json`
+/// and the edits that answer only for the issue `edit-fails-on` names. The
+/// read of the closers left the stub with the built-in code host: it is the
+/// tickets port's, on the fake. A marker file makes the search fail or hang;
+/// a hang that runs to its end leaves its own marker, so a case reads that
+/// the wait cut it.
 fn tidy_gh() -> String {
     format!(
         r#"case "$*" in
@@ -169,52 +186,40 @@ fn tidy_gh() -> String {
     cat "$T/fx/closed.json" ;;
   "{edit} "*)
     [ "$3" != "$(cat "$T/fx/edit-fails-on" 2>/dev/null)" ] || exit 1 ;;
-  "{GH_API_GRAPHQL} "*)
-    [ ! -e "$T/{FX_CLOSER_FAILS}" ] || exit 1
-    [ ! -e "$T/{FX_CLOSER_HANGS}" ] || {{ sleep 20; : >"$T/{READ_ENDED}"; exit 1; }}
-    query=""
-    for a in "$@"; do case $a in query=*) query=${{a#query=}} ;; esac; done
-    nodes=""
-    for kn in $(for a in "$@"; do case "$a" in use*=true) k=${{a#use}}; k=${{k%=true}}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${{b#n"$k"=}}" ;; esac; done ;; esac; done); do
-      k=${{kn%%:*}}; n=${{kn#*:}}
-      if [ ! -e "$T/fx/closer-$n.json" ]; then
-        echo "no closer file for issue $n" >&2
-        exit 1
-      fi
-      nodes=$nodes,\"s$k\":$(cat "$T/fx/closer-$n.json")
-    done
-    echo "{{\"data\":{{\"repository\":{{\"databaseId\":7001$nodes}}}}}}" ;;
 esac"#,
         list = GH_ISSUE_LIST,
         edit = GH_ISSUE_EDIT,
     )
 }
 
-/// The markers a hanging search and a hanging closer read leave when their
-/// 20 s sleep ends: a call the wait cut never leaves one.
+/// The marker a hanging search leaves when its 20 s sleep ends: a call the
+/// wait cut never leaves one.
 const SEARCH_ENDED: &str = "fx/search-hang-ended";
-const READ_ENDED: &str = "fx/closer-hang-ended";
 
 /// The tidy wait of the hang cases, and their ceiling: each cut costs the
-/// wait and the 1 s grace, well under the stubs' 20 s hang, and a normal
+/// wait and the 1 s grace, well under the stub's 20 s hang, and a normal
 /// call on a loaded runner fits in the wait.
 const HANG_WAIT: &str = "TEHAS_TIDY_WAIT=3";
 const HANG_CEILING: Duration = Duration::from_secs(12);
 
-/// A host with the minimal instance and the home's shim, the poll's own
-/// store, and gh answering as `tidy_gh` does.
-fn poll_host(name: &str) -> World {
+/// A host with the minimal instance and the home's shim, the poll's store
+/// holding the fresh database a running host has (the console reads the id
+/// on record there before it asks the site), gh answering search and edit
+/// as `tidy_gh` does, and the operator's site served by the ports' fake:
+/// the words of the marks and the read of the closers are the site's.
+fn poll_host(name: &str) -> (World, Stand) {
     let w = World::new(&format!("tidy-{name}"));
-    fs::remove_dir_all(w.at().state_dir()).ok();
     install_gh_shim(&w.home).unwrap();
     w.gh_stub(&tidy_gh());
     w.minimal(&[]);
-    w
+    let st = w.serve_keeping_gh(FakeWorld::new());
+    (w, st)
 }
 
 /// One closed issue of the search's answer. `state` is absent for the row
-/// that names none.
-fn closed_row(n: u64, state: Option<&str>, labels: &[&str]) -> String {
+/// that names none. The label names are the site's words, as the fake
+/// spells them for the marks, plus the person's own labels by name.
+fn closed_row(n: u64, state: Option<&str>, labels: &[String]) -> String {
     let mut row = serde_json::Map::new();
     row.insert("number".to_string(), json!(n));
     if let Some(s) = state {
@@ -234,26 +239,33 @@ fn closed_answer(rows: &[String]) -> String {
     format!("[{}]", rows.join(","))
 }
 
-fn pull(n: u64, merged: bool) -> String {
-    closer_pull(10000 + n, merged)
+/// The site holds issue `n` closed: by a change of this project, merged or
+/// not, or by a person. `several_with_closers` answers that for it; a
+/// ticket the world does not hold fails the read whole, so the issues a
+/// poll must not be asked about are the ones that stay off the world.
+fn closed_by(st: &Stand, n: u64, merged: Option<bool>) {
+    let no = ChangeNo::new(10_000 + n).expect("a change number");
+    st.world.clone().ticket(n, |t| match merged {
+        Some(m) => t.closed_by(CloseReason::Done, Closer::Change { no, merged: m }),
+        None => t.closed(CloseReason::Done),
+    });
 }
 
-fn merged(w: &World, n: u64) {
-    w.fx(
-        &format!("fx/closer-{n}.json"),
-        &closer_node(n, &pull(n, true)),
-    );
+fn merged(st: &Stand, n: u64) {
+    closed_by(st, n, Some(true));
 }
 
-fn unmerged(w: &World, n: u64) {
-    w.fx(
-        &format!("fx/closer-{n}.json"),
-        &closer_node(n, &pull(n, false)),
-    );
+fn unmerged(st: &Stand, n: u64) {
+    closed_by(st, n, Some(false));
 }
 
-fn by_hand(w: &World, n: u64) {
-    w.fx(&format!("fx/closer-{n}.json"), &closer_node(n, "null"));
+fn by_hand(st: &Stand, n: u64) {
+    closed_by(st, n, None);
+}
+
+/// Whether the poll asked the site for the closers at all.
+fn closers_asked(st: &Stand) -> u32 {
+    st.calls(Op::Tickets(TicketsOp::SeveralWithClosers))
 }
 
 /// The line of a read that answered and named no merged closer.
@@ -261,11 +273,13 @@ fn no_closer() -> String {
     "no merged pull request was read as the closer".to_string()
 }
 
-/// The reason after `failed` is the port's; the cases pin the rest.
+/// The reason after `failed` is the port's: these issues are off the site,
+/// which answers not found and fails the read whole. The cases pin the rest.
 fn read_failed_line(n: u64) -> String {
     format!(
-        "WARN: tidy: the read of what closed these issues failed: the site failed; it may have been sent, {SHIPPED} was not added for {n} issues"
-    , SHIPPED = shipped())
+        "WARN: tidy: the read of what closed these issues failed: not found, or not visible to this actor, {SHIPPED} was not added for {n} issues",
+        SHIPPED = shipped()
+    )
 }
 
 /// The recorded calls that begin with the words, one per line, as the
@@ -280,10 +294,6 @@ fn calls_begin(w: &World, words: &str) -> String {
 
 fn edits(w: &World) -> String {
     calls_begin(w, GH_ISSUE_EDIT)
-}
-
-fn reads(w: &World) -> String {
-    calls_begin(w, GH_API_GRAPHQL)
 }
 
 fn search(w: &World) -> String {
@@ -301,8 +311,7 @@ fn count_with(hay: &str, needles: &[&str]) -> usize {
 }
 
 /// The ceiling of one closer read, from the console itself, so a case
-/// cannot ask for a number the query the same console prints would not
-/// answer for.
+/// cannot ask for a number the same console reads with.
 fn page_count(w: &World) -> u64 {
     let r = w.sh(
         r#". "$T_ROOT/lib/config.sh"; tehas_load || exit 78; exec "$TEHAS_CONSOLE" shipped page"#,
@@ -315,7 +324,7 @@ fn page_count(w: &World) -> u64 {
 
 #[test]
 fn a_closed_issue_loses_awaiting_merge_and_keeps_needs_human_attention_and_shipped() {
-    let w = poll_host("keep");
+    let (w, _st) = poll_host("keep");
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(
@@ -337,15 +346,17 @@ fn a_closed_issue_loses_awaiting_merge_and_keeps_needs_human_attention_and_shipp
         &r.out,
         &format!("tidy #194: removed {AWAITING}", AWAITING = awaiting()),
     );
-    lacks(&r.out, keep());
+    lacks(&r.out, &keep());
     assert_eq!(count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label"]), 0);
     lacks(&r.out, &format!("added {SHIPPED}", SHIPPED = shipped()));
     lacks(&r.out, "was not added");
+    // The issue carries the label of a merge already: the read is not asked.
+    assert_eq!(closers_asked(&_st), 0);
 }
 
 #[test]
 fn every_state_label_comes_off_one_closed_issue_in_one_edit() {
-    let w = poll_host("all-labels");
+    let (w, _st) = poll_host("all-labels");
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(
@@ -361,11 +372,11 @@ fn every_state_label_comes_off_one_closed_issue_in_one_edit() {
                 ready(),
                 plan(),
                 refine(),
-                URGENT,
-                NEXT,
-                PROTOTYPE,
+                URGENT.to_string(),
+                NEXT.to_string(),
+                PROTOTYPE.to_string(),
                 epic(),
-                BUG,
+                BUG.to_string(),
             ],
         )]),
     );
@@ -385,7 +396,13 @@ fn every_state_label_comes_off_one_closed_issue_in_one_edit() {
     ] {
         has(&e, &format!("--remove-label {l}"));
     }
-    for l in [URGENT, NEXT, PROTOTYPE, epic(), BUG] {
+    for l in [
+        URGENT.to_string(),
+        NEXT.to_string(),
+        PROTOTYPE.to_string(),
+        epic(),
+        BUG.to_string(),
+    ] {
         lacks(&format!(" {e} "), &format!(" --remove-label {l} "));
     }
     has(
@@ -396,32 +413,30 @@ fn every_state_label_comes_off_one_closed_issue_in_one_edit() {
 
 #[test]
 fn the_search_names_only_the_state_labels_never_shipped_or_a_persons_labels() {
-    let w = poll_host("search-words");
+    let (w, _st) = poll_host("search-words");
     w.fx("fx/closed.json", "[]");
     let r = tidy(&w, "");
     rc(&r, 0);
     let s = search(&w);
-    has(
-        &s,
-        &format!(
-            r#"--search label:"{RUNNING}","{AWAITING}","{QUESTION}","{PLANNING}","{REFRESHING}","{BLOCKED}","{READY}","{PLAN}","{REFINE}""#,
-            RUNNING = running(),
-            AWAITING = awaiting(),
-            QUESTION = question(),
-            PLANNING = planning(),
-            REFRESHING = refreshing(),
-            BLOCKED = blocked(),
-            READY = ready(),
-            PLAN = plan(),
-            REFINE = refine()
-        ),
-    );
+    let states = [
+        running(),
+        awaiting(),
+        question(),
+        planning(),
+        refreshing(),
+        blocked(),
+        ready(),
+        plan(),
+        refine(),
+    ];
+    let quoted: Vec<String> = states.iter().map(|state| format!("\"{state}\"")).collect();
+    has(&s, &format!("--search label:{}", quoted.join(",")));
     for l in [
         shipped(),
         keep(),
-        URGENT,
-        NEXT,
-        PROTOTYPE,
+        URGENT.to_string(),
+        NEXT.to_string(),
+        PROTOTYPE.to_string(),
         epic(),
         replaced(),
         refined(),
@@ -432,10 +447,10 @@ fn the_search_names_only_the_state_labels_never_shipped_or_a_persons_labels() {
 
 #[test]
 fn an_answer_that_is_no_list_of_issues_is_the_failed_search_exit_1() {
-    // An answer of GitHub that is no list - no JSON, an object, a bare
+    // An answer of the search that is no list - no JSON, an object, a bare
     // number - is the failed search, and not the empty list of a poll with
     // nothing to tidy.
-    let w = poll_host("no-list");
+    let (w, _st) = poll_host("no-list");
     w.fx("fx/closed.json", r#"{"data":{}}"#);
     let r = tidy(&w, "");
     rc(&r, 1);
@@ -449,9 +464,11 @@ fn an_answer_that_is_no_list_of_issues_is_the_failed_search_exit_1() {
 #[test]
 fn the_plan_is_what_the_poll_edits_and_its_ask_names_who_is_read() {
     // An issue that already carries the label comes off the edit list like
-    // any other and is not named to the read.
-    let w = poll_host("plan");
-    by_hand(&w, 7);
+    // any other and is not named to the read: the read answered for 7, the
+    // only issue on the site, so it named no other - an issue the world
+    // does not hold would have failed the whole read.
+    let (w, st) = poll_host("plan");
+    by_hand(&st, 7);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[
@@ -467,10 +484,9 @@ fn the_plan_is_what_the_poll_edits_and_its_ask_names_who_is_read() {
             "{GH_ISSUE_EDIT} 7 --repo acme/widget --remove-label {RUNNING}\n{GH_ISSUE_EDIT} 8 --repo acme/widget --remove-label {QUESTION}"
         , RUNNING = running(), QUESTION = question())
     );
-    let reads = reads(&w);
-    assert_eq!(reads.lines().count(), 1, "{reads}");
-    has(&reads, " -F n0=7 -F use0=true -F n1=0 -F use1=false ");
-    lacks(&reads, "=8 ");
+    assert_eq!(closers_asked(&st), 1, "one read of the closers");
+    has(&r.out, &no_closer());
+    lacks(&r.out, "the read of what closed these issues failed");
 }
 
 #[test]
@@ -480,20 +496,20 @@ fn one_search_a_poll_for_the_closed_issues_of_the_repository() {
     // wiring asks the store for the id on record before it reads: the
     // case's host holds a fresh database, as a running host does, so the
     // read answers and the silence the law pins is the whole of the run.
-    let w = poll_host("one-search");
+    let (w, st) = poll_host("one-search");
     w.store_db();
     w.fx("fx/closed.json", "[]");
     let r = tidy(&w, "");
     rc(&r, 0);
     assert_eq!(count_lines(&w.gh(), GH_ISSUE_LIST), 1);
     has(&search(&w), "--repo acme/widget --state closed");
-    assert_eq!(reads(&w), "");
+    assert_eq!(closers_asked(&st), 0);
     assert_eq!(r.out, "");
 }
 
 #[test]
 fn an_issue_that_already_carries_shipped_gets_no_second_add_and_no_read() {
-    let w = poll_host("had-shipped");
+    let (w, st) = poll_host("had-shipped");
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(44, Some("CLOSED"), &[awaiting(), shipped()])]),
@@ -507,15 +523,17 @@ fn an_issue_that_already_carries_shipped_gets_no_second_add_and_no_read() {
             AWAITING = awaiting()
         )
     );
-    assert_eq!(reads(&w), "");
+    assert_eq!(closers_asked(&st), 0);
     lacks(&r.out, &format!("added {SHIPPED}", SHIPPED = shipped()));
     lacks(&r.out, "was not added");
 }
 
 #[test]
 fn of_two_closed_issues_only_the_one_without_the_label_is_read_and_labelled() {
-    let w = poll_host("two-issues");
-    merged(&w, 45);
+    // The read named 45 alone: 46 is off the site, and a read that asked
+    // it would have failed whole and left 45 without its label.
+    let (w, st) = poll_host("two-issues");
+    merged(&st, 45);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[
@@ -531,10 +549,7 @@ fn of_two_closed_issues_only_the_one_without_the_label_is_read_and_labelled() {
             "{GH_ISSUE_EDIT} 45 --repo acme/widget --remove-label {AWAITING} --add-label {SHIPPED}\n{GH_ISSUE_EDIT} 46 --repo acme/widget --remove-label {RUNNING}"
         , RUNNING = running(), AWAITING = awaiting(), SHIPPED = shipped())
     );
-    let reads = reads(&w);
-    assert_eq!(reads.lines().count(), 1, "{reads}");
-    has(&reads, " -F n0=45 -F use0=true -F n1=0 -F use1=false ");
-    lacks(&reads, "=46 ");
+    assert_eq!(closers_asked(&st), 1, "one read of the closers");
     assert_eq!(count_lines(&r.out, "was not added"), 0);
 }
 
@@ -543,11 +558,10 @@ fn an_open_issue_is_never_touched_whatever_the_answer_says() {
     // The poll's wiring asks the store for the id on record before it
     // reads: the case's host holds a fresh database, as a running host
     // does, so the read answers and the silence the law pins is the whole
-    // of the run.
-    let w = poll_host("open");
+    // of the run. Neither issue is on the site: a poll that read one would
+    // say so on the record of failed reads.
+    let (w, st) = poll_host("open");
     w.store_db();
-    merged(&w, 8);
-    merged(&w, 9);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[
@@ -558,14 +572,14 @@ fn an_open_issue_is_never_touched_whatever_the_answer_says() {
     let r = tidy(&w, "");
     rc(&r, 0);
     assert_eq!(edits(&w), "");
-    assert_eq!(reads(&w), "");
+    assert_eq!(closers_asked(&st), 0);
     assert_eq!(r.out, "");
 }
 
 #[test]
 fn a_closed_issue_with_no_state_label_is_not_edited() {
-    let w = poll_host("no-state-label");
-    merged(&w, 10);
+    let (w, st) = poll_host("no-state-label");
+    merged(&st, 10);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(10, Some("CLOSED"), &[shipped(), keep()])]),
@@ -573,14 +587,16 @@ fn a_closed_issue_with_no_state_label_is_not_edited() {
     let r = tidy(&w, "");
     rc(&r, 0);
     assert_eq!(edits(&w), "");
-    assert_eq!(reads(&w), "");
+    assert_eq!(closers_asked(&st), 0);
 }
 
 #[test]
 fn a_closed_issue_whose_cycle_still_holds_its_lock_waits_for_the_cycle() {
-    let w = poll_host("cycle-lock");
-    merged(&w, 11);
-    merged(&w, 12);
+    // The issue that waits for its cycle is not asked about at all: 11 is
+    // off the site, and a read that named it would have failed whole and
+    // left 12 without its label.
+    let (w, st) = poll_host("cycle-lock");
+    merged(&st, 12);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[
@@ -602,20 +618,13 @@ fn a_closed_issue_whose_cycle_still_holds_its_lock_waits_for_the_cycle() {
         )
     );
     lacks(&r.out, "#11");
-    // The issue that waits for its cycle is not asked about at all.
-    let reads = reads(&w);
-    assert_eq!(reads.lines().count(), 1, "{reads}");
-    has(&reads, "-F owner=acme -F name=widget -F n0=");
-    has(&reads, " -F use9=false -f query=query IssuesWithClosers(");
-    has(&reads, " -F n0=12 -F use0=true -F n1=0 -F use1=false ");
-    lacks(&reads, "=11 ");
-    has(&reads, "first: 100");
+    assert_eq!(closers_asked(&st), 1, "one read of the closers");
 }
 
 #[test]
 fn the_labels_come_off_an_issue_when_the_closer_was_merged() {
-    let w = poll_host("closer-merged");
-    merged(&w, 13);
+    let (w, st) = poll_host("closer-merged");
+    merged(&st, 13);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(13, Some("CLOSED"), &[running()])]),
@@ -630,17 +639,17 @@ fn the_labels_come_off_an_issue_when_the_closer_was_merged() {
             SHIPPED = shipped()
         )
     );
+    assert_eq!(closers_asked(&st), 1, "one read of the closers");
     has(
-        &reads(&w),
-        r#"repository(owner: $owner, name: $name) { databaseId s0: issue(number: $n0) @include(if: $use0)"#,
+        &r.out,
+        &format!("tidy #13: added {SHIPPED}", SHIPPED = shipped()),
     );
-    has(&reads(&w), " -F n0=13 -F use0=true ");
 }
 
 #[test]
 fn a_dry_run_removes_nothing_and_says_what_it_would_remove() {
-    let w = poll_host("dry-run");
-    merged(&w, 194);
+    let (w, st) = poll_host("dry-run");
+    merged(&st, 194);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(194, Some("CLOSED"), &[awaiting(), question()])]),
@@ -671,7 +680,7 @@ fn a_dry_run_removes_nothing_and_says_what_it_would_remove() {
 fn a_dry_run_of_an_issue_whose_closer_cannot_be_read_says_nothing_about_the_label() {
     // The read failed at all: one line for the poll says so, and no line
     // calls the closer unmerged for an issue the read never answered.
-    let w = poll_host("dry-no-closer");
+    let (w, _st) = poll_host("dry-no-closer");
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(194, Some("CLOSED"), &[awaiting()])]),
@@ -690,7 +699,7 @@ fn a_dry_run_of_an_issue_whose_closer_cannot_be_read_says_nothing_about_the_labe
 
 #[test]
 fn a_failed_search_is_logged_nothing_is_edited_exit_1() {
-    let w = poll_host("search-fails");
+    let (w, _st) = poll_host("search-fails");
     w.fx("fx/search-fails", "");
     let r = tidy(&w, "");
     rc(&r, 1);
@@ -704,9 +713,9 @@ fn a_failed_search_is_logged_nothing_is_edited_exit_1() {
 #[test]
 fn an_answer_that_cannot_be_read_is_logged_exit_1() {
     // The word a poll gets for bytes that hold no JSON at all, named as
-    // itself: the search of GitHub answered, so the line is the console's
-    // and not the stub's.
-    let w = poll_host("not-json");
+    // itself: the search answered, so the line is the console's and not
+    // the stub's.
+    let (w, _st) = poll_host("not-json");
     w.fx("fx/closed.json", "not json");
     let r = tidy(&w, "");
     rc(&r, 1);
@@ -718,7 +727,7 @@ fn an_answer_that_cannot_be_read_is_logged_exit_1() {
 
 #[test]
 fn a_search_that_hangs_is_cut_off_at_the_tidy_wait() {
-    let w = poll_host("search-hangs");
+    let (w, _st) = poll_host("search-hangs");
     w.fx("fx/search-hangs", "");
     w.set_env(&[HANG_WAIT]);
     let start = Instant::now();
@@ -740,10 +749,10 @@ fn a_search_that_hangs_is_cut_off_at_the_tidy_wait() {
 
 #[test]
 fn an_issue_a_merged_pull_request_closed_gets_shipped_with_its_removals() {
-    let w = poll_host("three-issues");
-    merged(&w, 30);
-    unmerged(&w, 31);
-    by_hand(&w, 32);
+    let (w, st) = poll_host("three-issues");
+    merged(&st, 30);
+    unmerged(&st, 31);
+    by_hand(&st, 32);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[
@@ -766,17 +775,19 @@ fn an_issue_a_merged_pull_request_closed_gets_shipped_with_its_removals() {
         &r.out,
         &format!("tidy #30: added {SHIPPED}", SHIPPED = shipped()),
     );
+    let ship = shipped();
     assert_eq!(
-        count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label", shipped()]),
+        count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label", ship.as_str()]),
         1
     );
     assert_eq!(count_lines(&r.out, "was not added"), 2);
+    assert_eq!(closers_asked(&st), 1, "one read of the closers");
 }
 
 #[test]
 fn the_label_is_still_given_when_the_search_forgot_to_list_it_so_a_race_adds_it_once() {
-    let w = poll_host("race");
-    merged(&w, 33);
+    let (w, st) = poll_host("race");
+    merged(&st, 33);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(33, Some("CLOSED"), &[awaiting()])]),
@@ -799,8 +810,10 @@ fn the_label_is_still_given_when_the_search_forgot_to_list_it_so_a_race_adds_it_
 
 #[test]
 fn a_closer_read_that_fails_still_takes_the_state_labels_off_and_says_the_read_failed() {
-    let w = poll_host("read-fails");
-    w.fx(FX_CLOSER_FAILS, "");
+    // Neither issue is on the site: the read fails whole, and a read that
+    // never answered still takes the state labels off, with one line for
+    // the poll and none per issue.
+    let (w, st) = poll_host("read-fails");
     w.fx(
         "fx/closed.json",
         &closed_answer(&[
@@ -826,50 +839,13 @@ fn a_closer_read_that_fails_still_takes_the_state_labels_off_and_says_the_read_f
     lacks(&r.out, &no_closer());
     lacks(&r.out, &format!("added {SHIPPED}", SHIPPED = shipped()));
     assert_eq!(count_lines(&w.gh(), "add-label"), 0);
-}
-
-#[test]
-fn a_closer_read_that_hangs_is_cut_off_the_labels_still_come_off_and_the_poll_goes_on() {
-    let w = poll_host("read-hangs");
-    w.fx(FX_CLOSER_HANGS, "");
-    w.fx(
-        "fx/closed.json",
-        &closed_answer(&[closed_row(42, Some("CLOSED"), &[question()])]),
-    );
-    w.set_env(&[HANG_WAIT]);
-    let start = Instant::now();
-    let r = tidy(&w, "");
-    rc(&r, 0);
-    // One issue, one read cut at the wait: the ceiling is under the hang,
-    // and the marker the hang leaves at its end is not there.
-    assert!(
-        start.elapsed() < HANG_CEILING,
-        "the wait did not cut the read off"
-    );
-    assert!(!w.t().join(READ_ENDED).exists(), "the read ran to its end");
-    assert_eq!(
-        edits(&w),
-        format!(
-            "{GH_ISSUE_EDIT} 42 --repo acme/widget --remove-label {QUESTION}",
-            QUESTION = question()
-        )
-    );
-    has(
-        &r.out,
-        &format!("tidy #42: removed {QUESTION}", QUESTION = question()),
-    );
-    has(
-        &r.out,
-        "the read of what closed these issues failed: timed out",
-    );
-    assert_eq!(reads(&w).lines().count(), 2);
-    lacks(&r.out, &no_closer());
+    assert_eq!(closers_asked(&st), 1, "one read of the closers");
 }
 
 #[test]
 fn a_read_that_answers_and_names_the_issue_with_no_merged_closer_is_logged_per_issue() {
-    let w = poll_host("no-closer");
-    by_hand(&w, 48);
+    let (w, st) = poll_host("no-closer");
+    by_hand(&st, 48);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(48, Some("CLOSED"), &[question()])]),
@@ -889,17 +865,17 @@ fn a_read_that_answers_and_names_the_issue_with_no_merged_closer_is_logged_per_i
 
 #[test]
 fn a_label_that_is_not_a_state_label_is_neither_taken_off_nor_written_to_the_log() {
-    // The names come from GitHub. One that is not a state label is not
-    // passed to the edit, and a name carrying a newline of its own cannot
-    // put a second line in the log.
-    let w = poll_host("forged-name");
-    merged(&w, 55);
+    // The names come from the search's answer. One that is not a state
+    // label is not passed to the edit, and a name carrying a newline of its
+    // own cannot put a second line in the log.
+    let (w, st) = poll_host("forged-name");
+    merged(&st, 55);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[closed_row(
             55,
             Some("CLOSED"),
-            &[running(), "fake\nWARN: tidy #999: forged line"],
+            &[running(), "fake\nWARN: tidy #999: forged line".to_string()],
         )]),
     );
     let r = tidy(&w, "");
@@ -922,43 +898,38 @@ fn a_label_that_is_not_a_state_label_is_neither_taken_off_nor_written_to_the_log
 fn the_candidates_past_the_page_of_the_read_are_left_to_a_later_poll() {
     // More candidates than the page of the shared read, twice over: the
     // read is asked about the page of the console's query of them and no
-    // more, and the rest keep their state labels for the polls that follow.
-    let w = poll_host("past-page");
+    // more - the issues past it are off the site, and a read that named
+    // one would have failed whole and left every issue without its label -
+    // and the rest keep their state labels for the polls that follow.
+    let (w, st) = poll_host("past-page");
     let page = page_count(&w);
     let last = page + page + 100;
     let mut rows = Vec::new();
     for n in 100..=last {
-        merged(&w, n);
+        if n < 100 + page {
+            merged(&st, n);
+        }
         rows.push(closed_row(n, Some("CLOSED"), &[running()]));
     }
     w.fx("fx/closed.json", &closed_answer(&rows));
     let r = tidy(&w, "");
     rc(&r, 0);
-    // The read is asked in questions of ten, the slots of the adapter's
-    // one fixed question.
-    let reads = reads(&w);
+    assert_eq!(closers_asked(&st), 1, "one read of the closers");
+    let ship = shipped();
     assert_eq!(
-        reads.lines().count(),
-        (page as usize).div_ceil(10),
-        "{reads}"
-    );
-    assert_eq!(
-        count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label", shipped()]),
+        count_with(&w.gh(), &[GH_ISSUE_EDIT, "--add-label", ship.as_str()]),
         page as usize
     );
-    has(&reads, " -F n0=100 -F use0=true ");
-    // The candidates past the page were not named: a list past the ceiling
-    // of a read is bounded, so a longer one is left to later polls rather
-    // than asked.
-    lacks(&reads, &format!("={last} "));
+    // The candidates past the page were not named and earn nothing, but
+    // their state labels still come off.
     assert_eq!(edits(&w).lines().count(), (last - 100 + 1) as usize);
 }
 
 #[test]
 fn an_edit_that_fails_is_logged_and_the_next_issue_is_still_tidied() {
-    let w = poll_host("edit-fails");
-    merged(&w, 20);
-    merged(&w, 21);
+    let (w, st) = poll_host("edit-fails");
+    merged(&st, 20);
+    merged(&st, 21);
     w.fx(
         "fx/closed.json",
         &closed_answer(&[

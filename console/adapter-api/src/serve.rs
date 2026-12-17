@@ -495,7 +495,10 @@ fn blueprints(h: &mut dyn p::Blueprints, method: &str, a: &Item) -> Answer {
 
 fn blueprint_writes(h: &mut dyn p::BlueprintWrites, method: &str, a: &Item) -> Answer {
     match method {
-        "open" => {
+        // `open-blueprint`, as the WIT contract writes it: a bare `open`
+        // on the wire is the handle-open the host answers before any
+        // port's methods.
+        "open-blueprint" => {
             let (new,): (p::NewBlueprint,) = arg(a)?;
             out(&h.open(&new))
         }

@@ -647,6 +647,26 @@ exit $?"#,
             ),
         );
         self.w.fx("fx/marks.json", &marks_answer(label_id, &label));
+        // The judged read of the drained console asks the site's history:
+        // the same application is seeded there, the event and the label
+        // named by the site's own ids.
+        let (act, site_id) = match word {
+            "Act::Plan" => (tehas_ports::Act::Plan, "LA_act:plan"),
+            _ => (tehas_ports::Act::Refine, "LA_act:refine"),
+        };
+        let mark = tehas_ports::Mark::Act(act);
+        let mut by = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            tehas_ports::Login::new(who),
+            tehas_ports::AccountKind::Person,
+        );
+        by.id = Some(tehas_ports::AccountId::new(uid(who).to_string()));
+        let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(mark.clone()));
+        e.by = Some(by);
+        e.at = Some(tehas_ports::At::new(1_791_676_800)); // 2026-10-11T00:00:00Z
+        e.mark_id = Some(tehas_ports::MarkId::new(site_id));
+        e.event_id = Some(tehas_ports::EventId::new(format!("LE_{who}")));
+        self.w.site_world().ticket(7, |t| t.mark(mark).seeded(e));
     }
 
     /// The host of the image cases: reset, no images of an earlier case, the
@@ -661,7 +681,7 @@ exit $?"#,
         write(
             self.w.at().state(State::LabelPins),
             &format!(
-                "{}\tLA_plan\n{}\tLA_refine\n",
+                "{}\tLA_act:plan\n{}\tLA_act:refine\n",
                 label_of("Act::Plan"),
                 label_of("Act::Refine")
             ),
@@ -732,6 +752,24 @@ exit $?"#,
         assert_eq!(r.rc, 0, "{}", r.out);
         self.again();
     }
+}
+
+/// The notes the runs left on the issue through the site: the drained
+/// comment write, holding the very text the command-line note tool recorded in
+/// `calls/gh.comments` before the comment went onto the port.
+fn posted(w: &World) -> String {
+    w.site_world()
+        .wrote()
+        .into_iter()
+        .filter_map(|x| match x.what {
+            tehas_ports::Write::TicketNote {
+                body: tehas_ports::Body::Text(t),
+                ..
+            } => Some(t),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A file's text, with its path in the message when it cannot be read.
@@ -1325,7 +1363,7 @@ fn with_images_on_a_first_turn_fetches_them_into_the_session_and_mounts_a_copy()
     );
     p.only_documented_options();
     has(
-        &p.w.calls("gh.comments"),
+        &posted(&p.w),
         "Tehas gave this planning session 1 image from the issue text.",
     );
     assert!(!p.tree.with_extension("images").exists());
@@ -1360,7 +1398,7 @@ fn an_image_that_cannot_be_fetched_starts_no_session_and_is_said_on_the_issue() 
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(p.containers(), 0);
     has(
-        &p.w.calls("gh.comments"),
+        &posted(&p.w),
         &format!("Tehas started no planning session: {ASSETS}/9999 could not be fetched."),
     );
     assert!(!p.t().join("keep/images").exists());
@@ -1474,7 +1512,7 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown() {
             .count(),
         1
     );
-    let comments = p.w.calls("gh.comments");
+    let comments = posted(&p.w);
     lacks(&comments, "Tehas gave this planning session");
     has(
         &comments,
@@ -1610,7 +1648,7 @@ fn a_reply_over_the_limits_leaves_the_link_out_and_says_so_on_the_issue() {
         format!("[[\"{ASSETS}/0009\",\"More than 8 images.\",\"answer:4003\"]]")
     );
     has(
-        &p.w.calls("gh.comments"),
+        &posted(&p.w),
         &format!("Tehas left out of your reply:\n- {ASSETS}/0009: More than 8 images."),
     );
 }
@@ -1633,7 +1671,7 @@ fn with_no_attachment_checker_only_a_reply_that_links_a_file_is_refused() {
     p.reply_is(&format!("![b]({ASSETS}/2222)"));
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 4, "{}", r.out);
-    let comments = p.w.calls("gh.comments");
+    let comments = posted(&p.w);
     has(
         &comments,
         "the issue's files could not be checked (the attachment checker is not installed)",
@@ -1660,7 +1698,7 @@ fn a_replys_link_that_cannot_be_fetched_runs_no_turn_and_leaves_the_sessions_ima
         ["brief.md", "commit", "exit", "images", "plan-sessions"]
     );
     has(
-        &p.w.calls("gh.comments"),
+        &posted(&p.w),
         &format!("Tehas ran no planning turn: {ASSETS}/9999 could not be fetched."),
     );
 }

@@ -1433,7 +1433,10 @@ impl p::Blueprints for Remote {
 
 impl p::BlueprintWrites for Remote {
     fn open(&mut self, new: &p::NewBlueprint) -> p::Got<p::Posted<p::BlueprintNo>> {
-        self.put("open", &(new,))
+        // `open-blueprint`, as the WIT contract writes it: a bare `open`
+        // on the wire is the handle-open the host answers before any
+        // port's methods.
+        self.put("open-blueprint", &(new,))
     }
     fn edit(
         &mut self,
