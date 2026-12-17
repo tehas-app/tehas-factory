@@ -830,10 +830,11 @@ fn a_full_refusal_from_the_door_makes_no_run_directories() {
                 Duration::from_secs(30),
             )
         }));
+        let want = at as usize;
+        wait_until(&format!("the held run {at} of four plugins"), || {
+            run_names(&op).len() == want
+        });
     }
-    wait_until("the four held runs of four plugins", || {
-        run_names(&op).len() == 4
-    });
     let standing = run_names(&op);
     let refused = ask_the_door(
         &path,
