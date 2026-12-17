@@ -64,8 +64,17 @@ fn serve() -> ! {
     // config's, read at start: a setting or a credential of it that does
     // not read stopped the host above with 78, and a client certificate
     // outside its dates was told there and is served, each call held.
-    let rt = match host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
-    {
+    // The release's own words ride the open: the pin, the default
+    // entries, and the plugin name the one adapter entry at the pin's
+    // commit gives. Where they or the files beside the component are not
+    // the release's, the open still answers and the host serves held.
+    let rt = match host::Runtime::open(
+        &cfg.component,
+        &cfg.id,
+        &[],
+        cfg.repo.as_deref(),
+        &host::Release::SHIPPED,
+    ) {
         Ok(rt) => rt,
         Err(why) => {
             eprintln!("tehas-adapter: {why}");
