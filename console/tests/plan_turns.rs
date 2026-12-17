@@ -737,28 +737,36 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
     let p = Plan::new("file-new");
     p.shown();
     p.runner_keeps("{\"turn\":2}");
+    // The site files the plan: the drained command asks the blueprints
+    // port, and the link of the filed issue is the site's. Issue 7 stands
+    // on the site as the drained host's issue does.
+    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
     let words = p.first_words();
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     p.clear_docker_calls();
-    // What GitHub answers the host's POST of the issue.
-    p.w.fx(
-        "view.json",
-        "{\"number\":41,\"html_url\":\"https://github.com/acme/widget/issues/41\",\"title\":\"Faster search\",\"body\":\"\"}\n",
-    );
-    p.w.gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.create\"; cat \"$T/view.json\"");
     let answer = answer_at(&p, "answer.md", "alice chose: File as a new issue");
     let words = p.later_words(&answer);
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(p.containers(), 0, "{}", r.out);
+    // The number the site gave the blueprint is the one after its issue 7.
+    let link = "https://fake.test/acme/widget/b/8";
     // The whole document, as the shell pinned it with jq -c.
     let got: serde_json::Value = serde_json::from_str(&out_text(&p)).unwrap();
-    let want: serde_json::Value = serde_json::from_str(
-        r#"{"session":"abc-123","text":"Filed https://github.com/acme/widget/issues/41: Faster search.","question":null,"filed":["https://github.com/acme/widget/issues/41"]}"#,
-    )
+    let want: serde_json::Value = serde_json::from_str(&format!(
+        r#"{{"session":"abc-123","text":"Filed {link}: Faster search.","question":null,"filed":["{link}"]}}"#
+    ))
     .unwrap();
     assert_eq!(got, want, "{}", out_text(&p));
+    // The one write the site took for it.
+    let opened =
+        p.w.site_world()
+            .wrote()
+            .into_iter()
+            .filter(|x| matches!(x.what, tehas_ports::Write::OpenBlueprint(_)))
+            .count();
+    assert_eq!(opened, 1);
     assert!(!p.t().join("keep/filing").exists());
     eq(
         "the kept exit",
@@ -773,6 +781,8 @@ fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     // The shell runs this on the keep of the filing case before it.
     p.shown();
     p.runner_keeps("{\"turn\":2}");
+    // The filing goes to the site, as the drained command takes it.
+    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
     let words = p.first_words();
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -783,9 +793,6 @@ fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     );
     write(p.t().join("keep/exit"), "12\n");
     p.clear_docker_calls();
-    p.w
-        .fx("view.json", "{\"number\":41,\"html_url\":\"https://github.com/acme/widget/issues/41\",\"title\":\"Faster search\",\"body\":\"\"}\n");
-    p.w.gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.create\"; cat \"$T/view.json\"");
     let words = p.later_words(&answer);
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -794,7 +801,7 @@ fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     eq(
         "the filed list",
         &serde_json::to_string(&o.filed).unwrap(),
-        r#"["https://github.com/acme/widget/issues/41"]"#,
+        r#"["https://fake.test/acme/widget/b/8"]"#,
     );
 }
 
