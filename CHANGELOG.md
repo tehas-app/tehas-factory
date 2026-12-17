@@ -19,6 +19,31 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.5 (2026-12-17)
+
+The fifth alpha of the 2.2 line. The credential rows of the reach and the edge that fills, proves and takes, the gate, mcp, dispatch, cycle, relay and plan programs answer on the plugin's answers alone, a release carries its adapter route table beside its component, an egress instance reaches the code host out of the box, and the candidate and the final are held to the plugin release they ship. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- With `TEHAS_EGRESS=on` the code host's part of the proxy's list is no longer compiled in, and a container reaches of the code host what the release's own default entry names in its container hosts (tehas-app/tehas-factory#5086).
+- The release's own default entry names the four code host container hosts, so an instance with `TEHAS_EGRESS=on` reaches the code host out of the box with no words added to `TEHAS_EGRESS_HOSTS` (tehas-app/tehas-factory#5357).
+- A release carries the adapter's route table and its persisted operations beside its component from the same checked plugin package, and the pack refuses a table whose hash is not the one the default entry of the pinned component names (tehas-app/tehas-factory#5102).
+- The credential rows of the reach and the edge that fills, proves and takes (tehas-app/tehas-factory#5336).
+- Twelve changes move the gate, the mcp program, the dispatch program, the cycle, the relay and the plan's notices onto the plugin's answers alone, and the tag gate reads the live ledger with its fixture proof (tehas-app/tehas-factory#5359).
+- The status snapshot asks the served site its three answers with a retried second handle, and builds the direct way only where no site stands (tehas-app/tehas-factory#5367).
+- The fake provider gains the held gate, the call log said once in order, the narrowing of a fault to an item or a mark, and the two world helpers that record no write (tehas-app/tehas-factory#5368).
+- Pi's tree takes semver 7.8.6, the release that fixes the range parsing advisory (tehas-app/tehas-factory#5260).
+- The release candidate and the final are held to the plugin release they ship: the pin and the default entry name it, the vetted list reads the alpha suffix beside beta and rc, and the tag gate names the alpha package in its entry laws (tehas-app/tehas-factory#5371).
+
+### Known issues
+
+- The code host's own law suite stands red at 308 tests while its reads finish moving onto the plugin's answers, one row on the factory cut ledger with the interface and chain passes as its cure.
+- The preview authors laws stand red at 196 tests until their cure lands (tehas-app/tehas-factory#5362), and the console's twelve work laws stand red on the work rows of the cut ledger.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.5), since latest never points at a pre-release.
+
 ## v2.2.0-alpha.4 (2026-12-16)
 
 The fourth alpha of the 2.2 line. The adapter reads its recorded answers off the plugin's corpus, the cycle program and the console wiring answer through the operator's site, and the interface pass leaves eighteen uncalled methods behind. For test hosts only: interfaces may still change between alphas.

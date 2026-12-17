@@ -41,3 +41,8 @@ console/cycle work_approval
 console/cycle work_container
 console/cycle work_images
 console/cycle work_stop
+# Unit F-M7a (tehas-app/tehas-factory#5169) cut this console test target with
+# the release reads it watched; its laws return through the follow-up unit
+# F-M7b (tehas-app/tehas-factory#5218), the release feed onto the plugin's
+# answers, before beta.1. Cure owner: l5-fac-prog.
+console update_release

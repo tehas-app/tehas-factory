@@ -835,6 +835,29 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
     kept
 }
 
+/// The retried handle of the snapshot's reads as one function a law can
+/// drive: `lookup`, `home`, `pin`, repository and the direct build's
+/// `program` come from the caller; one call is bounded by `READ_WAIT`.
+/// The operator's site answers these reads where one stands, asked as the
+/// factory by `status`; a site that serves no tickets port is refused,
+/// and the direct build never stands behind a refusal. Where none stands,
+/// the wiring's retried build answers, on the one budget, and the answer
+/// says whether that build was asked.
+fn status_reads(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+    repo: &str,
+    program: &str,
+) -> (Result<Box<dyn Tickets>, String>, bool) {
+    let asked = std::cell::Cell::new(false);
+    let answer = tehas_ops::operator::operator_tickets(lookup, home, "status", pin, || {
+        asked.set(true);
+        crate::wiring::tickets_retried(repo, program, READ_WAIT)
+    });
+    (answer, asked.into_inner())
+}
+
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let stopped = || stop.load(Ordering::Relaxed);
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -845,7 +868,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // The writes of the run stay on one plain handle: a write is never tried
     // twice. The reads of the snapshot, the one read of the closed issues
     // included, go on a handle whose runner asks a failed call once more on
-    // a bad minute, from the one budget, as the poll's reads are. A second
+    // a bad minute, from the one budget, as the poll's reads are. Where the
+    // instance has an operator's site standing, the served site answers
+    // these reads; the retried build is made only where none stands. A second
     // read of the shipped issues, made only when that one did not serve
     // them, takes the plain handle, as their only read did before.
     let mut handle =
@@ -858,7 +883,22 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
                 return;
             }
         };
-    let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
+    let (read_home, pin) = crate::wiring::home_pin();
+    let (reads, _) = status_reads(
+        &tehas_core::features::env_lookup,
+        read_home.as_deref(),
+        pin,
+        repo,
+        crate::wiring::host_gh(),
+    );
+    let mut reads = match reads {
+        Ok(handle) => handle,
+        // The operator's site refuses: say so, ask no other way, stop here.
+        Err(why) => {
+            eprintln!("tehas status: {why}");
+            return;
+        }
+    };
     let mut stale: Vec<&str> = Vec::new();
     let watched = WATCHED.to_vec();
     let open = attempt(
@@ -1092,6 +1132,62 @@ mod tests {
         let args = std::fs::read_to_string(d.join("args")).unwrap();
         assert_eq!(args, format!("{}\n0\n", kept[0]));
         assert!(args.lines().any(|l| l == "q=repo:o/r is:issue"), "{args}");
+    }
+
+    /// A lookup over fixed pairs, as the host's units leave them.
+    fn fixed<'a>(pairs: &[(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        let owned = pairs.to_vec();
+        move |name| {
+            owned
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    /// The instance has a site standing: the served site answers the
+    /// retried reads, its own world answering the count, and the direct
+    /// build is never asked.
+    #[test]
+    fn a_standing_site_answers_the_retried_reads_with_no_direct_build() {
+        let world = World::new().ticket(12, |t| t.title("A title"));
+        let served = tehas_adapter_api::serve::Served::temp(Arc::new(FakeSite::new(&world)))
+            .expect("the sockets bind");
+        // A home with the adapter host's program, as every release install
+        // puts it: the road to the operator is taken only where it stands.
+        let home = temp("site-retried");
+        fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
+        fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");
+        let dir = served.dir().to_str().expect("plain text");
+        let pairs = [
+            (tehas_core::features::TEST_VAR, "adapter"),
+            (tehas_adapter_api::operator::SOCK_DIR, dir),
+        ];
+        let (answer, asked) = status_reads(
+            &fixed(&pairs),
+            Some(home.path()),
+            Ok(None),
+            "o/r",
+            "unasked",
+        );
+        let mut reads = answer.expect("the standing site answers the retried reads");
+        assert_eq!(
+            reads.count(&Filter::default()).expect("the served count"),
+            1,
+            "the count is the served world's: the served site answered"
+        );
+        assert!(!asked, "a served read asks no direct build");
+        drop(served);
+    }
+
+    /// No site stands: the wiring's retried build answers, asked as today.
+    #[test]
+    fn no_standing_site_still_asks_the_direct_build() {
+        let home = temp("no-site");
+        let (answer, asked) =
+            status_reads(&fixed(&[]), Some(home.path()), Ok(None), "o/r", "unasked");
+        answer.expect("with no site standing the direct build answers");
+        assert!(asked, "with no site standing the direct build is asked");
     }
 
     #[test]
