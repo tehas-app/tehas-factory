@@ -36,12 +36,7 @@ fresh() {
       printf '\n## %s (2026-01-01)\n\n### Changes\n\n- first\n\n### Adopter action\n\nNone.\n' "$v"
     done
   } >"$T/up/CHANGELOG.md"
-  # And the RipHub gate files complete: the tag gate reads them at the head.
-  # The adapter pin and the default entry stand at one final plugin release,
-  # the way a releasable head carries them: the freeze gate refuses a
-  # release candidate or a final whose pin or entry names a plugin alpha, so
-  # a fixture that wants the gate to pass names a final. A case that wants
-  # that refusal moves the pin to an alpha of its own.
+  # And the RipHub gate files complete: the tag gate reads them at the head, the pin and its entry naming one final plugin release so the freeze gate lets the head pass.
   mkdir -p "$T/up/api/adapter" "$T/up/.tehas" "$T/up/console" && printf 'tag=v1.0.0\ncommit=0123456789abcdef0123456789abcdef01234567\nasset-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncomponent-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' >"$T/up/api/adapter/component.pin" && printf '{"api":1,"entries":[{"plugin":"review","list_serial":1,"entry":{"repo":"tehas-app/tehas-plugin-review","commit":"0123456789abcdef0123456789abcdef01234567","version":"1.0.0","dist_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","vendor":{},"wasm":{},"grants":[],"policy":"tehas:plugin@2.0.0","tests":"passed","blessed":false,"state":"vetted","at":"2026-01-01T00:00:00Z","by":"vet.yml"}}]}\n' >"$T/up/api/plugins-default" && printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed" && printf 'fixture=plain-component\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nhost=gate-host\nday=2026-01-01\n' >"$T/up/.tehas/riphub-neutral.proof" && printf 'method\tfirst_served_day\nsite.open\t2026-01-02\n' >"$T/up/.tehas/riphub-live-ledger.tsv" && printf '0\n' >"$T/up/.tehas/riphub-count.max" && printf '# nothing red\n' >"$T/up/.tehas/riphub-red.list" && printf '[workspace]\nmembers = ["core", "xtask"]\n' >"$T/up/console/Cargo.toml" && g -C "$T/up" add scripts/verify.sh CHANGELOG.md api/plugins-default api/plugins-blessed api/adapter/component.pin .tehas/riphub-neutral.proof .tehas/riphub-live-ledger.tsv .tehas/riphub-count.max .tehas/riphub-red.list console/Cargo.toml
   commit first
   g -C "$T/up" tag v0.1.0
@@ -381,13 +376,7 @@ T_ENV=()
 
 t_case "a pin moved to a plugin alpha is refused before the release gate is asked"
 fresh
-commit second
-# The freeze gate reads the adapter pin at the head and refuses a release
-# candidate whose pin names a plugin alpha: the refusal is read from the
-# head's tree and comes before any call, so the gh stub stays untouched.
-printf 'tag=v2.0.0-alpha.1\ncommit=0123456789abcdef0123456789abcdef01234567\nasset-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncomponent-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' >"$T/up/api/adapter/component.pin"
-g -C "$T/up" add api/adapter/component.pin
-commit alpha-pin
+printf 'tag=v2.0.0-alpha.1\ncommit=0123456789abcdef0123456789abcdef01234567\nasset-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncomponent-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' >"$T/up/api/adapter/component.pin" && g -C "$T/up" add api/adapter/component.pin && commit alpha-pin
 t_run "$work/scripts/tag-release.sh --pre rc --gate-wait 1"
 t_eq "$t_rc" 1
 t_contains "$t_out" "the head's adapter pin names the plugin alpha v2.0.0-alpha.1"
