@@ -3267,6 +3267,70 @@ pub mod anonymous {
     }
 }
 
+/// Laws of the sinks: the methods that hand a file to the caller's writer
+/// one `limit` at a time. A sink asks for at most what it can hold, so a
+/// file past that limit is never the whole file, and the bytes it did take
+/// are the file's own beginning.
+pub mod sinks {
+    use super::{broken, got, hold, Law};
+    use crate::{Actor, Caller, FileName, Outcome, Site, TagName};
+
+    /// `download` of a file longer than `limit` is refused, and what its
+    /// writer holds is no whole file: not the answer, and not the file's
+    /// bytes. At `limit` and above the file's length it is the file, whole.
+    /// `file` names a file on the release `tag`, longer than `limit`.
+    pub fn a_sink_asked_past_its_limit_gives_no_whole_file(
+        site: &dyn Site,
+        caller: Caller,
+        tag: &TagName,
+        file: &FileName,
+        limit: u64,
+        whole: &[u8],
+    ) -> Law {
+        const LAW: &str = "sinks::a_sink_asked_past_its_limit_gives_no_whole_file";
+        hold((whole.len() as u64) > limit, LAW, || {
+            format!(
+                "the fixture's file is {} bytes, not past {limit}",
+                whole.len()
+            )
+        })?;
+        let mut h = got(
+            LAW,
+            "a code host read handle",
+            site.code_host(&Actor::Ours(crate::Scope::Full), caller),
+        )?;
+        let mut cut = Vec::new();
+        match h.download(tag, file, limit, &mut cut) {
+            Err(Outcome::Unread(crate::Unread::TooLarge)) => {}
+            other => {
+                return broken(
+                    LAW,
+                    format!("download past its limit answered {other:?}, not too large"),
+                )
+            }
+        }
+        hold((cut.len() as u64) <= limit, LAW, || {
+            format!("the cut wrote {} bytes, past the limit {limit}", cut.len())
+        })?;
+        hold(cut.as_slice() != whole, LAW, || {
+            "the cut holds the whole file".to_string()
+        })?;
+        hold(whole.starts_with(&cut), LAW, || {
+            "the bytes it holds are no beginning of the file".to_string()
+        })?;
+        let mut full = Vec::new();
+        got(
+            LAW,
+            "download at the file's length",
+            h.download(tag, file, whole.len() as u64, &mut full),
+        )?;
+        hold(full.as_slice() == whole, LAW, || {
+            "the file at its own length is no whole file".to_string()
+        })?;
+        Ok(())
+    }
+}
+
 /// Laws of the pin: setup records the project's id, and a write handle of a
 /// site pinned to it asks the project's id before its first write and
 /// writes only where the two are one. A project renamed keeps its id; one

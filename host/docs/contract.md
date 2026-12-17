@@ -497,9 +497,14 @@ save what [Amended for 2.1](#amended-for-21) changes for 2.1.
   entries and its blessed list at `api/plugins-default` and
   `api/plugins-blessed`, so a chain run reads the adapter's default entry
   and the blessed list from a release alone;
-- a release publishes three files per architecture: the tarball, its
-  `.sha256` and its `.minisig`. Amended for 2.1: from v2.1.0-beta.3 the
-  front and the lists are no longer files of their own beside it.
+- a release publishes its files per architecture: the tarball, its
+  `.sha256` and its `.minisig`. Through 2.2 a release carries the packed
+  tree twice over, under `tehas-factory-<tag>/` and under the older
+  `tehas-<tag>/`, and publishes six files: the two tarballs with their
+  `.sha256` and `.minisig`. From 2.3 a release carries the
+  `tehas-factory-` tarball alone and publishes three files. Amended for
+  2.1: from v2.1.0-beta.3 the front and the lists are no longer files of
+  their own beside it.
 
 A command tehas adds in 2.x may take a word that is not kept for the parts,
 and then wins over a part of that word. A part that wants its word for good
@@ -1244,8 +1249,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: the agents of a cycle.
 - **The relay answers in tehas's words.** #3072. A write the relay makes
   answers the cycle's `gh` with its link, as before. A write GitHub refuses
-  or cannot take answers with status 1 and one line of tehas's words,
-  `gh-shim: the relay could not <verb> #<n>: <reason>`, never GitHub's own
+  or cannot take answers with status 1 and one line of tehas's words
+  beginning `tehas: the relay`, naming the reason, never GitHub's own
   error text. A create without both a title and a body, a comment without a
   body or with a title, and an edit with neither are refused before any call.
   An edit of an issue whose body holds a tehas marker is not made: 1.x
