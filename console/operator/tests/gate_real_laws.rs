@@ -469,7 +469,13 @@ impl Units {
                 .replace("@ID@", &id)
                 .replace("@UID@", &me().0.to_string())
                 .replace("@HOME@", &keep.path().display().to_string())
-                .replace("@VAR@", &var.display().to_string());
+                .replace("@VAR@", &var.display().to_string())
+                // bootstrap.sh renders this one from the setting of the
+                // same name; the law gives the door the default.
+                .replace(
+                    "@COMPONENT_MAX@",
+                    &tehas_core::plugin::door::COMPONENT_MAX.to_string(),
+                );
             assert!(!text.contains('@'), "a placeholder is left: {text}");
             let file = dir.join(format!("tehas-op-{id}.{kind}"));
             fs::write(&file, text).expect("the unit is written");
