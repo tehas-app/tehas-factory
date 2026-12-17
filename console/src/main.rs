@@ -655,6 +655,241 @@ mod wiring {
         }
     }
 
+    /// The read-only door a child host binds for the release reads, named
+    /// as the adapter's socket table names it: the socket that serves reads
+    /// and no writes (DS4 3.1, rows 7 and 10).
+    const CHILD_SOCKET: &str = "mcp.sock";
+
+    /// The release's own default entries and signing identities, compiled
+    /// in with it: two of the three homes of the closed set of DS8 3.3,
+    /// the third being the release repository itself.
+    const RELEASE_DEFAULTS: &str = include_str!("../../api/plugins-default");
+    const RELEASE_SIGNERS: &str = include_str!("../../api/plugins-signers");
+
+    /// The caller's side of a child host, the shape F-CH
+    /// (tehas-app/tehas-factory#5200) gives
+    /// `tehas_adapter_api::child::Child`: start the program for one project
+    /// on the socket named, as `as_user` when the caller is root, wait for
+    /// the one ready line, and hand the site over the child's socket
+    /// (DS4 3.2). The console names these words and no others: the child
+    /// answers on the ports, the plugin owns the call to the provider, and
+    /// the site is a second instance beside the operator's. Where the
+    /// starter does not stand in the tree, no child starts and the read
+    /// answers that nothing was sent.
+    pub(crate) type ChildStarter = dyn Fn(
+            &std::path::Path,
+            &str,
+            &tehas_ports::RepoName,
+            Option<(u32, u32)>,
+        ) -> Result<std::sync::Arc<dyn tehas_ports::Site + Send + Sync>, String>
+        + Send
+        + Sync;
+
+    /// The children of this run, one per project asked and not one per read
+    /// (DS4 3.2): each starts at its first read and lives as long as the
+    /// command does. The release project and, in an update with plugins on,
+    /// each default entry's repository: two, in practice.
+    type Children = std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<dyn tehas_ports::Site + Send + Sync>>,
+    >;
+    static CHILDREN: std::sync::OnceLock<Children> = std::sync::OnceLock::new();
+
+    /// The map of this run's children.
+    fn children() -> &'static Children {
+        CHILDREN.get_or_init(Default::default)
+    }
+
+    /// The adapter program of the command's own `libexec`: the installed
+    /// one for `tehas update`, as DS4 3.2 has it. A checkout carries no
+    /// component beside the program, and the feature's own words say which
+    /// tree lacks it.
+    fn child_program() -> Result<std::path::PathBuf, String> {
+        let home = tehas_core::home::Home::from_env()
+            .ok_or_else(|| "the release reads ask an installed host: no TEHAS_HOME".to_string())?;
+        let program = home.root().join("libexec").join("tehas-adapter");
+        program
+            .is_file()
+            .then_some(program)
+            .ok_or_else(|| tehas_core::features::ADAPTER_LEFT_OUT.to_string())
+    }
+
+    /// The starter of the run. F-CH stands `Child` beside the site, and
+    /// this becomes its two calls: start the program on the socket for the
+    /// one project, then hand the site over the child's directory with no
+    /// pin (the release project is none of the instance's records), no
+    /// lender (the reads go out as nobody) and no bot. Until it stands, the
+    /// refusal of a child that is down is the answer.
+    fn start_child(
+        program: &std::path::Path,
+        socket: &str,
+        project: &tehas_ports::RepoName,
+        as_user: Option<(u32, u32)>,
+    ) -> Result<std::sync::Arc<dyn tehas_ports::Site + Send + Sync>, String> {
+        let _ = (program, socket, project, as_user);
+        Err("this release carries no child starter: the child host comes with tehas-app/tehas-factory#5200".to_string())
+    }
+
+    /// The projects a release read may ask and no other, the closed set of
+    /// DS8 3.3: the release repository (`TEHAS_RELEASE_REPO`, else the
+    /// built-in one), each entry's repository of the release's
+    /// `api/plugins-default`, and each signer's repository of its
+    /// `api/plugins-signers`. A file that does not parse adds nothing, as
+    /// the moments that read it refuse themselves beside it.
+    fn release_projects() -> Vec<tehas_ports::RepoName> {
+        use tehas_core::plugin::vetted;
+        let mut names: Vec<String> = Vec::new();
+        names.extend(tehas_core::release::repo());
+        if let Ok(defaults) = vetted::parse_defaults(RELEASE_DEFAULTS.as_bytes()) {
+            names.extend(defaults.entries.into_iter().map(|d| d.entry.repo));
+        }
+        if let Ok(signers) = vetted::parse_signers(RELEASE_SIGNERS.as_bytes()) {
+            names.extend(signers.into_iter().map(|s| s.repository));
+        }
+        names
+            .into_iter()
+            .filter_map(|name| tehas_ports::RepoName::new(name).ok())
+            .collect()
+    }
+
+    /// The answer of a read the child cannot serve: the child that does
+    /// not stand, says nothing, or ends before it is ready is down, and
+    /// the read answers before anything is sent (DS4 3.2).
+    fn child_down() -> tehas_ports::Outcome {
+        tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        }
+    }
+
+    /// The code host handle of one release read of `repo`: the child host
+    /// of DS4 over the closed set, asked as nobody, the second site
+    /// instance beside the operator's. `starter`, `children` and
+    /// `program` are the run's own for the makers below; a law hands its
+    /// own, as the plan's laws drive their settle.
+    fn release_host(
+        starter: &ChildStarter,
+        children: &Children,
+        program: &std::path::Path,
+        by: &tehas_ports::Actor,
+        repo: &str,
+        caller: &'static str,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        use tehas_ports::{Actor, Caller, Outcome, Refusal, RepoName, Site};
+        if *by != Actor::Anonymous {
+            // The release project is none of the instance's projects, so
+            // the child has no narrowed token to lend until DS1's stands
+            // (DS4 3.3). "No token to lend, nothing sent" is the outcome
+            // the road gave when it had no gh to run, and the caller's
+            // second try of `first` follows on it.
+            return Err(child_down());
+        }
+        let Ok(project) = RepoName::new(repo) else {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        };
+        // Outside the closed set nothing is asked: no child stands for the
+        // stranger, and no other road to the provider stands here.
+        if !release_projects().contains(&project) {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        let mut held = children
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let site = match held.get(project.as_str()) {
+            Some(site) => site.clone(),
+            None => match starter(program, CHILD_SOCKET, &project, None) {
+                Ok(site) => {
+                    held.insert(project.as_str().to_string(), site.clone());
+                    site
+                }
+                Err(_) => return Err(child_down()),
+            },
+        };
+        drop(held);
+        // The child holds its own bounds, a call's time and bytes and its
+        // thirty minutes (DS4 3.2 and 3.6), so the maker asks nothing of
+        // the caller's bound of it.
+        site.code_host(&Actor::Anonymous, Caller::new(caller))
+    }
+
+    /// One release read of the run: the run's starter, the run's children
+    /// and the program of the run's own `libexec`. A tree that carries no
+    /// program answers as a child that is down, saying nothing of its own.
+    fn release_read(
+        by: &tehas_ports::Actor,
+        repo: &str,
+        caller: &'static str,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        match child_program() {
+            Ok(program) => release_host(&start_child, children(), &program, by, repo, caller),
+            Err(_) => Err(child_down()),
+        }
+    }
+
+    /// The code host handle of `tehas update` on tehas's own release
+    /// project and on the default entries' repositories: the child host
+    /// over the closed set, asked as nobody (DS4 3.1, rows 7 and 8).
+    pub(crate) fn releases(
+        by: &tehas_ports::Actor,
+        repo: &str,
+        _bound: Duration,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        release_read(by, repo, "update")
+    }
+
+    /// The code host handle of the status platform read on tehas's own
+    /// release project: the same child road as `releases`, its own caller
+    /// (DS4 3.1, row 10).
+    pub(crate) fn platform_releases(
+        by: &tehas_ports::Actor,
+        repo: &str,
+        _bound: Duration,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        release_read(by, repo, "platform")
+    }
+
+    /// One asset of the newest release of `repo`, asked without a
+    /// credential on the child host of the closed set: the signed vetted
+    /// list and its bundle ride a public release (DS8 3.3, item 3). Its
+    /// `starter`, `children` and `program` are a law's own here, and the
+    /// run's own below.
+    pub(crate) fn vetted_asset_on(
+        starter: &ChildStarter,
+        children: &Children,
+        program: &std::path::Path,
+        repo: &str,
+        name: &str,
+    ) -> Result<Vec<u8>, String> {
+        let mut host = release_host(
+            starter,
+            children,
+            program,
+            &tehas_ports::Actor::Anonymous,
+            repo,
+            "vetted",
+        )
+        .map_err(|o| o.line().to_string())?;
+        let release = host
+            .latest_release()
+            .map_err(|o| o.line().to_string())?
+            .ok_or_else(|| "the repository has no release".to_string())?;
+        let file = tehas_ports::FileName::new(name).map_err(|_| "not a file name".to_string())?;
+        // A list is a few kilobytes and its bundle the size of a certificate
+        // chain: one megabyte is far above both, and far below anything that
+        // is no list.
+        let mut bytes: Vec<u8> = Vec::new();
+        host.download(&release.tag, &file, 1 << 20, &mut bytes)
+            .map_err(|o| o.line().to_string())?;
+        Ok(bytes)
+    }
+
+    /// The vetted asset of the run's own child host.
+    pub(crate) fn vetted_asset(repo: &str, name: &str) -> Result<Vec<u8>, String> {
+        match child_program() {
+            Ok(program) => vetted_asset_on(&start_child, children(), &program, repo, name),
+            Err(why) => Err(why),
+        }
+    }
+
     /// The runner maker of one bound's calls on `gh`: the one place of this
     /// wiring the program's own reads name that program, so a caller asks
     /// for a bound and never names it.
@@ -743,6 +978,376 @@ mod wiring {
 
     #[cfg(test)]
     mod tests {
+        /// A site that keeps who asked its code host port, over `inner`:
+        /// the laws of the release reads read the actor and the caller
+        /// back, so the anonymous road is pinned and not assumed.
+        struct Asked {
+            inner: std::sync::Arc<dyn tehas_ports::Site + Send + Sync>,
+            asks: std::sync::Mutex<Vec<(tehas_ports::Actor, String)>>,
+        }
+
+        impl Asked {
+            fn over(world: &tehas_ports::fake::World) -> std::sync::Arc<Asked> {
+                std::sync::Arc::new(Asked {
+                    inner: std::sync::Arc::new(tehas_ports::fake::FakeSite::new(world)),
+                    asks: std::sync::Mutex::new(Vec::new()),
+                })
+            }
+            fn asked(&self) -> Vec<(tehas_ports::Actor, String)> {
+                self.asks.lock().unwrap().clone()
+            }
+        }
+
+        /// Every method forwards, and the code host hand keeps who asked.
+        impl tehas_ports::Site for Asked {
+            fn realms(&self) -> &[tehas_ports::Realm] {
+                self.inner.realms()
+            }
+            fn tickets(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+                self.inner.tickets(by, caller)
+            }
+            fn ticket_writes(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+                self.inner.ticket_writes(by, caller)
+            }
+            fn blueprints(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+                self.inner.blueprints(by, caller)
+            }
+            fn blueprint_writes(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+                self.inner.blueprint_writes(by, caller)
+            }
+            fn code_host(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+                self.asks
+                    .lock()
+                    .unwrap()
+                    .push((by.clone(), caller.as_str().to_string()));
+                self.inner.code_host(by, caller)
+            }
+            fn code_host_writes(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+                self.inner.code_host_writes(by, caller)
+            }
+            fn identity(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+                self.inner.identity(by, caller)
+            }
+            fn board(
+                &self,
+                by: &tehas_ports::Actor,
+                caller: tehas_ports::Caller,
+            ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+                self.inner.board(by, caller)
+            }
+            fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+                self.inner.meter()
+            }
+            fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
+                self.inner.mark_name(mark)
+            }
+            fn until(&self, until: tehas_ports::At) -> std::sync::Arc<dyn tehas_ports::Site> {
+                self.inner.until(until)
+            }
+        }
+
+        /// The release project of the closed set, as this run reads it.
+        fn release_project() -> tehas_ports::RepoName {
+            tehas_ports::RepoName::new(tehas_core::release::repo().unwrap()).unwrap()
+        }
+
+        /// The words of a program: the laws' starter is handed a program's
+        /// name and reads nothing of it, as the run's own starter is handed
+        /// the program of its `libexec` (DS4 3.2).
+        fn program() -> std::path::PathBuf {
+            std::path::Path::new("tehas-adapter").to_path_buf()
+        }
+
+        /// One repository of the release's default entries, and one of its
+        /// signers: the other two members of the closed set, taken from
+        /// the compiled-in files and never named here.
+        fn entry_project() -> tehas_ports::RepoName {
+            let d = tehas_core::plugin::vetted::parse_defaults(super::RELEASE_DEFAULTS.as_bytes())
+                .expect("the release's own defaults parse");
+            tehas_ports::RepoName::new(d.entries[0].entry.repo.clone()).unwrap()
+        }
+        fn signer_project() -> tehas_ports::RepoName {
+            let s = tehas_core::plugin::vetted::parse_signers(super::RELEASE_SIGNERS.as_bytes())
+                .expect("the release's own signers parse");
+            tehas_ports::RepoName::new(s[0].repository.clone()).unwrap()
+        }
+
+        /// The release read asks the second site as nobody, under its own
+        /// caller, and the handle answers the release list: the plugin owns
+        /// the call and the console named no provider. The factory's actor
+        /// answers before the child starts, as nothing can be lent to it.
+        #[test]
+        fn the_release_read_asks_the_second_site_as_nobody() {
+            use tehas_ports::{Actor, ALL_MAX};
+            let world = tehas_ports::fake::World::new().release("v9.9.9", &[]);
+            let asked = Asked::over(&world);
+            let handed = asked.clone();
+            let starter = move |_p: &std::path::Path,
+                                _s: &str,
+                                _pr: &tehas_ports::RepoName,
+                                _u: Option<(u32, u32)>| {
+                Ok(handed.clone() as std::sync::Arc<dyn tehas_ports::Site + Send + Sync>)
+            };
+            let children: super::Children = std::sync::Mutex::new(std::collections::HashMap::new());
+            let repo = release_project();
+            let mut got = super::release_host(
+                &starter,
+                &children,
+                &program(),
+                &Actor::Anonymous,
+                repo.as_str(),
+                "update",
+            )
+            .expect("the child's site answers the read");
+            assert!(got.releases(ALL_MAX).is_ok(), "the list rides the handle");
+            assert_eq!(
+                asked.asked(),
+                vec![(Actor::Anonymous, "update".to_string())],
+                "the release read was not asked as nobody, under its own caller"
+            );
+            // The factory's actor: nothing to lend, nothing sent, and no
+            // child stood for it (DS4 3.3).
+            let by = Actor::Ours(tehas_ports::Scope::Read);
+            let got = super::release_host(
+                &starter,
+                &children,
+                &program(),
+                &by,
+                repo.as_str(),
+                "update",
+            );
+            assert!(
+                matches!(
+                    got,
+                    Err(tehas_ports::Outcome::Unavailable {
+                        why: tehas_ports::Passing::Unreachable,
+                        sent: tehas_ports::Sent::No,
+                    })
+                ),
+                "the factory's try answered otherwise"
+            );
+            assert_eq!(asked.asked().len(), 1, "the factory's try asked the site");
+        }
+
+        /// One child per repository the command asks, not one per read
+        /// (DS4 3.2): the release project and an entry's repository stand
+        /// once each, however often they are read.
+        #[test]
+        fn a_child_stands_once_per_project() {
+            use tehas_ports::Actor;
+            let world = tehas_ports::fake::World::new().release("v1.0.0", &[]);
+            let site = Asked::over(&world);
+            let handed = site.clone();
+            let started = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let counter = started.clone();
+            let starter = move |p: &std::path::Path,
+                                _s: &str,
+                                project: &tehas_ports::RepoName,
+                                _u: Option<(u32, u32)>| {
+                counter.lock().unwrap().push((
+                    project.as_str().to_string(),
+                    p.to_string_lossy().into_owned(),
+                ));
+                Ok(handed.clone() as std::sync::Arc<dyn tehas_ports::Site + Send + Sync>)
+            };
+            let children: super::Children = std::sync::Mutex::new(std::collections::HashMap::new());
+            let repo = release_project();
+            let entry = entry_project();
+            for _ in 0..2 {
+                super::release_host(
+                    &starter,
+                    &children,
+                    &program(),
+                    &Actor::Anonymous,
+                    repo.as_str(),
+                    "update",
+                )
+                .unwrap();
+            }
+            super::release_host(
+                &starter,
+                &children,
+                &program(),
+                &Actor::Anonymous,
+                entry.as_str(),
+                "update",
+            )
+            .unwrap();
+            assert_eq!(
+                *started.lock().unwrap(),
+                vec![
+                    (repo.as_str().to_string(), "tehas-adapter".to_string()),
+                    (entry.as_str().to_string(), "tehas-adapter".to_string()),
+                ],
+                "not one child per project asked, at the handed program"
+            );
+        }
+
+        /// The closed set of DS8 3.3 is the release repository, every
+        /// default entry's repository and every signer's repository, and
+        /// nothing else. A stranger outside it is refused before a child
+        /// starts: nothing is asked of it.
+        #[test]
+        fn the_closed_set_answers_and_no_stranger_is_asked() {
+            use tehas_ports::Actor;
+            let projects = super::release_projects();
+            for in_set in [release_project(), entry_project(), signer_project()] {
+                assert!(
+                    projects.contains(&in_set),
+                    "{} is not read on the child host, though it stands in the closed set",
+                    in_set.as_str()
+                );
+            }
+            let stranger = tehas_ports::RepoName::new("someone/else").unwrap();
+            assert!(
+                !projects.contains(&stranger),
+                "a stranger stands in the set"
+            );
+            let started = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+            let counter = started.clone();
+            let starter = move |_p: &std::path::Path,
+                                _s: &str,
+                                _pr: &tehas_ports::RepoName,
+                                _u: Option<(u32, u32)>| {
+                *counter.lock().unwrap() += 1;
+                Ok(std::sync::Arc::new(tehas_ports::fake::FakeSite::new(
+                    &tehas_ports::fake::World::new(),
+                ))
+                    as std::sync::Arc<dyn tehas_ports::Site + Send + Sync>)
+            };
+            let children: super::Children = std::sync::Mutex::new(std::collections::HashMap::new());
+            for outside in ["someone/else", "no a name"] {
+                let got = super::release_host(
+                    &starter,
+                    &children,
+                    &program(),
+                    &Actor::Anonymous,
+                    outside,
+                    "update",
+                );
+                assert!(
+                    matches!(
+                        got,
+                        Err(tehas_ports::Outcome::Refused(
+                            tehas_ports::Refusal::Unsupported
+                        ))
+                    ),
+                    "{outside} was not refused as nothing this read does"
+                );
+            }
+            assert_eq!(*started.lock().unwrap(), 0, "a stranger made a child start");
+        }
+
+        /// The child that cannot be had stops the read before anything is
+        /// sent: the starter's own refusal reaches the caller as the child
+        /// that says nothing is down (DS4 3.2), and nothing is kept of a
+        /// child that did not stand.
+        #[test]
+        fn a_child_that_does_not_start_answers_that_nothing_was_sent() {
+            use tehas_ports::Actor;
+            let starter = |_p: &std::path::Path,
+                           _s: &str,
+                           _pr: &tehas_ports::RepoName,
+                           _u: Option<(u32, u32)>|
+             -> Result<
+                std::sync::Arc<dyn tehas_ports::Site + Send + Sync>,
+                String,
+            > { Err("the child said nothing".to_string()) };
+            let children: super::Children = std::sync::Mutex::new(std::collections::HashMap::new());
+            let repo = release_project();
+            let got = super::release_host(
+                &starter,
+                &children,
+                &program(),
+                &Actor::Anonymous,
+                repo.as_str(),
+                "update",
+            );
+            assert!(
+                matches!(
+                    got,
+                    Err(tehas_ports::Outcome::Unavailable {
+                        why: tehas_ports::Passing::Unreachable,
+                        sent: tehas_ports::Sent::No,
+                    })
+                ),
+                "a down child answered otherwise"
+            );
+            assert!(children.lock().unwrap().is_empty(), "a down child was kept");
+        }
+
+        /// The vetted list rides the newest release of its signer's
+        /// repository, on the same child road: the bytes come through the
+        /// plugin's download, and a repository outside the closed set is
+        /// refused in its own words.
+        #[test]
+        fn the_vetted_list_rides_the_newest_release_of_its_signer() {
+            let world = tehas_ports::fake::World::new()
+                .release("v1.0.0", &[("tehas-vetted.json", b"the list".as_slice())]);
+            let site = Asked::over(&world);
+            let handed = site.clone();
+            let starter = move |_p: &std::path::Path,
+                                _s: &str,
+                                _pr: &tehas_ports::RepoName,
+                                _u: Option<(u32, u32)>| {
+                Ok(handed.clone() as std::sync::Arc<dyn tehas_ports::Site + Send + Sync>)
+            };
+            let children: super::Children = std::sync::Mutex::new(std::collections::HashMap::new());
+            let signer = signer_project();
+            let bytes = super::vetted_asset_on(
+                &starter,
+                &children,
+                &program(),
+                signer.as_str(),
+                "tehas-vetted.json",
+            )
+            .expect("the list came off the release");
+            assert_eq!(bytes, b"the list");
+            assert!(
+                site.asked()
+                    .iter()
+                    .all(|(by, caller)| *by == tehas_ports::Actor::Anonymous && caller == "vetted"),
+                "the vetted read was not asked as nobody: {:?}",
+                site.asked()
+            );
+            let refused = super::vetted_asset_on(
+                &starter,
+                &children,
+                &program(),
+                "someone/else",
+                "tehas-vetted.json",
+            );
+            assert!(refused.is_err(), "a stranger served the list");
+        }
+
         /// The console's one ticket write handle carries the pin of the id
         /// on record (#3437): through `tickets`, a write of a repository
         /// that answers another id is refused before anything is sent, and
@@ -851,33 +1456,6 @@ mod wiring {
     }
 }
 
-/// The release reads of tehas's own release project stand with no served
-/// answer: the read stops with the refusal the anonymous road already
-/// gave when it could wire no handle, in its own words. A follow-up unit
-/// brings the read back on a served port.
-fn no_releases(
-    _by: &tehas_ports::Actor,
-    _repo: &str,
-    _bound: Duration,
-) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
-    Err(tehas_ports::Outcome::Refused(
-        tehas_ports::Refusal::Unsupported,
-    ))
-}
-
-/// One asset of the newest release of `repo`, asked without a credential:
-/// the signed vetted list and its bundle ride a public release. The
-/// anonymous read on another project stands with no served answer now, so
-/// the fetch stops with the refusal the road already gave when it could
-/// wire no handle.
-fn vetted_asset(_repo: &str, _name: &str) -> Result<Vec<u8>, String> {
-    Err(
-        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported)
-            .line()
-            .to_string(),
-    )
-}
-
 /// Whether a fetched list and bundle stand for the release's allowed
 /// identities. Until a release ships the pinned trust root the signature
 /// check needs, nothing verifies, and the host keeps the list it last
@@ -955,9 +1533,9 @@ fn main() -> ExitCode {
             Some("update") => {
                 return ExitCode::from(update::main(
                     &given[1..],
-                    &no_releases,
+                    &wiring::releases,
                     &wiring::carry_tickets,
-                    &vetted_asset,
+                    &wiring::vetted_asset,
                     &vetted_check,
                 ))
             }
