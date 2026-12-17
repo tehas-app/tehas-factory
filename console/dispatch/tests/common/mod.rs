@@ -4338,7 +4338,8 @@ impl World {
     /// case that serves by hand does: the sockets of `Served::temp` onto
     /// the child's command through the variable `Served::env` names, the
     /// adapter feature turned on and the stub's setting emptied, an empty
-    /// `libexec/tehas-adapter` as the feature check alone (not a program),
+    /// adapter sentinel in the home's libexec, the feature check alone
+    /// (not a program),
     /// and the stub gh taken from the bin so the denied recorder is the
     /// first gh on the PATH. The checkout is made a clone of the setting,
     /// whatever the site names, and the poll runs on one slot.
