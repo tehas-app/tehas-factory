@@ -111,6 +111,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
     }
 }
 
@@ -319,7 +320,12 @@ fn the_load_never_reads_the_login_users_home() {
     // pinned keys are the instance's settings of the upstream path, each
     // from the environment its unit gives it; the credentials' directory
     // is where systemd puts the client certificate and its key.
+    // `TEHAS_ADAPTER_FOR` names the project this host is the settings
+    // row's for, the one word its credential calls take (tehas-app/
+    // tehas-factory#5179); no other host unit sets it, and a host asked
+    // for another word stops at the load.
     let allowed = [
+        "TEHAS_ADAPTER_FOR",
         SOCK_DIR,
         INSTANCE_RECORD,
         RUN,
@@ -1087,6 +1093,7 @@ fn run_config(run: &Path) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
     }
 }
 

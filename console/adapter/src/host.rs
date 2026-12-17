@@ -63,14 +63,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
+use tehas_adapter_api::credential::Minter;
+use tehas_adapter_api::credential::{self as cred, CredentialHost, Method};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
 use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Stamp, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::stamp::permissions;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
+use tehas_ports::reach::edge;
 use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
@@ -249,6 +252,187 @@ impl Minter for CycleMint {
         }
         got
     }
+}
+
+/// The host's side of the credential port: the desk that answers the
+/// five calls of the credential export, entering the component once per
+/// call, arming the gate with the call's values, and reading the taken
+/// row back into the end's item (tehas-app/tehas-factory#5179). The
+/// settings row's host is the only one that takes `for`.
+pub struct CredentialDesk {
+    rt: Arc<Runtime>,
+    way: Option<Way>,
+    settings_row: bool,
+}
+
+impl CredentialDesk {
+    /// The desk of the host's `rt`, going out `way` as its site does,
+    /// and taking `for` alone where the settings say this host is the
+    /// settings row's (`TEHAS_ADAPTER_FOR`).
+    pub fn new(rt: Arc<Runtime>, way: Option<Way>, settings_row: bool) -> Self {
+        CredentialDesk {
+            rt,
+            way,
+            settings_row,
+        }
+    }
+}
+
+impl CredentialHost for CredentialDesk {
+    fn credential(
+        &self,
+        socket: Socket,
+        method: Method,
+        args: &cred::Args,
+        for_project: Option<&str>,
+        at: Option<At>,
+        desk: &Desk,
+    ) -> Result<Item, p::Outcome> {
+        // The gate's socket serves the person's sign-in alone: its
+        // plugin carries no credential export, and the sign-in answer
+        // is the host's own to give.
+        if socket == Socket::PluginGate {
+            return Err(p::Outcome::Forbidden);
+        }
+        // `for`: the settings row's host alone takes it, on `app` and
+        // on a `files` mint alone, and it must read as a repository.
+        // With none, the call is for this host's own project.
+        let project: String = match for_project {
+            Some(name) => {
+                let ok = self.settings_row
+                    && method.takes_for(args.scope)
+                    && p::RepoName::new(name).is_ok();
+                if !ok {
+                    return Err(p::Outcome::Refused(p::Refusal::Invalid));
+                }
+                name.to_string()
+            }
+            None => self
+                .rt
+                .repository
+                .clone()
+                .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?,
+        };
+        let values = edge::Values {
+            project: project.clone(),
+            scope: args.scope,
+            code: args.code.clone(),
+            back: args.back.clone(),
+            name: args.name.clone(),
+            client: None,
+        };
+        let word = format!("credentials.{}", method.word());
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let end = at.unwrap_or_else(|| At::new(secs + limits().request.as_secs() as i64));
+        // One instance, one call: the port keeps nothing between two.
+        let adapter = match instance(&self.rt, desk, self.way.clone()) {
+            Ok(a) => a,
+            Err(_) => {
+                return Err(p::Outcome::Unavailable {
+                    why: p::Passing::Unreachable,
+                    sent: p::Sent::No,
+                });
+            }
+        };
+        if !adapter.with_data_mut(|d| d.enter_credential(&word, values, end)) {
+            return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        }
+        let _ = adapter.credential_call(method.word());
+        adapter.with_data_mut(|d| {
+            let unread = d.gate.credential_unread();
+            let got = credential_item(method, d.gate.credential_taken(), &project, args.scope);
+            d.gate.end();
+            if unread {
+                return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+            }
+            got
+        })
+    }
+}
+
+/// The end's item of one credential call, read out of the row its hops
+/// took: the words the reach row's take names record under the names
+/// the credential contract gives (`console/adapter-api/src/credential.rs`).
+/// A row with no take, or one missing a word the method's end needs,
+/// is an answer the host cannot read.
+fn credential_item(
+    method: Method,
+    taken: Option<&edge::Taken>,
+    project: &str,
+    scope: Option<p::Scope>,
+) -> Result<Item, p::Outcome> {
+    let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
+    let row = taken.ok_or_else(unread)?;
+    let number =
+        |name: &str| -> Option<i64> { row.number(name).and_then(|n| i64::try_from(n).ok()) };
+    let token = || -> Option<p::Token> {
+        let secret = row.secret("token")?.clone();
+        Some(p::Token::new(secret, At::new(number("until")?)))
+    };
+    match method {
+        Method::App => {
+            let account = account_of(row, p::AccountKind::Bot)?;
+            let grants = row
+                .map("granted")
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            let on = row
+                .map("installed")
+                .map(|m| m.keys().map(|k| p::Login::new(k.clone())).collect())
+                .unwrap_or_default();
+            let mut facts = p::AppFacts::new(account, grants, on);
+            facts.here = number("here").map(|n| n != 0).ok_or_else(unread)?;
+            Ok(cred::end_app(&facts))
+        }
+        Method::IsGroup => {
+            let group = number("group").map(|n| n != 0).ok_or_else(unread)?;
+            Ok(Item::Bool(group))
+        }
+        Method::Mint => {
+            let scope = scope.ok_or_else(unread)?;
+            let name = p::ProjectName::new(project.to_string());
+            let id = row.text("id").map(p::ProjectId::new).ok_or_else(unread)?;
+            let minted = p::Minted::new(token().ok_or_else(unread)?, scope, name, id);
+            cred::end_mint(&minted).ok_or_else(unread)
+        }
+        Method::SignedIn => {
+            let account = account_of(row, p::AccountKind::Person)?;
+            let signed = p::SignedIn::new(account, token().ok_or_else(unread)?);
+            Ok(cred::end_signed_in(&signed))
+        }
+        Method::AppMade => {
+            let app = row.text("app").map(str::to_string).ok_or_else(unread)?;
+            let login = row.text("login").map(p::Login::new).ok_or_else(unread)?;
+            let key = row.secret("key").cloned().ok_or_else(unread)?;
+            let mut made = p::AppMade::new(app, login, key);
+            made.client = match (row.text("client-id"), row.secret("client-secret")) {
+                (Some(id), Some(secret)) if !id.is_empty() => {
+                    Some(p::Client::new(id.to_string(), secret.clone()))
+                }
+                _ => None,
+            };
+            Ok(cred::end_app_made(&made))
+        }
+    }
+}
+
+/// The account a credential row records: its login alone is needed,
+/// its kind and stable id where the row names them.
+fn account_of(row: &edge::Taken, kind: p::AccountKind) -> Result<p::Account, p::Outcome> {
+    let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
+    let login = row.text("login").map(p::Login::new).ok_or_else(unread)?;
+    let kind = match row.text("kind") {
+        Some("ours") => p::AccountKind::Ours,
+        Some("bot") => p::AccountKind::Bot,
+        Some("person") => p::AccountKind::Person,
+        Some(_) => p::AccountKind::Unknown,
+        None => kind,
+    };
+    let mut account = p::Account::new(p::Realm::CodeHost, login, kind);
+    account.id = row.text("account-id").map(p::AccountId::new);
+    Ok(account)
 }
 
 /// The store's data of one pass: the request gate of the instance in
@@ -465,6 +649,29 @@ impl Data {
             .map(|_| Vec::new());
         // A growth of an earlier call has happened by now.
         self.pending = None;
+    }
+
+    /// The entry of one credential call: the gate's call of the last
+    /// entry ends, and this one begins with the table's call of the
+    /// method `name` names, the gate armed with `values` so its hops
+    /// render and take the credential row (#5179). Whether the table
+    /// routed it: with no route, nothing of it begins.
+    fn enter_credential(&mut self, name: &str, values: edge::Values, end: At) -> bool {
+        self.until = Some(end);
+        self.gate.end();
+        let Some(call) = self.table.as_ref().and_then(|t| t.call(name, &|_| None)) else {
+            return false;
+        };
+        let begun = self.gate.begin(call, instant_of(end), None);
+        self.late = matches!(begun, Err(Begin::Late));
+        if begun.is_err() {
+            return false;
+        }
+        self.gate.arm_credential(values);
+        self.asked = false;
+        self.carried = None;
+        self.pending = None;
+        true
     }
 }
 
@@ -1310,6 +1517,14 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
     Ok(adapter)
 }
 
+/// What every connection of every socket is answered with, beside the
+/// site: the host's minter and, where the host is the settings row's,
+/// its side of the credential port (#5179).
+struct HostAnswers {
+    mint: Arc<CycleMint>,
+    cred: Option<Arc<dyn CredentialHost>>,
+}
+
 /// One of the [`MAX_LIVE`] places, freed when the connection's thread
 /// ends.
 struct Slot(Arc<AtomicUsize>);
@@ -1343,7 +1558,21 @@ pub fn bind_and_serve_minting(
     make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
     mint: Arc<CycleMint>,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
+    bind_and_serve_credentialled(cfg, make, mint, None)
+}
+
+/// As [`bind_and_serve_minting`], with the host's side of the credential
+/// port beside the mint: where it is none, a connection that opens a
+/// credential call is refused, as every connection did before the port
+/// existed (#5179).
+pub fn bind_and_serve_credentialled(
+    cfg: &Config,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+    mint: Arc<CycleMint>,
+    cred: Option<Arc<dyn CredentialHost>>,
+) -> std::io::Result<Vec<JoinHandle<()>>> {
     let make = Arc::new(make);
+    let answers = Arc::new(HostAnswers { mint, cred });
     // One count for the host, not one per socket: the cap of 10.9 is
     // what the host holds at once, whatever socket they came from.
     let live = Arc::new(AtomicUsize::new(0));
@@ -1352,12 +1581,12 @@ pub fn bind_and_serve_minting(
         let want = cfg.peer.clone();
         let group = cfg.group_text.clone();
         let make = make.clone();
-        let mint = mint.clone();
+        let answers = answers.clone();
         let live = live.clone();
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
                 match stream {
-                    Ok(stream) => accept(stream, socket, &want, &group, &make, &mint, &live),
+                    Ok(stream) => accept(stream, socket, &want, &group, &make, &answers, &live),
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => return,
                 }
@@ -1396,22 +1625,38 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
         })()
         .map(Way::Direct),
     };
-    bind_and_serve_with(cfg, move |desk| {
-        let way = match &way {
-            Ok(way) => way.clone(),
-            Err(why) => {
-                return Arc::new(Unreached {
+    // The credential desk rides the same way out as the site, and is
+    // none where the way itself is held: a held adapter answers no
+    // credential call, as it answers no request (#5179).
+    let mint = Arc::new(CycleMint::new(cfg.upstream.clone(), cfg.repo.clone()));
+    let cred = way.as_ref().ok().map(|way| {
+        Arc::new(CredentialDesk::new(
+            rt.clone(),
+            Some(way.clone()),
+            cfg.settings_row,
+        )) as Arc<dyn CredentialHost>
+    });
+    bind_and_serve_credentialled(
+        cfg,
+        move |desk| {
+            let way = match &way {
+                Ok(way) => way.clone(),
+                Err(why) => {
+                    return Arc::new(Unreached {
+                        why: format!("the adapter is held: {why}"),
+                    }) as Arc<dyn p::Site>
+                }
+            };
+            match instance(&rt, desk, Some(way)) {
+                Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
+                Err(why) => Arc::new(Unreached {
                     why: format!("the adapter is held: {why}"),
-                }) as Arc<dyn p::Site>
+                }) as Arc<dyn p::Site>,
             }
-        };
-        match instance(&rt, desk, Some(way)) {
-            Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
-            Err(why) => Arc::new(Unreached {
-                why: format!("the adapter is held: {why}"),
-            }) as Arc<dyn p::Site>,
-        }
-    })
+        },
+        mint,
+        cred,
+    )
 }
 
 /// One connection, seen from the listener: refused on sight if its peer
@@ -1423,7 +1668,7 @@ fn accept<F>(
     want: &peer::Peer,
     group: &str,
     make: &Arc<F>,
-    mint: &Arc<CycleMint>,
+    answers: &Arc<HostAnswers>,
     live: &Arc<AtomicUsize>,
 ) where
     F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
@@ -1443,12 +1688,19 @@ fn accept<F>(
     }
     let make = make.clone();
     let live = live.clone();
-    let mint = mint.clone();
+    let answers = answers.clone();
     std::thread::spawn(move || {
         let _slot = Slot(live);
         let desk = Desk::new(limits().renew);
         let site = make(&desk);
-        serve::answer_with(stream, socket, site.as_ref(), &desk, Some(mint.as_ref()));
+        serve::answer_credentials(
+            stream,
+            socket,
+            site.as_ref(),
+            &desk,
+            Some(answers.mint.as_ref()),
+            answers.cred.as_deref(),
+        );
     });
 }
 
