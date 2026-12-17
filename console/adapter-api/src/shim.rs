@@ -2848,7 +2848,7 @@ fn remote_form(text: &str) -> Option<(String, &str)> {
         }
         (host.to_ascii_lowercase(), path)
     };
-    remote_path(path).then(|| (authority, path))
+    remote_path(path).then_some((authority, path))
 }
 
 fn remote_authority(text: &str) -> Option<String> {
