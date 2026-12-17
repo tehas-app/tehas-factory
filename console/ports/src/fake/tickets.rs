@@ -34,6 +34,19 @@ fn open_of(s: &State, key: &TicketKey) -> bool {
     s.ticket_at(key).is_some_and(|at| s.items[at].open)
 }
 
+/// A part: the key, whether it stands open, and the title and link of
+/// the part's own ticket. A part the state does not hold, as one of
+/// another project, answers none of them.
+fn part(s: &State, k: &TicketKey) -> Part {
+    let title = s.ticket_at(k).map(|at| s.items[at].title.clone());
+    Part {
+        key: Ref::Here(k.clone()),
+        open: open_of(s, k),
+        link: title.as_ref().map(|_| s.ticket_link(k)),
+        title,
+    }
+}
+
 fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ticket> {
     let item = &s.items[at];
     let digest = digest(s, item, false)?.ok_or(Outcome::NotFound)?;
@@ -48,14 +61,7 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
         Depth::Cut { .. } => super::site::cut(&item.text),
         _ => item.text.clone(),
     };
-    let parts = item
-        .parts
-        .iter()
-        .map(|k| Part {
-            key: Ref::Here(k.clone()),
-            open: open_of(s, k),
-        })
-        .collect();
+    let parts = item.parts.iter().map(|k| part(s, k)).collect();
     let blockers = item.blockers.iter().map(|on| blocker(s, on)).collect();
     Ok(Ticket {
         digest,
@@ -431,16 +437,7 @@ impl Tickets for Handle {
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.run(Pool::Calls, |s, _| {
             let at = at_ticket(s, key)?;
-            whole_kept(
-                s.items[at]
-                    .parts
-                    .iter()
-                    .map(|k| Part {
-                        key: Ref::Here(k.clone()),
-                        open: open_of(s, k),
-                    })
-                    .collect(),
-            )
+            whole_kept(s.items[at].parts.iter().map(|k| part(s, k)).collect())
         })
     }
 
@@ -542,7 +539,9 @@ impl Tickets for Handle {
             for m in all {
                 if let Some(id) = s.mark_id(&m) {
                     if !named.iter().any(|n| n.mark == m) {
-                        named.push(MarkHeld::new(m, id));
+                        let mut held = MarkHeld::new(m, id);
+                        held.created = s.mark_made_at(&held.mark);
+                        named.push(held);
                     }
                 }
             }
@@ -585,6 +584,7 @@ impl Tickets for Handle {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
                     change.closed = item.closed;
+                    change.parts = item.parts.iter().map(|k| part(s, k)).collect();
                     tickets.push((item.seq, change));
                 }
                 for c in notes_of(s, at) {
@@ -778,8 +778,12 @@ impl TicketWrites for Handle {
     }
 
     fn prepare(&mut self) -> Result<(), Unprepared> {
+        let now = self.world.now();
         self.write(Op::Tickets(TicketsOp::Prepare), |s, ctx| {
             s.prepared = true;
+            for m in crate::laws::marks::factory_marks() {
+                s.make_mark(&m, now);
+            }
             ctx.wrote(s, Write::Prepare);
             Ok(())
         })
@@ -787,6 +791,7 @@ impl TicketWrites for Handle {
     }
 
     fn prepare_one(&mut self, mark: &Mark) -> Did {
+        let now = self.world.now();
         self.write(Op::Tickets(TicketsOp::PrepareOne), |s, _| {
             known_mark(mark)?;
             if matches!(mark, Mark::Project(_)) {
@@ -795,16 +800,19 @@ impl TicketWrites for Handle {
             if !s.prepared_marks.contains(mark) {
                 s.prepared_marks.push(mark.clone());
             }
+            s.make_mark(mark, now);
             Ok(())
         })
     }
 
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
+        let now = self.world.now();
         self.write(Op::Tickets(TicketsOp::EnsureMark), |s, ctx| {
             match s.project_marks.iter_mut().find(|m| m.name == spec.name) {
                 Some(m) => *m = spec.clone(),
                 None => s.project_marks.push(spec.clone()),
             }
+            s.make_mark(&Mark::Project(spec.name.clone()), now);
             ctx.wrote(s, Write::EnsureMark(spec.clone()));
             Ok(())
         })
