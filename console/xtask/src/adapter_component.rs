@@ -185,7 +185,8 @@ fn table(root: &Path, component: &[u8], routes: &Path, operations: &Path) -> Res
         )));
     }
     let operations = read(operations)?;
-    tehas_core::plugin::dist::read_adapter(&routes, Some(&operations)).map_err(Refusal::Refused)?;
+    tehas_core::plugin::dist::read_adapter(&routes, Some(&operations), None)
+        .map_err(Refusal::Refused)?;
     Ok(())
 }
 

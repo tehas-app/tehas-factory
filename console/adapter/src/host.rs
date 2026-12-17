@@ -461,12 +461,13 @@ fn left_host(decision: &Decision) -> bool {
     }
 }
 
-/// The answer-check words of the release, compiled in beside its corpus,
-/// its endpoint and its pin, until the vetted entry carries them in its
-/// reach: the field names the walk of a persisted answer reads, held
-/// here and nowhere else, so the walk itself names none. A persisted
-/// answer the host cannot give words for is held whole: the walk reads
-/// no word the host does not hand it.
+/// The answer-check words the host hands the walk of a persisted answer,
+/// the interim set of this line: the entry's reach carries the words of
+/// a provider, and this set stands where the answers pass left it until
+/// the later pass reads them from the reach. The field names the walk
+/// reads are held here and nowhere else, so the walk itself names none.
+/// A persisted answer the host cannot give words for is held whole: the
+/// walk reads no word the host does not hand it.
 fn shipped_answers() -> tehas_ports::Answers {
     use std::collections::BTreeMap;
     use tehas_ports::{AnswerIdentity, AnswerRoot};
@@ -533,11 +534,14 @@ impl wh::Host for Data {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
         let before = self.gate.records().len();
-        // A persisted read is known by the route it must take: a POST to
-        // the endpoint alone (`located` holds it so at load). Its answer
-        // is the one the host's answer check walks; a rest answer passes
-        // unwalked.
-        let persisted = req.method == "POST" && req.path == ENDPOINT;
+        // A persisted read is known by the word the entry's reach gives
+        // its document: the request's last segment names the persisted
+        // path's last word, in any case or escape (`Table::persists`,
+        // read the whole way the fit read the table at load).
+        let persisted = self
+            .table
+            .as_ref()
+            .is_some_and(|t| t.persists(&req.origin, &req.method, &req.path));
         let mut out = wh::Host::request(&mut self.gate, req);
         // The call in flight has sent something when the gate let a
         // request out: a late answer of the call says `sent maybe` then.
@@ -783,30 +787,36 @@ pub struct Runtime {
     /// the words the host names each instance of its component with,
     /// once, before the instance's first call (`instance`).
     repository: Option<String>,
+    /// The release's words the runtime was opened on: the pin and the
+    /// default entries. The direct wire of a served host is made from
+    /// these, the same words the table was loaded against, so the wire
+    /// and the table can never come from two releases.
+    release: (String, Vec<u8>),
 }
 
 /// The route table beside `component`, at the path of its release's
-/// `dist/` there, and the operations beside it: None where no table is
-/// installed, or why the adapter is held: the instance's repository is
-/// not told (`repository_of`), a file is a link or past the cap vetting
-/// reads it to, the file is not of the routes hash it is held to
-/// (`Held`, `Table::load`), or the table does not read or is refused
-/// (`Table::load`). `component_sha` is the sha256 of the installed
-/// component's own bytes. The host holds an installed routes file to the
-/// routes hash of the default entry the release ships for the adapter's
-/// plugin, built in beside the corpus, and, beside an installed routes
-/// file, the installed component to the sha256 the release's pin names:
-/// the instance's own vetted entry sits in the state store the unit
-/// hides from this process (10.5), so the release's entry and pin are
-/// the host's source, and where a routes file stands beside the
-/// component, a component or an installed plugin that is not theirs
-/// holds the adapter with a named reason.
+/// `dist/` there, and the operations beside it, or why the adapter is
+/// held: no routes file stands beside the component, so the three files
+/// do not stand beside each other (H14), a file is a link or past the cap
+/// vetting reads it to, the release's pin and entries do not give the
+/// one adapter entry they owe, the file is not of the routes hash that
+/// entry holds, the entry grants nothing to hold the table's origins and
+/// documents to, the table does not fit the entry's reach or is refused
+/// (`Table::load`), or the table binds the instance's word and the
+/// instance told none (`repository_of`). `component_sha` is the sha256 of
+/// the installed component's own bytes. The host holds an installed
+/// routes file to the routes hash of the default entry the release ships
+/// for the adapter's plugin, and the installed component to the sha256
+/// the release's pin names: the instance's own vetted entry sits in the
+/// state store the unit hides from this process (10.5), so the release's
+/// entry and pin are the host's source, and a component or an installed
+/// plugin that is not theirs holds the adapter with a named reason.
 fn table_beside(
     component: &Path,
     repository: Option<&str>,
-    held: &Held,
+    release: &Release<'_>,
     component_sha: &str,
-) -> Result<Option<Table>, String> {
+) -> Result<(Table, String), String> {
     use tehas_core::file::{read_regular, ReadError};
     let dir = component.parent().unwrap_or(Path::new("/"));
     let refused = |why: String| format!("the route table is refused: {why}");
@@ -823,51 +833,68 @@ fn table_beside(
             }
         }
     };
+    // H14: the routes file, the operations beside it and the component
+    // stand together or the adapter is held. "No routes file, no hold"
+    // ended: a component installed alone asks the host to send with no
+    // table, no reach and no words to hold it to.
     let Some(routes) = read(routes::ROUTES)? else {
-        return Ok(None);
+        return Err(refused(format!(
+            "{} is not installed beside the component: the release's files must stand together",
+            routes::ROUTES
+        )));
     };
-    let repository = repository_of(repository)?;
-    // The routes file is read first, and its absence is the common
-    // case: no file is no table and no wire, the host serves as it did
-    // before tables, and nothing is held. A file that is present is
-    // held to the release's hash, read from the entry after it: a
-    // release that gives the host nothing to hold the file to holds the
-    // adapter itself.
-    let (vetted, reach) = match held {
-        Held::Release => {
-            let (sha, reach) = release_routes_sha256(COMPONENT_PIN, DEFAULT_ENTRIES, component_sha)
-                .map_err(refused)?;
-            (Some(sha), reach)
-        }
-        #[cfg(test)]
-        Held::Hash { sha, reach } => (Some(sha.clone()), reach.clone()),
-        #[cfg(test)]
-        Held::Pinned { pin, defaults } => {
-            let (sha, reach) =
-                release_routes_sha256(pin, defaults, component_sha).map_err(refused)?;
-            (Some(sha), reach)
-        }
-        #[cfg(test)]
-        Held::None(reach) => (None, reach.clone()),
+    // The release's one adapter entry: the words the load reads. Its
+    // label, its reach and its operations are held at the acceptance of
+    // the entry; the load reads these and nothing else beside the files.
+    let pin = AdapterPin::parse(release.pin).map_err(refused)?;
+    let defaults = tehas_core::plugin::vetted::parse_defaults(release.defaults).map_err(refused)?;
+    let one = tehas_core::plugin::vetted::default_adapter(&defaults, &pin).map_err(refused)?;
+    let (vetted, _) =
+        release_routes_sha256(release.pin, release.defaults, component_sha).map_err(refused)?;
+    if tehas_core::sum::sha256_hex(&routes) != vetted {
+        return Err(refused(format!(
+            "{}: not the route table of the vetted entry's sha256",
+            routes::ROUTES
+        )));
+    }
+    let documents =
+        one.entry.operations.as_ref().ok_or_else(|| {
+            refused("the vetted entry declares no operations to hold".to_string())
+        })?;
+    let origins = one
+        .entry
+        .origins
+        .as_ref()
+        .ok_or_else(|| refused("the vetted entry declares no origins to grant".to_string()))?;
+    let reach = one.entry.reach.as_ref().ok_or_else(|| {
+        refused("the vetted entry holds no reach to fit the table under".to_string())
+    })?;
+    if repository.is_some_and(|r| !tehas_core::release::repo_ok(r)) {
+        return Err(refused(format!(
+            "TEHAS_REPO {} is not owner/name",
+            repository.unwrap_or_default()
+        )));
+    }
+    let entry = FromEntry {
+        documents,
+        origins,
+        reach,
     };
     let operations = read(operations::OPERATIONS)?;
-    Table::load(
-        &routes,
-        operations.as_deref(),
-        vetted.as_deref(),
-        reach.as_ref(),
-        Some(repository),
-    )
-    .map(Some)
-    .map_err(refused)
+    let table = Table::load(&routes, operations.as_deref(), &entry, repository).map_err(refused)?;
+    if table.uses_instance {
+        repository_of(repository).map_err(refused)?;
+    }
+    Ok((table, one.plugin.clone()))
 }
 
-/// The instance's repository a route table is loaded for: the existing
-/// setting `TEHAS_REPO`, as the host's environment gives it
-/// (`Config::repo`). The table's calls name it, the owner and name of
-/// every persisted read among them (10.3: the repository is the host's),
-/// so a host with a table and none, or one that is not `owner/name`,
-/// holds the adapter with that reason, and nothing is sent.
+/// The instance's repository a route table that binds its word is loaded
+/// for: the existing setting `TEHAS_REPO`, as the host's environment
+/// gives it (`Config::repo`). The table's calls name it, the owner and
+/// name of every route the reach's roots bind (10.3: the repository is
+/// the host's), so a host with such a table and none, or one that is not
+/// `owner/name`, holds the adapter with that reason, and nothing is sent.
+/// A table that binds no instance word loads and serves with none told.
 fn repository_of(repository: Option<&str>) -> Result<&str, String> {
     match repository {
         None => Err(
@@ -882,64 +909,22 @@ fn repository_of(repository: Option<&str>) -> Result<&str, String> {
 }
 
 impl Runtime {
-    /// The runtime of the component at `component`, named `plugin` of the
-    /// instance `instance` for the gate's records, whose site serves the
-    /// hosts `site_hosts`, for the instance whose repository, `owner/name`,
-    /// is `repository`: `TEHAS_REPO`, as the host's config reads it
-    /// (`Config::repo`). An installed route table is held to the routes
-    /// hash of the release's own vetted entry for the adapter's plugin
-    /// ([`Held::Release`]), and the component beside an installed
-    /// routes file to the sha256 the release's pin names, before its
-    /// bytes are compiled. Where no routes file is installed there is
-    /// no table, no wire and no hold.
+    /// The runtime of the component at `component` of the instance
+    /// `instance` for the gate's records, whose site serves the hosts
+    /// `site_hosts`, for the instance whose repository, `owner/name`, is
+    /// `repository`: `TEHAS_REPO`, as the host's config reads it
+    /// (`Config::repo`). The release `release` gives the words: the
+    /// plugin's name is the one adapter entry at the pin's commit, the
+    /// table beside the component is held to that entry's routes hash and
+    /// the component to the sha256 the pin names, before any byte of it
+    /// is compiled. Where the entry or its files are not the release's,
+    /// the adapter is held with the named reason and no byte runs.
     pub fn open(
         component: &Path,
-        plugin: &str,
         instance: &str,
         site_hosts: &[String],
         repository: Option<&str>,
-    ) -> Result<Runtime, String> {
-        Runtime::open_held(
-            component,
-            plugin,
-            instance,
-            site_hosts,
-            repository,
-            Held::Release,
-        )
-    }
-
-    /// [`Runtime::open`], with the installed table held to no routes hash
-    /// and loaded under the reach `reach`: a law's table stands for a
-    /// file of another release, and the hold is not its subject.
-    /// Reachable from a law alone.
-    #[cfg(test)]
-    fn open_for(
-        component: &Path,
-        plugin: &str,
-        instance: &str,
-        site_hosts: &[String],
-        repository: Option<&str>,
-        reach: Option<p::Reach>,
-    ) -> Result<Runtime, String> {
-        Runtime::open_held(
-            component,
-            plugin,
-            instance,
-            site_hosts,
-            repository,
-            Held::None(reach),
-        )
-    }
-
-    /// [`Runtime::open`], with the installed table held as `held` says.
-    fn open_held(
-        component: &Path,
-        plugin: &str,
-        instance: &str,
-        site_hosts: &[String],
-        repository: Option<&str>,
-        held: Held,
+        release: &Release<'_>,
     ) -> Result<Runtime, String> {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
@@ -960,27 +945,33 @@ impl Runtime {
             std::thread::sleep(shim::TICK);
         });
         // The bytes are hashed as they are read, and the route table's
-        // checks run before any of them is given to the engine: where a
-        // routes file is installed, the release holds the installed
-        // component to the sha256 the release pins, and a component
-        // that is not the pinned one is held before its bytes are ever
-        // compiled. Where no routes file is installed there is no table
-        // and no wire, the host serves as it did before tables, and the
-        // component is not compared.
-        let (made, why, table) = match std::fs::read(component)
-            .map_err(|why| format!("the component {} does not read: {why}", component.display()))
-        {
-            Err(why) => (None, Some(why), None),
+        // checks run before any of them is given to the engine: the
+        // release holds the installed component to the sha256 it pins,
+        // and a component that is not the pinned one is held before its
+        // bytes are ever compiled. The plugin's name is the release's
+        // alone, the one adapter entry at the pin's commit: where the
+        // entry does not read, or is not the one the pin owes, the
+        // adapter is held with that reason and no byte runs.
+        let (made, why, table, plugin) = match std::fs::read(component) {
+            Err(e) => (
+                None,
+                Some(format!("the component does not read: {e}")),
+                None,
+                String::new(),
+            ),
             Ok(bytes) => {
                 let sha = tehas_core::sum::sha256_hex(&bytes);
-                match table_beside(component, repository, &held, &sha) {
-                    Err(held) => (None, Some(held), None),
-                    Ok(table) => match Component::new(&engine, bytes) {
-                        Ok(compiled) => (Some(Arc::new(compiled)), None, table.map(Arc::new)),
+                match table_beside(component, repository, release, &sha) {
+                    Err(held) => (None, Some(held), None, String::new()),
+                    Ok((table, name)) => match Component::new(&engine, bytes) {
+                        Ok(compiled) => {
+                            (Some(Arc::new(compiled)), None, Some(Arc::new(table)), name)
+                        }
                         Err(why) => (
                             None,
                             Some(format!("the component does not compile: {why}")),
                             None,
+                            String::new(),
                         ),
                     },
                 }
@@ -990,11 +981,12 @@ impl Runtime {
             engine,
             component: made,
             why,
-            plugin: plugin.to_string(),
+            plugin,
             instance: instance.to_string(),
             site_hosts: site_hosts.to_vec(),
             table,
             repository: repository.map(str::to_string),
+            release: (release.pin.to_string(), release.defaults.to_vec()),
         })
     }
 
@@ -1002,6 +994,191 @@ impl Runtime {
     pub fn held(&self) -> Option<&str> {
         self.why.as_deref()
     }
+}
+
+/// The release's words as a law gives them, for [`Runtime::open_held`].
+#[cfg(test)]
+pub enum Held {
+    /// The pin and default entries of the laws' own release, whole.
+    Pinned {
+        /// The text of `api/adapter/component.pin`.
+        pin: String,
+        /// The bytes of `api/plugins-default`.
+        defaults: Vec<u8>,
+    },
+    /// The release rewritten to the laws': the routes file held to this
+    /// sha256, the component to its own, the entry to this reach.
+    Hash {
+        /// The sha256 the entry gives the installed routes file.
+        sha: String,
+        /// The reach the entry holds. Boxed: the reach is far larger
+        /// than the words beside it, and the variants share one size.
+        reach: Box<tehas_ports::Reach>,
+    },
+}
+
+#[cfg(test)]
+impl Runtime {
+    /// The runtime of the laws that install their own files beside the
+    /// component: the release is rewritten to them, the pin to the
+    /// installed component's sha256 and the entry to the routes file's,
+    /// to the laws' reach and to every operation of the laws' list, so
+    /// the production path of `open` runs on words a law chose. With no
+    /// routes file installed the entry gets a hash none can answer, and
+    /// the hold of H14 falls where it must.
+    pub fn open_for(
+        component: &Path,
+        instance: &str,
+        site_hosts: &[String],
+        repository: Option<&str>,
+        reach: &tehas_ports::Reach,
+    ) -> Result<Runtime, String> {
+        let routes = std::fs::read(component.with_file_name("routes.json")).or_else(|_| {
+            std::fs::read(
+                component
+                    .parent()
+                    .unwrap_or(Path::new("/"))
+                    .join("dist/routes.json"),
+            )
+        });
+        let routes_sha = match &routes {
+            Ok(bytes) => tehas_core::sum::sha256_hex(bytes),
+            Err(_) => "0".repeat(64),
+        };
+        let bytes = std::fs::read(component).unwrap_or_default();
+        let (pin, defaults) = laws_release(&bytes, &routes_sha, reach);
+        Runtime::open(
+            component,
+            instance,
+            site_hosts,
+            repository,
+            &Release {
+                pin: &pin,
+                defaults: &defaults,
+            },
+        )
+    }
+
+    /// The runtime of the laws that hold the release's words themselves:
+    /// [`Held::Pinned`] opens on the pin and entries the law writes,
+    /// [`Held::Hash`] on the release rewritten to one routes hash and one
+    /// reach, as [`Runtime::open_for`] does.
+    pub fn open_held(
+        component: &Path,
+        instance: &str,
+        site_hosts: &[String],
+        repository: Option<&str>,
+        held: Held,
+    ) -> Result<Runtime, String> {
+        match held {
+            Held::Pinned { pin, defaults } => Runtime::open(
+                component,
+                instance,
+                site_hosts,
+                repository,
+                &Release {
+                    pin: &pin,
+                    defaults: &defaults,
+                },
+            ),
+            Held::Hash { sha, reach } => {
+                let bytes = std::fs::read(component).unwrap_or_default();
+                let (pin, defaults) = laws_release(&bytes, &sha, &reach);
+                Runtime::open(
+                    component,
+                    instance,
+                    site_hosts,
+                    repository,
+                    &Release {
+                        pin: &pin,
+                        defaults: &defaults,
+                    },
+                )
+            }
+        }
+    }
+
+    /// The runtime of the laws that ask no table: the component compiled,
+    /// the instance named, no release read and no table loaded. A law of
+    /// the table goes through [`Runtime::open_for`], which reads the
+    /// release as the host's program does. It carries no release words,
+    /// so the served path's direct wire holds on it like on a release
+    /// that does not read: these laws serve through a made site.
+    pub fn open_plain(
+        component: &Path,
+        instance: &str,
+        site_hosts: &[String],
+        repository: Option<&str>,
+    ) -> Result<Runtime, String> {
+        let engine = laws_engine()?;
+        let bytes =
+            std::fs::read(component).map_err(|e| format!("the component does not read: {e}"))?;
+        let compiled = Component::new(&engine, bytes)
+            .map_err(|why| format!("the component does not compile: {why}"))?;
+        Ok(Runtime {
+            engine,
+            component: Some(Arc::new(compiled)),
+            why: None,
+            plugin: "p".to_string(),
+            instance: instance.to_string(),
+            site_hosts: site_hosts.to_vec(),
+            table: None,
+            repository: repository.map(str::to_string),
+            release: (String::new(), Vec::new()),
+        })
+    }
+}
+
+/// The engine of the laws' runtime: the making of [`Runtime::open`]'s,
+/// with its ticker.
+#[cfg(test)]
+fn laws_engine() -> Result<Engine, String> {
+    let mut config = wasmtime::Config::new();
+    config.wasm_component_model(true);
+    config.epoch_interruption(true);
+    config.wasm_custom_page_sizes(false);
+    let engine = Engine::new(&config).map_err(|why| format!("no engine: {why}"))?;
+    let tick = engine.clone();
+    std::thread::spawn(move || loop {
+        tick.increment_epoch();
+        std::thread::sleep(shim::TICK);
+    });
+    Ok(engine)
+}
+
+/// The pin and default entries rewritten to the laws' installed bytes:
+/// the pin's component sha and the entry's wasm hash become the
+/// component's own, its routes hash the given one, and the entry gains
+/// the label, the reach and the operations a default adapter's entry
+/// must hold. The operations are the laws' whole list, each by the sha256
+/// the laws' list gives it.
+#[cfg(test)]
+fn laws_release(wasm: &[u8], routes_sha: &str, reach: &tehas_ports::Reach) -> (String, Vec<u8>) {
+    use tehas_core::features::AdapterPin;
+    let real = AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let sha = tehas_core::sum::sha256_hex(wasm);
+    let pin = COMPONENT_PIN.replace(real.component.as_str(), &sha);
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry["routes_sha256"] = serde_json::json!(routes_sha);
+    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(&sha);
+    entry.insert("label".to_string(), serde_json::json!("adapter"));
+    entry.insert(
+        "operations".to_string(),
+        serde_json::to_value(table_tests::all_ops()).expect("the list writes"),
+    );
+    entry.insert(
+        "origins".to_string(),
+        serde_json::to_value(table_tests::laws_origins()).expect("the origins write"),
+    );
+    entry.insert(
+        "reach".to_string(),
+        serde_json::to_value(reach).expect("the reach writes"),
+    );
+    (pin, all.to_string().into_bytes())
 }
 
 /// The world's imports, which the component may ask and nothing else:
@@ -1130,40 +1307,26 @@ pub fn bind_and_serve_minting(
 pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<JoinHandle<()>>> {
     // The way out is decided once, by the setting that exists: the
     // upstream's client where the settings name an upstream, the direct
-    // wire of the release's own entry where they name none. A direct
-    // wire the entry cannot give holds the adapter: every call then
-    // answers as a host that cannot be reached, and no request leaves
-    // on a wire the entry did not build.
+    // wire of the runtime's release's own entry where they name none. The
+    // wire is made from the very words the table was loaded against
+    // (`Runtime::release`), so table and wire can never come apart on two
+    // releases. A direct wire the entry cannot give holds the adapter:
+    // every call then answers as a host that cannot be reached, and no
+    // request leaves on a wire the entry did not build.
     let way: Result<Way, String> = match cfg.upstream.clone() {
         Some(up) => Ok(Way::Upstream(up)),
         None => (|| {
-            use tehas_core::features::AdapterPin;
             use tehas_core::plugin::vetted;
-            let pin = AdapterPin::parse(COMPONENT_PIN)
+            let pin = AdapterPin::parse(&rt.release.0)
                 .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
-            let read = vetted::parse_defaults(DEFAULT_ENTRIES)
+            let read = vetted::parse_defaults(&rt.release.1)
                 .map_err(|why| format!("the release's default entries do not read: {why}"))?;
-            let found: Vec<&vetted::DefaultEntry> = read
-                .entries
-                .iter()
-                .filter(|d| {
-                    vetted::policy_is_adapter(&d.entry.policy) && d.entry.commit == pin.commit
-                })
-                .collect();
-            let one = found.first().filter(|_| found.len() == 1).ok_or_else(|| {
-                if found.is_empty() {
-                    "the default entries name no adapter entry at the pin's commit".to_string()
-                } else {
-                    format!(
-                        "the default entries name {} adapter entries at the pin's commit",
-                        found.len()
-                    )
-                }
-            })?;
+            let one = vetted::default_adapter(&read, &pin)
+                .map_err(|why| format!("the release's adapter entry is held: {why}"))?;
             vetted::default_reach_is_kept(&one.entry).map_err(|why| {
                 format!("the default adapter entry of {} is held: {why}", one.plugin)
             })?;
-            direct::Direct::from_release(&one.plugin, &pin.commit, DEFAULT_ENTRIES)
+            direct::Direct::from_release(&one.plugin, &pin.commit, &rt.release.1)
         })()
         .map(Way::Direct),
     };

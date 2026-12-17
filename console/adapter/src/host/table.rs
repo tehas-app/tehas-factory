@@ -3,13 +3,20 @@
 // call with. Included by host.rs, so every item here stays private to the
 // host.
 //
-// The host parses neither file itself: core's `read_adapter` runs
-// vetting's checks on `dist/routes.json` and `dist/operations.json` and
-// gives them back as data. Each persisted operation is made with the
-// sha256 the factory's own corpus gives its name, never the plugin's: an
-// operation the corpus does not name, or a text that is not of the
-// corpus's sha256, refuses the table. So does a route of any kind that
-// names a repository other than the instance's, and every route the
+// The host parses neither file itself: core's `read_adapter` runs vetting's
+// checks on `dist/routes.json` and `dist/operations.json`, fits the table
+// inside the reach the vetted entry holds, and gives them back as data.
+// The entry is the one source of every word the load reads beside the
+// files: the documents of the persisted operations by their held sha256,
+// the origins the gate is granted, the reach the gate judges every call
+// against, and the plugin's own name. The host ships no copy of any of
+// them, and its load names no provider's path word, endpoint or search
+// word: a table is loaded or refused by the reach alone (H3, H7, H8, H12).
+// Each persisted operation is made with the sha256 the entry gives its
+// name, never the plugin's. Two laws ride the load beside the fit: the
+// write items law, held where the fit reads the path (H14a, in core's
+// dist), and the reading ports law: a method of any port `mcp.sock`
+// serves has `writes: 0` and names no write route (H14b). Every route the
 // gate's rules refuse, checked here as each port method's call and each
 // route a method names none of, so a table is refused at load and never
 // at a call. A sink is no request the gate begins, so it is no route of
@@ -18,65 +25,64 @@
 use std::collections::BTreeMap;
 
 use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
-use tehas_core::features::release_routes_sha256;
+use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_core::features::{release_routes_sha256, AdapterPin};
 use tehas_core::plugin::dist::{self, operations, routes};
-
-/// The factory's corpus of the GitHub adapter's documents, compiled in:
-/// the sha256 of each persisted operation, by its name.
-const CORPUS: &[u8] = include_bytes!("../../query-corpus.json");
-
-/// The release's default entries, compiled in as the corpus is: the
-/// vetted entry the release ships for the adapter's plugin.
-const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+use tehas_core::plugin::vetted;
 
 /// The release's pin of the adapter's plugin release, compiled in: the
 /// tag and the commit of the component the release installs beside the
 /// host's program.
 const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin");
 
-/// How the host holds the installed plugin's routes file.
-enum Held {
-    /// The release's own: the routes hash of the default entry it ships
-    /// for the adapter's plugin holds the file, and the component beside
-    /// it is held to the sha256 the release's pin names. The entry is
-    /// taken through the vetted list's acceptance path, the verifier
-    /// port answering for the list it rides
-    /// (tehas-app/tehas-factory#4792). The instance's own vetted entry
-    /// sits in the state store the host's unit hides from it (10.5), so
-    /// the release's entry is the host's source.
-    Release,
-    /// A hash a law gives of its own, beside a table of its own and the
-    /// reach that table's corpus is loaded under.
-    #[cfg(test)]
-    Hash {
-        sha: String,
-        reach: Option<tehas_ports::Reach>,
-    },
-    /// A pin and default entries a law gives of its own, as the release
-    /// ships them: the component holds and the routes hold run on these
-    /// words, beside a component and a table of the law's. The entry
-    /// gives the reach, as the release's own does. Reachable from a law
-    /// alone.
-    #[cfg(test)]
-    Pinned { pin: String, defaults: Vec<u8> },
-    /// No hash, and the reach the law's table loads its operations
-    /// under: a law's table standing for a file of another release,
-    /// where the hold is not the subject. Reachable from a law alone.
-    #[cfg(test)]
-    None(Option<tehas_ports::Reach>),
+/// The release's default entries, compiled in: the vetted entry the
+/// release ships for the adapter's plugin.
+const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+
+/// The words of the release beside the host's program: the pin of the
+/// adapter's component and the default entries the release ships. The
+/// host opens with its own ([`Release::SHIPPED`]); a law gives its own,
+/// and the production function reads both the same way. There is no test
+/// door beside it.
+pub struct Release<'a> {
+    /// The text of `api/adapter/component.pin`.
+    pub pin: &'a str,
+    /// The bytes of `api/plugins-default`.
+    pub defaults: &'a [u8],
+}
+
+impl Release<'_> {
+    /// The release's own: what the host's program ships compiled in.
+    pub const SHIPPED: Release<'static> = Release {
+        pin: COMPONENT_PIN,
+        defaults: DEFAULT_ENTRIES,
+    };
+}
+
+/// The words of the vetted entry the table loads against: the documents
+/// of its operations by their held sha256, the origins
+/// it grants, and the reach it holds. The entry's own laws, read at the
+/// acceptance of the entry, hold it to its label, its reach and its
+/// operations; the load reads these and nothing else beside the two files.
+struct FromEntry<'a> {
+    documents: &'a BTreeMap<String, String>,
+    origins: &'a [vetted::Origin],
+    reach: &'a tehas_ports::Reach,
 }
 
 /// The cap of a persisted operation's body: the schema states none, so
 /// the host sets it.
 const PERSISTED_BODY: u32 = 20480;
 
-/// The cap of a rest write's body. A GitHub comment of 65536 characters
-/// is at most 256 KiB as UTF-8; the JSON around it fits in the rest.
+/// The cap of a rest write's body. A comment of 65536 characters is at
+/// most 256 KiB as UTF-8; the JSON around it fits in the rest.
 const REST_WRITE_BODY: u32 = 512 << 10;
 
-/// The GraphQL endpoint: a graphql route is a POST to it alone, so the
-/// operation and the instance's variables are all a request can carry.
-const ENDPOINT: &str = "/graphql";
+/// The instance's own placeholder for a check of a table loaded with no
+/// repository told: a word every place the instance fills can carry. The
+/// instance's real words come at the call (`Table::call`); the check of
+/// the whole table asks only what the gate asks of a filled route.
+const PLACEHOLDER: &str = "tehas";
 
 /// A port call's typed values by name: one value, or none for a null,
 /// for an argument or a field of the intent; every value for a list.
@@ -85,8 +91,11 @@ type Values<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
 /// Where a variable of a route takes its value at a port call's entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Fill {
-    /// Fixed when the table was loaded: the instance's, or the adapter's.
+    /// Fixed when the table was loaded: the component's, held to its type.
     Loaded,
+    /// The instance's word of the variable's name: the repository's owner
+    /// or name, of the repository the host was told.
+    Instance(String),
     /// The port call's argument of the variable's name; `null` where the
     /// table's ty takes a null.
     Argument { null: bool },
@@ -116,63 +125,124 @@ struct Routed {
 
 /// The installed adapter's table, loaded: the origins the gate is granted,
 /// the instance's repository, the reach the vetted entry holds (which the
-/// gate judges every call of the table against), and each port method's
-/// routes.
+/// gate judges every call of the table against), whether any route asks
+/// the instance's word, and each port method's routes.
 #[derive(Clone, Debug)]
 struct Table {
     origins: Vec<Origin>,
     repository: Option<String>,
     reach: Option<tehas_ports::Reach>,
+    /// Whether any route binds a variable the instance fills. The host
+    /// asks for the instance's repository of a table that does
+    /// (`repository_of`); one that asks nothing of the instance loads and
+    /// serves with none told.
+    uses_instance: bool,
     methods: BTreeMap<String, Routed>,
 }
 
 impl Table {
     /// The table of `routes` and `operations`, the files of the installed
-    /// adapter, for the instance whose repository, `owner/name`, is
-    /// `repository`, or why it is refused. `routes_sha256` is the routes
-    /// hash of the signed vetted entry, and `reach` the reach it holds,
-    /// where the host has the entry: every persisted operation's search
-    /// is judged against the reach's search rule, and an operation whose
-    /// search it cannot judge is refused, as is every operation where the
-    /// entry declares no rule; and the reach itself is held to its laws
-    /// whole, as the gate holds only a whole reach.
+    /// adapter, loaded against the vetted entry `entry`, for the instance
+    /// whose repository, `owner/name`, is `repository`, or why it is
+    /// refused. The entry is the only source beside the files: its reach
+    /// fits the table (`dist::read_adapter`), holds every persisted
+    /// operation's search to its search rule, and is held to its laws
+    /// whole as the gate holds only a whole reach; its documents give each
+    /// operation its held sha256; its origins are the table's, id and host
+    /// for id and host, and no route carries a credential the entry does
+    /// not give (H12). A variable named like a locator is the instance's
+    /// alone, and the instance's words are `owner`, `name` and `repo` (H8);
+    /// a query key names no repository and no account. A method of a
+    /// reading port reads (H14b).
     fn load(
         routes: &[u8],
         operations: Option<&[u8]>,
-        routes_sha256: Option<&str>,
-        reach: Option<&tehas_ports::Reach>,
+        entry: &FromEntry<'_>,
         repository: Option<&str>,
     ) -> Result<Table, String> {
-        if let Some(vetted) = routes_sha256 {
-            if tehas_core::sum::sha256_hex(routes) != vetted {
-                return Err(format!(
-                    "{}: not the route table of the vetted entry's sha256",
-                    routes::ROUTES
-                ));
-            }
-        }
-        let read = dist::read_adapter(routes, operations)?;
-        let corpus = operations::read(CORPUS)
-            .map_err(|why| format!("the host's corpus does not read: {why}"))?;
+        let read = dist::read_adapter(routes, operations, Some(entry.reach))?;
         let mut made: BTreeMap<String, Operation> = BTreeMap::new();
         for o in read.operations().into_iter().flat_map(|l| &l.operations) {
-            let Some(held) = corpus.operations.iter().find(|c| c.name == o.name) else {
+            let Some(held) = entry.documents.get(&o.name) else {
                 return Err(format!(
-                    "{}: {}: an operation the host's corpus does not name",
+                    "{}: {}: an operation the vetted entry does not name",
                     operations::OPERATIONS,
                     o.name
                 ));
             };
-            let Some(search) = reach.and_then(|r| r.search.as_ref()) else {
+            let Some(search) = entry.reach.search.as_ref() else {
                 return Err(format!(
                     "{}: {}: the vetted entry declares no search rule to judge its search with",
                     operations::OPERATIONS,
                     o.name
                 ));
             };
-            let op = Operation::new(&o.name, kind_of(o.op_type), &held.sha256, &o.text, search)
+            let op = Operation::new(&o.name, kind_of(o.op_type), held, &o.text, search)
                 .map_err(|why| format!("{}: {why}", operations::OPERATIONS))?;
             made.insert(o.name.clone(), op);
+        }
+        // H12: each origin of the table is the entry's own, id for id and
+        // host for host, and carries a credential only where the entry
+        // gives one.
+        for o in &read.routes().origins {
+            let Some(held) = entry.origins.iter().find(|h| h.id == o.id) else {
+                return Err(format!(
+                    "{}: {}: an origin the vetted entry does not grant",
+                    routes::ROUTES,
+                    o.id
+                ));
+            };
+            if held.host != o.host {
+                return Err(format!(
+                    "{}: {}: an origin the entry grants under another host",
+                    routes::ROUTES,
+                    o.id
+                ));
+            }
+            if o.credential != routes::Credential::None && !held.credential {
+                return Err(format!(
+                    "{}: {}: a credential the vetted entry does not give",
+                    routes::ROUTES,
+                    o.id
+                ));
+            }
+        }
+        // H14b: a method of a reading port, any port `mcp.sock` serves,
+        // reads: it writes nothing and names no write route.
+        for (name, m) in read.routes().methods.iter().flatten() {
+            let word = name.split('.').next().unwrap_or(name);
+            if Port::parse(word).is_some_and(|p| sockets::serves(Socket::Mcp, p)) {
+                if m.writes != 0 {
+                    return Err(format!(
+                        "{}: {}: a method of a reading port writes nothing",
+                        routes::ROUTES,
+                        name
+                    ));
+                }
+                if let Some(r) = read
+                    .routes()
+                    .routes
+                    .iter()
+                    .find(|r| m.operations.contains(&r.operation) && routes::writes(r))
+                {
+                    return Err(format!(
+                        "{}: {}: a method of a reading port names no write route",
+                        routes::ROUTES,
+                        r.operation
+                    ));
+                }
+            }
+        }
+        let mut uses_instance = false;
+        for r in &read.routes().routes {
+            if r.variables
+                .iter()
+                .any(|v| v.source == routes::Source::Instance)
+            {
+                uses_instance = true;
+            }
+            held_to_the_instance(r, entry.reach)
+                .map_err(|why| format!("{}: {}: {why}", routes::ROUTES, r.operation))?;
         }
         let mut planned = Vec::new();
         for r in &read.routes().routes {
@@ -201,11 +271,9 @@ impl Table {
             );
         }
         // The reach is held to its laws whole here, as the grant is made
-        // of a whole reach or none.
-        let grant = match reach {
-            Some(reach) => Grant::with_reach(origins.clone(), &[], &[], reach.clone())?,
-            None => Grant::new(origins.clone(), &[], &[])?,
-        };
+        // of a whole reach: the entry's reach, which the acceptance of the
+        // entry already held, joins the granted origins here alone.
+        let grant = Grant::with_reach(origins.clone(), &[], &[], entry.reach.clone())?;
         let mut methods = BTreeMap::new();
         for (name, m) in read.routes().methods.iter().flatten() {
             let routes: Vec<Planned> = planned
@@ -245,18 +313,43 @@ impl Table {
         Ok(Table {
             origins,
             repository: repository.map(str::to_string),
-            reach: reach.cloned(),
+            reach: Some(entry.reach.clone()),
+            uses_instance,
             methods,
         })
     }
 
+    /// Whether the request of `origin`, `method` and `path` is the entry's
+    /// persisted document: the origin it asks, the method it asks by, and
+    /// the path's last segment names the persisted path's last word. The
+    /// load fits every route this way; the answer check reads a request
+    /// the same whole way, so the walk reads every persisted answer and
+    /// no other.
+    fn persists(&self, origin: &str, method: &str, path: &str) -> bool {
+        let Some(p) = self.reach.as_ref().and_then(|r| r.persisted.as_ref()) else {
+            return false;
+        };
+        origin == p.origin && method == "POST"
+            && p.path.rsplit('/').next().is_some_and(|word| {
+                path.rsplit('/')
+                    .next()
+                    .is_some_and(|last| routes::names(last, word))
+            })
+    }
+
     /// The call port method `method` begins the gate with, each variable
-    /// filled from `args`, the call's typed values. A route whose value the call does not give is
-    /// left out of the call, so its request is refused as one off the
-    /// call's routes. None for a method the table routes nothing of.
+    /// filled from `args`, the call's typed values. A route whose value the
+    /// call does not give is left out of the call, so its request is
+    /// refused as one off the call's routes: the instance's word among
+    /// them, where the host was told no repository. None for a method the
+    /// table routes nothing of.
     fn call(&self, method: &str, args: Values<'_>) -> Option<Call> {
         let m = self.methods.get(method)?;
-        let routes = m.routes.iter().filter_map(|p| filled(p, args)).collect();
+        let routes = m
+            .routes
+            .iter()
+            .filter_map(|p| filled(p, args, self.repository.as_deref()))
+            .collect();
         Some(Call {
             method: method.to_string(),
             credential: m.credential,
@@ -286,13 +379,21 @@ fn whole(method: &str, m: &Routed) -> Call {
     }
 }
 
-/// Route `p` with each variable filled from `args`, or None where the
-/// call does not give one of them.
-fn filled(p: &Planned, args: Values<'_>) -> Option<Route> {
+/// Route `p` with each variable filled from `args` and the instance's
+/// `repository`, or None where the call, or the instance, does not give
+/// one of them.
+fn filled(p: &Planned, args: Values<'_>, repository: Option<&str>) -> Option<Route> {
     let mut route = p.route.clone();
     for ((name, var), fill) in route.vars.iter_mut().zip(&p.fills) {
         *var = match (fill, &*var) {
             (Fill::Loaded, _) => continue,
+            // A call of a table the host was told no repository of leaves
+            // the route out: the instance's word is the one value no call
+            // can bring.
+            (Fill::Instance(word), Var::Instance(_)) => {
+                let own = instance_word(word, repository, false).ok()?;
+                Var::Instance(own)
+            }
             (Fill::Argument { null }, Var::Argument(ty, _)) => {
                 let mut given = args(name).unwrap_or_default();
                 match (given.pop(), given.is_empty(), null) {
@@ -371,6 +472,7 @@ fn typed(word: &str) -> Result<(Type, bool, bool), String> {
         "login" => Type::Login,
         "datetime" => Type::Datetime,
         "bool" => Type::Bool,
+        "cursor" => Type::Cursor,
         _ => match item
             .strip_prefix("text(")
             .and_then(|r| r.strip_suffix(')'))
@@ -384,12 +486,20 @@ fn typed(word: &str) -> Result<(Type, bool, bool), String> {
 }
 
 /// The value of the instance word `name`: the repository's owner for
-/// `owner`, its name for `name` or `repo`.
-fn instance_word(name: &str, repository: Option<&str>) -> Result<String, String> {
+/// `owner`, its name for `name` or `repo`. Where the host was told no
+/// repository, the load's check alone proceeds on the `placeholder`; a
+/// call never does, and a route the instance fills leaves the call
+/// (`filled`).
+fn instance_word(
+    name: &str,
+    repository: Option<&str>,
+    placeholder: bool,
+) -> Result<String, String> {
     let Some((owner, repo)) = repository.and_then(|r| r.split_once('/')) else {
-        return Err(format!(
-            "{name} comes from the instance, and the host knows no repository of it"
-        ));
+        return match name {
+            "owner" | "name" | "repo" if placeholder => Ok(PLACEHOLDER.to_string()),
+            _ => Err(format!("the instance gives no {name}")),
+        };
     };
     match name {
         "owner" => Ok(owner.to_string()),
@@ -398,17 +508,110 @@ fn instance_word(name: &str, repository: Option<&str>) -> Result<String, String>
     }
 }
 
+/// `key` with case and `_` aside, as the gate reads a variable's name.
+fn bare(key: &str) -> String {
+    key.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a variable is named like a repository's locator: one of the
+/// words the host keeps as its own, `owner`, `name`, a name that starts
+/// `repo`, or a word the entry's reach adds. The reach's locators are the
+/// entry's data; these words are the host's, no provider's.
+fn locator(key: &str, locators: &[String]) -> bool {
+    let key = bare(key);
+    matches!(key.as_str(), "owner" | "name")
+        || key.starts_with("repo")
+        || locators.iter().any(|w| bare(w) == key)
+}
+
+/// Whether a query key is named like a repository's or an account's
+/// locator: a `locator`, or a name that starts `owner`, `org`, `user`,
+/// `login` or `account`. The host keeps these words as its own.
+fn account_key(key: &str, locators: &[String]) -> bool {
+    let bare = bare(key);
+    locator(key, locators)
+        || ["owner", "org", "user", "login", "account"]
+            .iter()
+            .any(|p| bare.starts_with(p))
+}
+
+/// Whether the route path `path` stands under a reach root that names the
+/// repository by both its words: past such a root a `name` is the label's,
+/// as it has always been, and no repository's (H8).
+fn under_repository(reach: &tehas_ports::Reach, path: &str) -> bool {
+    let segs: Vec<&str> = path.split('/').skip(1).collect();
+    reach.roots.iter().any(|root| {
+        let rs: Vec<&str> = root.path.split('/').skip(1).collect();
+        rs.len() <= segs.len()
+            && rs.iter().filter(|s| s.starts_with('{')).count() == 2
+            && rs.iter().zip(&segs).all(|(x, y)| {
+                (x.starts_with('{') && y.starts_with('{')) || (!x.starts_with('{') && *x == *y)
+            })
+    })
+}
+
+/// Why the route `r` names a repository or an account the instance does
+/// not own (10.3: the repository is the host's), or Ok. A variable named
+/// like a locator is the instance's alone, and the instance fills only
+/// its own words, `owner`, `name` and `repo`; a `name` past a root that
+/// names the repository by both its words is the label's, as today. A
+/// query key names no repository and no account: the reach's rows and
+/// roots hold the paths, and the instance's word is the only word a call
+/// cannot bring.
+fn held_to_the_instance(r: &routes::Route, reach: &tehas_ports::Reach) -> Result<(), String> {
+    let named_by_a_root = r
+        .path
+        .as_deref()
+        .is_some_and(|p| under_repository(reach, p));
+    let names_objects = r.kind == routes::RouteKind::Sink;
+    for v in &r.variables {
+        if v.source == routes::Source::Instance {
+            if !matches!(bare(&v.name).as_str(), "owner" | "name" | "repo") {
+                return Err(format!(
+                    "{}: the instance gives only its owner and its name",
+                    v.name
+                ));
+            }
+            continue;
+        }
+        // Past a root that names the repository by both its words a
+        // `name` is the label's; on a sink it is the blob's own name,
+        // which the host served into its own store.
+        if bare(&v.name) == "name" && (named_by_a_root || names_objects) {
+            continue;
+        }
+        if locator(&v.name, &reach.locators) {
+            return Err(format!(
+                "{}: a repository's locator is the instance's word alone",
+                v.name
+            ));
+        }
+    }
+    if let Some((k, _)) = r
+        .keys
+        .iter()
+        .find(|(k, _)| account_key(k, &reach.locators))
+    {
+        return Err(format!(
+            "{k}: a query key that names a repository or an account"
+        ));
+    }
+    Ok(())
+}
+
 /// The gate's route of table route `r`, its operation made from `made`,
-/// or why there is none. A route of any kind that names a repository other
-/// than the instance's is refused (`located`). A sink makes none: it is
-/// no request the gate begins, and the gate refuses a request of it as
-/// off the call's routes.
+/// or why there is none. A sink makes none: it is no request the gate
+/// begins, and the gate refuses a request of it as off the call's routes.
+/// The fit has already put the route under a root, on a row or at the
+/// entry's document; this turns what it found into the call's typed parts.
 fn planned_of(
     r: &routes::Route,
     made: &BTreeMap<String, Operation>,
     repository: Option<&str>,
 ) -> Result<Option<Planned>, String> {
-    located(r, repository)?;
     if r.kind == routes::RouteKind::Sink {
         return Ok(None);
     }
@@ -423,8 +626,8 @@ fn planned_of(
         let (ty, null, list) = typed(&v.ty)?;
         let (var, fill) = match (v.source, persisted, list) {
             (routes::Source::Instance, _, false) => (
-                Var::Instance(instance_word(&v.name, repository)?),
-                Fill::Loaded,
+                Var::Instance(instance_word(&v.name, repository, true)?),
+                Fill::Instance(v.name.clone()),
             ),
             (routes::Source::Argument, true, false) => {
                 (Var::Argument(ty, None), Fill::Argument { null })
@@ -432,12 +635,17 @@ fn planned_of(
             (routes::Source::Argument, true, true) => {
                 (Var::Arguments(ty, Vec::new()), Fill::Arguments { null })
             }
-            // On a route of no persisted operation the adapter gives the
-            // value, held to its type: the gate fills no call's argument
-            // there.
-            (routes::Source::Argument, false, false) => (Var::Adapter(ty), Fill::Loaded),
-            // The component gives the value, held to its type, on any
-            // route: the gate fills no call's argument there.
+            // A variable of a route of no persisted operation is not the
+            // port call's argument: the call's argument is the persisted
+            // operation's variable alone. The component gives the value,
+            // held to its type, where the fit lets its word stand in the
+            // path (H14a).
+            (routes::Source::Argument, false, _) => {
+                return Err(format!(
+                    "{}: only a persisted operation's variable is the port call's argument",
+                    v.name
+                ))
+            }
             (routes::Source::Adapter, _, false) => (Var::Adapter(ty), Fill::Loaded),
             (routes::Source::Intent, _, false) => (Var::Intent(String::new()), Fill::Intent),
             (_, _, true) => return Err(format!("{}: a list the gate cannot fill", v.name)),
@@ -484,268 +692,4 @@ fn planned_of(
         },
         fills,
     }))
-}
-
-/// `key` with case and `_` aside, as the gate reads a variable's name.
-fn bare(key: &str) -> String {
-    key.chars()
-        .filter(|c| *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// Whether a variable is named like a repository's locator, as the gate's
-/// own rule names one: `owner`, `name`, `nameWithOwner`, or a name that
-/// starts `repo`.
-fn locator(key: &str) -> bool {
-    let key = bare(key);
-    matches!(key.as_str(), "owner" | "name" | "namewithowner") || key.starts_with("repo")
-}
-
-/// Whether a query key is named like a repository's or an account's
-/// locator: a `locator`, or a name that starts `owner`, `org`, `user`,
-/// `login` or `account`.
-fn account_key(key: &str) -> bool {
-    let bare = bare(key);
-    locator(key)
-        || ["owner", "org", "user", "login", "account"]
-            .iter()
-            .any(|p| bare.starts_with(p))
-}
-
-/// Why route `r`, of any kind, can name a repository other than the
-/// instance's, `repository` (10.3: the repository is the host's), or Ok.
-/// It is an allow list by place. A locator variable whose source is not
-/// the instance is refused, `name` where it can name the repository: on a
-/// persisted route, or on a path that carries an owner and no repo, where
-/// a label's name is not one. A query key named for a repository or an
-/// account (`account_key`) is refused: the adapter gives its value. On
-/// every kind of route the first segment is a plain literal. A rest route
-/// is under `/repos/` of the instance's repository alone (`under_repos`),
-/// the changes search page the rule admits (`changes_search_page`), or
-/// one of the two account reads (`account_read`), the account of an id
-/// and the account of a login, read only and credential gated as the
-/// repository reads are; a graphql route is a POST to the endpoint alone,
-/// its path compared exactly; a sink's path is held by `sink_path`.
-fn located(r: &routes::Route, repository: Option<&str>) -> Result<(), String> {
-    let path = r.path.as_deref().unwrap_or_default();
-    let segments: Vec<&str> = path.split('/').collect();
-    let named: Vec<String> = segments
-        .iter()
-        .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
-        .map(bare)
-        .collect();
-    let instance = |name: &str| {
-        r.variables
-            .iter()
-            .any(|v| v.name == name && v.source == routes::Source::Instance)
-    };
-    for v in &r.variables {
-        if v.source == routes::Source::Instance || !locator(&v.name) {
-            continue;
-        }
-        let label = bare(&v.name) == "name"
-            && r.kind != routes::RouteKind::Graphql
-            && !(named.iter().any(|n| n == "owner") && !named.iter().any(|n| n.starts_with("repo")));
-        if label {
-            continue;
-        }
-        return Err(format!(
-            "{}: a repository's from the instance, and a route names the instance's repository alone",
-            v.name
-        ));
-    }
-    if let Some((k, _)) = r.keys.iter().find(|(k, _)| account_key(k)) {
-        return Err(format!(
-            "{k}: a query key that names a repository or an account, and a route names the instance's repository alone"
-        ));
-    }
-    let refused = |why: &str| Err(format!("{path}: {why}"));
-    let first = segments.get(1).copied().unwrap_or_default();
-    if !plain(first) {
-        return refused("a path's first segment is a plain literal, so the instance's repository is all it can name");
-    }
-    match r.kind {
-        routes::RouteKind::Rest => match under_repos(&segments, repository, &instance)
-            || changes_search_page(r)
-            || account_read(&segments, r)
-        {
-            true => Ok(()),
-            false => refused("a rest path is under /repos/ of the instance's repository alone, each place its own word"),
-        },
-        routes::RouteKind::Graphql => match r.method == Some(routes::Method::Post) && path == ENDPOINT {
-            true => Ok(()),
-            false => refused("a persisted route is a POST to the endpoint alone, so the instance's repository is all it can name"),
-        },
-        routes::RouteKind::Sink => sink_path(&segments, repository, &instance)
-            .map_or(Ok(()), refused),
-    }
-}
-
-/// Whether path segment `s` is a plain literal: no variable, no percent
-/// escape.
-fn plain(s: &str) -> bool {
-    !s.contains(['{', '}', '%'])
-}
-
-/// Whether a rest path's `segments` are under `/repos/` of the instance's
-/// repository, `repository`: its owner's place the owner's literal or the
-/// variable `owner`, its repo's place the repo's literal or the variable
-/// `repo` or `name`, each variable one the instance fills (`instance`)
-/// with the place's own word, and no `repos` or `networks` segment past
-/// them, which would name another repository, nor a percent escape there,
-/// which could spell one.
-fn under_repos(
-    segments: &[&str],
-    repository: Option<&str>,
-    instance: &dyn Fn(&str) -> bool,
-) -> bool {
-    let own: Vec<&str> = repository.map(|r| r.split('/').collect()).unwrap_or_default();
-    let words: [&[&str]; 2] = [&["owner"], &["repo", "name"]];
-    let [_, first, places @ ..] = segments else {
-        return false;
-    };
-    if !first.eq_ignore_ascii_case("repos") || places.len() < 2 {
-        return false;
-    }
-    let held = |k: usize, segment: &str| {
-        if segment.contains('%') || own.get(k).is_none() {
-            return false;
-        }
-        match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            Some(var) => {
-                words[k].contains(&var)
-                    && instance(var)
-                    && instance_word(var, repository).ok().as_deref() == own.get(k).copied()
-            }
-            None => own.get(k) == Some(&segment),
-        }
-    };
-    held(0, places[0])
-        && held(1, places[1])
-        && !places[2..].iter().any(|s| {
-            s.contains('%') || s.eq_ignore_ascii_case("repos") || s.eq_ignore_ascii_case("networks")
-        })
-}
-
-/// Whether the rest route `r` is the search page of the changes delta
-/// that the rule admits (tehas-app/tehas-factory#4897): a GET to exactly
-/// the search of issues, both words as written, holding no variable, and
-/// naming its search words: one `q` key of a text, which the gate holds
-/// to the instance's repository alone by the factory's own search rule,
-/// so the only repository the read can name is the instance's. The page
-/// answers the changes after the point in time a cursor names, oldest
-/// first, under the same credential and page rules as the pages by
-/// position. Every other path under the search word keeps the
-/// `under_repos` refusal.
-fn changes_search_page(r: &routes::Route) -> bool {
-    if r.method != Some(routes::Method::Get) || !r.variables.is_empty() {
-        return false;
-    }
-    let segments: Vec<&str> = match r.path.as_deref() {
-        Some(p) => p.split('/').collect(),
-        None => return false,
-    };
-    let [_, first, item] = segments[..] else {
-        return false;
-    };
-    if first != "search" || item != "issues" {
-        return false;
-    }
-    r.keys.iter().any(|(k, ty)| {
-        k == "q" && matches!(typed(ty), Ok((Type::Text(_), false, false)))
-    })
-}
-
-/// Whether a rest path is one of the two account reads the rule admits
-/// (tehas-app/tehas-factory#4889): a GET to exactly `/user/<account id>`,
-/// the id a literal of decimal digits or a single variable the table
-/// declares `number` or `bigid`, or a GET to exactly `/users/<login>`,
-/// the login a plain literal or a single variable: the word `user` or
-/// `users` as it is written, no percent escape, no segment deeper, and no
-/// method but a read, which every other path and verb keeps the
-/// `under_repos` refusal for. A variable of any other declared type, or
-/// one the table never declares, could hold a login and reach another
-/// account's own endpoint under the call credential, so the rule refuses
-/// it. The account is one the call names, never a repository, so the
-/// instance holds nothing to hold it to: like a repository read, its
-/// request answers the origin's credential, the gate holding it unsent
-/// where the call cannot have one.
-fn account_read(segments: &[&str], r: &routes::Route) -> bool {
-    if r.method != Some(routes::Method::Get) {
-        return false;
-    }
-    let [_, first, account] = segments else {
-        return false;
-    };
-    let variable = |s: &str| {
-        s.strip_prefix('{')
-            .and_then(|v| v.strip_suffix('}'))
-            .is_some_and(|v| !v.is_empty() && plain(v))
-    };
-    match *first {
-        "user" => {
-            (variable(account) && declared_id(account, &r.variables))
-                || (!account.is_empty() && account.bytes().all(|b| b.is_ascii_digit()))
-        }
-        "users" => variable(account) || (!account.is_empty() && plain(account)),
-        _ => false,
-    }
-}
-
-/// Whether the account segment `account` is the variable that `variables`
-/// declares with the ty word `number` or `bigid`, the two types whose
-/// every value is an account id. Any other declared type, a word with a
-/// trailing question mark or a list wrapper, and a name `variables` never
-/// declares are refused.
-fn declared_id(account: &str, variables: &[routes::Variable]) -> bool {
-    match account.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
-        Some(name) => variables
-            .iter()
-            .any(|v| v.name == name && matches!(v.ty.as_str(), "number" | "bigid")),
-        None => false,
-    }
-}
-
-/// Why a sink's path `segments` can name a repository other than the
-/// instance's, `repository`, or None. Under `/repos/` the owner and the
-/// repository segments are each the instance's own literal or a variable
-/// the instance fills (`instance`). A path under `/repositories/` finds a
-/// repository by an id the host cannot hold to the instance's, so it is
-/// refused; under `/users/`, `/orgs/` or `/organizations/` the account is
-/// the instance's owner, and under `/user/` no id finds an account.
-fn sink_path(
-    segments: &[&str],
-    repository: Option<&str>,
-    instance: &dyn Fn(&str) -> bool,
-) -> Option<&'static str> {
-    let first = segments.get(1)?;
-    let own: Vec<&str> = repository.map(|r| r.split('/').collect()).unwrap_or_default();
-    let lower = first.to_ascii_lowercase();
-    if lower != "repos" {
-        let account = segments
-            .get(2)
-            .map(|a| (a.strip_prefix('{').and_then(|v| v.strip_suffix('}')), *a));
-        let held = match (lower.as_str(), account) {
-            ("repositories", _) => false,
-            ("users" | "orgs" | "organizations" | "user", None) => true,
-            ("users" | "orgs" | "organizations" | "user", Some((Some(var), _))) => instance(var),
-            ("users" | "orgs" | "organizations", Some((None, a))) => own.first() == Some(&a),
-            ("user", Some((None, a))) => !a.chars().all(|c| c.is_ascii_digit()),
-            _ => true,
-        };
-        return (!held).then_some(
-            "a path that finds a repository by its id or an account, which the host cannot hold to the instance's repository",
-        );
-    }
-    for (k, segment) in segments.iter().skip(2).take(2).enumerate() {
-        let held = match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            Some(var) => instance(var),
-            None => own.get(k) == Some(segment),
-        };
-        if !held {
-            return Some("a path under a repository that is not the instance's repository");
-        }
-    }
-    None
 }
