@@ -1485,16 +1485,17 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
         unpack < component_sum,
         "the component's hash does not decide after the unpack:\n{fetch}"
     );
-    // The asset is the pin's tag of the plugin's project, asked of the
-    // release site by name, of the public release: no credential of any
-    // kind rides the call.
-    at("Command::new(\"gh\")");
-    at(".arg(\"release\")");
-    at(".arg(\"download\")");
-    at(".arg(\"--repo\")");
-    at(".arg(PLUGIN_REPO)");
-    at(".arg(\"--pattern\")");
-    at(".arg(\"--dir\")");
+    // The asset is the pin's tag of the plugin's project, taken as a
+    // plain transfer by its release download URL, of the public release.
+    // The address names its three places: the plugin's repository, the
+    // tag and the asset name, all built in the command's own words. The
+    // transfer fails on an error answer, `-f` on its first argument, and
+    // the retries ride it. No credential of any kind rides the command.
+    at("Command::new(\"curl\")");
+    at("\"https://github.com/{PLUGIN_REPO}/releases/download/{tag}/{asset}\"");
+    at(".arg(\"-fsSL\")");
+    at("--retry");
+    at("--retry-all-errors");
     for word in [
         "secrets",
         "token",
@@ -1507,11 +1508,23 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
     }
     // The command runs in the component job of the release, and the pack
     // is given the three files from where the fetch lands them in the
-    // artifact the job hands over.
+    // artifact the job hands over. Neither the step nor the command
+    // carries a credential anywhere.
     let release = release_yml();
     let job = release_job(&release, COMPONENT_JOB);
     let step = release_step(&job, ADAPTER_STEP);
     assert!(step.contains("cargo xtask adapter-fetch"), "{step}");
+    for word in [
+        "secrets",
+        "token",
+        "TOKEN",
+        "Authorization",
+        "Bearer",
+        "${{",
+        "env:",
+    ] {
+        assert!(!step.contains(word), "the fetch step names {word}:\n{step}");
+    }
     assert!(
         release.contains(&format!("--component \"{COMPONENT_AT}\"")),
         "the pack is given the component the fetch landed"
@@ -1673,6 +1686,29 @@ fn the_job_that_unpacks_the_asset_holds_no_write_token_and_no_signing_secrets() 
     assert!(step.contains("cargo xtask adapter-fetch"), "{step}");
     for word in ["secrets", "token", "TOKEN", "Authorization", "${{", "env:"] {
         assert!(!step.contains(word), "the fetch step names {word}:\n{step}");
+    }
+    // The transfer lives in the command the step calls, so the command's
+    // source is held to the same refusal as the step: it may not set,
+    // export or read any release-tool credential variable, name any
+    // token or authorization, or name the release tool's credential
+    // environment variables, in the step or in itself. A return of the
+    // credentialed way fails here, in the step and in the command alike.
+    let fetch = adapter_fetch_src();
+    for word in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "token",
+        "TOKEN",
+        "Authorization",
+        "Bearer",
+        "secrets",
+        ".env(",
+    ] {
+        assert!(!step.contains(word), "the fetch step names {word}:\n{step}");
+        assert!(
+            !fetch.contains(word),
+            "the fetch command names {word}:\n{fetch}"
+        );
     }
     // The release job alone still waits in the release environment; the
     // component job reaches no signing key.
