@@ -1,0 +1,134 @@
+#!/bin/sh
+# tehas-ask: ask the host to write one blueprint. A cycle's token reads
+# blueprints and writes none (#1814), so the three writes its agents make
+# go to the host instead: the request is a directory of this process's own
+# in the cycle's relay directory, one named file per field, ready made
+# last. The host reads it as hostile, decides what it runs, and answers in
+# res.<pid>, done made last (console/cycle/src/relay.rs). This decides
+# nothing about what is allowed: it hands the fields over. It is for the
+# kit's gh, and for an agent of a provider that has no command line.
+#
+#   tehas-ask open    --title <text> --body-file <file|-> [--project <p>]
+#   tehas-ask edit    <no> [--title <text>] [--body-file <file|->] [--project <p>]
+#   tehas-ask comment <no>            --body-file <file|-> [--project <p>]
+#
+# The answer's out and err are printed as the host gave them, and its
+# status comes back. The host is waited for TEHAS_RELAY_WAIT seconds [120];
+# TEHAS_RELAY_DIR names the relay directory and is the test's seam.
+#
+# Exit: the host's answer status; 69 when the container has no relay
+# directory, a planning turn or a session: this container writes no
+# blueprint; 64 for a usage error, which names the offending argument;
+# 1 when the host did not answer.
+# Lint: shellcheck -s sh; test/tehas_ask_test.sh names that shell.
+set -u
+
+say() { # <words...>
+  echo "tehas-ask: $*" >&2
+}
+
+op=${1:-}
+case $op in
+open | edit | comment) shift ;;
+*)
+  say "asks open, edit and comment only, not '$op'"
+  exit 64
+  ;;
+esac
+no='' title='' body='' project='' have_title='' have_body='' have_project=''
+if [ "$op" != open ]; then
+  no=${1:-}
+  case $no in
+  '' | *[!0-9]*)
+    say "$op takes one number of 1 to 20 digits, not '$no'"
+    exit 64
+    ;;
+  esac
+  if [ ${#no} -gt 20 ]; then
+    say "$op takes one number of 1 to 20 digits, not '$no'"
+    exit 64
+  fi
+  shift
+fi
+while [ $# -gt 0 ]; do
+  a=$1
+  shift
+  value=''
+  case $a in
+  --title | --body-file | --project)
+    if [ $# = 0 ]; then
+      say "$op needs a value for $a"
+      exit 64
+    fi
+    value=$1
+    shift
+    ;;
+  --title=*) value=${a#--title=} ;;
+  --body-file=*) value=${a#--body-file=} ;;
+  --project=*) value=${a#--project=} ;;
+  *)
+    say "refuses $a: a blueprint write takes a title, a body, a number and a project only"
+    exit 64
+    ;;
+  esac
+  case $a in
+  --title*)
+    [ -z "$have_title" ] || { say "$op takes one --title"; exit 64; }
+    have_title=1 title=$value
+    ;;
+  --body-file*)
+    [ -z "$have_body" ] || { say "$op takes one --body-file"; exit 64; }
+    have_body=1 body=$value
+    ;;
+  *)
+    [ -z "$have_project" ] || { say "$op takes one --project"; exit 64; }
+    have_project=1 project=$value
+    ;;
+  esac
+done
+if [ "$op" = open ] && { [ -z "$have_title" ] || [ -z "$have_body" ]; }; then
+  say "open needs --title and --body-file"
+  exit 64
+fi
+if [ "$op" = comment ] && [ -z "$have_body" ]; then
+  say "comment needs --body-file"
+  exit 64
+fi
+relay=${TEHAS_RELAY_DIR:-/run/tehas/relay}
+if [ ! -d "$relay" ]; then
+  say "this container writes no blueprint"
+  exit 69
+fi
+req=$relay/req.$$ res=$relay/res.$$
+rm -rf "$req" "$res"
+mkdir "$req" || exit 1
+printf '%s' "$op" >"$req/op" || exit 1
+if [ -n "$no" ]; then printf '%s' "$no" >"$req/no" || exit 1; fi
+if [ -n "$have_title" ]; then printf '%s' "$title" >"$req/title" || exit 1; fi
+if [ -n "$have_body" ]; then
+  if [ "$body" = - ]; then
+    cat >"$req/body" || { say "cannot read the body from standard input"; exit 64; }
+  elif ! cat -- "$body" >"$req/body"; then
+    say "cannot read the body file $body"
+    exit 64
+  fi
+fi
+if [ -n "$have_project" ]; then printf '%s' "$project" >"$req/project" || exit 1; fi
+: >"$req/ready" || exit 1
+wait=${TEHAS_RELAY_WAIT:-120}
+n=0
+until [ -e "$res/done" ]; do
+  if [ "$n" -ge "$wait" ]; then
+    rm -rf "$req"
+    say "the host did not answer the relay"
+    exit 1
+  fi
+  sleep 1
+  n=$((n + 1))
+done
+cat "$res/out"
+cat "$res/err" >&2
+rc=$(cat "$res/rc")
+rm -rf "$res"
+case $rc in '' | *[!0-9]*) rc=1 ;; esac
+exit "$rc"

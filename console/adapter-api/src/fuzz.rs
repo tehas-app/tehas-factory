@@ -992,11 +992,11 @@ fn read_body_bytes(bytes: &[u8]) {
 }
 
 /// The body of the `adapter_search` target: a search string and a
-/// repository's name, split at NUL, through `one_repository` (the search
-/// rule, search_rule.rs:170). It never panics; what it keeps asks the
-/// issues of one repository alone, as its own doc says (search_rule.rs:154
-/// to 169): a plain `repo:` term naming the repository once, in any case,
-/// beside words, phrases and qualifiers that name none.
+/// repository's name, split at NUL, through `Search::one_repository`
+/// (tehas-ports, reach/search.rs). It never panics; what it keeps asks
+/// the issues of one repository alone, as its own doc says: a plain
+/// `repo:` term naming the repository once, in any case, beside words,
+/// phrases and qualifiers that name none.
 pub fn adapter_search(bytes: &[u8]) {
     let mut fields = bytes.split(|b| *b == 0);
     let query = String::from_utf8_lossy(fields.next().unwrap_or_default());
@@ -1004,10 +1004,11 @@ pub fn adapter_search(bytes: &[u8]) {
     holds_one_repository(&query, &repo);
 }
 
-/// What `one_repository` keeps is held to the rule its doc states and its
-/// code holds (search_rule.rs:154-169, with the `repo` term at :254-263
-/// and the count at :303): the terms, split by the body's own read of the
-/// same split (search_rule.rs:172-229), hold exactly one plain `repo:`
+/// What `Search::one_repository` keeps is held to the rule its doc
+/// states and its code holds (tehas-ports, reach/search.rs, with the
+/// `repo` term and the count as `Search::searched` reads them): the
+/// terms, split by the body's own read of the same split, hold exactly
+/// one plain `repo:`
 /// term, its value one owner and one repository name, and it is the given
 /// repository in any case; a term of no `:` that opens with a quote is a
 /// closed phrase.
@@ -1057,8 +1058,8 @@ fn holds_one_repository(query: &str, repo: &str) {
     );
 }
 
-/// The body's own read of the split the search rule makes
-/// (search_rule.rs:172-229): terms at the spaces outside quotes, the
+/// The body's own read of the split the search rule makes (the one
+/// `Search::one_repository` reads): terms at the spaces outside quotes, the
 /// quote marks kept in their term, and whether the last quote closed.
 fn terms(q: &str) -> (Vec<String>, bool) {
     let mut terms = vec![String::new()];

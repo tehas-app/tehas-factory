@@ -198,7 +198,8 @@
                   "enum": [
                     "instance",
                     "argument",
-                    "intent"
+                    "intent",
+                    "adapter"
                   ]
                 }
               }
