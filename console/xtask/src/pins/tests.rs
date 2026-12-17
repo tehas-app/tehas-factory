@@ -1,16 +1,18 @@
 use super::solid::{self, satisfies};
 use super::text::{changelog, choose, env_get, env_set, Held, Moved, Ver};
 use super::tools::{sha256, World};
-use super::{check, run};
+use super::{check, run, Gh};
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake;
 use tehas_ports::{
-    Actor, Caller, CodeHost, CommitId, Got, Outcome, Refusal, Release, Site, Tag, Whole, ALL_MAX,
+    Access, Actor, Branch, Caller, ChangeFilter, ChangeNo, Cite, CodeHost, CommitId, Got, Login,
+    Outcome, Refusal, Release, RepoPath, Rev, Site, Tag, Whole, Window, ALL_MAX,
 };
 
 fn v(s: &str) -> Ver {
@@ -455,6 +457,618 @@ fn a_read_that_timed_out_is_said_as_a_timeout() {
         said_of(late),
         "cannot read cli/cli: timed out; it may have been sent"
     );
+}
+
+/// A scripted `gh` the real wiring runs by its path, answering from
+/// fixture text as the curl stubs do: each call keeps its arguments as
+/// one line in the log and the token variables it was given as one line
+/// beside it; the read of a named endpoint answers its body, any other
+/// read fails with gh's own exit status. No law touches a network.
+struct StubbedGh {
+    /// Keeps the stub's directory alive: the guard removes it when it drops.
+    _dir: TestDir,
+    /// The log line of each call, for the law to read.
+    log: PathBuf,
+    /// The token lines each call kept.
+    env_log: PathBuf,
+    /// The stub, which the wiring runs.
+    gh: PathBuf,
+}
+
+impl StubbedGh {
+    /// A stub answering the endpoint `endpoint` (`repos/<project>/<what>`)
+    /// with `body` for each pair given; a read of any other endpoint
+    /// fails with gh's status.
+    fn new(answers: &[(&str, &str)]) -> StubbedGh {
+        let dir = TestDir::short();
+        let log = dir.join("gh.log");
+        let env_log = dir.join("gh-env.log");
+        let mut cases = String::from("\t:\n");
+        for (endpoint, body) in answers {
+            cases.push_str(&format!(
+                "\tcase $a in {endpoint}*) printf '%s' '{body}'; exit 0 ;;\nesac\n"
+            ));
+        }
+        let script = format!(
+            "#!/bin/sh\n\
+             {{ sep=\"\"; for a in \"$@\"; do printf '%s%s' \"$sep\" \"$a\"; sep=\" \"; done; printf '\\n'; }} >> '{}'\n\
+             printf 'GH_TOKEN=%s GITHUB_TOKEN=%s\\n' \"${{GH_TOKEN-}}\" \"${{GITHUB_TOKEN-}}\" >> '{}'\n\
+             for a in \"$@\"; do\n{cases}done\n\
+             exit 1\n",
+            log.display(),
+            env_log.display(),
+        );
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).expect("the stub bin");
+        // The executable is made by `install` in a child, never opened for
+        // writing by this process, as the curl stubs are.
+        let gh = bin.join("gh");
+        tehas_core::testing::write_exe(&gh, script).expect("the stub");
+        StubbedGh {
+            _dir: dir,
+            log,
+            env_log,
+            gh,
+        }
+    }
+
+    /// The stub's path, as the wiring runs it.
+    fn path(&self) -> &str {
+        self.gh.to_str().expect("a UTF-8 stub path")
+    }
+
+    /// The kept lines of calls whose arguments name `needle`.
+    fn calls(&self, needle: &str) -> Vec<String> {
+        let text = fs::read_to_string(&self.log).unwrap_or_default();
+        text.lines()
+            .filter(|l| l.contains(needle))
+            .map(String::from)
+            .collect()
+    }
+
+    /// The token lines the calls kept.
+    fn tokens(&self) -> String {
+        fs::read_to_string(&self.env_log).unwrap_or_default()
+    }
+}
+
+/// The JSON array a releases read of these tags answers: each published
+/// its own hour of 2026-11-01, neither a draft nor a prerelease, with no
+/// files.
+fn releases_json(tags: &[&str]) -> String {
+    let items: Vec<String> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            format!(
+                "{{\"id\":{},\"tag_name\":\"{t}\",\"name\":\"{t}\",\"draft\":false,\
+                 \"prerelease\":false,\"published_at\":\"2026-11-01T0{}:00:00Z\",\
+                 \"body\":\"\",\"html_url\":\"https://github.com/p/p/releases/tag/{t}\",\
+                 \"assets\":[]}}",
+                i + 1,
+                i + 1
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The JSON array a tags read of these names answers, each at its own
+/// commit.
+fn tags_json(names: &[&str]) -> String {
+    let items: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            format!(
+                "{{\"name\":\"{t}\",\"commit\":{{\"sha\":\"{:040x}\"}}}}",
+                i + 1
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The scripted gh's answers of every project the pins name, mirroring
+/// what `sources()` gives the Fake: each tool's project releases, and
+/// rustup's tags.
+fn gh_answers() -> Vec<(String, String)> {
+    vec![
+        (
+            "repos/cli/cli/releases".to_string(),
+            releases_json(&["v2.1.0"]),
+        ),
+        (
+            "repos/oven-sh/bun/releases".to_string(),
+            releases_json(&["bun-v1.1.0"]),
+        ),
+        (
+            "repos/koalaman/shellcheck/releases".to_string(),
+            releases_json(&["v0.11.0", "v0.12.0"]),
+        ),
+        (
+            "repos/jqlang/jq/releases".to_string(),
+            releases_json(&["jq-1.8.2"]),
+        ),
+        (
+            "repos/rust-lang/rust/releases".to_string(),
+            releases_json(&["1.99.1"]),
+        ),
+        (
+            "repos/rust-lang/rustup/tags".to_string(),
+            tags_json(&["1.29.2"]),
+        ),
+        (
+            "repos/DeusData/codebase-memory-mcp/releases".to_string(),
+            releases_json(&["v0.12.1"]),
+        ),
+        (
+            "repos/google/osv-scanner/releases".to_string(),
+            releases_json(&["v2.7.0", "v2.7.1"]),
+        ),
+        (
+            "repos/nextest-rs/nextest/releases".to_string(),
+            releases_json(&[
+                "cargo-nextest-0.9.1",
+                "cargo-nextest-0.9.2",
+                "nextest-runner-0.99.0",
+            ]),
+        ),
+    ]
+}
+
+/// The Fake of the npm, nodejs, crates.io and Docker reads whose code
+/// host reads run the real wiring: the plain gh call of `gh`, said by the
+/// Curl world in the pins' words, as main wires it.
+struct GhWorld {
+    fake: Fake,
+    gh: Gh,
+}
+
+impl World for GhWorld {
+    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.fake.get(url)
+    }
+    fn gh_releases(&self, repo: &str) -> Result<Vec<Release>, String> {
+        let anon = self.gh.anon();
+        super::Curl {
+            anon: &*anon,
+            curl: "curl",
+        }
+        .gh_releases(repo)
+    }
+    fn gh_tags(&self, repo: &str) -> Result<Vec<Tag>, String> {
+        let anon = self.gh.anon();
+        super::Curl {
+            anon: &*anon,
+            curl: "curl",
+        }
+        .gh_tags(repo)
+    }
+    fn unpack(&self, archive: &[u8], member: &str) -> Result<String, String> {
+        self.fake.unpack(archive, member)
+    }
+    fn npm_cutoff(&self) -> Option<String> {
+        self.fake.npm_cutoff()
+    }
+    fn npm_lock(&self, dir: &Path) -> Result<(), String> {
+        self.fake.npm_lock(dir)
+    }
+    fn vendor_solid(&self, root: &Path) -> Result<(), String> {
+        self.fake.vendor_solid(root)
+    }
+}
+
+/// The answers as `(&str, &str)` pairs, for the stub's constructor.
+fn as_pairs(answers: &[(String, String)]) -> Vec<(&str, &str)> {
+    answers
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_releases_answer_of_two_releases_reads_into_the_ports_shapes_in_the_order_read() {
+    let body = json!([
+        {"id": 7, "tag_name": "v2.1.0", "name": "Two one zero", "draft": false,
+         "prerelease": false, "published_at": "2026-11-01T08:00:00Z", "body": "notes one",
+         "html_url": "https://github.com/cli/cli/releases/tag/v2.1.0",
+         "assets": [{"id": 70, "name": "gh.bin", "size": 12}]},
+        {"id": 8, "tag_name": "v2.2.0-beta.1", "name": null, "draft": false,
+         "prerelease": true, "published_at": null, "body": null,
+         "html_url": "https://github.com/cli/cli/releases/tag/v2.2.0-beta.1",
+         "assets": []},
+    ])
+    .to_string();
+    let stub = StubbedGh::new(&[("repos/cli/cli/releases", &body)]);
+    let mut host = (Gh::at(stub.path()).anon())("cli/cli").expect("a handle");
+    let got = host
+        .releases(ALL_MAX)
+        .expect("the answer reads")
+        .into_items();
+    assert_eq!(
+        got.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+        ["v2.1.0", "v2.2.0-beta.1"],
+        "the order the site answered, not a sorted one"
+    );
+    let first = &got[0];
+    assert_eq!(first.id.as_str(), "7");
+    assert_eq!(first.title, "Two one zero");
+    assert!(!first.draft && !first.prerelease);
+    assert_eq!(
+        first.published,
+        Some(tehas_ports::At::new(
+            tehas_core::time::from_iso("2026-11-01T08:00:00Z").expect("a time")
+        ))
+    );
+    assert_eq!(first.notes, "notes one");
+    assert_eq!(
+        first.link.as_str(),
+        "https://github.com/cli/cli/releases/tag/v2.1.0"
+    );
+    assert_eq!(first.files.len(), 1);
+    assert_eq!(first.files[0].name.as_str(), "gh.bin");
+    assert_eq!(first.files[0].size, 12);
+    let second = &got[1];
+    assert!(second.title.is_empty() && second.notes.is_empty());
+    assert!(second.prerelease);
+    assert_eq!(second.published, None);
+    assert!(second.files.is_empty());
+}
+
+#[test]
+fn a_tags_answer_reads_into_the_ports_shapes_in_the_order_read() {
+    let stub = StubbedGh::new(&[(
+        "repos/rust-lang/rustup/tags",
+        tags_json(&["1.29.2", "1.28.0"]).as_str(),
+    )]);
+    let mut host = (Gh::at(stub.path()).anon())("rust-lang/rustup").expect("a handle");
+    let got = host.tags(ALL_MAX).expect("the answer reads").into_items();
+    assert_eq!(
+        got.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["1.29.2", "1.28.0"]
+    );
+    assert_eq!(got[0].commit.as_str(), format!("{:040x}", 1));
+    assert_eq!(got[1].commit.as_str(), format!("{:040x}", 2));
+    // The list names no tag's time and no annotation.
+    assert_eq!(got[0].at, None);
+    assert!(!got[0].annotated);
+}
+
+#[test]
+fn each_project_is_asked_once_per_run_however_many_tools_name_it() {
+    let stub = StubbedGh::new(&[(
+        "repos/cli/cli/releases",
+        releases_json(&["v2.1.0"]).as_str(),
+    )]);
+    let gh = Gh::at(stub.path());
+    let anon = gh.anon();
+    let world = super::Curl {
+        anon: &*anon,
+        curl: "curl",
+    };
+    for _ in 0..3 {
+        let got = world.gh_releases("cli/cli").expect("the read answers");
+        assert_eq!(got.len(), 1);
+    }
+    assert_eq!(
+        stub.calls("repos/cli/cli/releases").len(),
+        1,
+        "the second and third asking came from the first answer, with no second child"
+    );
+    // The tags of the same project are the run's one tags read, asked
+    // once per run too, however many times it is asked and whatever the
+    // answer was.
+    let no_tags = StubbedGh::new(&[]);
+    let gh = Gh::at(no_tags.path());
+    let anon = gh.anon();
+    let world = super::Curl {
+        anon: &*anon,
+        curl: "curl",
+    };
+    for _ in 0..2 {
+        assert!(world.gh_tags("cli/cli").is_err(), "the stub grants no tags");
+    }
+    assert_eq!(
+        no_tags.calls("repos/cli/cli/tags").len(),
+        1,
+        "the failed tags read was asked of the site once per run"
+    );
+}
+
+#[test]
+fn a_broken_answer_is_refused_with_a_line_naming_the_project() {
+    // An answer that is no JSON array: said by the Curl world in the
+    // pins' words, naming the project, and once asked per run however
+    // many times it is asked again.
+    let stub = StubbedGh::new(&[("repos/cli/cli/releases", "not json at all")]);
+    let gh = Gh::at(stub.path());
+    let anon = gh.anon();
+    let world = super::Curl {
+        anon: &*anon,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the answer does not read"
+    );
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the answer does not read"
+    );
+    assert_eq!(
+        stub.calls("repos/cli/cli/releases").len(),
+        1,
+        "the broken first answer served the second asking, with no second child"
+    );
+    let said = super::gh::gh_array(stub.path(), "repos/cli/cli/releases?per_page=1000")
+        .unwrap_err()
+        .said;
+    assert_eq!(
+        said,
+        "cannot get repos/cli/cli/releases?per_page=1000: the answer does not read"
+    );
+    // An item that misses its tag does not read either.
+    let stub = StubbedGh::new(&[("repos/cli/cli/releases", "[{\"id\": 1}]")]);
+    let gh = Gh::at(stub.path());
+    let anon = gh.anon();
+    let world = super::Curl {
+        anon: &*anon,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the answer does not read"
+    );
+    // A read the site did not grant fails closed too.
+    let stub = StubbedGh::new(&[]);
+    let gh = Gh::at(stub.path());
+    let anon = gh.anon();
+    let world = super::Curl {
+        anon: &*anon,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the site failed; it may have been sent"
+    );
+}
+
+#[test]
+fn a_missing_program_is_a_failure_naming_the_program() {
+    let said = super::gh::gh_array(
+        "/nonexistent/tehas-pins-gh",
+        "repos/cli/cli/releases?per_page=1000",
+    )
+    .unwrap_err()
+    .said;
+    assert!(
+        said.starts_with("cannot run /nonexistent/tehas-pins-gh"),
+        "{said}"
+    );
+    // On the ports' road the run fails closed with the neutral words.
+    let gh = Gh::at("/nonexistent/tehas-pins-gh");
+    let anon = gh.anon();
+    let world = super::Curl {
+        anon: &*anon,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the site could not be reached"
+    );
+}
+
+#[test]
+fn the_unserved_methods_of_the_gh_handle_refuse_with_no_child_started() {
+    // A stub that grants nothing: were any method to start a child, its
+    // call would stand in the log.
+    let stub = StubbedGh::new(&[]);
+    let mut host = (Gh::at(stub.path()).anon())("cli/cli").expect("a handle");
+    let refused = Outcome::Refused(Refusal::Unsupported);
+    let commit = CommitId::new("f".repeat(40)).expect("a commit");
+    let tag = tehas_ports::TagName::new("v1.0.0").expect("a tag");
+    assert_eq!(host.facts().unwrap_err(), refused);
+    assert_eq!(
+        host.branch(&Branch::new("main").expect("a branch"))
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        host.file(
+            &RepoPath::new("README.md").expect("a path"),
+            &Rev::Commit(commit.clone()),
+            1024,
+        )
+        .unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        host.changes(&ChangeFilter::default(), ALL_MAX).unwrap_err(),
+        refused
+    );
+    let no = ChangeNo::new(7).expect("a number");
+    assert_eq!(host.change(no, ALL_MAX).unwrap_err(), refused);
+    assert_eq!(host.changed_files(no, ALL_MAX).unwrap_err(), refused);
+    assert_eq!(
+        host.activity(no, Window::Whole(ALL_MAX)).unwrap_err(),
+        refused
+    );
+    assert_eq!(host.checks(&commit, None).unwrap_err(), refused);
+    assert_eq!(
+        host.recent_tags(NonZeroU32::new(5).expect("five"))
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(host.resolve_tag(&tag).unwrap_err(), refused);
+    assert_eq!(
+        host.recent_releases(NonZeroU32::new(5).expect("five"))
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(host.latest_release().unwrap_err(), refused);
+    assert_eq!(host.release(&tag).unwrap_err(), refused);
+    assert_eq!(
+        host.download(
+            &tag,
+            &tehas_ports::FileName::new("x.bin").expect("a file"),
+            1024,
+            &mut std::io::sink()
+        )
+        .unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        host.archive(&commit, 1024, &mut std::io::sink())
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(host.delta(None, ALL_MAX).unwrap_err(), refused);
+    assert_eq!(host.remote(Access::Fetch).unwrap_err(), refused);
+    // The report and cite duties answer empty, as unserved names do.
+    assert!(host.take_reports().is_empty());
+    assert_eq!(host.cite(&Cite::Account(Login::new("someone"))), "");
+    assert_eq!(host.link(&Cite::Account(Login::new("someone"))), None);
+    assert!(
+        stub.calls("").is_empty(),
+        "a method started a child: {:?}",
+        stub.calls("")
+    );
+}
+
+#[test]
+fn the_gh_child_starts_with_no_token_in_its_environment() {
+    // The task program never sets, reads, or forwards a credential for
+    // these reads: even with the account's token variables in the air,
+    // the child is started without them.
+    let stub = StubbedGh::new(&[(
+        "repos/cli/cli/releases",
+        releases_json(&["v2.1.0"]).as_str(),
+    )]);
+    std::env::set_var("GH_TOKEN", "tehas-pins-law-token");
+    std::env::set_var("GITHUB_TOKEN", "tehas-pins-law-token-two");
+    let gh = Gh::at(stub.path());
+    let anon = gh.anon();
+    let world = super::Curl {
+        anon: &*anon,
+        curl: "curl",
+    };
+    let got = world.gh_releases("cli/cli");
+    std::env::remove_var("GH_TOKEN");
+    std::env::remove_var("GITHUB_TOKEN");
+    assert!(got.is_ok(), "{:?}", got.unwrap_err());
+    let kept = stub.tokens();
+    assert_eq!(kept, "GH_TOKEN= GITHUB_TOKEN=\n", "a token rode the read");
+    // And none was added by the arguments either: the call is the plain
+    // anonymous api read.
+    let line = &stub.calls("repos/cli/cli/releases")[0];
+    assert!(
+        line.contains("api --hostname github.com --paginate repos/cli/cli/releases"),
+        "{line}"
+    );
+    let said = line.to_ascii_lowercase();
+    for word in ["token", "authorization"] {
+        assert!(!said.contains(word), "the gh call carries {word}: {line}");
+    }
+}
+
+#[test]
+fn the_pins_check_reads_the_pins_through_the_real_wiring() {
+    // Not only through the old fake handle: the check's releases and
+    // tags come over the real Gh, run against the scripted gh, with the
+    // npm, nodejs, crates.io and Docker reads still the Fake's.
+    let answers = gh_answers();
+    let stub = StubbedGh::new(&as_pairs(&answers));
+    let dir = tree();
+    let world = GhWorld {
+        fake: sources(),
+        gh: Gh::at(stub.path()),
+    };
+    let lines = check(&dir, &world).unwrap();
+    for want in [
+        "Node 22.1.0 22.2.0 held 24.0.0",
+        "gh 2.1.0 2.1.0",
+        "shellcheck 0.11.0 0.12.0",
+        "jq 1.8.2 1.8.2",
+        "rustup 1.29.2 1.29.2",
+        "OSV-Scanner 2.7.0 2.7.1",
+        "cargo-nextest 0.9.1 0.9.2",
+    ] {
+        assert!(lines.contains(&want.to_string()), "{want}: {lines:?}");
+    }
+    // The budget kept: a second run of the check over the same wiring
+    // asks the site nothing more, and the first asked each endpoint once.
+    let lines2 = check(&tree(), &world).unwrap();
+    assert_eq!(lines2, lines);
+    for (endpoint, _) in &answers {
+        assert_eq!(
+            stub.calls(endpoint).len(),
+            1,
+            "{endpoint} was asked more than once per run"
+        );
+    }
+    // No GitHub read went through curl.
+    assert!(world
+        .fake
+        .asked
+        .borrow()
+        .iter()
+        .all(|u| !u.starts_with("https://api.github")));
+}
+
+#[test]
+fn the_pins_move_reads_the_pins_through_the_real_wiring() {
+    let answers = gh_answers();
+    let stub = StubbedGh::new(&as_pairs(&answers));
+    let dir = tree();
+    let world = GhWorld {
+        fake: Fake {
+            unpacked: vipune_engine(NEW_REV),
+            lock: lock("1.5.0"),
+            ..sources()
+        },
+        gh: Gh::at(stub.path()),
+    };
+    let out = run(&dir, Some("v0.3.0"), &world).unwrap();
+    assert_eq!(
+        out,
+        [
+            "moved Node: 22.1.0 to 22.2.0",
+            "moved shellcheck: 0.11.0 to 0.12.0",
+            "moved Pi: 1.4.0 to 1.5.0",
+            &format!("moved vipune model: {REV} to {NEW_REV}"),
+            "moved vipune: 0.15.0 to 0.20.2",
+            "moved OSV-Scanner: 2.7.0 to 2.7.1",
+            "moved cargo-nextest: 0.9.1 to 0.9.2",
+            "moved tsc: 7.0.2 to 7.0.3",
+            "moved Caddy: 2.11.7 to 2.11.8",
+            "held Node: 22.2.0, 24.0.0 is out",
+            "held Pi: 1.5.0, 2.0.0 is out",
+            "held tsc: 7.0.3, 8.0.0 is out",
+        ]
+    );
+    let env = fs::read_to_string(dir.join("host/versions.env")).unwrap();
+    assert_eq!(env_get(&env, "GH_VERSION").as_deref(), Some("2.1.0"));
+    for (endpoint, _) in &answers {
+        assert_eq!(
+            stub.calls(endpoint).len(),
+            1,
+            "{endpoint} was asked more than once per run"
+        );
+    }
+}
+
+#[test]
+fn check_refuses_in_its_own_words_when_a_read_fails() {
+    // The stub grants nothing: every tool whose source is the code host
+    // says so, in the pins' words, naming the project.
+    let stub = StubbedGh::new(&[]);
+    let world = GhWorld {
+        fake: sources(),
+        gh: Gh::at(stub.path()),
+    };
+    let e = check(&tree(), &world).unwrap_err();
+    assert!(e.starts_with("gh: cannot read cli/cli: "), "{e}");
 }
 
 fn npm(versions: &[&str]) -> serde_json::Value {
