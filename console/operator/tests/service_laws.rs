@@ -1383,7 +1383,7 @@ fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
     );
     assert_eq!(service.compiles(), 1, "the first ask did not compile");
     let mut second = law_ask("cache", 62);
-    second.cache = Some(record);
+    second.cache = vec![record];
     let (answer, _seen) = ask_the_door(
         &path,
         &second,
@@ -1412,6 +1412,63 @@ fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
             && entries[0].ends_with(".cwasm"),
         "the entry is not keyed by the sha256 of the audited bytes: {}",
         entries[0]
+    );
+}
+
+/// The ask carries every record core holds for its bytes (H4), and
+/// the door deserializes the one whose compatibility tag is its own
+/// engine's: a record of a stale tag planted before the true one still
+/// lets these bytes deserialize with no new compile. Before the set
+/// rode, the record core carried was the smallest name under the key —
+/// the stale tag's on half of engine rebuilds — and every ask of these
+/// bytes compiled again.
+#[test]
+fn an_ask_carrying_two_records_of_one_sha_deserializes_on_its_own_tag() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let mut a = law_ask("two-tags", 66);
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let record = receipt
+        .expect("the first ask answered")
+        .entry
+        .expect("the storing ask reported its entry");
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    // The record of a build this door's engine is not: the key of
+    // these bytes whole, a tag of another's, sorting first.
+    let stale = door::CacheEntry {
+        name: format!(
+            "{}-0000000000000000.cwasm",
+            tehas_core::sum::sha256_hex(PROBE)
+        ),
+        sha256: record.sha256.clone(),
+    };
+    a.cache = vec![stale, record];
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        answer.expect("the ask with two records answered"),
+        ALLOW,
+        "the ask with a record set lost the driver's answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the door did not pick its own tag from the carried set"
     );
 }
 
@@ -1461,7 +1518,7 @@ fn a_cold_compile_longer_than_the_run_is_answered_and_the_next_ask_deserializes(
     assert_eq!(service.compiles(), 1, "the first ask did not compile");
     // The second ask carries what the first reported: deserialized,
     // and no second compile.
-    a.cache = Some(record);
+    a.cache = vec![record];
     let (second, _seen) = ask_the_door_receipt(
         &path,
         &a,
@@ -1522,7 +1579,7 @@ fn the_stored_entry_is_reported_even_when_the_run_goes_past_its_time() {
     // reported: deserialized, and no second compile. The held run's
     // plugin slot stands until the door's connection thread is done
     // with it, so the law waits it out before the second ask.
-    a.cache = Some(entry);
+    a.cache = vec![entry];
     // Bounded: the place frees when the connection thread ends, which
     // the wait above already watched for the run; should it never
     // free, the law fails with a word rather than spinning.
@@ -1630,7 +1687,7 @@ fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
         "the compiles are not as the law stands"
     );
     let mut third = law_ask("slow-place", 97);
-    third.cache = Some(entry);
+    third.cache = vec![entry];
     let (third, _seen) = ask_the_door_receipt(
         &path,
         &third,
@@ -1718,9 +1775,9 @@ fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes
         String::new(),
     );
     let release = Release::new();
-    let ask_again = |key: u64, record: Option<door::CacheEntry>| {
+    let ask_again = |key: u64, records: Vec<door::CacheEntry>| {
         let mut a = law_ask("recorded", key);
-        a.cache = record;
+        a.cache = records;
         let (receipt, _seen) = ask_the_door_receipt(
             &path,
             &a,
@@ -1730,7 +1787,7 @@ fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes
         );
         receipt.expect("the ask answered")
     };
-    let first = ask_again(71, None);
+    let first = ask_again(71, Vec::new());
     assert_eq!(service.compiles(), 1, "the first ask did not compile");
     let entry = first.entry.expect("the storing ask reported its entry");
     // The report names the standing file truly: the name is the cache's
@@ -1744,7 +1801,7 @@ fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes
     );
     // The same bytes with no record: the entry is deleted and the ask
     // is answered by a compile, never by the unvouched file.
-    let unrecorded = ask_again(72, None);
+    let unrecorded = ask_again(72, Vec::new());
     assert_eq!(service.compiles(), 2, "an unrecorded ask deserialized");
     assert!(
         unrecorded.entry.is_some(),
@@ -1755,7 +1812,7 @@ fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes
         name: entry.name.clone(),
         sha256: "0".repeat(64),
     };
-    let recorded_wrong = ask_again(73, Some(lie));
+    let recorded_wrong = ask_again(73, vec![lie]);
     assert_eq!(
         service.compiles(),
         3,
@@ -1765,6 +1822,6 @@ fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes
     let right = recorded_wrong
         .entry
         .expect("the recompile reported its entry");
-    let _ = ask_again(74, Some(right));
+    let _ = ask_again(74, vec![right]);
     assert_eq!(service.compiles(), 3, "the recorded ask compiled again");
 }

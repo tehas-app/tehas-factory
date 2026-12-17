@@ -3493,12 +3493,13 @@ fn an_answer_that_stored_an_entry_is_recorded_and_the_next_ask_carries_it() {
     let asks = door.asks.lock().expect("the asks");
     assert_eq!(asks.len(), 2, "the door saw two asks");
     assert_eq!(
-        asks[0].cache, None,
+        asks[0].cache,
+        Vec::new(),
         "the first ask carried a record of nothing"
     );
     assert_eq!(
         asks[1].cache,
-        Some(entry.clone()),
+        vec![entry.clone()],
         "the next ask carried no record"
     );
 }
@@ -3543,7 +3544,7 @@ fn the_entry_reported_before_a_failed_run_is_recorded_all_the_same() {
     assert_eq!(asks.len(), 2, "the door saw two asks");
     assert_eq!(
         asks[1].cache,
-        Some(entry.clone()),
+        vec![entry.clone()],
         "the ask after the failed run carried no record"
     );
 }
@@ -3572,7 +3573,8 @@ fn a_record_of_another_shape_is_carried_as_no_record() {
     let asks = door.asks.lock().expect("the asks");
     assert_eq!(asks.len(), 1, "the door was not asked");
     assert_eq!(
-        asks[0].cache, None,
+        asks[0].cache,
+        Vec::new(),
         "a record that is no record was carried"
     );
 }

@@ -729,9 +729,9 @@ impl Service {
                     let said = overrun.clone();
                     let compiles = &self.compiles;
                     let engine = self.engine();
-                    let record = ask.cache.as_ref();
+                    let records = ask.cache.as_slice();
                     scope.spawn(move || {
-                        let made = compiles.component(engine, bytes, record);
+                        let made = compiles.component(engine, bytes, records);
                         if said.load(Ordering::SeqCst) {
                             if let Ok((_, Some(entry))) = &made {
                                 if let Some(mut stream) = word_stream {

@@ -1003,12 +1003,14 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     a.key = (now.unsigned_abs() << 8) ^ issue;
     a.id = 1;
     a.modules = modules;
-    // The record of the entry, when core kept one for these bytes
-    // (H5): the ask carries it so the door may deserialize only what
-    // it matches. A component the door has never stored carries
-    // nothing, compiles, and its answer reports the new record.
+    // The records of the entry, when core kept any for these bytes
+    // (H5): the ask carries every name the record holds under the
+    // key, so the door may deserialize only the one whose
+    // compatibility tag is its engine's (H4). A component the door
+    // has never stored carries nothing, compiles, and its answer
+    // reports the new record.
     if let Some(key) = &code_key_of {
-        a.cache = cache::look(home, &pin.name, key);
+        a.cache = cache::records(home, &pin.name, key);
     }
     // The ask's own time, and never more than the time the poll has
     // left. The door's cold compile stands outside it: the asker waits

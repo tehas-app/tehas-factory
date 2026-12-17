@@ -138,23 +138,32 @@ fn read_text(path: &Path) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-/// The record the asker carries for one plugin's component bytes: the
-/// entry the operator kept for them, when the record file says there
-/// is one. Every name standing under the component's hash answers, and
-/// the first of them goes on the ask: the door vouches only for the
-/// name it expects, and a carried name it does not know costs that ask
-/// a compile, never a deserialization. None for a plugin that never
-/// stored, a record that cannot be read, and every shape the reader
-/// refuses.
-pub fn look(home: &Path, plugin: &str, code_sha256: &str) -> Option<CacheEntry> {
+/// The records the asker carries for one plugin's component bytes:
+/// every entry the operator kept for them, when the record file says
+/// there is one. Every name standing under the component's hash
+/// answers, in the record's own order, at most the set's bound: the
+/// door vouches only for the names it expects, and the operator
+/// deserializes only the one whose compatibility tag is its engine's
+/// — no name matching is no record, and a carried name the door does
+/// not know costs that ask a compile, never a deserialization. After
+/// an engine rebuild the old tag's name stands beside the new one's,
+/// and every one of them rides so the engine finds its own among them
+/// (H4). An empty set for a plugin that never stored, a record that
+/// cannot be read, and every shape the reader refuses.
+pub fn records(home: &Path, plugin: &str, code_sha256: &str) -> Vec<CacheEntry> {
     if !plugin_shape(plugin) || !door::sha_shape(code_sha256) {
-        return None;
+        return Vec::new();
     }
-    let text = read_text(&record_path(home, plugin))?;
+    let Some(text) = read_text(&record_path(home, plugin)) else {
+        return Vec::new();
+    };
     let child = format!("{code_sha256}-");
-    parse(&text)?
+    parse(&text)
+        .unwrap_or_default()
         .into_values()
-        .find(|e| e.name.starts_with(&child))
+        .filter(|e| e.name.starts_with(&child))
+        .take(door::ENTRY_NAMES_MAX)
+        .collect()
 }
 
 /// What one note of a reported entry does to a record the file already
@@ -391,7 +400,10 @@ mod tests {
             text.push(' ');
         }
         fs::write(record_path(&home, "a"), text).expect("the grown file");
-        assert_eq!(look(&home, "a", &key), None, "the grown file was read");
+        assert!(
+            records(&home, "a", &key).is_empty(),
+            "the grown file was read"
+        );
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -402,14 +414,17 @@ mod tests {
     fn a_note_lands_and_the_next_ask_carries_it() {
         let home = fresh_home("note");
         let key = code_sha();
-        assert_eq!(look(&home, "a", &key), None, "a fresh home has records");
+        assert!(
+            records(&home, "a", &key).is_empty(),
+            "a fresh home has records"
+        );
         let good = entry_for(&key);
         assert!(note(&home, "a", &key, &good), "the note did not land");
-        assert_eq!(look(&home, "a", &key), Some(good.clone()));
+        assert_eq!(records(&home, "a", &key), vec![good.clone()]);
         // The note of the same report again repeats what stands: the
         // record is unchanged and the note says it landed.
         assert!(note(&home, "a", &key, &good), "the repeat note failed");
-        assert_eq!(look(&home, "a", &key), Some(good.clone()));
+        assert_eq!(records(&home, "a", &key), vec![good.clone()]);
         // Lies of every shape are refused before the file is touched.
         assert!(!note(&home, "a", "nope", &good), "a key lie landed");
         assert!(
@@ -487,8 +502,8 @@ mod tests {
         );
         assert!(!note(&home, "a", &key, &lie), "the lying report landed");
         assert_eq!(
-            look(&home, "a", &key),
-            Some(good.clone()),
+            records(&home, "a", &key),
+            vec![good.clone()],
             "the lying report overwrote the record"
         );
         // Another entry of the same key: a new compatibility tag, a
@@ -515,8 +530,9 @@ mod tests {
             "the new name moved the first record"
         );
         assert_eq!(entries.get(&other.name), Some(&other));
-        // The ask carries the first name of the set.
-        assert_eq!(look(&home, "a", &key), Some(good.clone()));
+        // The ask carries every name the key holds, the record's own
+        // order: the honest first name and the fresh tag beside it.
+        assert_eq!(records(&home, "a", &key), vec![good.clone(), other]);
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -612,10 +628,13 @@ mod tests {
             .min()
             .expect("a smallest key");
         assert!(
-            look(&home, "a", &smallest).is_some(),
+            !records(&home, "a", &smallest).is_empty(),
             "a full record evicted the smallest key"
         );
-        assert_eq!(look(&home, "a", &last), None, "the refused name landed");
+        assert!(
+            records(&home, "a", &last).is_empty(),
+            "the refused name landed"
+        );
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -694,7 +713,50 @@ mod tests {
             Some(&good),
             "the plant rewrote the honest record"
         );
-        assert_eq!(look(&home, "a", &key), Some(good));
+        let carried = records(&home, "a", &key);
+        assert!(
+            carried.contains(&good),
+            "the ask does not carry the honest record"
+        );
+        assert_eq!(
+            carried.len(),
+            door::ENTRY_NAMES_MAX,
+            "the ask carries another key's names, or fewer than the key holds"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The ask carries every record the file holds under the
+    /// component's hash (H4), so an engine rebuilt beside its old
+    /// names still finds its own tag among them: two compatibility
+    /// tags for one key land, and the ask carries both, the record's
+    /// own order, never one picked from among them by the reader.
+    /// Before the set rode, the ask carried the smallest name alone —
+    /// the old tag's — and every ask of these bytes compiled again.
+    #[test]
+    fn the_ask_carries_every_name_the_key_holds() {
+        let home = fresh_home("carry");
+        let key = code_sha();
+        let old = CacheEntry {
+            name: format!("{key}-0123456789abcdef.cwasm"),
+            sha256: crate::sum::sha256_hex(b"the old engine's compile"),
+        };
+        let fresh = CacheEntry {
+            name: format!("{key}-fedcba9876543210.cwasm"),
+            sha256: crate::sum::sha256_hex(b"this engine's compile"),
+        };
+        assert!(note(&home, "a", &key, &old), "the old tag did not land");
+        assert!(note(&home, "a", &key, &fresh), "the new tag did not land");
+        assert_eq!(
+            records(&home, "a", &key),
+            vec![old, fresh],
+            "the ask does not carry every name the key holds"
+        );
+        // Nothing of another key rides with them.
+        assert!(
+            records(&home, "a", &crate::sum::sha256_hex(b"another component")).is_empty(),
+            "another key's names rode the ask"
+        );
         let _ = fs::remove_dir_all(&home);
     }
 

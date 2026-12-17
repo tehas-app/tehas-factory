@@ -377,13 +377,19 @@ pub struct Ask {
     /// `run.module` runs only a program carried here. A compiled
     /// component's ask carries none: a component loads no other module.
     pub modules: Vec<ModuleBytes>,
-    /// The record of this component's cache entry, which core keeps
-    /// where the operator's user cannot write (H5). The operator checks
-    /// the entry's bytes against it before it deserializes; no record,
-    /// or an entry that does not match its record, is dropped and the
-    /// component is compiled again from the audited bytes. An ask of
-    /// JavaScript carries none: only a compiled component has an entry.
-    pub cache: Option<CacheEntry>,
+    /// The records of this component's cache entries, which core keeps
+    /// where the operator's user cannot write (H5): every name the
+    /// record holds for these bytes, at most [`ENTRY_NAMES_MAX`]. The
+    /// operator deserializes only the record whose compatibility tag
+    /// is its own engine's, checking that entry's bytes against it; no
+    /// record matching, or an entry that does not match its record, is
+    /// dropped and the component is compiled again from the audited
+    /// bytes. Every name rides because the record keeps every name:
+    /// after an engine rebuild the old tag's name stands beside the
+    /// new one's, and a single carried name that is not the engine's
+    /// would cost every ask a compile (H4). An ask of JavaScript
+    /// carries none: only a compiled component has an entry.
+    pub cache: Vec<CacheEntry>,
     /// Whether this ask was written in the new shape: the asker wrote
     /// the record's tail, empty or not. Only such an ask is answered
     /// with the door's record reports (`Stored`, and the report that
@@ -588,7 +594,7 @@ impl Ask {
             given: None,
             code: code.into(),
             modules: Vec::new(),
-            cache: None,
+            cache: Vec::new(),
             // An ask built by this codec reads the door's record
             // reports and says so on the wire.
             takes_reports: true,
@@ -642,15 +648,31 @@ impl Ask {
             bounded32(&mut body, &module.bytes, MODULE_BYTES_MAX.min(left))?;
             left -= module.bytes.len();
         }
-        // The record of this entry, when core has one (H5). It rides
-        // behind the modules, and a frame without it reads as "no
-        // record": the field is added at the tail, so the shape every
-        // asker wrote before it stands decodes as it did. An asker
-        // that reads the door's record reports always writes the tail,
-        // a bare `0` when it holds no record: the report is sent only
-        // to an ask that showed the new shape, so a decoder from
-        // before it never meets an answer it cannot read.
-        if let Some(entry) = &self.cache {
+        // The records of these bytes, when core holds any (H5). They
+        // ride behind the modules, and a frame without them reads as
+        // "no record": the field is added at the tail, so the shape
+        // every asker wrote before it stands decodes as it did. An
+        // asker that reads the door's record reports always writes
+        // the tail, a bare `0` when it holds no record: the report is
+        // sent only to an ask that showed the new shape, so a decoder
+        // from before it never meets an answer it cannot read. One
+        // record rides in the one-record shape exactly as it did
+        // before the set (H4, expand before contract): a door from
+        // before the set still reads a one-record ask. Two or more —
+        // every name the record holds for these bytes, at most
+        // [`ENTRY_NAMES_MAX`] — ride under a `2` with their count, a
+        // shape only a door that knows the set is asked to read.
+        if self.cache.len() > 1 {
+            if self.cache.len() > ENTRY_NAMES_MAX {
+                return Err(DOOR_REFUSALS[0]);
+            }
+            body.push(2);
+            body.extend_from_slice(&(self.cache.len() as u16).to_le_bytes());
+            for entry in &self.cache {
+                bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+                bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+            }
+        } else if let Some(entry) = self.cache.first() {
             body.push(1);
             bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
             bounded(&mut body, &entry.sha256, SHA256_HEX)?;
@@ -702,24 +724,46 @@ impl Ask {
             left -= bytes.len();
             modules.push(ModuleBytes { name, bytes });
         }
-        // The record behind the modules, when the asker has one: its
-        // shapes are the wire's own, and a record of another shape is
-        // no ask. A body that ends at the modules is the old shape: no
-        // record, and no reading of the door's reports either. A bare
-        // `0` is the new shape with no record held: the ask took the
-        // tail, so the door may answer it with a report.
+        // The records behind the modules, when the asker has any:
+        // their shapes are the wire's own, and a record of another
+        // shape is no ask. A body that ends at the modules is the old
+        // shape: no record, and no reading of the door's reports
+        // either. A bare `0` is the new shape with no record held: the
+        // ask took the tail, so the door may answer it with a report.
+        // A `1` is the one-record shape, read as it was before the
+        // set; a `2` carries the count of a record set, every name the
+        // record holds for these bytes, at most [`ENTRY_NAMES_MAX`].
         let (cache, takes_reports) = if r.at_end() {
-            (None, false)
+            (Vec::new(), false)
         } else {
             match r.u8()? {
-                0 => (None, true),
+                0 => (Vec::new(), true),
                 1 => {
                     let name = r.text(ENTRY_NAME_MAX)?;
                     let sha256 = r.text(SHA256_HEX)?;
                     if !entry_shape(&name) || !sha_shape(&sha256) {
                         return Err(DOOR_REFUSALS[0]);
                     }
-                    (Some(CacheEntry { name, sha256 }), true)
+                    (vec![CacheEntry { name, sha256 }], true)
+                }
+                2 => {
+                    // A set counts at least two — one record rides in
+                    // the one-record shape — and never past the cap of
+                    // one key's set.
+                    let count = r.count(ENTRY_NAMES_MAX)?;
+                    if count < 2 {
+                        return Err(DOOR_REFUSALS[0]);
+                    }
+                    let mut records = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let name = r.text(ENTRY_NAME_MAX)?;
+                        let sha256 = r.text(SHA256_HEX)?;
+                        if !entry_shape(&name) || !sha_shape(&sha256) {
+                            return Err(DOOR_REFUSALS[0]);
+                        }
+                        records.push(CacheEntry { name, sha256 });
+                    }
+                    (records, true)
                 }
                 _ => return Err(DOOR_REFUSALS[0]),
             }
@@ -1473,8 +1517,8 @@ mod tests {
         ask, ask_receipt_at, ask_report_at, component_max_of, connect, door_sock_path, entry_shape,
         gate_of, read_answer, read_answer_at, read_head, sha_shape, write_ask, Answer, Ask, Bad,
         CacheEntry, Cause, Code, Ended, ModuleBytes, Stopped, ANSWER_BODY_MAX, BODY_MAX,
-        COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, HEAD_LEN, KIND_ANSWER,
-        KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS, VERSION,
+        COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, ENTRY_NAMES_MAX, HEAD_LEN,
+        KIND_ANSWER, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS, VERSION,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -1957,10 +2001,10 @@ mod tests {
     #[test]
     fn an_ask_carries_its_record_and_the_old_shape_still_reads() {
         let mut a = law_ask(11);
-        a.cache = Some(CacheEntry {
+        a.cache = vec![CacheEntry {
             name: entry_name(),
             sha256: "b".repeat(64),
-        });
+        }];
         let frame = a.encode().expect("an ask with a record frames");
         let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask reads back");
         assert_eq!(back.cache, a.cache, "the record rode wrong");
@@ -1977,7 +2021,7 @@ mod tests {
             "an asker that takes reports must write the empty tail"
         );
         let back = Ask::decode(&frame[HEAD_LEN..]).expect("the empty tail reads");
-        assert_eq!(back.cache, None, "an absent record read as one");
+        assert!(back.cache.is_empty(), "an absent record read as one");
         assert!(
             back.takes_reports,
             "the empty tail did not say the new shape"
@@ -1988,11 +2032,95 @@ mod tests {
         // that understands no report.
         let old =
             Ask::decode(&frame[HEAD_LEN..frame.len() - 1]).expect("the old shape still reads");
-        assert_eq!(old.cache, None, "the old shape read a record");
+        assert!(old.cache.is_empty(), "the old shape read a record");
         assert!(
             !old.takes_reports,
             "the old shape read as taking the door's reports"
         );
+    }
+
+    /// Every record core holds for the ask's bytes rides with the ask
+    /// (H4), and the shapes stay readable both ways (R9): a set of
+    /// names frames whole and reads back whole in the order it rode, a
+    /// single record is still written in the one-record shape so a
+    /// door from before the set reads it, and a set of no names, of
+    /// one name, or past the cap of one key's set is no ask.
+    #[test]
+    fn an_ask_carries_every_record_of_its_bytes() {
+        let entries = |count: usize| -> Vec<CacheEntry> {
+            (0..count)
+                .map(|i| CacheEntry {
+                    name: format!(
+                        "{}-{:016x}.cwasm",
+                        crate::sum::sha256_hex(b"(component)"),
+                        0xabcd_u64 + i as u64,
+                    ),
+                    sha256: "b".repeat(64),
+                })
+                .collect()
+        };
+        let mut a = law_ask(11);
+        a.cache = entries(ENTRY_NAMES_MAX);
+        let back = Ask::decode(&a.encode().expect("an ask with a set frames")[HEAD_LEN..])
+            .expect("the set reads back");
+        assert_eq!(back.cache, a.cache, "a record set rode wrong");
+        assert!(back.takes_reports, "a set read as taking no reports");
+        // The one-record shape stands: a single record is written as
+        // it was before the set, so a door that knows no `2` still
+        // reads a one-record ask whole.
+        let mut one = law_ask(11);
+        one.takes_reports = false;
+        one.cache = entries(1);
+        let body = one.encode().expect("a single record frames")[HEAD_LEN..].to_vec();
+        let mut bare = law_ask(11);
+        bare.takes_reports = false;
+        let bare = bare.encode().expect("a plain ask frames")[HEAD_LEN..].to_vec();
+        assert_eq!(
+            body[bare.len()],
+            1,
+            "a single record did not ride the one-record shape"
+        );
+        // The set shape by hand: a `2` with its count, read at the
+        // bounds of one key's set and refused past them.
+        let text = |s: &str| -> Vec<u8> {
+            let mut out = (s.len() as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(s.as_bytes());
+            out
+        };
+        let set_body = |names: &[CacheEntry]| -> Vec<u8> {
+            let mut body = bare.clone();
+            body.push(2);
+            body.extend_from_slice(&(names.len() as u16).to_le_bytes());
+            for entry in names {
+                body.extend_from_slice(&text(&entry.name));
+                body.extend_from_slice(&text(&entry.sha256));
+            }
+            body
+        };
+        assert_eq!(
+            Ask::decode(&set_body(&entries(2)))
+                .expect("a two-name set reads")
+                .cache
+                .len(),
+            2,
+            "the set shape read otherwise"
+        );
+        assert!(
+            Ask::decode(&set_body(&entries(0))).is_err(),
+            "a set of no names read as an ask"
+        );
+        assert!(
+            Ask::decode(&set_body(&entries(1))).is_err(),
+            "a one-name set read where the one-record shape stands"
+        );
+        assert!(
+            Ask::decode(&set_body(&entries(ENTRY_NAMES_MAX + 1))).is_err(),
+            "a set past the cap of one key read as an ask"
+        );
+        // The encoder keeps the cap too: no over-cap set frames.
+        let mut over = law_ask(11);
+        over.cache = entries(ENTRY_NAMES_MAX + 1);
+        assert!(over.encode().is_err(), "an over-cap set framed");
     }
 
     /// A record of a shape the wire does not name is refused on the way
@@ -2020,6 +2148,7 @@ mod tests {
             Ask::decode(&body_of(&entry_name(), &"b".repeat(64)))
                 .expect("a whole record reads")
                 .cache
+                .first()
                 .expect("the record reads back")
                 .name,
             entry_name()
