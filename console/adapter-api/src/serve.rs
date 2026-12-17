@@ -610,7 +610,10 @@ fn blueprint_writes(
     stream: Option<&mut StreamOut<'_, '_>>,
 ) -> Answer {
     match method {
-        "open" => {
+        // `open-blueprint`, as the WIT contract writes it: a bare `open`
+        // on the wire is the handle-open the host answers before any
+        // port's methods.
+        "open-blueprint" => {
             let (new,): (p::NewBlueprint,) = arg(a)?;
             out(&h.open(&new))
         }
@@ -1584,7 +1587,19 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
                 std::thread::spawn(move || {
                     let desk = Desk::new(RENEW);
                     let site = make(&desk);
-                    answer(stream, socket, site.as_ref(), &desk);
+                    // A served socket answers what its table promises, so
+                    // the builds that read their sockets' port sets wire
+                    // the laws' credential host; the others answer the
+                    // port as they did before it was served anywhere.
+                    #[cfg(any(feature = "test-ports", test))]
+                    let credential: Option<
+                        &dyn crate::credential::CredentialHost,
+                    > = Some(&LawCred);
+                    #[cfg(not(any(feature = "test-ports", test)))]
+                    let credential: Option<
+                        &dyn crate::credential::CredentialHost,
+                    > = None;
+                    answer_credentials(stream, socket, site.as_ref(), &desk, None, credential);
                     // The thread is the connection: when it ends, one
                     // place frees up on this socket.
                     live.fetch_sub(1, Ordering::Relaxed);
@@ -1592,6 +1607,44 @@ fn accept(listener: &UnixListener, socket: Socket, make: &Arc<Make>, live: Arc<A
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return,
+        }
+    }
+}
+
+/// The laws' answer to the credential port, wired into [`accept`] by the
+/// builds that read their sockets' port sets: the sign-in is the call the
+/// table rules answered on every socket that serves the port at all, the
+/// plugin gate among them, so a served socket answers what its table
+/// promises and the other four stay the desk's alone
+/// (tehas-app/tehas-factory#5179). The mains' laws of their sockets' port
+/// sets read the table through this answer; the desk's own laws of the
+/// rest are the adapter crate's.
+#[cfg(any(feature = "test-ports", test))]
+struct LawCred;
+
+#[cfg(any(feature = "test-ports", test))]
+impl crate::credential::CredentialHost for LawCred {
+    fn credential(
+        &self,
+        _socket: Socket,
+        method: crate::credential::Method,
+        _args: &crate::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<p::At>,
+        _desk: &Desk,
+    ) -> Result<Item, p::Outcome> {
+        match method {
+            crate::credential::Method::SignedIn => {
+                Ok(crate::credential::end_signed_in(&p::SignedIn::new(
+                    p::Account::new(
+                        p::Realm::CodeHost,
+                        p::Login::new("law"),
+                        p::AccountKind::Person,
+                    ),
+                    p::Token::new(p::Secret::new("law-token"), p::At::new(4_000_000_000)),
+                )))
+            }
+            _ => Err(p::Outcome::Forbidden),
         }
     }
 }
@@ -1881,10 +1934,13 @@ mod tests {
     /// The host's answer to the credential port, of the laws' own: it
     /// records every call it is asked and, where it asks, puts the
     /// caller's holder questions to the call's desk, recording what came
-    /// back.
+    /// back. In its plain mode it answers `is-group` alone; in its full
+    /// mode it answers all five, the shape of each answer read back
+    /// elsewhere (the laws here assert only the end's arm).
     struct CredDesk {
         seen: std::sync::Mutex<Vec<(String, Option<String>)>>,
         asks_holder: bool,
+        answers_all: bool,
         got_app: std::sync::Mutex<Option<String>>,
         got_app_twice: std::sync::Mutex<Option<bool>>,
         got_client: std::sync::Mutex<Option<String>>,
@@ -1895,6 +1951,7 @@ mod tests {
             CredDesk {
                 seen: std::sync::Mutex::new(Vec::new()),
                 asks_holder: false,
+                answers_all: false,
                 got_app: std::sync::Mutex::new(None),
                 got_app_twice: std::sync::Mutex::new(None),
                 got_client: std::sync::Mutex::new(None),
@@ -1903,6 +1960,12 @@ mod tests {
         fn asking() -> Self {
             CredDesk {
                 asks_holder: true,
+                ..CredDesk::plain()
+            }
+        }
+        fn full() -> Self {
+            CredDesk {
+                answers_all: true,
                 ..CredDesk::plain()
             }
         }
@@ -1935,18 +1998,20 @@ mod tests {
                 crate::credential::Method::IsGroup => {
                     Ok(Item::Bool(args.name.as_deref() == Some("tehas-bot")))
                 }
+                _ if self.answers_all => Ok(Item::Bool(true)),
                 _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
             }
         }
     }
 
-    /// The five sockets of a directory of the laws, with the gate's one
-    /// answered from the fake site and the credential desk `cred`: the
-    /// caller works on the path inside `ask`, and the answer says
-    /// whether the host closed the connection once the call's end went
-    /// out, which it must, so the holder's trust never reaches a second
-    /// call (tehas-app/tehas-factory#5179).
-    fn gate_answered_by(
+    /// One socket of a directory of the laws, answered from the fake site
+    /// and the credential desk `cred`: the caller works on the path
+    /// inside `ask`, and the answer says whether the host closed the
+    /// connection once the call's end went out, which it must, so the
+    /// holder's trust never reaches a second call
+    /// (tehas-app/tehas-factory#5179).
+    fn socket_answered_by(
+        socket: Socket,
         cred: Option<&dyn crate::credential::CredentialHost>,
         calls: usize,
         ask: impl FnOnce(&Path),
@@ -1964,9 +2029,9 @@ mod tests {
             .expect("the sockets bind")
             .into_bound()
             .into_iter()
-            .find(|(socket, _)| *socket == Socket::PluginGate)
+            .find(|(bound, _)| *bound == socket)
             .map(|(_, listener)| listener)
-            .expect("the gate's socket");
+            .expect("the socket the law asks");
         let world = World::same_item();
         let site = FakeSite::new(&world);
         let closed = std::thread::scope(|s| {
@@ -1976,7 +2041,7 @@ mod tests {
                 for _ in 0..calls {
                     let (stream, _) = listener.accept().expect("a connection");
                     let desk = Desk::new(RENEW);
-                    answer_credentials(stream, Socket::PluginGate, &site, &desk, None, cred);
+                    answer_credentials(stream, socket, &site, &desk, None, cred);
                 }
             });
             ask(&dir);
@@ -1991,7 +2056,7 @@ mod tests {
     #[test]
     fn a_credential_call_is_answered_by_the_host_and_its_connection_closes_with_it() {
         let desk = CredDesk::plain();
-        let closed = gate_answered_by(Some(&desk), 2, |dir| {
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 2, |dir| {
             let mut creds = crate::credential::AdapterCredentials::new(
                 dir,
                 Socket::PluginGate,
@@ -2024,7 +2089,7 @@ mod tests {
     fn the_host_asks_the_holders_questions_inside_the_call_and_each_once() {
         let holder = Arc::new(Holder::holding(Some("assertion-bytes"), Some("client-id")));
         let desk = CredDesk::asking();
-        let closed = gate_answered_by(Some(&desk), 1, |dir| {
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 1, |dir| {
             let mut creds = crate::credential::AdapterCredentials::new(
                 dir,
                 Socket::PluginGate,
@@ -2059,7 +2124,7 @@ mod tests {
     #[test]
     fn a_caller_with_no_holder_refuses_the_hosts_questions() {
         let desk = CredDesk::asking();
-        let closed = gate_answered_by(Some(&desk), 1, |dir| {
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 1, |dir| {
             let mut creds = crate::credential::AdapterCredentials::new(
                 dir,
                 Socket::PluginGate,
@@ -2077,7 +2142,7 @@ mod tests {
 
     #[test]
     fn a_host_that_answers_none_of_the_five_refuses_the_port_before_anything_runs() {
-        let closed = gate_answered_by(None, 1, |dir| {
+        let closed = socket_answered_by(Socket::PluginGate, None, 1, |dir| {
             let mut creds = crate::credential::AdapterCredentials::new(
                 dir,
                 Socket::PluginGate,
@@ -2096,7 +2161,7 @@ mod tests {
     #[test]
     fn the_for_entry_rides_the_frame_of_a_named_project_alone() {
         let desk = CredDesk::plain();
-        gate_answered_by(Some(&desk), 2, |dir| {
+        socket_answered_by(Socket::PluginGate, Some(&desk), 2, |dir| {
             let mut named = crate::credential::AdapterCredentials::new(
                 dir,
                 Socket::PluginGate,
@@ -2121,6 +2186,101 @@ mod tests {
             ],
             "the `for` entry rides the frame of the caller that names a project, and no other"
         );
+    }
+
+    /// The credential port's five calls, in the order the laws walk them.
+    const FIVE: [crate::credential::Method; 5] = [
+        crate::credential::Method::App,
+        crate::credential::Method::IsGroup,
+        crate::credential::Method::Mint,
+        crate::credential::Method::SignedIn,
+        crate::credential::Method::AppMade,
+    ];
+
+    /// The frame arguments of one method: `app` takes nothing,
+    /// `is-group` a name, `mint` a scope, `signed-in` a code and a
+    /// back, `app-made` an app-made code.
+    fn credential_args(method: crate::credential::Method) -> crate::credential::Args {
+        use crate::credential::Method;
+        crate::credential::Args {
+            scope: matches!(method, Method::Mint).then_some(p::Scope::Read),
+            name: matches!(method, Method::IsGroup).then(|| "tehas-bot".to_string()),
+            code: matches!(method, Method::SignedIn | Method::AppMade)
+                .then(|| p::Secret::new("law-code")),
+            back: matches!(method, Method::SignedIn).then(|| "https://back.test/".to_string()),
+        }
+    }
+
+    /// One credential call of `method` on `socket` of `dir`, a connection
+    /// of its own as every credential call is: the end the host gave.
+    fn credential_end(
+        dir: &Path,
+        socket: Socket,
+        method: crate::credential::Method,
+    ) -> Result<crate::caller::End, p::Outcome> {
+        use crate::caller::Connection;
+        let mut conn = Connection::connect(dir, socket).expect("the host is up");
+        conn.call(
+            Port::Credential,
+            method.word(),
+            vec![("args".to_string(), credential_args(method).item())],
+            None,
+            None,
+            &mut |_| None,
+        )
+    }
+
+    #[test]
+    fn the_cycle_and_console_sockets_answer_all_five_credential_calls() {
+        // The answered half of the socket rule: the table holds the
+        // credential port on the cycle's and the console's sockets, and
+        // each of the five calls served there comes back answered
+        // (tehas-app/tehas-factory#5179). The reading of each answer is
+        // the laws' elsewhere: the rule holds to the end's arm.
+        for socket in [Socket::Cycle, Socket::Console] {
+            let desk = CredDesk::full();
+            let closed = socket_answered_by(socket, Some(&desk), 5, |dir| {
+                for method in FIVE {
+                    let ended = credential_end(dir, socket, method);
+                    assert!(
+                        matches!(ended, Ok(crate::caller::End::Answer(_))),
+                        "the {socket:?}'s {} call came back {ended:?}",
+                        method.word()
+                    );
+                }
+            });
+            assert!(closed, "each {socket:?} connection closed with its end");
+            assert_eq!(
+                desk.seen.lock().unwrap().len(),
+                5,
+                "every call of the five reached the desk on the {socket:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dispatch_and_mcp_sockets_refuse_the_credential_port_whole() {
+        // The refused half of the rule: those sockets serve the port not
+        // at all, and the refusal runs before the desk is asked, so the
+        // stub's record stays empty (tehas-app/tehas-factory#5179).
+        for socket in [Socket::Dispatch, Socket::Mcp] {
+            let desk = CredDesk::plain();
+            let closed = socket_answered_by(socket, Some(&desk), 5, |dir| {
+                for method in FIVE {
+                    let ended = credential_end(dir, socket, method);
+                    assert_eq!(
+                        ended,
+                        Ok(crate::caller::End::Outcome(p::Outcome::Forbidden, None)),
+                        "the {socket:?} refuses the credential port's every call",
+                    );
+                }
+            });
+            assert!(closed, "each {socket:?} connection closed with its end");
+            assert!(
+                desk.seen.lock().unwrap().is_empty(),
+                "nothing of the refused calls reached the desk on the {socket:?}"
+            );
+        }
     }
 
     /// The peer of one gate-socket connection, held by hand so a law

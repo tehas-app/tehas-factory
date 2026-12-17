@@ -168,8 +168,10 @@ impl Wire for Upstream {
     /// other answer, and comes back whole for the gate to fold or
     /// follow. A gzipped 200 is the one answer that cannot stream:
     /// gzip must be taken apart whole before its first byte is of any
-    /// use, so it is read whole, inflated, and written under the same
-    /// bound.
+    /// use, so it is read whole, inflated under the gate's answer cap
+    /// (never the caller's `limit`, which must not steer host
+    /// allocation), and written under that same `limit` as any other
+    /// sink byte.
     fn send_into(
         &mut self,
         out: &Outgoing<'_>,
@@ -199,14 +201,18 @@ impl Wire for Upstream {
         let body = if answered.status == 200 {
             if answered.gzip {
                 // The whole file is inflated before a byte of it can be
-                // used; the bound cuts the bytes written, and the bytes
-                // written stay written.
+                // used; the gate's own answer cap bounds the inflate, so
+                // a caller's limit never makes the host hold what a
+                // supplier chose to inflate, and the answer cap refusal
+                // stands here as it stands for every other whole read.
+                // The caller's bound cuts the bytes written, and the
+                // bytes written stay written.
                 let mut inflated = Vec::new();
                 MultiGzDecoder::new(answered.body.as_slice())
-                    .take(limit.saturating_add(1))
+                    .take(out.answer as u64 + 1)
                     .read_to_end(&mut inflated)
                     .map_err(|_| unreadable(&headers))?;
-                let over = inflated.len() as u64 > limit;
+                let over = inflated.len() as u64 > out.answer as u64;
                 sink.give(&inflated)?;
                 if over {
                     return Err(Fault::TooLarge);

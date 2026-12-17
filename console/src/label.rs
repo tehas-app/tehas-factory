@@ -55,7 +55,12 @@ fn mark_name(mark: &Mark) -> String {
 /// Who may approve, as the dispatcher's own read builds it: the ids recorded
 /// in `state/account-ids` for the logins of `list`, the bot's and the
 /// millwright's. A file that cannot be read allows no one.
-fn approvers(home: &Path, list: &str, bot: &str, millwright: &str) -> Approvers {
+fn approvers(
+    home: &Path,
+    list: &str,
+    bot: &str,
+    millwright: &str,
+) -> (Approvers, accounts::Accounts) {
     let listed = accounts::listed(list, "");
     let (ids, accts) = match accounts::settled(home) {
         Ok(p) => (p.ids.clone(), accounts::Accounts::new(listed, p.ids)),
@@ -68,12 +73,15 @@ fn approvers(home: &Path, list: &str, bot: &str, millwright: &str) -> Approvers 
         login: login.to_string(),
         id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
     };
-    Approvers {
-        allowed: accts.listed_ids(),
-        bot: account(bot, accounts::bot_key(bot)),
-        millwright: (!millwright.is_empty())
-            .then(|| account(millwright, accounts::bot_key(millwright))),
-    }
+    (
+        Approvers {
+            allowed: accts.listed_ids(),
+            bot: account(bot, accounts::bot_key(bot)),
+            millwright: (!millwright.is_empty())
+                .then(|| account(millwright, accounts::bot_key(millwright))),
+        },
+        accts,
+    )
 }
 
 /// Whether an account of `list` put on `label` as it stands on `issue`, the
@@ -124,6 +132,20 @@ pub fn allowed(
         HappenedKind::Retitled,
     ];
     let history = tickets.history(&key, Window::Whole(ALL_MAX), Some(&kinds));
+    let (approvers, accts) = approvers(home, list, bot, millwright);
+    // The typed twin of the vouch the direct read of the timeline gave each
+    // event: a listed login acting under another id is doubted, said once,
+    // and counts for nobody.
+    if let Ok(took) = &history {
+        for e in &took.items {
+            if let Some(a) = &e.by {
+                accts.say_doubt(
+                    a.login.as_str(),
+                    a.id.as_ref().and_then(|i| i.as_str().parse().ok()),
+                );
+            }
+        }
+    }
     let carried = [carried];
     let read = IssueRead {
         number,
@@ -137,7 +159,7 @@ pub fn allowed(
         pins: &PinState::of(&label_pins::load(home)),
         marks_before: &marks,
         marks_after: &marks,
-        approvers: &approvers(home, list, bot, millwright),
+        approvers: &approvers,
         mark_name: &mark_name,
         issues: &[read],
     });

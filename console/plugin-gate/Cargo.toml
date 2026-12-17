@@ -14,7 +14,6 @@ publish = false
 # reads through when the adapter setting is on (src/main.rs, adapter-api).
 tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core" }
-tehas-github = { path = "../github" }
 # The instance's gh shim and the forge's bound of a call, for the site the
 # wiring makes (src/main.rs).
 tehas-ops = { path = "../ops" }
