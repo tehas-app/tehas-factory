@@ -550,6 +550,46 @@ fn no_answer_in_any_way_starts_no_cycle_of_a_gated_plugin() {
     }
 }
 
+/// The quiet door ends its component ask the same way, from the other
+/// side of the two-phase path: the compile's fifteen minutes is a
+/// ceiling that phase may never pass, and the ask's own remaining time
+/// is the bound it actually stands under. A component ask of a door
+/// that answers nothing gives up at the second the manifest gives the
+/// run, is held as no answer, and starts no cycle — the poll never
+/// waits a quarter of an hour on a silent socket.
+#[test]
+fn a_quiet_door_ends_a_component_ask_at_the_asks_own_time() {
+    let door = a_door("gate-quiet-component", Script::Silent);
+    let mut x = a_fake(&manifest_timed(true, 1));
+    let keep = TestDir::new("gate-quiet-component-home");
+    // The poll's clock, given one second short of its whole budget: the
+    // ask's compile bound is what the poll has left, one second, never
+    // the door's fifteen minutes.
+    let almost = || Duration::from_secs(1_499);
+    let at = Instant::now();
+    let step = the_gate_clocked(vec![start(40)], keep.path(), &door, &[], &mut x, &almost);
+    assert!(
+        at.elapsed() < Duration::from_secs(60),
+        "the quiet door held the component ask past its own time: {:?}",
+        at.elapsed()
+    );
+    assert!(
+        step.proceed.is_empty() && step.refused.is_empty(),
+        "a silent door answered a component ask with a start or a refusal"
+    );
+    let no = NoAnswer::Late;
+    assert_eq!(
+        step.held,
+        vec![GateHold {
+            action: 0,
+            issue: 40,
+            plugin: PLUGIN.to_string(),
+            text: Gated::Unavailable(no).text(PLUGIN).expect("a held text"),
+        }],
+        "the component ask of a silent door is held as no answer"
+    );
+}
+
 /// An allow lets the start through, and one issue meets the door once per
 /// gated plugin per tick, however many of its starts the tick has. The
 /// manifest gives the run its thirty seconds: the door of this law is a
