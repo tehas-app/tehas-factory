@@ -151,17 +151,19 @@ impl Socket {
 /// `cycle` and `console` take every handle the world exports. `mcp` is
 /// reads only: no ticket-writes, no blueprint-writes, no code-host-writes.
 /// `plugin-gate` is identity and access only: `identity` plus the pure
-/// site methods. `board` stays off the gate's set until a call needs it
+/// site methods, plus the `credential` port for the sign-in alone.
+/// `board` stays off the gate's set until a call needs it
 /// (the host answers `board` by the ports' default join over handles the
 /// gate holds none of).
 pub fn serves(socket: Socket, port: Port) -> bool {
     match socket {
         // The cycle's and the console's sockets serve every handle the
-        // world exports (10.5) beside the cycle mint (#4421 G2a); the
-        // credential port is no handle the world exports, it is the
-        // world's own answer, and a cycle's caller holds no App
-        // credentials to give (tehas-app/tehas-factory#5179).
-        Socket::Cycle | Socket::Console => !matches!(port, Port::Credential),
+        // world exports (10.5) beside the cycle mint (#4421 G2a) and the
+        // credential port: the five calls are the world's own answer,
+        // the desk answers them on these sockets, and their peer is any
+        // process of the instance's login user
+        // (tehas-app/tehas-factory#5179).
+        Socket::Cycle | Socket::Console => true,
         // The mint and the credential calls are no dispatcher's ports.
         Socket::Dispatch => !matches!(port, Port::Mint | Port::Credential),
         Socket::Mcp => !matches!(
@@ -172,9 +174,9 @@ pub fn serves(socket: Socket, port: Port) -> bool {
                 | Port::Mint
                 | Port::Credential
         ),
-        // The gate's socket holds the credential port for the sign-in
-        // alone: the host answers its one call there, and the component
-        // is not entered on it.
+        // The gate's socket holds the credential port for the person's
+        // sign-in alone: the desk answers that one call there and turns
+        // the other four away, so no other credential crosses the gate.
         Socket::PluginGate => matches!(port, Port::Site | Port::Identity | Port::Credential),
     }
 }
@@ -275,20 +277,28 @@ pub fn opened_port(
         }
         Port::Credential => {
             // The probe is the reading that asks no credential and holds
-            // no secret: `is-group` of a name, on a connection of its
-            // own. A socket that serves the port ends the call any way
-            // but Forbidden; a socket that does not refuses it whole.
+            // no secret: `signed-in` with a code and a back of probe
+            // words, on a connection of its own. The table rules the gate
+            // to answer the sign-in alone, so the sign-in is the call
+            // that reads an opened port wherever the port is served; a
+            // socket that does not serve it refuses it whole.
             let mut conn =
                 crate::caller::Connection::connect(sock_dir, socket).expect("the host is up");
             let asked = conn.call(
                 Port::Credential,
-                "is-group",
+                "signed-in",
                 vec![(
                     "args".to_string(),
-                    crate::frame::Item::Map(vec![(
-                        "name".to_string(),
-                        crate::frame::Item::Text("tehas-probe".to_string()),
-                    )]),
+                    crate::frame::Item::Map(vec![
+                        (
+                            "code".to_string(),
+                            crate::frame::Item::Text("tehas-probe".to_string()),
+                        ),
+                        (
+                            "back".to_string(),
+                            crate::frame::Item::Text("http://127.0.0.1/probe".to_string()),
+                        ),
+                    ]),
                 )],
                 None,
                 None,

@@ -288,10 +288,11 @@ impl CredentialHost for CredentialDesk {
         at: Option<At>,
         desk: &Desk,
     ) -> Result<Item, p::Outcome> {
-        // The gate's socket serves the person's sign-in alone: its
-        // plugin carries no credential export, and the sign-in answer
-        // is the host's own to give.
-        if socket == Socket::PluginGate {
+        // The gate's socket holds the credential port for the person's
+        // sign-in alone: the code exchange is the host's own edge flow,
+        // already the desk's to run, and the other four calls answer
+        // Forbidden there (tehas-app/tehas-factory#5179).
+        if socket == Socket::PluginGate && !matches!(method, Method::SignedIn) {
             return Err(p::Outcome::Forbidden);
         }
         // `for`: the settings row's host alone takes it, on `app` and
