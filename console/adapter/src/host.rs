@@ -50,7 +50,13 @@
 //! compiled into the binary and never to a refused address
 //! (`egress::direct`), and neither path falls back to the other. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
-//! own origin rule (10.7); with no site named yet, no remote crosses.
+//! own origin rule (10.7); with no site named yet, no remote crosses. A
+//! copy whose type carries the site's naming export promises that
+//! confinement, so the host refuses its code host remote with the named
+//! reason when the instance's setting names no repository: the
+//! confinement cannot rest on a forgotten setting (tehas-app/
+//! tehas-factory#5412). A copy built before the naming carries no such
+//! promise and answers its remote as it did.
 
 use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
@@ -299,6 +305,14 @@ pub struct Data {
     /// with no credential and no writes, as the shim says when it arms
     /// the entry (`Given::stranger`).
     stranger: bool,
+    /// The named reason every code host remote of this pass is refused:
+    /// set where the copy carries the site's naming export and the
+    /// instance's setting named no repository, absent, malformed, or one
+    /// that splits to nothing (tehas-app/tehas-factory#5412). Where it
+    /// is set, `remote_hosts` names no host, so the shim's own remote
+    /// rule refuses the remote where it judges the host, and nothing is
+    /// asked of the wire.
+    remote_refused: Option<&'static str>,
     /// The call the last entry began the gate with, as the gate got it:
     /// the laws of the stranger's call read it.
     #[cfg(test)]
@@ -396,6 +410,7 @@ impl Data {
             late: false,
             told: None,
             stranger: false,
+            remote_refused: None,
             #[cfg(test)]
             last: None,
         })
@@ -675,6 +690,14 @@ impl Given for Data {
     }
 
     fn remote_hosts(&self) -> Vec<String> {
+        if let Some(why) = self.remote_refused {
+            // The refusal is the shim's own rule, judged where it holds
+            // a remote to the site's hosts: this pass names none, so no
+            // remote holds, none is fetched or pushed, and the line
+            // names the cause as the held table's reason does (#5412).
+            eprintln!("adapter[{}]: {why}", self.instance);
+            return Vec::new();
+        }
         self.hosts.clone()
     }
 }
@@ -786,6 +809,13 @@ pub struct Runtime {
     /// the words the host names each instance of its component with,
     /// once, before the instance's first call (`instance`).
     repository: Option<String>,
+    /// Whether the component carries the site's naming export: the line
+    /// the host draws between a copy built under the confinement
+    /// promise, whose code host remote it refuses when the setting
+    /// named no repository (tehas-app/tehas-factory#5412), and one
+    /// built before it, which keeps its passage. False for a component
+    /// that never read or compiled: a held adapter answers no remote.
+    names: bool,
     /// The release's words the runtime was opened on: the pin and the
     /// default entries. The direct wire of a served host is made from
     /// these, the same words the table was loaded against, so the wire
@@ -907,6 +937,34 @@ fn repository_of(repository: Option<&str>) -> Result<&str, String> {
     }
 }
 
+/// The site's naming export, as a component's own type names it: the
+/// word the shim asks raw when it names an instance, and the word a
+/// copy built before the naming does not carry (tehas-app/
+/// tehas-factory#4899).
+const NAMING: &str = "configure-instance";
+
+/// Whether the component's type carries the site's naming export: the
+/// host's read of the promise a copy was built under. The name is asked
+/// of the interface instances the world exports, so the read needs no
+/// word of the site's own name; the shim asks that raw when it speaks
+/// (`name_repository`).
+fn carries_naming(component: &Component, engine: &Engine) -> bool {
+    use wasmtime::component::types::ComponentItem;
+    component.component_type().exports(engine).any(|(_, item)| {
+        matches!(&item.ty, ComponentItem::ComponentInstance(site)
+            if site.get_export(engine, NAMING).is_some())
+    })
+}
+
+/// The reason a code host remote is refused for a copy that carries the
+/// naming export and an instance that named no repository
+/// (tehas-app/tehas-factory#5412): the confinement of the remote cannot
+/// rest on a forgotten setting, so a pass given no project answers no
+/// remote. The words name the setting as the cause and echo no value of
+/// it, as the held table's reason does (the pin precedent, tehas-app/
+/// tehas-factory#4286).
+const UNNAMED_REMOTE: &str = "TEHAS_REPO names no repository: the code host remote is refused";
+
 impl Runtime {
     /// The runtime of the component at `component` of the instance
     /// `instance` for the gate's records, whose site serves the hosts
@@ -951,26 +1009,35 @@ impl Runtime {
         // alone, the one adapter entry at the pin's commit: where the
         // entry does not read, or is not the one the pin owes, the
         // adapter is held with that reason and no byte runs.
-        let (made, why, table, plugin) = match std::fs::read(component) {
+        let (made, why, table, plugin, names) = match std::fs::read(component) {
             Err(e) => (
                 None,
                 Some(format!("the component does not read: {e}")),
                 None,
                 String::new(),
+                false,
             ),
             Ok(bytes) => {
                 let sha = tehas_core::sum::sha256_hex(&bytes);
                 match table_beside(component, repository, release, &sha) {
-                    Err(held) => (None, Some(held), None, String::new()),
+                    Err(held) => (None, Some(held), None, String::new(), false),
                     Ok((table, name)) => match Component::new(&engine, bytes) {
                         Ok(compiled) => {
-                            (Some(Arc::new(compiled)), None, Some(Arc::new(table)), name)
+                            let names = carries_naming(&compiled, &engine);
+                            (
+                                Some(Arc::new(compiled)),
+                                None,
+                                Some(Arc::new(table)),
+                                name,
+                                names,
+                            )
                         }
                         Err(why) => (
                             None,
                             Some(format!("the component does not compile: {why}")),
                             None,
                             String::new(),
+                            false,
                         ),
                     },
                 }
@@ -985,6 +1052,7 @@ impl Runtime {
             site_hosts: site_hosts.to_vec(),
             table,
             repository: repository.map(str::to_string),
+            names,
             release: (release.pin.to_string(), release.defaults.to_vec()),
         })
     }
@@ -1114,6 +1182,7 @@ impl Runtime {
             std::fs::read(component).map_err(|e| format!("the component does not read: {e}"))?;
         let compiled = Component::new(&engine, bytes)
             .map_err(|why| format!("the component does not compile: {why}"))?;
+        let names = carries_naming(&compiled, &engine);
         Ok(Runtime {
             engine,
             component: Some(Arc::new(compiled)),
@@ -1123,6 +1192,7 @@ impl Runtime {
             site_hosts: site_hosts.to_vec(),
             table: None,
             repository: repository.map(str::to_string),
+            names,
             release: (String::new(), Vec::new()),
         })
     }
@@ -1202,17 +1272,39 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
     // Given no way out at all, the pass gets the direct wire of no
     // entry: it dials nothing, as the pass of a held adapter must.
     let way = way.unwrap_or_else(|| Way::Direct(direct::Direct::empty()));
-    let store = Store::new(
-        &rt.engine,
-        Data::new(
-            &rt.plugin,
-            &rt.instance,
-            rt.table.clone(),
-            &rt.site_hosts,
-            desk.clone(),
-            way,
-        )?,
-    );
+    // The words are split only here, where the setting's one word
+    // becomes the two the world asks for: owner and name, where the
+    // setting gives a repository the release's rules would have. None
+    // for the absent setting, the malformed one, and the one that
+    // splits to nothing.
+    let words = rt
+        .repository
+        .as_deref()
+        .filter(|repo| tehas_core::release::repo_ok(repo))
+        .and_then(|repo| repo.split_once('/'))
+        .map(|(owner, name)| p::InstanceWords {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        });
+    let mut data = Data::new(
+        &rt.plugin,
+        &rt.instance,
+        rt.table.clone(),
+        &rt.site_hosts,
+        desk.clone(),
+        way,
+    )?;
+    if rt.names && words.is_none() {
+        // A copy that carries the naming export promised the remote
+        // confinement, so the pass that was named no project holds no
+        // remote to anything and is refused with the named reason: the
+        // confinement cannot rest on a forgotten setting (tehas-app/
+        // tehas-factory#5412). A copy built before the naming carries
+        // no such promise: none is named for that, and its remote
+        // passage stays as it was.
+        data.remote_refused = Some(UNNAMED_REMOTE);
+    }
+    let store = Store::new(&rt.engine, data);
     // The adapter host reads no state store: the links and the bot id are
     // the caller's, carried with its calls and read through the desk, and
     // the caller holds the pin over the socket.
@@ -1222,23 +1314,10 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
     // component serves to the site once, with the words the instance's
     // setting gives, before the instance's first call. A copy built
     // before the naming hears nothing and serves as it did; a setting
-    // that gives no repository, or none the release's rules would have,
-    // names none. The words are split only here, where the setting's
-    // one word becomes the two the world asks for.
-    if let Some(repo) = rt
-        .repository
-        .as_deref()
-        .filter(|repo| tehas_core::release::repo_ok(repo))
-    {
-        if let Some((owner, name)) = repo.split_once('/') {
-            p::Site::configure_instance(
-                &adapter,
-                &p::InstanceWords {
-                    owner: owner.to_string(),
-                    name: name.to_string(),
-                },
-            );
-        }
+    // that gives no repository names none, and the load stands: the
+    // refusal is the remote's alone.
+    if let Some(words) = &words {
+        p::Site::configure_instance(&adapter, words);
     }
     Ok(adapter)
 }
