@@ -1096,6 +1096,8 @@ interface outcome {
     mark: mark,
     /// The site's id of it, which a rename keeps.
     id: mark-id,
+    /// When the mark was made, if the site says. A rename keeps it.
+    created: option<at>,
   }
 
   /// A mark's own id on the site, made by the adapter: it stays when the
@@ -1425,6 +1427,25 @@ interface outcome {
     action: millwright-action,
   }
 
+  /// An item a text names, and where in the text it stands. Text alone:
+  /// what a text names may name nothing; no answer here proves it stands.
+  record named {
+    /// The project, as its site names it.
+    project: project-name,
+    /// It is the asking site's own project.
+    here: bool,
+    /// The item there. A short form that could be a ticket or a change
+    /// is read as a ticket: a caller that must tell the two apart asks
+    /// `what_are`.
+    item: item,
+    /// Where a person opens it.
+    link: web-link,
+    /// Where in the text it stands, in bytes from its start.
+    at: u32,
+    /// How long the name is, in bytes.
+    len: u32,
+  }
+
   /// A blueprint to open.
   record new-blueprint {
     /// Its title.
@@ -1583,6 +1604,12 @@ interface outcome {
     key: ref-ticket-key,
     /// It is open.
     open: bool,
+    /// Its title; None for a part the reader may not see, as of a
+    /// project outside this one.
+    title: option<string>,
+    /// Where a person opens it; None where the reader may not see the
+    /// part, as for its `title`.
+    link: option<web-link>,
   }
 
   /// A failure that passes.
@@ -1995,6 +2022,16 @@ interface outcome {
   /// A sha-256 as 64 lower-case hex digits, checked when made.
   type sha256 = string;
 
+  /// A page of the project that belongs to no item.
+  variant site-page {
+    /// The project's own page.
+    project,
+    /// Its tickets, narrowed as the filter says.
+    tickets(filter),
+    /// A page this copy does not know.
+    unknown,
+  }
+
   /// The size of a change.
   record size {
     /// How many files it changes.
@@ -2252,6 +2289,9 @@ interface outcome {
     text: string,
     /// When it closed, if it is closed.
     closed: option<at>,
+    /// Its parts, whole, as `parts` answers them. Past the read's bound
+    /// the whole delta is `Unread(TooLarge)`.
+    parts: list<part>,
   }
 
   /// Tickets and notes changed since a cursor, and where to read on from.
@@ -2619,7 +2659,7 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
+  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, named, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, project-name, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, site-page, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
   use http.{outbound};
 
   /// The words of the one project this copy serves, named by the host
@@ -2663,6 +2703,28 @@ interface site {
   /// this project. A component that writes no marker
   /// answers an empty text for each.
   marker-text: func(marker: marker) -> string;
+
+  /// The items `text` names, in the order they stand: by whole address,
+  /// or in this site's own short form. The text is read whole or not at
+  /// all, and nothing of a named item is asked of the supplier: a name
+  /// may name nothing. A text inside code names nothing.
+  names-in: func(text: string) -> list<named>;
+
+  /// The project a git remote names on this site's host; None for a
+  /// remote of any other host.
+  project-of: func(remote: git-remote) -> option<project-name>;
+
+  /// The address of a page; None for a page the site has not, or a
+  /// filter its page cannot say.
+  page: func(page: site-page) -> option<web-link>;
+
+  /// Whether `text` holds a marker of ours in any form, so it may not
+  /// be written out as it stands. True where the site cannot tell.
+  holds-marker: func(text: string) -> bool;
+
+  /// The address git records for this account's commits; None where the
+  /// site has no rule for one.
+  commit-email: func(who: account) -> option<string>;
 
   /// Identity, for the realm of the site that made the handle.
   resource identity {

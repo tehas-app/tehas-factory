@@ -100,6 +100,11 @@ pub const PORTS: World = World {
         "meter",
         "mark_name",
         "marker_text",
+        "names_in",
+        "project_of",
+        "page",
+        "holds_marker",
+        "commit_email",
     ],
     // No secret crosses into the engine (10.2): core mints the tokens and
     // keeps a person's sign-in, and answers these itself. A deadline is
