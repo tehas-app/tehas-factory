@@ -9,7 +9,7 @@
 //! routes would otherwise send a null, and answer more than was asked.
 
 use tehas_ports::{
-    BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, TagName,
+    BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, Mark, TagName,
 };
 
 /// One call's words: each route variable's name and its values.
@@ -78,11 +78,60 @@ pub(super) fn tag_ref(name: &TagName) -> Words {
 }
 
 /// A ticket filter's words: none, for a filter that narrows nothing. One
-/// that narrows holds the call: the list's `states`, `labels` and
-/// `milestone` are no words the adapter's fill makes, and no other read of
-/// tickets takes a word of it.
+/// that narrows holds the call: the closed since read and the board's ask
+/// take no word of a ticket filter; the list's words are `list_filter`,
+/// and the searches carry the filter to the adapter as a typed argument.
 pub(super) fn filter(f: &Filter) -> Option<Words> {
     (*f == Filter::default()).then(Vec::new)
+}
+
+/// A ticket filter's words for the list read: the `states`, `labels` and
+/// `milestone` of its question, by the names its route gives them, made
+/// as the GitHub adapter's own fill makes them (its `list`: a `states` of
+/// one IssueState for `open`, the `labels` of the marks it carries, and
+/// the milestone number for a target of one). A mark's label is the
+/// site's word for it: the fill names none, so a closed mark, whose name
+/// the call does not carry, holds the call, and so does a filter the
+/// question cannot narrow: `carrying_any`, which the adapter takes on the
+/// search and not on the list, and a kind, a blocker, a part or a mention,
+/// which name no word of it. A filter of no narrowing is wordless.
+pub(super) fn list_filter(f: &Filter) -> Option<Words> {
+    if *f == Filter::default() {
+        return Some(Vec::new());
+    }
+    if !f.carrying_any.is_empty()
+        || f.kind.is_some()
+        || f.blocker.is_some()
+        || f.part.is_some()
+        || f.mention.is_some()
+    {
+        return None;
+    }
+    let mut words = Words::new();
+    if let Some(open) = f.open {
+        words.push((
+            "states",
+            vec![if open { "OPEN" } else { "CLOSED" }.to_string()],
+        ));
+    }
+    let mut labels = Vec::new();
+    for m in &f.carrying {
+        let Mark::Project(name) = m else {
+            return None;
+        };
+        labels.push(name.as_str().to_string());
+    }
+    if !labels.is_empty() {
+        words.push(("labels", labels));
+    }
+    if let Some(target) = &f.target {
+        let no = target.as_str();
+        if no.is_empty() || !no.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        words.push(("milestone", vec![no.to_string()]));
+    }
+    Some(words)
 }
 
 /// A board's ask's words: none, for an ask whose ticket filter narrows
@@ -164,8 +213,111 @@ fn states_and_head(f: &ChangeFilter) -> Words {
 /// change of the table fails the law.
 #[cfg(test)]
 mod laws {
-    use super::history_types;
-    use tehas_ports::HappenedKind;
+    use super::{history_types, list_filter};
+    use std::num::NonZeroU64;
+    use tehas_ports::{Filter, HappenedKind, Kind, Mark, MarkName, TargetId, TicketKey};
+
+    /// A project's own mark, by a name the call carries.
+    fn project(name: &str) -> Mark {
+        Mark::Project(MarkName::new(name).expect("a mark name"))
+    }
+
+    fn number(n: u64) -> TicketKey {
+        TicketKey::Number(NonZeroU64::new(n).expect("a number"))
+    }
+
+    /// A filter that narrows nothing is wordless, and one that narrows
+    /// fills only the three words the question names, by those names,
+    /// with the adapter's own values: `OPEN` and `CLOSED` for the state,
+    /// the marks' own names for the labels, and the milestone number for
+    /// the target. A word the table does not name is never sent.
+    #[test]
+    fn the_list_fills_the_words_the_question_names() {
+        assert_eq!(
+            list_filter(&Filter::default()),
+            Some(Vec::new()),
+            "wordless"
+        );
+        let open = Filter {
+            open: Some(true),
+            ..Filter::default()
+        };
+        assert_eq!(
+            list_filter(&open),
+            Some(vec![("states", vec!["OPEN".to_string()])]),
+            "the open state alone"
+        );
+        let closed = Filter {
+            open: Some(false),
+            ..Filter::default()
+        };
+        assert_eq!(
+            list_filter(&closed),
+            Some(vec![("states", vec!["CLOSED".to_string()])]),
+            "the closed state alone"
+        );
+        let whole = Filter {
+            open: Some(true),
+            carrying: vec![project("build"), project("gate")],
+            target: Some(TargetId::new("7")),
+            ..Filter::default()
+        };
+        assert_eq!(
+            list_filter(&whole),
+            Some(vec![
+                ("states", vec!["OPEN".to_string()]),
+                ("labels", vec!["build".to_string(), "gate".to_string()]),
+                ("milestone", vec!["7".to_string()]),
+            ]),
+            "the three words, in the order the question names them"
+        );
+    }
+
+    /// Every narrowing the question carries on no word holds the call:
+    /// `carrying_any`, which the adapter takes on the search; a closed
+    /// mark, whose label the site names and the call does not carry; a
+    /// target that is no milestone number; and a kind, a blocker, a part
+    /// or a mention, which name no word of the question at all.
+    #[test]
+    fn a_narrowing_the_question_carries_on_no_word_holds_the_list() {
+        let held = |f: &Filter| assert_eq!(list_filter(f), None, "{f:?} is held");
+        held(&Filter {
+            carrying_any: vec![project("build")],
+            ..Filter::default()
+        });
+        held(&Filter {
+            carrying: vec![Mark::Epic],
+            ..Filter::default()
+        });
+        held(&Filter {
+            carrying: vec![project("build"), Mark::Epic],
+            ..Filter::default()
+        });
+        held(&Filter {
+            target: Some(TargetId::new("spring")),
+            ..Filter::default()
+        });
+        held(&Filter {
+            target: Some(TargetId::new("")),
+            ..Filter::default()
+        });
+        held(&Filter {
+            kind: Some(Kind::Task),
+            ..Filter::default()
+        });
+        held(&Filter {
+            blocker: Some(number(7)),
+            ..Filter::default()
+        });
+        held(&Filter {
+            part: Some(number(7)),
+            ..Filter::default()
+        });
+        held(&Filter {
+            mention: Some(number(7)),
+            ..Filter::default()
+        });
+    }
 
     /// The `types` of `only`, or None where the history is held.
     fn types(only: &[HappenedKind]) -> Option<Vec<String>> {
